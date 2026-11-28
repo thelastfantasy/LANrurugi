@@ -52,8 +52,7 @@ if gh release view "$tag" --json isPrerelease,assets > /tmp/lrr-release.json 2>/
   for want in SHA256SUMS "docs-$version.zip" \
               "lanrurugi-$version-linux-x86_64.tar.gz" \
               "lanrurugi-$version-linux-aarch64.tar.gz" \
-              "lanrurugi-$version-macos-arm64.tar.gz" \
-              "lanrurugi-$version-freebsd-x86_64.tar.gz"; do
+              "lanrurugi-$version-macos-arm64.tar.gz"; do
     if grep -qx "$want" <<<"$assets"; then ok "asset $want"; else bad "missing asset $want"; fi
   done
   empty=$(gh release view "$tag" --json assets --jq '[.assets[] | select(.size == 0) | .name] | join(",")')

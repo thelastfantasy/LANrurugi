@@ -49,7 +49,7 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
   the real process tree, local model usage, queue phase timings and Redis counters on one screen. Every
   number carries its window and source, and an unreadable one shows `—` rather than 0. Feedback bundles can
   carry the same snapshot (`resources.json`, scrubbed); debug builds label their processes `(debug)`.
-- **Native packages**: Linux (x86_64 / aarch64), macOS (Apple Silicon) and FreeBSD — unpack and run, no container.
+- **Native packages**: Linux (x86_64 / aarch64), macOS (Apple Silicon) — unpack and run, no container (the FreeBSD package is paused; see the install guide).
 
 ## Quick start
 
