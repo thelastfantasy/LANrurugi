@@ -10,7 +10,9 @@ description: 不用容器，直接在 Linux、Apple Silicon Mac 或 FreeBSD 上�
 | `lanrurugi-<版本>-linux-x86_64.tar.gz` | 64 位 Linux（glibc 2.35 及以上：Debian 12、Ubuntu 22.04、Fedora 36、Arch 等） |
 | `lanrurugi-<版本>-linux-aarch64.tar.gz` | ARM64 Linux（同上，例如树莓派 5、ARM 服务器） |
 | `lanrurugi-<版本>-macos-arm64.tar.gz` | Apple Silicon Mac（macOS 13 及以上） |
-| `lanrurugi-<版本>-freebsd-x86_64.tar.gz` | FreeBSD 14.4 及以上 |
+| `lanrurugi-<版本>-freebsd-x86_64.tar.gz` | FreeBSD（**1.0.0-beta.9 起暂停发布**，见下方说明） |
+
+> FreeBSD 安装包从 1.0.0-beta.9 起暂停发布：上游 ONNX Runtime 的 GitHub 仓库 2026-11-18 被删后，FreeBSD 的 `latest` 软件源里暂时没有 `onnxruntime`，构建无法完成验证。需要 FreeBSD 的话可以先用 [1.0.0-beta.8 的安装包](https://github.com/thelastfantasy/LANrurugi/releases/tag/v1.0.0-beta.8)，下面的 FreeBSD 步骤仍然适用。
 
 安装包在 GitHub 的 [Releases](https://github.com/thelastfantasy/LANrurugi/releases) 页面，`SHA256SUMS` 里有每个文件的校验值。
 

@@ -316,89 +316,93 @@ jobs:
           name: package-macos-arm64
           path: dist/*.tar.gz
 
-  freebsd:
-    name: freebsd-x86_64
-    needs: assets
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-assets
-          path: native-assets
-      # PDFium and ONNX Runtime come from FreeBSD packages here, not from the tarball; the smoke
-      # test still expects them, installed the way the guide says.
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          # The oldest supported 14.x release: the package builders target it, so on an end-of-life
-          # point release (14.3 after 2026-06-30) pkg hides every newer-built package as "not found".
-          release: '14.4'
-          usesh: true
-          envs: 'BINARIES GITHUB_REF_NAME CMAKE_TOOLCHAIN_FILE LANRURUGI_RELEASE_TRACK'
-          prepare: |
-            # Install from `quarterly`, the branch a FreeBSD release uses by default and so the one the
-            # install guide's `pkg install` reaches. The VM image is set to `latest`, which has had no
-            # onnxruntime since upstream deleted its GitHub repository (2026-11-18).
-            mkdir -p /usr/local/etc/pkg/repos
-            echo 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/quarterly" }' > /usr/local/etc/pkg/repos/FreeBSD.conf
-            pkg update -f
-            # `llvm` for bindgen (`libarchive2-sys`); `libiconv` because base only provides
-            # `iconv_open`, while the static archive calls `libiconv_open`.
-            pkg install -y curl git bash cmake pkgconf nasm llvm libiconv \
-              redis deno djvulibre pdfium onnxruntime \
-              noto-serif-sc noto-sans-sc
-            # Best-effort: base already ships `liblz4.so`/`libzstd.so` (which is what the build
-            # links against), and these packages are not published for every point release — asking
-            # for them unconditionally aborted the whole release on 14.3 with "No packages available
-            # to install matching 'lz4'" (first release attempt, 2026-11-04).
-            pkg install -y lz4 zstd || true
-          run: |
-            case "${GITHUB_REF_NAME}" in
-              *-*) export LANRURUGI_RELEASE_TRACK=beta ;;
-              *)   export LANRURUGI_RELEASE_TRACK=stable ;;
-            esac
-            # `libarchive2-sys` runs bindgen, which needs libclang; the base image has none, and the
-            # versioned directory name changes with the package, so it is discovered rather than
-            # hardcoded. Without this the build died with "Unable to find libclang" (2026-11-04).
-            export LIBCLANG_PATH="$(ls -d /usr/local/llvm*/lib 2>/dev/null | head -1)"
-            if [ -z "$LIBCLANG_PATH" ]; then
-              echo "libclang not found after installing llvm" >&2
-              exit 1
-            fi
-            echo "LIBCLANG_PATH=$LIBCLANG_PATH"
-            # The bundled libarchive is static, and its optional codec filters stay enabled, but
-            # nothing tells the final link to pull in the libraries those filters call (the glibc
-            # Linux runners resolve them implicitly; FreeBSD does not). Add one `-l` per library
-            # that actually exists, so a base-only image and a ports-heavy one both link.
-            # One directory at a time: `ls a b c` exits non-zero as soon as *any* path is missing,
-            # so the old check never matched even when the library existed. Verified by the
-            # dedicated debug workflow (2026-11-05): all six are found — libz/libbz2/liblzma in
-            # /usr/lib, liblz4/libzstd/libiconv in /usr/local/lib.
-            link_flags=""
-            for lib in lzma z bz2 lz4 zstd iconv; do
-              for dir in /lib /usr/lib /usr/local/lib; do
-                if ls "$dir/lib${lib}.so"* >/dev/null 2>&1; then
-                  link_flags="$link_flags -C link-arg=-l${lib}"
-                  echo "linking -l${lib} from $dir"
-                  break
-                fi
-              done
-            done
-            export RUSTFLAGS="${link_flags} -C link-arg=-L/usr/local/lib -C link-arg=-L/lib"
-            echo "RUSTFLAGS=$RUSTFLAGS"
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
-              --default-toolchain "$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' .mise.toml)"
-            . "$HOME/.cargo/env"
-            cargo build --release --locked $BINARIES
-            ldd target/release/lanrurugi-server
-            scripts/package-native.sh freebsd-x86_64 "${GITHUB_REF_NAME#v}" target/release native-assets dist
-            scripts/smoke-sample-library.sh smoke-library
-            SMOKE_EXPECT="pdfium onnxruntime djvulibre deno" SMOKE_LIBRARY=smoke-library SMOKE_STRICT=1 \
-              scripts/smoke-native.sh dist/*.tar.gz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-freebsd-x86_64
-          path: dist/*.tar.gz
+  # FreeBSD is paused (2026-11-29): after upstream deleted the onnxruntime GitHub repository, the
+  # VM image's `latest` branch lost the package, and switching to `quarterly` is not verified yet.
+  # Uncomment the job, add `freebsd` back to `amend-builds.needs` and the FreeBSD tarball back to
+  # "Verify the release assets", and restore the install guide's FreeBSD rows.
+  # freebsd:
+  #   name: freebsd-x86_64
+  #   needs: assets
+  #   runs-on: ubuntu-24.04
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #     - uses: actions/download-artifact@v8
+  #       with:
+  #         name: native-assets
+  #         path: native-assets
+  #     # PDFium and ONNX Runtime come from FreeBSD packages here, not from the tarball; the smoke
+  #     # test still expects them, installed the way the guide says.
+  #     - uses: vmactions/freebsd-vm@v1
+  #       with:
+  #         # The oldest supported 14.x release: the package builders target it, so on an end-of-life
+  #         # point release (14.3 after 2026-06-30) pkg hides every newer-built package as "not found".
+  #         release: '14.4'
+  #         usesh: true
+  #         envs: 'BINARIES GITHUB_REF_NAME CMAKE_TOOLCHAIN_FILE LANRURUGI_RELEASE_TRACK'
+  #         prepare: |
+  #           # Install from `quarterly`, the branch a FreeBSD release uses by default and so the one the
+  #           # install guide's `pkg install` reaches. The VM image is set to `latest`, which has had no
+  #           # onnxruntime since upstream deleted its GitHub repository (2026-11-18).
+  #           mkdir -p /usr/local/etc/pkg/repos
+  #           echo 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/quarterly" }' > /usr/local/etc/pkg/repos/FreeBSD.conf
+  #           pkg update -f
+  #           # `llvm` for bindgen (`libarchive2-sys`); `libiconv` because base only provides
+  #           # `iconv_open`, while the static archive calls `libiconv_open`.
+  #           pkg install -y curl git bash cmake pkgconf nasm llvm libiconv \
+  #             redis deno djvulibre pdfium onnxruntime \
+  #             noto-serif-sc noto-sans-sc
+  #           # Best-effort: base already ships `liblz4.so`/`libzstd.so` (which is what the build
+  #           # links against), and these packages are not published for every point release — asking
+  #           # for them unconditionally aborted the whole release on 14.3 with "No packages available
+  #           # to install matching 'lz4'" (first release attempt, 2026-11-04).
+  #           pkg install -y lz4 zstd || true
+  #         run: |
+  #           case "${GITHUB_REF_NAME}" in
+  #             *-*) export LANRURUGI_RELEASE_TRACK=beta ;;
+  #             *)   export LANRURUGI_RELEASE_TRACK=stable ;;
+  #           esac
+  #           # `libarchive2-sys` runs bindgen, which needs libclang; the base image has none, and the
+  #           # versioned directory name changes with the package, so it is discovered rather than
+  #           # hardcoded. Without this the build died with "Unable to find libclang" (2026-11-04).
+  #           export LIBCLANG_PATH="$(ls -d /usr/local/llvm*/lib 2>/dev/null | head -1)"
+  #           if [ -z "$LIBCLANG_PATH" ]; then
+  #             echo "libclang not found after installing llvm" >&2
+  #             exit 1
+  #           fi
+  #           echo "LIBCLANG_PATH=$LIBCLANG_PATH"
+  #           # The bundled libarchive is static, and its optional codec filters stay enabled, but
+  #           # nothing tells the final link to pull in the libraries those filters call (the glibc
+  #           # Linux runners resolve them implicitly; FreeBSD does not). Add one `-l` per library
+  #           # that actually exists, so a base-only image and a ports-heavy one both link.
+  #           # One directory at a time: `ls a b c` exits non-zero as soon as *any* path is missing,
+  #           # so the old check never matched even when the library existed. Verified by the
+  #           # dedicated debug workflow (2026-11-05): all six are found — libz/libbz2/liblzma in
+  #           # /usr/lib, liblz4/libzstd/libiconv in /usr/local/lib.
+  #           link_flags=""
+  #           for lib in lzma z bz2 lz4 zstd iconv; do
+  #             for dir in /lib /usr/lib /usr/local/lib; do
+  #               if ls "$dir/lib${lib}.so"* >/dev/null 2>&1; then
+  #                 link_flags="$link_flags -C link-arg=-l${lib}"
+  #                 echo "linking -l${lib} from $dir"
+  #                 break
+  #               fi
+  #             done
+  #           done
+  #           export RUSTFLAGS="${link_flags} -C link-arg=-L/usr/local/lib -C link-arg=-L/lib"
+  #           echo "RUSTFLAGS=$RUSTFLAGS"
+  #           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+  #             --default-toolchain "$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' .mise.toml)"
+  #           . "$HOME/.cargo/env"
+  #           cargo build --release --locked $BINARIES
+  #           ldd target/release/lanrurugi-server
+  #           scripts/package-native.sh freebsd-x86_64 "${GITHUB_REF_NAME#v}" target/release native-assets dist
+  #           scripts/smoke-sample-library.sh smoke-library
+  #           SMOKE_EXPECT="pdfium onnxruntime djvulibre deno" SMOKE_LIBRARY=smoke-library SMOKE_STRICT=1 \
+  #             scripts/smoke-native.sh dist/*.tar.gz
+  #     - uses: actions/upload-artifact@v7
+  #       with:
+  #         name: package-freebsd-x86_64
+  #         path: dist/*.tar.gz
 
   # This tag's docs, built once and frozen. Rebuilding an old tag years later would need that tag's
   # lockfile and toolchain (and its `lanrurugi-api-docgen` to still compile); shipping the built tree
@@ -446,7 +450,7 @@ jobs:
   amend-builds:
     name: amend-builds
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [docker, linux, macos, freebsd, docs]
+    needs: [docker, linux, macos, docs]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -583,8 +587,7 @@ jobs:
           for want in SHA256SUMS "docs-$VERSION.zip" \
                       "lanrurugi-$VERSION-linux-x86_64.tar.gz" \
                       "lanrurugi-$VERSION-linux-aarch64.tar.gz" \
-                      "lanrurugi-$VERSION-macos-arm64.tar.gz" \
-                      "lanrurugi-$VERSION-freebsd-x86_64.tar.gz"; do
+                      "lanrurugi-$VERSION-macos-arm64.tar.gz"; do
             if ! grep -qx "$want" <<<"$names"; then
               echo "::error::release $tag is missing asset $want"
               exit 1

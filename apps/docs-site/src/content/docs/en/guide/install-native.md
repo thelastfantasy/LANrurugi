@@ -10,7 +10,13 @@ Besides the [Docker image](../install/), every release ships native packages for
 | `lanrurugi-<version>-linux-x86_64.tar.gz` | 64-bit Linux with glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Fedora 36, Arch, …) |
 | `lanrurugi-<version>-linux-aarch64.tar.gz` | ARM64 Linux, same baseline (e.g. Raspberry Pi 5, ARM servers) |
 | `lanrurugi-<version>-macos-arm64.tar.gz` | Apple Silicon Macs, macOS 13 or newer |
-| `lanrurugi-<version>-freebsd-x86_64.tar.gz` | FreeBSD 14.4 or later |
+| `lanrurugi-<version>-freebsd-x86_64.tar.gz` | FreeBSD (**paused from 1.0.0-beta.9**, see below) |
+
+> The FreeBSD package is paused from 1.0.0-beta.9: since the upstream ONNX Runtime GitHub repository
+> was deleted on 2026-11-18, FreeBSD's `latest` package branch has no `onnxruntime`, so the build
+> cannot be verified. On FreeBSD, use the
+> [1.0.0-beta.8 package](https://github.com/thelastfantasy/LANrurugi/releases/tag/v1.0.0-beta.8) for now;
+> the FreeBSD steps below still apply.
 
 Download them from the GitHub [Releases](https://github.com/thelastfantasy/LANrurugi/releases) page;
 `SHA256SUMS` lists every file's checksum.
