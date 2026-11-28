@@ -18,7 +18,7 @@
   删除整本 Tankoubon 时可选择"拆散"或"整本入站"，回收站里按一行展示、可展开成员、可整本恢复。永久删除与清空
   回收站需要单独的四位安全密码（bcrypt 存储、连续输错锁定），忘记可用登录密码或 CLI 重置。
 - **原生安装包（不需要容器）。** 除 Docker 镜像外，每个版本提供 Linux（x86_64 / aarch64）、macOS（Apple Silicon）
-  和 FreeBSD 的原生安装包（`specs/015-native-platforms/`）：解压即可运行，程序按自身位置找到前端、插件、文档、
+  和 FreeBSD 的原生安装包（`specs/015-native-platforms/`；FreeBSD 自 1.0.0-beta.9 起暂停发布）：解压即可运行，程序按自身位置找到前端、插件、文档、
   自带的 PDFium/ONNX Runtime 和模型，不需要设置一串路径；附带模型下载脚本和 systemd / launchd / rc.d 服务定义。
   Redis、Deno 等由系统包管理器安装；缺少可选组件时服务照常启动，启动日志列出不可用的功能。
 - **分享与跨实例导入**（`specs/017-archive-sharing/`）。管理员可把任意档案、单行本（可混选）分享出去：
