@@ -336,6 +336,12 @@ jobs:
           usesh: true
           envs: 'BINARIES GITHUB_REF_NAME CMAKE_TOOLCHAIN_FILE LANRURUGI_RELEASE_TRACK'
           prepare: |
+            # Install from `quarterly`, the branch a FreeBSD release uses by default and so the one the
+            # install guide's `pkg install` reaches. The VM image is set to `latest`, which has had no
+            # onnxruntime since upstream deleted its GitHub repository (2026-11-18).
+            mkdir -p /usr/local/etc/pkg/repos
+            echo 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/quarterly" }' > /usr/local/etc/pkg/repos/FreeBSD.conf
+            pkg update -f
             # `llvm` for bindgen (`libarchive2-sys`); `libiconv` because base only provides
             # `iconv_open`, while the static archive calls `libiconv_open`.
             pkg install -y curl git bash cmake pkgconf nasm llvm libiconv \
