@@ -2,6 +2,8 @@ import type { TFunction } from "i18next"
 import { z } from "zod"
 
 // Identifiers must stay unique per archive so the backend can dedup (`add_toc_entry`).
+/** How many chapters the quick-add menu lists. Any chapter number is valid; typing "第 25 章" in
+ *  the title prompt stores the same identifier (`chapterIdentifierFromTitle`). */
 export const TOC_CHAPTER_COUNT = 20
 
 export const TOC_IDENTIFIER_TABLE_OF_CONTENTS = "toc"
@@ -10,13 +12,24 @@ export function tocChapterIdentifier(n: number): string {
   return `c${n}`
 }
 
-const RESERVED_TOC_IDENTIFIERS = new Set([
-  TOC_IDENTIFIER_TABLE_OF_CONTENTS,
-  ...Array.from({ length: TOC_CHAPTER_COUNT }, (_, i) => tocChapterIdentifier(i + 1)),
-])
+/** The chapter number of a `c<n>` identifier, or `null`. */
+function chapterNumber(identifier: string): number | null {
+  const match = /^c([1-9][0-9]{0,3})$/.exec(identifier.trim().toLowerCase())
+  return match ? Number(match[1]) : null
+}
 
 export function isReservedTocIdentifier(value: string): boolean {
-  return RESERVED_TOC_IDENTIFIERS.has(value.trim().toLowerCase())
+  const lower = value.trim().toLowerCase()
+  return lower === TOC_IDENTIFIER_TABLE_OF_CONTENTS || chapterNumber(lower) !== null
+}
+
+/** A typed chapter title — "第3章", "第 3 章", "Chapter 3" — as the identifier the quick-add menu
+ *  stores for it, so it shows translated and reads as a chapter everywhere; `null` for any other
+ *  title. */
+export function chapterIdentifierFromTitle(title: string): string | null {
+  const match = /^(?:第\s*([0-9]{1,4})\s*章|chapter\s*([0-9]{1,4}))$/i.exec(title.trim())
+  const n = match ? Number(match[1] ?? match[2]) : 0
+  return n >= 1 ? tocChapterIdentifier(n) : null
 }
 
 export function displayTocName(name: string, t: TFunction): string {
@@ -26,10 +39,8 @@ export function displayTocName(name: string, t: TFunction): string {
   // source sentences this used to pass never existed in any locale, so a quick-added chapter
   // showed "Chapter {{n}}" verbatim.)
   if (lower === TOC_IDENTIFIER_TABLE_OF_CONTENTS) return t("reader.tableOfContents") ?? "Table of Contents"
-  if (/^c([0-9]{1,2})$/.test(lower)) {
-    const n = Number(lower.slice(1))
-    if (n >= 1 && n <= TOC_CHAPTER_COUNT) return t("reader.chapterN", { n }) ?? `Chapter ${n}`
-  }
+  const n = chapterNumber(lower)
+  if (n !== null) return t("reader.chapterN", { n }) ?? `Chapter ${n}`
   return name
 }
 

@@ -38,7 +38,7 @@ import {
 } from "@/components/common-ui/Display";
 import { Badge } from "@/components/common-ui/Display"
 import { Keycap as Key } from "@/components/common-ui/Display/Keycap";
-import { IconButton, Slider, ToggleButtonMenu } from "@/components/common-ui/Form";
+import { IconButton, Slider, type SliderTick, ToggleButtonMenu } from "@/components/common-ui/Form";
 import { currentRating,RatingWidget } from "@/components/common-ui/Form/RatingWidget";
 import { isPlainLinkClick } from "@/components/common-ui/Link"
 import {
@@ -68,6 +68,7 @@ import {
 } from "@/hooks/useReaderSettings";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { useSupportsHover } from "@/hooks/useSupportsHover";
+import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
 import { routes } from "@/lib/routes";
@@ -97,7 +98,7 @@ import { invalidateCachedPage } from "@/translation/localCache";
 import { TRANSLATION_TARGET_LANGUAGES } from "@/translation/settings";
 import { useTranslationSettings } from "@/translation/useTranslationSettings";
 
-import { ArchiveOverviewOverlay } from "./ArchiveOverviewOverlay";
+import { ArchiveOverviewOverlay, type PinnedPage } from "./ArchiveOverviewOverlay";
 import { BookmarkButton, BookmarkNameSheet } from "./BookmarkButton";
 import {
   type ArchiveNavState,
@@ -615,6 +616,49 @@ export function Reader() {
     }
     return groups;
   }, [isTank, metadata.data?.toc, t]);
+  // The G scrubber's marks: page numbers at a round interval (about ten labelled), finer marks
+  // between them, and every chapter start drawn taller.
+  const scrubberTicks = useMemo((): SliderTick[] => {
+    if (totalPages < 2) return [];
+    const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].find(
+      (s) => totalPages / s <= 10,
+    ) ?? Math.ceil(totalPages / 10);
+    const minor = step >= 10 ? step / (step % 4 === 0 || step === 20 ? 4 : 5) : 0;
+    const ticks: SliderTick[] = [];
+    if (minor >= 1 && totalPages / minor <= 60) {
+      for (let page = minor; page < totalPages; page += minor) {
+        if (page % step !== 0) ticks.push({ value: page });
+      }
+    }
+    for (let page = step; page < totalPages; page += step) {
+      // Not crowding the end labels the scrubber already shows on either side.
+      const nearEnd = (totalPages - page) / totalPages < 0.04;
+      ticks.push({ value: page, major: true, label: nearEnd ? undefined : String(page) });
+    }
+    for (const group of chapterGroups) {
+      for (const entry of [group, ...group.children]) {
+        if (entry.page > 1) ticks.push({ value: entry.page, accent: true, title: entry.title });
+      }
+    }
+    return ticks;
+  }, [totalPages, chapterGroups]);
+  // The chapter a page belongs to: the last entry starting at or before it.
+  const chapterOfPage = useCallback(
+    (page: number) => {
+      let found: string | null = null;
+      let foundPage = 0;
+      for (const group of chapterGroups) {
+        for (const entry of [group, ...group.children]) {
+          if (entry.page <= page && entry.page >= foundPage) {
+            found = entry.title;
+            foundPage = entry.page;
+          }
+        }
+      }
+      return found;
+    },
+    [chapterGroups],
+  );
   // The deepest entry at or before the current page, so the OSD can mark where the reader is.
   const activeChapterPage = useMemo(() => {
     let page = -1;
@@ -681,6 +725,16 @@ export function Reader() {
     !(readerSettings.showOverlayByDefault || startWithOverview),
   );
   const [showTankSplit, setShowTankSplit] = useState(false)
+  // The click that closes the browser's own context menu must not also turn the page.
+  useSwallowMenuDismissClick();
+  // B peeks pinned with P in the overview: hidden while it is closed, back when it reopens, dropped
+  // when another archive is read.
+  const [pinnedPages, setPinnedPages] = useState<PinnedPage[]>([]);
+  const [pinnedFor, setPinnedFor] = useState(archiveId);
+  if (pinnedFor !== archiveId) {
+    setPinnedFor(archiveId);
+    setPinnedPages([]);
+  }
   // The shortcut sheet opened with `?` over the archive overview, which stays open beneath it.
   const [helpOverOverview, setHelpOverOverview] = useState(false);
   const [overlay, setOverlay] = useState<OverlayKind>(
@@ -2224,6 +2278,14 @@ export function Reader() {
   const turnBlockedRef = useRef(false);
   useEffect(() => {
     if (!headless) return;
+    /** True when the event came from inside a custom element — dev overlays (Vite's checker badge)
+     *  and browser extensions draw in their own shadow DOM, where the event's target is only the
+     *  host tag and the fixed layer inside it is invisible to the ancestor walk below. */
+    function fromForeignElement(e: Event): boolean {
+      return e
+        .composedPath()
+        .some((node) => node instanceof HTMLElement && node.tagName.includes("-"));
+    }
     /** True when the element belongs to a control or to an overlay/menu/dialog layer — the fixed
      * ancestor walk catches the plain-div backdrops no selector can name. */
     function inOtherLayer(target: HTMLElement | null): boolean {
@@ -2248,7 +2310,7 @@ export function Reader() {
     }
     function onPointerDown(e: PointerEvent) {
       turnBlockedRef.current =
-        overlay !== null || inOtherLayer(e.target as HTMLElement | null);
+        overlay !== null || fromForeignElement(e) || inOtherLayer(e.target as HTMLElement | null);
     }
     function onClick(e: MouseEvent) {
       const blocked = turnBlockedRef.current;
@@ -2256,7 +2318,7 @@ export function Reader() {
       if (blocked) return;
       if (overlay !== null) return;
       if (e.defaultPrevented) return;
-      if (inOtherLayer(e.target as HTMLElement | null)) return;
+      if (fromForeignElement(e) || inOtherLayer(e.target as HTMLElement | null)) return;
       turnFromOutsideRef.current(e.clientX, e.clientY);
     }
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -3836,6 +3898,12 @@ export function Reader() {
             </li>
             <li>
               <span className="reader-help-keys">
+                <Key>P</Key>
+              </span>
+              <span>{t("reader.pPinOverviewPeek")}</span>
+            </li>
+            <li>
+              <span className="reader-help-keys">
                 <Key>N</Key>
               </span>
               <span>{t("reader.nToggleAutoNextPage")}</span>
@@ -5116,6 +5184,8 @@ export function Reader() {
             hasTankSplitCandidates={tankSplitCandidates.length > 0}
             onOpenTankSplit={() => setShowTankSplit(true)}
             headless={headless}
+            pinnedPages={pinnedPages}
+            onPinnedPagesChange={setPinnedPages}
             onShare={
               archiveId
                 ? () => {
@@ -5242,6 +5312,30 @@ export function Reader() {
                     jumpToTypedPage(String(page));
                   }}
                   thumbLabel={`${scrubPage ?? currentPage} / ${totalPages}`}
+                  ticks={scrubberTicks}
+                  preview={(page) => {
+                    const target = isTank
+                      ? tankReading.getArchiveForPage(page)
+                      : archiveId
+                        ? { arcId: archiveId, localPage: page }
+                        : null;
+                    const chapter = chapterOfPage(page);
+                    return (
+                      <span className="reader-goto-preview">
+                        {target && (
+                          <img
+                            key={`${target.arcId}-${target.localPage}`}
+                            src={`/api/archives/${target.arcId}/thumbnail?page=${target.localPage}`}
+                            alt=""
+                          />
+                        )}
+                        <span className="reader-goto-preview-page">
+                          {page} / {totalPages}
+                        </span>
+                        {chapter && <span className="reader-goto-preview-chapter">{chapter}</span>}
+                      </span>
+                    );
+                  }}
                   aria-label={t("reader.goToPageTitle") ?? undefined}
                 />
                 <span className="reader-goto-scrubber-end">{totalPages}</span>

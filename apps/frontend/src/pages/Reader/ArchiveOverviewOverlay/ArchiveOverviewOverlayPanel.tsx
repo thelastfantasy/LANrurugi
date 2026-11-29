@@ -32,10 +32,11 @@ import type {
 } from "@/api/types"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
-import { PagePeekPopover } from "@/components/Display/PagePeekPopover"
+import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
 import { usePaginatedOverview } from "@/hooks/usePaginatedOverview"
+import { useShortcutKeys } from "@/hooks/useShortcutKeys"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import type { TankoubonChapter } from "@/hooks/useTankoubonReading"
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive"
@@ -43,7 +44,7 @@ import { routes } from "@/lib/routes"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
-import { displayTocName, isReservedTocIdentifier } from "@/lib/utils/tocValidation"
+import { chapterIdentifierFromTitle, displayTocName, isReservedTocIdentifier } from "@/lib/utils/tocValidation"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
@@ -245,6 +246,19 @@ function countSplitGroupFiles(
   ).length
 }
 
+
+/** How many B peeks P can pin over the overview at once. */
+const MAX_PINNED_PAGES = 2
+
+/** A B peek pinned over the overview with P, and where it was dragged to. */
+export interface PinnedPage {
+  page: number
+  left: number
+  top: number
+  /** Its wheel zoom and pan, carried over from the peek it was pinned from. */
+  zoom?: Zoom
+}
+
 export function ArchiveOverviewOverlay({
   archive,
   categories,
@@ -260,6 +274,8 @@ export function ArchiveOverviewOverlay({
   onOpenTankSplit,
   onShare,
   headless = false,
+  pinnedPages,
+  onPinnedPagesChange,
 }: {
   archive: ArchiveMetadata
   categories: CategoryMetadata[] | undefined
@@ -286,6 +302,10 @@ export function ArchiveOverviewOverlay({
   /** Headless reading hides the reader's own header, which is what normally carries the title;
    *  the overlay shows it itself then, exactly where narrow viewports already do. */
   headless?: boolean
+  /** Pages pinned with P. Held by the reader, not here, so closing the overview only hides them and
+   *  reopening it brings them back where they were. */
+  pinnedPages: PinnedPage[]
+  onPinnedPagesChange: (update: (pins: PinnedPage[]) => PinnedPage[]) => void
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -404,7 +424,12 @@ export function ArchiveOverviewOverlay({
     let message = t("reader.enterATitleForThis") ?? ""
     let value = defaultValue
     for (;;) {
-      const input = await promptDialog(message, value)
+      const input = await promptDialog(message, value, {
+        presets: [
+          { id: "chapter", label: t("reader.tocPresetChapter"), value: t("reader.tocPresetChapter"), select: "..." },
+        ],
+        rememberKey: "lrr-toc-title-default-preset",
+      })
       if (input === null) return null
       const trimmed = input.trim()
       if (trimmed === "") return null
@@ -413,7 +438,8 @@ export function ArchiveOverviewOverlay({
         value = trimmed
         continue
       }
-      return trimmed
+      // "第3章" is stored as the quick-add menu's `c3`, which every language displays as its own.
+      return chapterIdentifierFromTitle(trimmed) ?? trimmed
     }
   }
 
@@ -463,7 +489,7 @@ export function ArchiveOverviewOverlay({
   /** Unlike legacy (which only ever targets the current chapter), the delete button opens
    * `ChapterActionMenu` listing every chapter, so any chapter can be deleted directly. */
   async function handleRemoveToc(entry: { page: number; name: string }) {
-    if (!(await confirmDialog(t("reader.confirmDeleteNamed", { name: entry.name }) ?? "", true))) return
+    if (!(await confirmDialog(t("reader.confirmDeleteNamed", { name: displayTocName(entry.name, t) }) ?? "", true))) return
     const target = resolve(entry.page)
     if (!target) return
     const onError = () => toast({ text: t("reader.errorAddingRemovingChapter") ?? undefined, icon: "error" })
@@ -535,8 +561,44 @@ export function ArchiveOverviewOverlay({
   const singlePagesForPatch = useArchivePages(isTank ? null : archive.arcid)
   const overviewPages = isTank ? tankPages : singlePagesForPatch.data?.pages
   // PC only: B over a page thumbnail shows that page larger, the library's 1–9 peek for one page.
-  const pagePeek = useHoverPeek("data-page-cell", (e) => (e.code === "KeyB" ? "b" : null))
+  const { peek: pagePeek, close: closePagePeek } = useHoverPeek("data-page-cell", (e) =>
+    e.code === "KeyB" ? "b" : null,
+  )
   const peekPage = pagePeek ? Number(pagePeek.target) : 0
+  // P pins the open B peek where it is: it then stays, can be dragged, and closes with its ×. At most
+  // `MAX_PINNED_PAGES`: one more is refused with a hint rather than silently dropping one (pinning a
+  // page that is already pinned just moves it). The list is kept in stacking order — pressing a pin
+  // moves it to the end, which draws it on top.
+  const setPinnedPages = onPinnedPagesChange
+  useShortcutKeys((e) => {
+    if (e.code !== "KeyP" || e.ctrlKey || e.altKey || e.metaKey || !pagePeek) return
+    const live = document.querySelector<HTMLElement>("[data-page-peek-popover]")
+    const box = live?.getBoundingClientRect()
+    if (!live || !box) return
+    let zoom: Zoom | undefined
+    try {
+      zoom = JSON.parse(live.dataset.peekZoom ?? "") as Zoom
+    } catch {
+      zoom = undefined
+    }
+    e.preventDefault()
+    const page = peekPage
+    const repin = pinnedPages.some((pin) => pin.page === page)
+    if (!repin && pinnedPages.length >= MAX_PINNED_PAGES) {
+      toast({
+        heading: t("pagePeek.pinLimit", { count: MAX_PINNED_PAGES }),
+        icon: "info",
+        hideAfter: 3000,
+        toastId: "page-peek-pin-limit",
+      })
+      return
+    }
+    setPinnedPages((pins) => [
+      ...pins.filter((pin) => pin.page !== page),
+      { page, left: box.left, top: box.top, zoom },
+    ])
+    closePagePeek()
+  })
   const patchPageSet = (() => {
     const list = isTank ? tankPages : singlePagesForPatch.data?.pages
     if (!list) return null as Set<number> | null
@@ -1252,6 +1314,7 @@ export function ArchiveOverviewOverlay({
                   onSetThumbnail={handleSetThumbnail}
                   onAddToc={handleAddToc}
                   onQuickAddToc={handleQuickAddToc}
+                  onRemoveToc={(entry) => void handleRemoveToc(entry)}
                   onOpenLightbox={setLightboxPage}
                   isTank={isTank}
                   isPatch={patchPageSet?.has(page) ?? false}
@@ -1297,6 +1360,35 @@ export function ArchiveOverviewOverlay({
           onCancel={() => setTankDeleteOpen(false)}
         />
       )}
+
+      {[...pinnedPages].sort((a, b) => a.page - b.page).map((pin) => (
+        <PagePeekPopover
+          key={`pinned-${pin.page}`}
+          x={0}
+          y={0}
+          page={pin.page}
+          url={overviewPages ? (overviewPages[pin.page - 1]?.url ?? null) : undefined}
+          total={overviewPages?.length}
+          initialZoom={pin.zoom}
+          pinned={{
+            left: pin.left,
+            top: pin.top,
+            onMove: (left, top) =>
+              setPinnedPages((pins) => pins.map((p) => (p.page === pin.page ? { ...p, left, top } : p))),
+            onActivate: () =>
+              setPinnedPages((pins) =>
+                pins[pins.length - 1]?.page === pin.page
+                  ? pins
+                  : [...pins.filter((p) => p.page !== pin.page), ...pins.filter((p) => p.page === pin.page)],
+              ),
+            onClose: () => setPinnedPages((pins) => pins.filter((p) => p.page !== pin.page)),
+            layer: pinnedPages.findIndex((p) => p.page === pin.page),
+            onZoom: (zoom) =>
+              setPinnedPages((pins) => pins.map((p) => (p.page === pin.page ? { ...p, zoom } : p))),
+            closeLabel: t("pagePeek.unpin"),
+          }}
+        />
+      ))}
 
       {pagePeek && lightboxPage === null && (
         <PagePeekPopover
