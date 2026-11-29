@@ -24,7 +24,7 @@ for how to change the port.
 | --- | --- | --- |
 | `LANRURUGI_BIND`<br>`--bind` | `[::]:3000` | Listen address, one whole `address:port`. `[::]` is a dual-stack socket (IPv4 and IPv6); a host without IPv6 falls back to `0.0.0.0` |
 | `LANRURUGI_REDIS_URL`<br>`--redis-url` | `redis://127.0.0.1:6379` | `host:port` only, no database index — the five logical databases are chosen by the server itself |
-| `LANRURUGI_TELEMETRY_URL`<br>`--telemetry-url` | unset | Sink for the anonymous startup heartbeat (once a day: random install id, version, architecture); unset means nothing is ever sent |
+| `LANRURUGI_TELEMETRY_URL`<br>`--telemetry-url` | unset | Sink for the anonymous heartbeat (once a day while running, plus once more on an upgrade that day: random install id, version, architecture, OS and install channel); unset means release builds send to the project's own `https://hb.lrrg.dev/v1/hb` and debug builds send nothing |
 | `LANRURUGI_NO_TELEMETRY`<br>`--no-telemetry` | `false` | Refuses the heartbeat even when the variable above is set |
 
 ## Directories
