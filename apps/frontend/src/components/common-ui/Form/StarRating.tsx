@@ -29,7 +29,9 @@ export function StarRatingDisplay({
 }
 
 /** One star cell: empty-star base layer, gold-star image cropped to `fraction` width on top via
- * `overflow: hidden` on the wrapper (the gold `<img>` itself always renders at full `size`). */
+ * `overflow: hidden` on the wrapper (the gold `<img>` itself always renders at full `size`). Both
+ * images pin `margin: 0`: a theme's `img { margin: 1px }` inside the reader overview pushed the star
+ * 1px right of the crop, so half a star stopped short of its middle. */
 export function StarSprite({ fraction, size }: { fraction: number; size: number }) {
   return (
     <span style={{ position: "relative", display: "inline-block", width: size, height: size }}>
@@ -37,7 +39,7 @@ export function StarSprite({ fraction, size }: { fraction: number; size: number 
         src="/legacy/img/star-empty.svg"
         alt=""
         draggable={false}
-        style={{ position: "absolute", top: 0, left: 0, width: size, height: size }}
+        style={{ position: "absolute", top: 0, left: 0, width: size, height: size, margin: 0 }}
       />
       {fraction > 0 && (
         <span
@@ -54,7 +56,7 @@ export function StarSprite({ fraction, size }: { fraction: number; size: number 
             src="/legacy/img/star-full.svg"
             alt=""
             draggable={false}
-            style={{ width: size, height: size, display: "block" }}
+            style={{ width: size, height: size, display: "block", margin: 0 }}
           />
         </span>
       )}

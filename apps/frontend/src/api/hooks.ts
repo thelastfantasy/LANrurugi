@@ -615,7 +615,7 @@ export interface ArchiveSplitSuggestion {
 export function useArchiveSplitSuggestion(id: string | null) {
   return useQuery({
     queryKey: ["archive-split-suggestion", id],
-    queryFn: () => fetchJson<{ suggestion: ArchiveSplitSuggestion }>(`/archives/${id}/split-suggestion`),
+    queryFn: () => fetchJson<{ suggestion: ArchiveSplitSuggestion | null }>(`/archives/${id}/split-suggestion`),
     enabled: id !== null,
     retry: false,
   })
