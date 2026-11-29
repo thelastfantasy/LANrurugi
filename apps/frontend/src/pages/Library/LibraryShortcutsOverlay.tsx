@@ -66,6 +66,12 @@ export function LibraryShortcutsOverlay({ onClose }: { onClose: () => void }) {
             <ul className="reader-help-list">
               <li>
                 <span className="reader-help-keys">
+                  <Key>1</Key>–<Key>9</Key>
+                </span>
+                <span>{t("library.shortcutsPagePeek")}</span>
+              </li>
+              <li>
+                <span className="reader-help-keys">
                   <Key>?</Key>
                 </span>
                 <span>{t("library.shortcutsToggleHelp")}</span>

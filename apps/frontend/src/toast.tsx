@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react"
+import { useEffect, useLayoutEffect, useState } from "react"
 import {
   toast as emitToast,
   type ToastOptions,
@@ -16,6 +16,9 @@ export interface ToastConfig {
    * `.stdbtn` button inside the toast; clicking it does not dismiss the toast — the handler owns
    * that, so a failed undo can leave its own error visible. */
   action?: { label: string; onClick: () => void }
+  /** Shows the seconds left before the toast closes on its action button, so an undo offer says
+   *  how long it lasts. Pauses with the toast. */
+  countdown?: boolean
   /** Opt-in to rendering `text` as raw HTML — only for developer-authored strings with no user-
    * or plugin-controlled content; never interpolate untrusted input with `html: true`. */
   html?: boolean
@@ -83,7 +86,16 @@ export function AndroidToastTransition({
   done,
   nodeRef,
   preventExitTransition,
+  playToast,
 }: ToastTransitionProps) {
+  // The library starts every toast's timer paused and leaves starting it to the transition, as its
+  // own transitions do once they have entered. Without this, an auto-closing toast only began
+  // counting down after the mouse had passed over it.
+  useEffect(() => {
+    playToast()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useLayoutEffect(() => {
     const el = nodeRef.current
     if (!el) return
@@ -136,6 +148,23 @@ export function AndroidToastTransition({
   return <>{children}</>
 }
 
+/** Seconds until an auto-closing toast goes, held while the library pauses it (hover, focus loss,
+ *  a drag) so the number matches the timer it mirrors. */
+function Countdown({ ms, isPaused }: { ms: number; isPaused: boolean }) {
+  const [left, setLeft] = useState(ms)
+  useEffect(() => {
+    if (isPaused) return
+    let last = Date.now()
+    const timer = window.setInterval(() => {
+      const now = Date.now()
+      setLeft((value) => Math.max(0, value - (now - last)))
+      last = now
+    }, 200)
+    return () => window.clearInterval(timer)
+  }, [isPaused])
+  return <>{Math.ceil(left / 1000)}</>
+}
+
 /** Dismisses a toast by id (or, with no id, every toast) — re-export of `toast.dismiss`. */
 export function dismissToast(id?: ReturnType<typeof emitToast>) {
   emitToast.dismiss(id)
@@ -157,24 +186,39 @@ export function toast(c: ToastConfig) {
     // tap is what `closeOnClick: false` guards against — a deliberate swipe is not that.
     draggable: c.draggable ?? true,
   }
+  const autoClose = options.autoClose
   return emitToast(
-    // react-toastify 11.x doesn't render its own `.Toastify__toast-body` wrapper, so this class is
-    // added back manually to pick up lrr.css's h2 styling; textAlign overrides the theme's centered body.
-    <div className="Toastify__toast-body" style={{ textAlign: "left" }}>
-      {c.heading && <h2>{c.heading}</h2>}
-      {c.text && c.html && <div dangerouslySetInnerHTML={{ __html: c.text }} />}
-      {c.text && !c.html && <div>{c.text}</div>}
-      {c.action && (
-        <button
-          type="button"
-          className="stdbtn"
-          style={{ marginTop: 8 }}
-          onClick={c.action.onClick}
-        >
-          {c.action.label}
-        </button>
-      )}
-    </div>,
+    ({ isPaused }) => {
+      const seconds =
+        c.countdown && typeof autoClose === "number" ? (
+          <>
+            {" ("}
+            <Countdown ms={autoClose} isPaused={isPaused} />
+            {")"}
+          </>
+        ) : null
+      return (
+        // react-toastify 11.x doesn't render its own `.Toastify__toast-body` wrapper, so this class
+        // is added back manually to pick up lrr.css's h2 styling; textAlign overrides the theme's
+        // centered body.
+        <div className="Toastify__toast-body" style={{ textAlign: "left" }}>
+          {c.heading && <h2>{c.heading}</h2>}
+          {c.text && c.html && <div dangerouslySetInnerHTML={{ __html: c.text }} />}
+          {c.text && !c.html && <div>{c.text}</div>}
+          {c.action && (
+            <button
+              type="button"
+              className="stdbtn"
+              style={{ marginTop: 8 }}
+              onClick={c.action.onClick}
+            >
+              {c.action.label}
+              {seconds}
+            </button>
+          )}
+        </div>
+      )
+    },
     options,
   )
 }

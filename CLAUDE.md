@@ -291,6 +291,11 @@ actually been run and the values shown to agree — not assumed, not eyeballed f
   post-release checks).
 - `docs/dev/labels.md` — every issue and PR gets one `type:` label and at least one `area:` label;
   apply them when creating the issue/PR (`gh issue create --label …`, `gh pr create --label …`).
+- `docs/dev/commits.md` — commit messages become the release notes the app shows: `type(scope): 说明`,
+  the type chosen by what a user sees (`feat` for anything new, `fix` for a correction), and a commit
+  that mixes both lists each user-visible item on its own `Changelog: <type> …` line in the body.
+  lefthook's `commit-msg` hook rejects a malformed message; never bypass it (`core.hooksPath` tricks
+  included).
 
 ## Issue tracking: only when the user asks
 

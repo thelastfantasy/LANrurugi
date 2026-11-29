@@ -16,9 +16,10 @@ const TITLE_LINE: CSSProperties = {
 }
 
 /** One list row. Hovering it (or pressing it on a phone) anywhere but its buttons unfolds the
- * row's title and path when either is cut off, the way a library card unfolds its title. */
+ * row's title and path when either is cut off, the way a library card unfolds its title; on a
+ * phone it stays unfolded while text in it is selected, so it can be long-pressed and copied. */
 export function RecycleRowRegion({ style, children }: { style?: CSSProperties; children: ReactNode }) {
-  const full = useFullTitle<HTMLDivElement>("button")
+  const full = useFullTitle<HTMLDivElement>("button", true)
   return (
     <FullTitleContext.Provider value={full}>
       <div style={style} {...full.handlers}>

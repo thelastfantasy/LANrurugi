@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { BottomSheet, ChoiceSheet, ConfirmSheet, PopupMenu, PopupMenuItem } from "@/components/common-ui/Display"
 import { Tooltip } from "@/components/common-ui/Display"
-import { Checkbox, Input } from "@/components/common-ui/Form"
+import { Checkbox, CheckboxField, Input } from "@/components/common-ui/Form"
 import { SearchSyntaxHelp } from "@/components/Display"
 
 import { useStats } from "./api/hooks"
@@ -118,6 +118,8 @@ type DialogRequest =
       defaultValue: string
       placeholder: string
       multiline: boolean
+      presets: PromptPreset[]
+      rememberKey?: string
       resolve: (value: string | null) => void
     }
   | {
@@ -178,16 +180,153 @@ function setRequest(request: DialogRequest | null) {
 }
 
 /** Drop-in replacement for `window.prompt` — resolves the entered string, or null if cancelled.
- * The field's placeholder is `placeholder`, else the default value. `multiline` swaps the one-line
+ * The field's placeholder is `placeholder`, else the default value. `presets` are buttons under the
+ * field that fill it in (see [`PromptPreset`]); with `rememberKey` a checkbox under them makes the
+ * preset in use the default, which then pre-fills the field next time (kept in this browser under
+ * that key). `multiline` swaps the one-line
  * input (Enter submits) for a growing textarea (Enter is a newline). */
 export function promptDialog(
   message: string,
   defaultValue = "",
-  { placeholder, multiline = false }: { placeholder?: string; multiline?: boolean } = {},
+  {
+    placeholder,
+    multiline = false,
+    presets = [],
+    rememberKey,
+  }: { placeholder?: string; multiline?: boolean; presets?: PromptPreset[]; rememberKey?: string } = {},
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    setRequest({ kind: "prompt", message, defaultValue, placeholder: placeholder || defaultValue, multiline, resolve })
+    setRequest({
+      kind: "prompt",
+      message,
+      defaultValue,
+      placeholder: placeholder || defaultValue,
+      multiline,
+      presets,
+      rememberKey,
+      resolve,
+    })
   })
+}
+
+/** A prompt button that fills the field with `value` and selects its `select` part (a "..." the
+ *  user is meant to type over), or puts the caret at the end when there is none. */
+export interface PromptPreset {
+  /** Stable name, stored when the preset is made the default. */
+  id: string
+  label: string
+  value: string
+  select?: string
+}
+
+/** The preset `value` still follows: its text around `select` kept, whatever replaced the part
+ *  meant to be typed over ("第3章" for "第...章"). */
+function presetInUse(value: string, presets: PromptPreset[]): PromptPreset | null {
+  for (const preset of presets) {
+    const at = preset.select ? preset.value.indexOf(preset.select) : -1
+    if (at < 0) {
+      if (value === preset.value) return preset
+      continue
+    }
+    const before = preset.value.slice(0, at)
+    const after = preset.value.slice(at + (preset.select ?? "").length)
+    if (value.length >= before.length + after.length && value.startsWith(before) && value.endsWith(after)) {
+      return preset
+    }
+  }
+  return null
+}
+
+/** The preset whose part to type over is still there untouched ("第...章" as filled in): such a
+ *  value is a forgotten blank, not a title, and is not submitted. */
+function unfilledPreset(value: string, presets: PromptPreset[]): PromptPreset | null {
+  const preset = presetInUse(value, presets)
+  if (!preset?.select) return null
+  const at = preset.value.indexOf(preset.select)
+  return value.slice(at, at + preset.select.length) === preset.select &&
+    value.length === preset.value.length
+    ? preset
+    : null
+}
+
+function readRemembered(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeRemembered(key: string, id: string | null) {
+  try {
+    if (id) localStorage.setItem(key, id)
+    else localStorage.removeItem(key)
+  } catch {
+    // Private mode or blocked storage: the default simply is not kept.
+  }
+}
+
+const PROMPT_FIELD_ID = "dialog-prompt-field"
+
+function applyPreset(preset: PromptPreset, setValue: (value: string) => void) {
+  setValue(preset.value)
+  selectPresetPart(preset)
+}
+
+/** Focuses the field and selects the preset's part to type over, once React has written it. */
+function selectPresetPart(preset: PromptPreset) {
+  const start = preset.select ? preset.value.indexOf(preset.select) : -1
+  const [from, to] =
+    start >= 0 ? [start, start + (preset.select ?? "").length] : [preset.value.length, preset.value.length]
+  // After React has written the value into the field.
+  requestAnimationFrame(() => {
+    const field = document.getElementById(PROMPT_FIELD_ID) as HTMLInputElement | HTMLTextAreaElement | null
+    field?.focus()
+    field?.setSelectionRange(from, to)
+  })
+}
+
+/** The prompt's preset buttons under a "预设" label, drawn like the backup page's cron presets. */
+function PromptPresets({
+  presets,
+  onPick,
+  remember,
+  unfilled,
+}: {
+  presets: PromptPreset[]
+  onPick: (preset: PromptPreset) => void
+  /** OK was pressed with this preset's blank still in the field. */
+  unfilled?: PromptPreset | null
+  /** The "make it the default" checkbox, when the prompt remembers one; usable only while the field
+   *  still follows a preset. */
+  remember?: { checked: boolean; enabled: boolean; onChange: (checked: boolean) => void }
+}) {
+  const { t } = useTranslation()
+  if (presets.length === 0) return null
+  return (
+    <div style={{ textAlign: "left", margin: "-4px 0 12px" }}>
+      {unfilled && (
+        <div role="alert" style={{ color: "#d33", fontSize: "0.9em", marginBottom: 8 }}>
+          {t("common.presetUnfilled", { part: unfilled.select })}
+        </div>
+      )}
+      <span className="backup-preset-label">{t("common.presets")}</span>
+      <div className="backup-preset-row">
+        {presets.map((preset) => (
+          <button key={preset.id} type="button" className="stdbtn backup-preset" onClick={() => onPick(preset)}>
+            {preset.label}
+          </button>
+        ))}
+      </div>
+      {remember && (
+        <div style={{ marginTop: 8 }}>
+          <CheckboxField checked={remember.checked && remember.enabled} disabled={!remember.enabled} onCheckedChange={remember.onChange}>
+            {t("common.makePresetDefault")}
+          </CheckboxField>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** Drop-in replacement for `window.confirm`. `danger` styles the button red for destructive
@@ -1228,6 +1367,9 @@ export function DialogHost() {
   const [, forceUpdate] = useState(0)
   const [typedConfirmation, setTypedConfirmation] = useState("")
   const [promptValue, setPromptValue] = useState("")
+  const [rememberPreset, setRememberPreset] = useState(false)
+  // Set when OK was pressed on an unfilled preset; any edit clears it.
+  const [unfilled, setUnfilled] = useState<PromptPreset | null>(null)
   const phone = useIsNarrowViewport(PHONE_QUERY)
 
   useEffect(() => {
@@ -1245,7 +1387,14 @@ export function DialogHost() {
   if (previousRequestRef.current !== request) {
     previousRequestRef.current = request
     if (typedConfirmation !== "") setTypedConfirmation("")
-    if (request?.kind === "prompt") setPromptValue(request.defaultValue)
+    if (request?.kind === "prompt") {
+      const remembered = request.rememberKey ? readRemembered(request.rememberKey) : null
+      const preset = request.defaultValue === "" ? request.presets.find((p) => p.id === remembered) : undefined
+      setPromptValue(preset ? preset.value : request.defaultValue)
+      setRememberPreset(!!preset)
+      setUnfilled(null)
+      if (preset) selectPresetPart(preset)
+    }
   }
 
   if (!request) return null
@@ -1264,6 +1413,16 @@ export function DialogHost() {
 
   function submitPrompt() {
     if (request?.kind !== "prompt") return
+    const blank = unfilledPreset(promptValue, request.presets)
+    if (blank) {
+      setUnfilled(blank)
+      selectPresetPart(blank)
+      return
+    }
+    // Only a field that still follows a preset says anything about the default; any other title
+    // leaves it as it was.
+    const inUse = presetInUse(promptValue, request.presets)
+    if (request.rememberKey && inUse) writeRemembered(request.rememberKey, rememberPreset ? inUse.id : null)
     request.resolve(promptValue)
     close()
   }
@@ -1552,21 +1711,47 @@ export function DialogHost() {
           <Input
             rows={3}
             value={promptValue}
-            onValueChange={(value) => setPromptValue(value)}
+            onValueChange={(value) => {
+              setPromptValue(value)
+              setUnfilled(null)
+            }}
             placeholder={request.placeholder || undefined}
             autoFocus
             style={{ ...SHEET_FIELD_STYLE, minHeight: 48, padding: "12px" }}
           />
         ) : (
           <Input
+            id={PROMPT_FIELD_ID}
             value={promptValue}
-            onValueChange={(value) => setPromptValue(value)}
+            onValueChange={(value) => {
+              setPromptValue(value)
+              setUnfilled(null)
+            }}
             placeholder={request.placeholder || undefined}
             autoFocus
             enterKeyHint="done"
             style={{ ...SHEET_FIELD_STYLE, height: 48, padding: "0 12px" }}
           />
         )}
+        <div style={{ marginTop: 16 }}>
+          <PromptPresets
+            presets={request.presets}
+            onPick={(preset) => {
+              setUnfilled(null)
+              applyPreset(preset, setPromptValue)
+            }}
+            unfilled={unfilled}
+            remember={
+              request.rememberKey
+                ? {
+                    checked: rememberPreset,
+                    enabled: presetInUse(promptValue, request.presets) !== null,
+                    onChange: setRememberPreset,
+                  }
+                : undefined
+            }
+          />
+        </div>
       </ConfirmSheet>
     )
   }
@@ -1640,15 +1825,22 @@ export function DialogHost() {
             <Input
               rows={3}
               value={promptValue}
-              onValueChange={(value) => setPromptValue(value)}
+              onValueChange={(value) => {
+              setPromptValue(value)
+              setUnfilled(null)
+            }}
               placeholder={request.placeholder || undefined}
               autoFocus
               style={PROMPT_FIELD_STYLE}
             />
           ) : (
             <Input
+              id={PROMPT_FIELD_ID}
               value={promptValue}
-              onValueChange={(value) => setPromptValue(value)}
+              onValueChange={(value) => {
+              setPromptValue(value)
+              setUnfilled(null)
+            }}
               placeholder={request.placeholder || undefined}
               autoFocus
               style={PROMPT_FIELD_STYLE}
@@ -1660,6 +1852,25 @@ export function DialogHost() {
               }}
             />
           ))}
+        {request.kind === "prompt" && (
+          <PromptPresets
+            presets={request.presets}
+            onPick={(preset) => {
+              setUnfilled(null)
+              applyPreset(preset, setPromptValue)
+            }}
+            unfilled={unfilled}
+            remember={
+              request.rememberKey
+                ? {
+                    checked: rememberPreset,
+                    enabled: presetInUse(promptValue, request.presets) !== null,
+                    onChange: setRememberPreset,
+                  }
+                : undefined
+            }
+          />
+        )}
         {requiredConfirmationWord !== null && (
           <div style={{ textAlign: "left", marginBottom: 12 }}>
             <label htmlFor="dialog-typed-confirmation" style={{ display: "block", fontSize: 13, marginBottom: 4 }}>

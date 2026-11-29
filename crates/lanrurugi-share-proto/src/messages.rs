@@ -21,8 +21,8 @@ pub const SHARE_ENGINE_VERSION: u16 = 4;
 /// negotiated separately, so a bump that breaks it means a new `SHARE_ENGINE_VERSION` as well. The
 /// settings page shows this string so two administrators can compare. A mismatch here cannot even
 /// reach the version handshake — the connection itself fails — which is why the unreachable message
-/// points at both values.
-pub const SHARE_TRANSPORT: &str = "iroh 1.5.0";
+/// points at both values. Read from `Cargo.lock` at build time (`build.rs`).
+pub const SHARE_TRANSPORT: &str = concat!("iroh ", env!("LANRURUGI_IROH_VERSION"));
 
 /// Everything two instances must agree on before one imports from the other: a value with one field
 /// per independent compatibility axis, not a single integer. The protocol epoch covers the message

@@ -161,6 +161,7 @@ export function PageGridCell({
   onSetThumbnail,
   onAddToc,
   onQuickAddToc,
+  onRemoveToc,
   onOpenLightbox,
   isTank,
   isPatch = false,
@@ -182,6 +183,8 @@ export function PageGridCell({
   onSetThumbnail: (page: number) => void
   onAddToc: (page: number) => void
   onQuickAddToc: (page: number, title: string) => void
+  /** Removes a chapter entry (asks first); the quick-add menu offers it for this page's own one. */
+  onRemoveToc?: (entry: { page: number; name: string }) => void
   onOpenLightbox: (page: number) => void
   /** True when this page came from a `.patch.zip` — gets a distinct green-tinted background. */
   isPatch?: boolean
@@ -190,11 +193,14 @@ export function PageGridCell({
   chapterNames?: string[]
   /** The archive's whole ToC, so the phone sheet's quick-add buttons can say where an entry each
    * button would add already sits. Pages are whatever the grid shows (global in Tankoubon mode). */
-  toc?: { page: number; name: string }[]
+  toc?: { page: number; name: string; synthetic?: boolean }[]
 }) {
   const { t } = useTranslation()
   const [hovered, setHovered] = useState(false)
   const [quickAddAt, setQuickAddAt] = useState<DOMRect | null>(null)
+  // The chapter this page starts, if any — what the quick-add menu's "remove" takes off. A
+  // Tankoubon's synthetic entry only marks where a volume begins; it is no chapter to remove.
+  const tocHere = toc.find((entry) => entry.page === page && !entry.synthetic)
   // A touch screen has no hover to reveal the corner buttons, so a long press opens the same actions
   // as a sheet. Mounted only while in use: the grid can hold hundreds of cells.
   const [cellEl, setCellEl] = useState<HTMLDivElement | null>(null)
@@ -502,6 +508,7 @@ export function PageGridCell({
         <QuickAddTocPopover
           anchor={quickAddAt}
           onPick={(title) => onQuickAddToc(page, title)}
+          onRemove={tocHere && onRemoveToc ? () => onRemoveToc(tocHere) : undefined}
           onClose={() => setQuickAddAt(null)}
         />
       )}

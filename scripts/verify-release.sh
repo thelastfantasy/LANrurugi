@@ -15,7 +15,7 @@
 #   2. GHCR and Docker Hub both serve `<version>`, `<version>-<sha>` and the channel tag, each as a
 #      multi-arch (amd64 + arm64) index, with `<version>` and `<channel>` resolving identically
 #   3. a prerelease never publishes `latest`
-#   4. the docs site serves `/v<version>/`
+#   4. the docs site serves the new version at its root, with `/v<version>/` 301ing there (#305)
 #   5. the image actually contains every binary the server spawns (the beta.1/beta.2 defect)
 set -uo pipefail
 
@@ -131,9 +131,13 @@ echo "registry: docker hub"
 check_registry "dockerhub" "registry-1.docker.io" "$hub" || fail=1
 
 # --- 3. docs site -------------------------------------------------------------------------
+# The newest version lives at the root; its own `/v<version>/` is a 301 to the root (#305).
 docs_url="https://docs.lrrg.dev/v$version/"
-code=$(curl -s -o /dev/null -w '%{http_code}' "$docs_url" || echo 000)
-[ "$code" = "200" ] && ok "docs $docs_url" || bad "docs $docs_url -> HTTP $code"
+redirect=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$docs_url" || echo 000)
+[ "$redirect" = "301 https://docs.lrrg.dev/" ] && ok "docs $docs_url -> /" || bad "docs $docs_url -> $redirect"
+root_version=$(curl -fsS https://docs.lrrg.dev/versions.json 2>/dev/null \
+  | python3 -c 'import json,sys; print(next(v["version"] for v in json.load(sys.stdin) if v.get("path") == ""))' 2>/dev/null || true)
+[ "$root_version" = "$version" ] && ok "docs root is $version" || bad "docs root is '$root_version', expected $version"
 
 # --- 4. image contents --------------------------------------------------------------------
 runtime=$(command -v docker || command -v podman || true)

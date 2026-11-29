@@ -437,6 +437,43 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   backdrop-filter: blur(6px);
 }
 
+/* The G scrubber's hover/drag card: the page's thumbnail, its number and chapter. */
+.reader-goto-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  max-width: 280px;
+  background: rgba(28, 28, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  color: #f2f2f2;
+}
+
+.reader-goto-preview img {
+  display: block;
+  max-width: 264px;
+  max-height: 340px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.reader-goto-preview-page {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-goto-preview-chapter {
+  max-width: 264px;
+  overflow: hidden;
+  font-size: 0.72rem;
+  color: rgba(242, 242, 242, 0.7);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .reader-goto-scrubber-end {
   flex: none;
   font-size: 0.75rem;
@@ -936,6 +973,90 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(6px);
   color: #f2f2f2;
+}
+
+/* The library's 1–9 page peek: the same dark OSD as the shortcut sheet, beside the cursor. */
+.page-peek {
+  position: fixed;
+  /* Above the reader overview modal (9001) it also serves; below confirm dialogs. */
+  z-index: 9550;
+  box-sizing: border-box;
+  padding: 6px;
+  max-width: min(36vw, 440px);
+  background: rgba(28, 28, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  color: #f2f2f2;
+}
+
+/* Exactly the image's box, so the wheel's anchor maths and the image share one origin. */
+/* A peek pinned with P in the reader overview: it stays put and is dragged around by any part. */
+.page-peek.is-pinned,
+.page-peek.is-pinned .page-peek-frame {
+  cursor: grab;
+}
+
+.page-peek.is-pinned {
+  touch-action: none;
+  will-change: transform;
+}
+
+.page-peek.is-dragging,
+.page-peek.is-dragging .page-peek-frame {
+  cursor: grabbing;
+}
+
+/* Shift held over a pinned card: dragging its image pans it inside the frame. */
+.page-peek.is-pan-ready .page-peek-frame,
+.page-peek.is-panning,
+.page-peek.is-panning .page-peek-frame {
+  cursor: move;
+}
+
+.page-peek-close {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 50%;
+  background: rgba(28, 28, 28, 0.95);
+  color: #f2f2f2;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.page-peek-frame {
+  width: fit-content;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+
+.page-peek-frame img {
+  display: block;
+  max-width: min(calc(36vw - 12px), 428px);
+  transform-origin: 0 0;
+}
+
+.page-peek-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 160px;
+  font-size: 1.5rem;
+  opacity: 0.7;
+}
+
+.page-peek-caption {
+  padding: 6px 4px 2px;
+  font-size: 0.85rem;
+  text-align: center;
 }
 
 .shortcut-sheet::-webkit-scrollbar {

@@ -72,6 +72,7 @@ export function PopupMenuItem({
   return (
     <li
       className="relative box-content whitespace-nowrap select-none px-4 py-[.3em]"
+      aria-disabled={disabled || undefined}
       style={{
         cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.6 : 1,

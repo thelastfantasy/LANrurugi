@@ -11,6 +11,13 @@
 # reachable via mise's shims — this isn't a PATH problem, it's a "the build genuinely can't
 # complete on a bare host" problem. `clippy` is used instead of `check` since it's a strict
 # superset (also catches everything a plain `check` would).
+# The release notes are generated from commit messages (docs/dev/commits.md), so their format is
+# checked here rather than left to memory.
+commit-msg:
+  commands:
+    commit-message:
+      run: python3 scripts/check-commit-msg.py {1}
+
 pre-commit:
   parallel: true
   commands:

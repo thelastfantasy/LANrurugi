@@ -2,7 +2,7 @@ import type { MouseEvent } from "react"
 import { useEffect, useLayoutEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { PopupMenu, PopupMenuItem } from "@/components/common-ui/Display"
+import { PopupMenu, PopupMenuItem, PopupMenuSeparator } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
 import { displayTocName, isReservedTocIdentifier, TOC_CHAPTER_COUNT, TOC_IDENTIFIER_TABLE_OF_CONTENTS, tocChapterIdentifier } from "@/lib/utils/tocValidation"
 import { Z_OVERLAY_BACKDROP, Z_OVERLAY_CONTENT } from "@/theme"
@@ -149,14 +149,18 @@ export function QuickAddTocOptions({ onPick, asMenuItems }: { onPick: (title: st
   )
 }
 
-/** Right-click menu on the "add chapter" icon; every option submits immediately on pick. */
+/** Right-click menu on the "add chapter" icon; every option submits immediately on pick. Below a
+ *  divider, "remove chapter" takes off the chapter this page starts — greyed out when it starts
+ *  none (`onRemove` absent). */
 export function QuickAddTocPopover({
   anchor,
   onPick,
+  onRemove,
   onClose,
 }: {
   anchor: DOMRect
   onPick: (title: string) => void
+  onRemove?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -186,6 +190,17 @@ export function QuickAddTocPopover({
             onClose()
           }}
         />
+        <PopupMenuSeparator />
+        <PopupMenuItem
+          disabled={!onRemove}
+          onClick={(e) => {
+            e.stopPropagation()
+            onClose()
+            onRemove?.()
+          }}
+        >
+          <i className="fa fa-trash-alt" style={{ width: 18 }}></i> {t("common.deleteChapter") ?? "Delete Chapter"}
+        </PopupMenuItem>
       </PopupMenu>
     </>
   )

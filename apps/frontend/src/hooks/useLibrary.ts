@@ -23,6 +23,7 @@ import {
 } from "@/api/hooks";
 import type { ArchiveMetadata } from "@/api/types";
 import { confirmDialog, promptDialog } from "@/dialog";
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import {
   NEW_ONLY,
   NO_SOURCE_ONLY,
@@ -362,8 +363,7 @@ const { t } = useTranslation();
         setContextMenu(null);
       }
     }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return listenShortcutKeys(document, onKeyDown);
   }, []);
 
   const isBuiltinSelector =

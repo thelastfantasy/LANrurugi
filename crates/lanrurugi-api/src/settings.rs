@@ -176,6 +176,31 @@ pub async fn fetch_theme_for_html_injection(
     theme.filter(|theme| KNOWN_THEME_FILES.contains(&theme.as_str()))
 }
 
+/// The site title (`htmltitle`), HTML-escaped for `serve_index` to put in `index.html`'s `<title>`
+/// before any script runs — so a page whose app fails to start still shows the configured name.
+/// `None` on a Redis failure or an empty value, leaving the file's default.
+pub async fn fetch_html_title_for_injection(state: &AppState) -> Option<String> {
+    let mut conn = state.redis.config.get().await.ok()?;
+    let title: Option<String> = conn.hget(CONFIG_KEY, "htmltitle").await.ok()?;
+    let title = title?;
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let mut escaped = String::with_capacity(title.len());
+    for c in title.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    Some(escaped)
+}
+
 /// Raw `language` field lookup, same shape as [`fetch_theme`] — `None` only on an actual Redis
 /// failure, defaulting to `"auto"` (matching `STRING_FIELDS`'s own default) whenever the field
 /// itself was never set.
