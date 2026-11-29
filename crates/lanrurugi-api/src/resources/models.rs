@@ -2,9 +2,9 @@
 //!
 //! Two different things are reported here, and conflating them would be misleading. `usage` is
 //! today's per-feature call counters, which `lanrurugi_llm::usage::record` already writes to Redis
-//! day hashes. `in_process` is the state of the models loaded *inside* this process — their memory
-//! is part of `server.rss_bytes` and is deliberately not added on top of it; `note` says so, because
-//! a table that simply lists them invites exactly that double count.
+//! day hashes. `workers` are the helper processes most local models run in, read off the process
+//! tree the snapshot already has. The one exception is translation's small text detector, which is
+//! loaded into `lanrurugi-server` on first use and stays.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use lanrurugi_llm::FeatureId;
 
-use crate::resources::model::{InProcessModel, ModelUsage};
+use crate::resources::model::{ModelUsage, ModelWorker, ProcessEntry};
 use crate::AppState;
 
 /// Redis is queried at most this often; the counters move at the speed of model calls, not of the
@@ -21,8 +21,9 @@ const USAGE_CACHE_TTL: Duration = Duration::from_secs(5);
 
 static USAGE_CACHE: Mutex<Option<(Instant, Vec<ModelUsage>)>> = Mutex::new(None);
 
-pub const NOTE: &str = "Process-local model memory (embedding, OCR, translation, inpainting) is \
-included in server.rss_bytes; these rows are not additional memory.";
+pub const NOTE: &str = "Local models run in helper processes (lanrurugi-embed-worker, \
+lanrurugi-gpu-worker) that start on demand and exit when idle; their memory is theirs, not part of \
+server.rss_bytes. The exception is translation's text detector, loaded into the server on first use.";
 
 /// Today's (UTC) per-feature usage, summed over whatever fields a call actually recorded. Failure
 /// counters are folded into one `failures` number — the panel exists to show load, and
@@ -88,15 +89,32 @@ fn row(feature: &FeatureId, fields: &HashMap<String, u64>) -> Option<ModelUsage>
     })
 }
 
-/// The four model families this process can load. `loaded` is `unknown` rather than a guess: none of
-/// the in-process clients expose a cheap "is the model resident" bit, and inventing one would put a
-/// fabricated number in front of the user (spec FR-003).
-pub fn in_process() -> Vec<InProcessModel> {
-    ["embedding", "ocr", "translation", "inpainting"]
-        .into_iter()
-        .map(|name| InProcessModel {
-            name: name.to_string(),
-            loaded: "unknown".to_string(),
+/// The model helpers, by the 15-character `comm` the kernel keeps for their binaries.
+const WORKERS: [(&str, &str, &[&str]); 2] = [
+    ("embed", "lanrurugi-embed", &["embedding"]),
+    ("gpu", "lanrurugi-gpu-w", &["ocr", "inpainting"]),
+];
+
+/// Each helper kind with whichever of its processes are in `tree` right now.
+pub fn workers(tree: &[ProcessEntry]) -> Vec<ModelWorker> {
+    WORKERS
+        .iter()
+        .map(|(worker, comm, models)| {
+            let running: Vec<&ProcessEntry> = tree
+                .iter()
+                .filter(|entry| entry.comm.starts_with(comm))
+                .collect();
+            let rss_bytes = running
+                .iter()
+                .map(|entry| entry.rss_bytes)
+                .sum::<Option<u64>>()
+                .filter(|_| !running.is_empty());
+            ModelWorker {
+                worker: (*worker).to_string(),
+                models: models.iter().map(|model| (*model).to_string()).collect(),
+                pids: running.iter().map(|entry| entry.pid).collect(),
+                rss_bytes,
+            }
         })
         .collect()
 }
@@ -154,8 +172,27 @@ mod tests {
     }
 
     #[test]
-    fn the_note_names_the_double_count_it_prevents() {
-        assert!(NOTE.contains("server.rss_bytes"));
-        assert_eq!(in_process().len(), 4);
+    fn model_workers_are_found_by_their_process_name() {
+        let entry = |pid, comm: &str, rss| ProcessEntry {
+            pid,
+            ppid: 1,
+            depth: 1,
+            comm: comm.to_string(),
+            rss_bytes: Some(rss),
+            cpu_percent: None,
+            started_at: None,
+        };
+        let tree = [
+            entry(1, "lanrurugi-serve", 100),
+            entry(2, "lanrurugi-gpu-w", 30),
+            entry(3, "lanrurugi-gpu-w", 20),
+            entry(4, "deno", 10),
+        ];
+        let found = workers(&tree);
+        assert_eq!(found[0].worker, "embed");
+        assert!(found[0].pids.is_empty());
+        assert_eq!(found[0].rss_bytes, None);
+        assert_eq!(found[1].pids, vec![2, 3]);
+        assert_eq!(found[1].rss_bytes, Some(50));
     }
 }

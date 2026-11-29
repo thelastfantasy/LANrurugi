@@ -65,7 +65,7 @@ function snapshot(): ResourceSnapshot {
       ],
     },
     processes: { root_pid: 42, tree: [], truncated: false },
-    models: { usage: [], in_process: [], note: "note" },
+    models: { usage: [], workers: [], note: "note" },
     queues: {
       download_active: 2,
       download_queued: 3,

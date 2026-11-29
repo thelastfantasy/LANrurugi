@@ -5737,6 +5737,19 @@ div.gt.gt-single > span {
   text-align: left;
 }
 
+/* A total row: ruled off from the rows it sums, with the same rule as the card title. */
+.resources-total th,
+.resources-total td {
+  border-top: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  font-weight: bold;
+}
+
+/* The memory card's release button, on a row of its own below the readings. */
+.resources-actions {
+  padding: 8px 0 2px;
+  text-align: left;
+}
+
 /* The explanation hangs off a small question-mark icon: it reads as a control, where a bare " ?"
  * inside the label read as debris. */
 .resources-hint-icon {

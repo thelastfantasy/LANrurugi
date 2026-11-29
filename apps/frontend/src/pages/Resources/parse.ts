@@ -17,7 +17,7 @@ export function normaliseSnapshot(raw: ResourceSnapshot): ResourceSnapshot {
     models: {
       ...raw.models,
       usage: raw.models.usage ?? [],
-      in_process: raw.models.in_process ?? [],
+      workers: raw.models.workers ?? [],
     },
     queues: {
       ...raw.queues,

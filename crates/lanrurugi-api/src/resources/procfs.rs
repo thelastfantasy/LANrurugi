@@ -317,6 +317,22 @@ pub fn self_cgroup_path() -> Option<String> {
     None
 }
 
+/// Whether `pid` (as this process sees it) is a `redis-server` sharing this process's cgroup — i.e.
+/// Redis running in the same container. A pid reported by a Redis in another container means
+/// nothing in this pid namespace, so both the name and the cgroup must match.
+pub fn is_redis_in_own_cgroup(pid: u64) -> bool {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if comm.trim() != "redis-server" {
+        return false;
+    }
+    let theirs = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+    let theirs = theirs
+        .as_deref()
+        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("0::")))
+        .map(str::trim);
+    theirs.is_some() && theirs == self_cgroup_path().as_deref()
+}
+
 fn cgroup_dir(relative: &str) -> std::path::PathBuf {
     let trimmed = relative.trim_start_matches('/');
     std::path::Path::new("/sys/fs/cgroup").join(trimmed)
