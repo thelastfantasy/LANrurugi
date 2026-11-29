@@ -66,6 +66,7 @@ import {
   KEY_REPEAT,
   useReaderSettings,
 } from "@/hooks/useReaderSettings";
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
@@ -87,7 +88,7 @@ import {
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
 import { displayTocName } from "@/lib/utils/tocValidation";
 import { useSession } from "@/session/SessionProvider";
-import { useApplyTheme } from "@/theme";
+import { useApplyTheme, Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme";
 import { toast } from "@/toast";
 import { TranslationOverlay } from "@/translation/components/TranslationOverlay";
 // Phase 2 on-page translation (`specs/004-ocr-manga-translation`). Rendered as an overlay layer so
@@ -680,9 +681,17 @@ export function Reader() {
     !(readerSettings.showOverlayByDefault || startWithOverview),
   );
   const [showTankSplit, setShowTankSplit] = useState(false)
+  // The shortcut sheet opened with `?` over the archive overview, which stays open beneath it.
+  const [helpOverOverview, setHelpOverOverview] = useState(false);
   const [overlay, setOverlay] = useState<OverlayKind>(
     readerSettings.showOverlayByDefault || startWithOverview ? "archive" : null,
   );
+  // The sheet over the overview goes with it, so reopening the overview does not bring it back.
+  const [helpOwner, setHelpOwner] = useState(overlay);
+  if (helpOwner !== overlay) {
+    setHelpOwner(overlay);
+    setHelpOverOverview(false);
+  }
   // Headless only: the file line (name/size/format) normally lives in the toolbar, which headless
   // hides. Tab brings it back over the artwork's top-left corner, on demand.
   const [showHeadlessFileInfo, setShowHeadlessFileInfo] = useState(false);
@@ -2769,6 +2778,16 @@ export function Reader() {
 
       // Over an open panel the page is not being read: only Escape and the panel's own toggle key
       // act, so Home/End, arrows, M, N and the rest go to the panel instead of the page behind it.
+      if (overlay === "archive") {
+        if (helpOverOverview) {
+          if (e.key === "Escape" || e.key === "?") setHelpOverOverview(false);
+          return;
+        }
+        if (e.key === "?") {
+          setHelpOverOverview(true);
+          return;
+        }
+      }
       if (overlay !== null) {
         const toggleKey = { archive: "q", settings: "o", help: "?", goto: "g" }[overlay];
         if (e.key !== "Escape" && e.key !== toggleKey) return;
@@ -2960,8 +2979,7 @@ export function Reader() {
         default:
       }
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return listenShortcutKeys(window, onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     currentPage,
@@ -2984,6 +3002,7 @@ export function Reader() {
     magnifierOn,
     toggleHeadless,
     overlay,
+    helpOverOverview,
     chapterGroups,
   ]);
 
@@ -3809,6 +3828,12 @@ export function Reader() {
                 <span>{t("reader.bToggleBookmarkThisPage")}</span>
               </li>
             )}
+            <li>
+              <span className="reader-help-keys">
+                <Key>B</Key>
+              </span>
+              <span>{t("reader.bPeekOverviewPage")}</span>
+            </li>
             <li>
               <span className="reader-help-keys">
                 <Key>N</Key>
@@ -5118,16 +5143,21 @@ export function Reader() {
           />
         )}
 
-        {overlay === "help" && (
+        {(overlay === "help" || (overlay === "archive" && helpOverOverview)) && (
           <>
             <div
               id="overlay-shade"
-              style={{ display: "block", opacity: 0.6 }}
-              onClick={() => setOverlay(null)}
+              style={{
+                display: "block",
+                opacity: 0.6,
+                ...(overlay === "archive" ? { zIndex: Z_OVERLAY_ABOVE_LEGACY_MODAL } : null),
+              }}
+              onClick={() => (overlay === "archive" ? setHelpOverOverview(false) : setOverlay(null))}
             />
             <div
               id="reader-help"
               className="id1 base-overlay small-overlay reader-help-panel"
+              style={overlay === "archive" ? { zIndex: Z_OVERLAY_ABOVE_LEGACY_MODAL + 1 } : undefined}
               // Marks the layer so `index.css`'s `html:has([data-overlay="modal"])` lock keeps the
               // reader behind from scrolling; the panel's own scroller stops the chain at its ends.
               data-overlay="modal"

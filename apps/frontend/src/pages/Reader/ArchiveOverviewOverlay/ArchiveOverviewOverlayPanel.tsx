@@ -32,7 +32,9 @@ import type {
 } from "@/api/types"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
+import { PagePeekPopover } from "@/components/Display/PagePeekPopover"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
+import { useHoverPeek } from "@/hooks/useHoverPeek"
 import { usePaginatedOverview } from "@/hooks/usePaginatedOverview"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import type { TankoubonChapter } from "@/hooks/useTankoubonReading"
@@ -531,6 +533,10 @@ export function ArchiveOverviewOverlay({
   const pageCount = archive.pagecount
 
   const singlePagesForPatch = useArchivePages(isTank ? null : archive.arcid)
+  const overviewPages = isTank ? tankPages : singlePagesForPatch.data?.pages
+  // PC only: B over a page thumbnail shows that page larger, the library's 1–9 peek for one page.
+  const pagePeek = useHoverPeek("data-page-cell", (e) => (e.code === "KeyB" ? "b" : null))
+  const peekPage = pagePeek ? Number(pagePeek.target) : 0
   const patchPageSet = (() => {
     const list = isTank ? tankPages : singlePagesForPatch.data?.pages
     if (!list) return null as Set<number> | null
@@ -1289,6 +1295,17 @@ export function ArchiveOverviewOverlay({
             })();
           }}
           onCancel={() => setTankDeleteOpen(false)}
+        />
+      )}
+
+      {pagePeek && lightboxPage === null && (
+        <PagePeekPopover
+          key={pagePeek.target}
+          x={pagePeek.x}
+          y={pagePeek.y}
+          page={peekPage}
+          url={overviewPages ? (overviewPages[peekPage - 1]?.url ?? null) : undefined}
+          total={overviewPages?.length}
         />
       )}
 

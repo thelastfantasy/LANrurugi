@@ -300,6 +300,17 @@ async fn serve_index(
         ),
         None => html,
     };
+    let html = match (
+        page,
+        lanrurugi_api::settings::fetch_html_title_for_injection(&state).await,
+    ) {
+        ("index.html", Some(title)) => html.replacen(
+            "<title>LANrurugi</title>",
+            &format!("<title>{title}</title>"),
+            1,
+        ),
+        _ => html,
+    };
     let mut response = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],

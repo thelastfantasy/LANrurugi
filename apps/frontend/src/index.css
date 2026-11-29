@@ -938,6 +938,51 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   color: #f2f2f2;
 }
 
+/* The library's 1–9 page peek: the same dark OSD as the shortcut sheet, beside the cursor. */
+.page-peek {
+  position: fixed;
+  /* Above the reader overview modal (9001) it also serves; below confirm dialogs. */
+  z-index: 9550;
+  box-sizing: border-box;
+  padding: 6px;
+  max-width: min(36vw, 440px);
+  background: rgba(28, 28, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  color: #f2f2f2;
+}
+
+/* Exactly the image's box, so the wheel's anchor maths and the image share one origin. */
+.page-peek-frame {
+  width: fit-content;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+
+.page-peek-frame img {
+  display: block;
+  max-width: min(calc(36vw - 12px), 428px);
+  transform-origin: 0 0;
+}
+
+.page-peek-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 160px;
+  font-size: 1.5rem;
+  opacity: 0.7;
+}
+
+.page-peek-caption {
+  padding: 6px 4px 2px;
+  font-size: 0.85rem;
+  text-align: center;
+}
+
 .shortcut-sheet::-webkit-scrollbar {
   display: none;
 }

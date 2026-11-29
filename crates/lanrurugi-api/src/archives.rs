@@ -529,7 +529,7 @@ pub(crate) async fn purge_one_archive(
             // at all, leaving no audit trail in `general.log` for what is a real, irreversible,
             // user-triggered destructive action (unlinks the archive's file from disk, not just a
             // DB record).
-            tracing::info!(%id, filename = %archive.name, "deleted archive");
+            tracing::info!(%id, "deleted archive");
             // A permanent delete takes the Tankoubon memberships with it; a recycle keeps them so
             // restoring from the bin puts the archive back where it was (see `tank_members`).
             if options.permanent {

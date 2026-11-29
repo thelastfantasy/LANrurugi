@@ -33,6 +33,35 @@ pub async fn record(state: &AppState, url: &str, archive_id: &str) {
     }
 }
 
+/// Drops every URL recorded as producing `archive_id`, for a permanent delete that must leave no
+/// trace of where the archive came from.
+pub async fn forget(state: &AppState, archive_id: &str) {
+    let mut conn = match state.redis.config.get().await {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not drop a purged archive's download sources");
+            return;
+        }
+    };
+    let all: std::collections::HashMap<String, String> = match conn.hgetall(SOURCES_KEY).await {
+        Ok(all) => all,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not drop a purged archive's download sources");
+            return;
+        }
+    };
+    let urls: Vec<String> = all
+        .into_iter()
+        .filter(|(_, id)| id == archive_id)
+        .map(|(url, _)| url)
+        .collect();
+    if !urls.is_empty()
+        && let Err(e) = conn.hdel::<_, _, ()>(SOURCES_KEY, &urls).await
+    {
+        tracing::warn!(error = %e, "could not drop a purged archive's download sources");
+    }
+}
+
 /// The archive `url` already produced, if that archive is still in the library (a deleted one
 /// must not block a re-download).
 ///

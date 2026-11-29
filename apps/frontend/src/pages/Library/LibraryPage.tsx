@@ -4,6 +4,7 @@ import { ApiError } from "@/api/client";
 import { useArchiveMetadata } from "@/api/hooks";
 import { Link } from "@/components/common-ui/Link";
 import { useLibrary } from "@/hooks/useLibrary";
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { sourceTagFrom } from "@/lib/deleteArchive";
 import { routes } from "@/lib/routes";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
@@ -15,6 +16,7 @@ import { CategoryBar } from "./CategoryBar";
 import { CompactTable } from "./CompactTable";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { LibraryShortcutsOverlay } from "./LibraryShortcutsOverlay";
+import { PagePeek } from "./PagePeek";
 import { RecentlyAddedCarousel } from "./RecentlyAddedCarousel";
 import { ResultInfoAndPager } from "./ResultInfoAndPager";
 import { SearchBar } from "./SearchBar";
@@ -91,8 +93,7 @@ export function Library() {
         void lib.handleToggleMultiSelect();
       }
     }
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return listenShortcutKeys(window, onKeyDown, true);
   }, [lib, shortcutsOpen, selectionDrawerOpen]);
 
   if (lib.search.isError) {
@@ -407,6 +408,7 @@ export function Library() {
 
       <AiSmartTankoubonDrawer open={aiTankoubonDrawerOpen} onClose={() => setAiTankoubonDrawerOpen(false)} />
 
+      <PagePeek />
       {shortcutsOpen && <LibraryShortcutsOverlay onClose={() => setShortcutsOpen(false)} />}
 
       {shareIds && (
