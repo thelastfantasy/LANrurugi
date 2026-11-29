@@ -27,7 +27,9 @@ use crate::common::{error, not_found};
 use crate::settings::{DEFAULT_RECYCLE_MAX_SIZE_GB, DEFAULT_RECYCLE_RETENTION_DAYS};
 use crate::AppState;
 use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
-use lanrurugi_storage::keys::{CONFIG_KEY, FILEMAP_KEY, SAFETY_PASSWORD_HASH_FIELD};
+use lanrurugi_storage::keys::{
+    CONFIG_KEY, FILEMAP_KEY, READ_FREQ_STAT_KEY, SAFETY_PASSWORD_HASH_FIELD,
+};
 use lanrurugi_storage::recycle::{
     entry_dir, move_into_bin, move_out_of_bin, payload_dir, payload_size, read_meta,
     remove_entry_dir, scan_entry_dirs, write_meta, RecycleActor, RecycleConflict, RecycleEntry,
@@ -281,7 +283,7 @@ pub(crate) async fn recycle_archive(
     let source =
         crate::subscriptions::api::archive_source(archive.primary_source.as_deref(), &archive.tags);
     if archive.file.is_empty() || !Path::new(&archive.file).is_file() {
-        tracing::warn!(%id, file = %archive.file, "deleting an archive whose file is already gone");
+        tracing::warn!(%id, "deleting an archive whose file is already gone");
         let outcome = purge_one_archive(state, id, auth, PurgeOptions::SINGLE).await;
         if let (DeleteOneOutcome::Deleted { .. }, Some(source)) = (&outcome, &source) {
             crate::subscriptions::api::record_library_deletion(state, source).await;
@@ -289,6 +291,11 @@ pub(crate) async fn recycle_archive(
         return outcome;
     }
 
+    if let Err(e) = set_recycling_mark(state, id).await {
+        return DeleteOneOutcome::Error(format!(
+            "failed to mark the archive as being recycled: {e}"
+        ));
+    }
     let snapshot = build_snapshot(state, &archive).await;
     let original_path = archive.file.clone();
     let patch_path = lanrurugi_scanner::patch::patch_path_for(Path::new(&original_path));
@@ -298,7 +305,10 @@ pub(crate) async fn recycle_archive(
         match move_into_bin(&state.library.archive_dir, id, &original_path, patch_source).await {
             Ok(name) => name,
             Err(e) => {
-                return DeleteOneOutcome::Error(format!("failed to move archive into the bin: {e}"))
+                clear_recycling_mark(state, id).await;
+                return DeleteOneOutcome::Error(format!(
+                    "failed to move archive into the bin: {e}"
+                ));
             }
         };
     // The file (and its patch) left this directory: remove any directory the move emptied, so a
@@ -385,6 +395,7 @@ async fn rollback_move(
     }
     let _ = repository(state).remove(id).await;
     let _ = remove_entry_dir(&state.library.archive_dir, id).await;
+    clear_recycling_mark(state, id).await;
 }
 
 /// One entry as the UI sees it: expiry, restorability and the id conflict are computed on read.
@@ -541,7 +552,6 @@ async fn purge_entry_endpoint(
             .await;
         return match purge_tankoubon(&state, &tank).await {
             Ok(removed) => {
-                forget_purged(&state, &tank.grouping.archives).await;
                 record_manual(
                     &state,
                     auth_ref,
@@ -583,7 +593,6 @@ async fn purge_entry_endpoint(
     if let Err(e) = purge_entry(&state, &entry).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "purge_archive", e);
     }
-    forget_purged(&state, std::slice::from_ref(&id)).await;
     record_manual(
         &state,
         auth_ref,
@@ -604,16 +613,6 @@ async fn purge_entry_endpoint(
         "id": id,
     }))
     .into_response()
-}
-
-/// A purge confirmed with the safety password means "forget it", so the archive's deletion-journal
-/// entry goes too; expiry and capacity eviction keep it as the safety net (specs/028).
-async fn forget_purged(state: &AppState, ids: &[ArchiveId]) {
-    for id in ids {
-        if let Err(e) = crate::deletions::forget_journal_entry(state, id.as_str()).await {
-            tracing::warn!(id = %id, error = %e, "failed to drop the deletion-journal entry of a purged archive");
-        }
-    }
 }
 
 async fn empty_bin(
@@ -662,7 +661,6 @@ async fn empty_bin(
         match purge_tankoubon(&state, tank).await {
             Ok(_) => {
                 deleted += 1;
-                forget_purged(&state, &tank.grouping.archives).await;
                 record_manual(
                     &state,
                     auth_ref,
@@ -686,7 +684,6 @@ async fn empty_bin(
         match purge_entry(&state, entry).await {
             Ok(()) => {
                 deleted += 1;
-                forget_purged(&state, std::slice::from_ref(&entry.id)).await;
                 record_manual(
                     &state,
                     auth_ref,
@@ -1411,12 +1408,34 @@ pub(crate) async fn purge_tankoubon(state: &AppState, tank: &RecycleTank) -> Res
     }
 }
 
-/// Removes one bin entry and its payload/thumbnails permanently. Shared by the endpoint and the
-/// sweep.
+/// Removes one bin entry permanently, with every trace the archive left behind except the activity
+/// log: a permanent delete is a privacy action. Shared by the endpoint and the sweep.
+///
+/// The same content can be back in the library under the same id (it was added again after the
+/// delete); its thumbnails, statistics and recommendations then belong to that live archive and
+/// stay.
 pub(crate) async fn purge_entry(state: &AppState, entry: &RecycleEntry) -> Result<(), String> {
     remove_entry_dir(&state.library.archive_dir, &entry.id)
         .await
         .map_err(|e| e.to_string())?;
+    repository(state)
+        .remove(&entry.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = crate::deletions::forget_journal_entry(state, entry.id.as_str()).await {
+        tracing::warn!(id = %entry.id, error = %e, "failed to drop the deletion-journal entry of a purged archive");
+    }
+    let live = state
+        .repos
+        .archives
+        .get(&entry.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    if live {
+        return Ok(());
+    }
     let shard = &entry.id.as_str()[0..2.min(entry.id.as_str().len())];
     for format in lanrurugi_scanner::thumbnail::ThumbFormat::ALL {
         let path = state.library.thumb_dir.join(shard).join(format!(
@@ -1428,24 +1447,28 @@ pub(crate) async fn purge_entry(state: &AppState, entry: &RecycleEntry) -> Resul
     }
     let pages = state.library.thumb_dir.join(shard).join(entry.id.as_str());
     let _ = tokio::fs::remove_dir_all(&pages).await;
-    repository(state)
-        .remove(&entry.id)
-        .await
-        .map_err(|e| e.to_string())?;
     // A recycled archive kept its Tankoubon membership so a restore could put it back; purging the
     // bin entry is the point where that is no longer possible, so the member goes too.
-    if state
-        .repos
-        .archives
-        .get(&entry.id)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        crate::tank_members::after_permanent_delete_with(state, &entry.id, entry.page_count).await;
-    }
+    crate::tank_members::after_permanent_delete_with(state, &entry.id, entry.page_count).await;
+    forget_usage(state, entry.id.as_str()).await;
     Ok(())
+}
+
+/// The per-archive records a recycle keeps so a restore loses nothing: its read count, the URLs it
+/// was downloaded from, and its place in other archives' recommendations.
+async fn forget_usage(state: &AppState, id: &str) {
+    match state.redis.config.get().await {
+        Ok(mut conn) => {
+            if let Err(e) = conn.hdel::<_, _, ()>(READ_FREQ_STAT_KEY, id).await {
+                tracing::warn!(%id, error = %e, "failed to drop a purged archive's read count");
+            }
+        }
+        Err(e) => tracing::warn!(%id, error = %e, "failed to drop a purged archive's read count"),
+    }
+    crate::download_sources::forget(state, id).await;
+    if let Err(e) = state.recommend_cache.forget_in_topn(&[id]).await {
+        tracing::warn!(%id, error = %e, "failed to drop a purged archive from cached recommendations");
+    }
 }
 
 /// Reconciles the bin inventory against what is on disk (research §3). Runs once at startup:
@@ -1468,9 +1491,9 @@ pub async fn reconcile(state: &AppState) -> u64 {
         };
         match inventory {
             Some(entry) => {
-                // A payload-bearing entry whose record is still live means the delete crashed
-                // between the hash write and the record drop.
-                if state.repos.archives.get(&id).await.ok().flatten().is_some() {
+                // A record still carrying the recycling mark is a delete that crashed between the
+                // hash write and the record drop.
+                if is_being_recycled(state, &id).await {
                     let _ = purge_one_archive(state, &id, None, PurgeOptions::AFTER_RECYCLE).await;
                     repaired += 1;
                 }
@@ -1480,7 +1503,7 @@ pub async fn reconcile(state: &AppState) -> u64 {
                 Some(entry) => {
                     if repository(state).put(&entry).await.is_ok() {
                         repaired += 1;
-                        if state.repos.archives.get(&id).await.ok().flatten().is_some() {
+                        if is_being_recycled(state, &id).await {
                             let _ =
                                 purge_one_archive(state, &id, None, PurgeOptions::AFTER_RECYCLE)
                                     .await;
@@ -1490,6 +1513,9 @@ pub async fn reconcile(state: &AppState) -> u64 {
                 None => {
                     // No journal: recover from the still-present record, since a crash right after
                     // the rename is the only way to get here.
+                    if !is_being_recycled(state, &id).await {
+                        continue;
+                    }
                     if let Ok(Some(archive)) = state.repos.archives.get(&id).await {
                         let patch_name = archive_file_patch_name(&archive);
                         let entry = entry_from_record(
@@ -1515,6 +1541,38 @@ pub async fn reconcile(state: &AppState) -> u64 {
         }
     }
     repaired
+}
+
+/// Hash field set on the archive record for the duration of a recycle. Reconciliation finishes only
+/// records that carry it: the id is content-derived, so a record for the same content added again
+/// after a completed delete shares the bin entry's id, and must not be taken for a crashed delete.
+const RECYCLING_FIELD: &str = "recycling";
+
+async fn set_recycling_mark(state: &AppState, id: &ArchiveId) -> Result<(), String> {
+    let mut conn = state.redis.archive.get().await.map_err(|e| e.to_string())?;
+    conn.hset::<_, _, _, ()>(
+        id.as_str(),
+        RECYCLING_FIELD,
+        lanrurugi_storage::recycle::now_secs(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn clear_recycling_mark(state: &AppState, id: &ArchiveId) {
+    if let Ok(mut conn) = state.redis.archive.get().await {
+        let _: Result<(), _> = conn.hdel(id.as_str(), RECYCLING_FIELD).await;
+    }
+}
+
+async fn is_being_recycled(state: &AppState, id: &ArchiveId) -> bool {
+    match state.redis.archive.get().await {
+        Ok(mut conn) => conn
+            .hexists(id.as_str(), RECYCLING_FIELD)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    }
 }
 
 fn archive_file_patch_name(archive: &Archive) -> Option<String> {
@@ -1700,4 +1758,127 @@ pub async fn sweep(state: &AppState) -> SweepReport {
         .await;
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(id: &str, file: &Path) -> Archive {
+        Archive {
+            id: ArchiveId(id.to_string()),
+            name: id.to_string(),
+            title: "Reconcile fixture".to_string(),
+            file: file.to_string_lossy().into_owned(),
+            tags: "artist:fixture".to_string(),
+            summary: String::new(),
+            arcsize: 5,
+            pagecount: 1,
+            isnew: true,
+            lastreadpage: 0,
+            lastreadtime: 0,
+            thumbhash: None,
+            toc: vec![],
+            stamp_ids: vec![],
+            heal_failed_at: None,
+            corrupted_pages: vec![],
+            has_patch: false,
+            blake3: None,
+            primary_source: None,
+            progress_pages: None,
+        }
+    }
+
+    /// The same content recycled and then added again shares the bin entry's id. Startup
+    /// reconciliation must leave that live archive alone, purging the old bin entry must keep its
+    /// thumbnail, and a delete that really crashed (record still marked) must still be finished.
+    #[tokio::test]
+    async fn a_re_added_archive_survives_reconcile_and_purge_of_its_old_bin_entry() {
+        let Some(mut state) = crate::plugins::tests::test_state().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let library = tempfile::tempdir().unwrap();
+        let thumbs = tempfile::tempdir().unwrap();
+        state.library.archive_dir = library.path().to_path_buf();
+        state.library.thumb_dir = thumbs.path().to_path_buf();
+        let id = format!("{:0<40}", uuid::Uuid::new_v4().simple().to_string());
+        assert!(is_valid_archive_id(&id), "{id}");
+        let file = library.path().join(format!("{id}.zip"));
+        std::fs::write(&file, b"bytes").unwrap();
+        let archive = fixture(&id, &file);
+        state
+            .repos
+            .archives
+            .create_or_replace(&archive)
+            .await
+            .unwrap();
+        assert!(matches!(
+            recycle_archive(&state, &archive.id, None).await,
+            DeleteOneOutcome::Deleted { .. }
+        ));
+
+        // Added again: file back in the library, a fresh record, the bin entry still there.
+        std::fs::write(&file, b"bytes").unwrap();
+        state
+            .repos
+            .archives
+            .create_or_replace(&archive)
+            .await
+            .unwrap();
+        assert_eq!(reconcile(&state).await, 0);
+        assert!(state
+            .repos
+            .archives
+            .get(&archive.id)
+            .await
+            .unwrap()
+            .is_some());
+
+        let thumb = thumbs.path().join(&id[..2]).join(format!("{id}.jpg"));
+        std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+        std::fs::write(&thumb, b"thumb").unwrap();
+        let entry = repository(&state).get(&archive.id).await.unwrap().unwrap();
+        purge_entry(&state, &entry).await.unwrap();
+        assert!(state
+            .repos
+            .archives
+            .get(&archive.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(thumb.exists(), "the live archive's thumbnail must survive");
+
+        // A crash after the move: the record still carries the mark.
+        recycle_archive_crashing_before_the_record_drop(&state, &archive).await;
+        assert_eq!(reconcile(&state).await, 1);
+        assert!(state
+            .repos
+            .archives
+            .get(&archive.id)
+            .await
+            .unwrap()
+            .is_none());
+
+        if let Some(entry) = repository(&state).get(&archive.id).await.unwrap() {
+            purge_entry(&state, &entry).await.unwrap();
+        }
+    }
+
+    async fn recycle_archive_crashing_before_the_record_drop(state: &AppState, archive: &Archive) {
+        set_recycling_mark(state, &archive.id).await.unwrap();
+        move_into_bin(&state.library.archive_dir, &archive.id, &archive.file, None)
+            .await
+            .unwrap();
+        let entry = entry_from_record(
+            archive,
+            build_snapshot(state, archive).await,
+            None,
+            actor(None),
+        );
+        write_meta(&entry_dir(&state.library.archive_dir, &archive.id), &entry)
+            .await
+            .unwrap();
+        repository(state).put(&entry).await.unwrap();
+    }
 }
