@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { containedImageRect } from "@/pages/DuplicateCompare/MagnifierOverlay";
 
 const LENS_SIZE_PX = 240;
@@ -97,8 +98,7 @@ export function ReaderMagnifier({ active }: { active: boolean }) {
         return next;
       });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return listenShortcutKeys(window, onKey);
   }, [active]);
 
   useEffect(() => {

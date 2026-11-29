@@ -162,6 +162,7 @@ export function ArchiveCard({
       ref={setCardEl}
       className={`id1${selected ? " msm-selected" : ""}`}
       id={id}
+      data-page-peek={id}
       onContextMenu={(e) => onContextMenu(e, archive)}
       {...fullTitleHandlers}
     >

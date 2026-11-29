@@ -23,6 +23,7 @@ import {
 } from "@/api/hooks";
 import type { ArchiveMetadata } from "@/api/types";
 import { confirmDialog, promptDialog } from "@/dialog";
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import {
   NEW_ONLY,
   NO_SOURCE_ONLY,
@@ -362,8 +363,7 @@ const { t } = useTranslation();
         setContextMenu(null);
       }
     }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return listenShortcutKeys(document, onKeyDown);
   }, []);
 
   const isBuiltinSelector =
@@ -758,7 +758,7 @@ const { t } = useTranslation();
       await queryClient.invalidateQueries({ queryKey: ["recycle-bin"] });
       await queryClient.invalidateQueries({ queryKey: ["archives"] });
       if (tankMode === "recycle") {
-        toast({ heading: t("recycleBin.movedToBin"), icon: "success" });
+        toast({ heading: t("recycleBin.movedToBin"), icon: "success", countdown: true });
       }
     } else if (!(await deleteArchiveToBin({ archiveId, reconsiderSource: source, queryClient, t }))) {
       return false;

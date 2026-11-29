@@ -214,6 +214,54 @@ impl RecommendCacheRepository {
         Ok(())
     }
 
+    /// Removes `archive_ids` from every other archive's cached Top-N list, for a permanent delete
+    /// that must leave no trace. The rest of each list stays, so nothing has to be recomputed.
+    pub async fn forget_in_topn(&self, archive_ids: &[&str]) -> Result<u64> {
+        if archive_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.pool.get().await?;
+        let mut cursor: u64 = 0;
+        let mut keys: Vec<String> = Vec::new();
+        loop {
+            let (next_cursor, batch): (u64, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg("LANRURUGI_RECOMMEND_TOPN_*")
+                .arg("COUNT")
+                .arg(1000)
+                .query_async(&mut conn)
+                .await?;
+            keys.extend(batch.into_iter().filter(|key| key != TOPN_GENERATION_KEY));
+            cursor = next_cursor;
+            if cursor == 0 {
+                break;
+            }
+        }
+        let mut rewritten = 0;
+        for chunk in keys.chunks(500) {
+            let values: Vec<Option<String>> = conn.mget(chunk).await?;
+            for (key, raw) in chunk.iter().zip(values) {
+                let Some(raw) = raw else { continue };
+                let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) else {
+                    continue;
+                };
+                if !ids.iter().any(|id| archive_ids.contains(&id.as_str())) {
+                    continue;
+                }
+                let kept: Vec<&String> = ids
+                    .iter()
+                    .filter(|id| !archive_ids.contains(&id.as_str()))
+                    .collect();
+                let raw = serde_json::to_string(&kept)
+                    .map_err(|e| RecommendCacheError::Json(key.clone(), e))?;
+                let _: () = conn.set(key, raw).await?;
+                rewritten += 1;
+            }
+        }
+        Ok(rewritten)
+    }
+
     pub async fn get_meta_tier(&self) -> Result<Option<String>> {
         let mut conn = self.pool.get().await?;
         Ok(conn.hget(META_KEY, "tier").await?)

@@ -37,7 +37,8 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
 - **Recycle bin and safety password**: deletes go to the bin first, with a configurable retention window
   and size cap; restoring brings back tags, categories, bookmarks and reading progress. Permanent delete
   and emptying the bin need a separate four-digit safety password (lockout after repeated failures),
-  resettable with the login password or from the CLI.
+  resettable with the login password or from the CLI. A permanent delete leaves no trace beyond the
+  activity log.
 - **Backups and a deletion safety net**: scheduled RDB snapshots and JSON exports, driven by cron
   expressions (down to seconds) in the instance's own timezone; the list shows what each file contains,
   lets you add a note and pin one against cleanup. Every delete records a ledger first, so an archive record

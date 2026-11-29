@@ -14,6 +14,7 @@ import {
   stampEditorDialog,
   type StampRect,
 } from "@/dialog"
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import { Z_OVERLAY_BACKDROP, Z_OVERLAY_CONTENT } from "@/theme"
 
@@ -628,8 +629,7 @@ export function MarkerLayer({
         default:
       }
     }
-    window.addEventListener("keydown", onKeyDown, true)
-    return () => window.removeEventListener("keydown", onKeyDown, true)
+    return listenShortcutKeys(window, onKeyDown, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedStampId, stamps.data, rectEdit, loggedIn])
 
