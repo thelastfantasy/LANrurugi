@@ -5,4 +5,5 @@
 - [修改已存储的记录](data-writes.md)
 - [删除安全网：台账 / 自动快照 / 批量删除守卫](deletion-safety-net.md)
 - [Issue / PR 标签](labels.md)
+- [提交消息（决定更新说明的内容）](commits.md)
 - [发布新版本](release.md)

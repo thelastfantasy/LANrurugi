@@ -6,7 +6,9 @@ Why this file exists: GitHub Releases are the changelog the app itself reads (`G
 "the changelog" is the release body. Writing it here keeps commit history as the single source of
 truth instead of a second, hand-maintained file.
 
-Only changes to the program itself are listed: a commit must be of a type in `SHOWN_TYPES`, not
+A commit's `Changelog:` lines (docs/dev/commits.md) take precedence: each `Changelog: <type> <text>`
+becomes one entry, and `Changelog: none` keeps the commit out. Otherwise only changes to the
+program itself are listed: a commit must be of a type in `SHOWN_TYPES`, not
 scoped to the build/release pipeline alone (`PIPELINE_SCOPES`), and touch something that ships
 (`NOT_SHIPPED` lists what does not: the lrrg.dev sites, specs, CI, tests, developer tooling). Chinese comes straight from the commit subjects. English is a DeepSeek translation of those same
 lines — `DEEPSEEK_API_KEY` in the environment enables it; without a key (or when the call fails)
@@ -161,16 +163,32 @@ def parse_subject(shasubject: str) -> tuple[str, str, str] | None:
     return type_, scope.strip(), subject.strip()
 
 
+def changelog_lines(body: str) -> list[tuple[str, str]] | None:
+    """The commit's own `Changelog:` entries, `[]` for `Changelog: none`, `None` when it has none."""
+    lines = [line.split(":", 1)[1].strip() for line in body.splitlines() if line.startswith("Changelog:")]
+    if not lines:
+        return None
+    if any(line == "none" for line in lines):
+        return []
+    entries = []
+    for line in lines:
+        type_, _, text = line.partition(" ")
+        if type_ in SHOWN_TYPES and text.strip():
+            entries.append((type_, text.strip()))
+    return entries
+
+
 def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
     rev = f"{from_ref}..{to_ref}" if from_ref else to_ref
-    # `%x1e` starts each record, so the `--name-only` file list that follows a subject stays in it.
+    # `%x1e` starts each record and `%x1d` ends the message, so the `--name-only` file list that
+    # follows stays in the record and a multi-line body cannot be mistaken for it.
     out = run(
         "git",
         "log",
         "--no-merges",
         f"--max-count={max_commits}",
         "--name-only",
-        "--format=%x1e%H%x1f%s",
+        "--format=%x1e%H%x1f%s%x1f%b%x1d",
         rev,
     ).stdout
     entries: list[Entry] = []
@@ -178,8 +196,14 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         record = record.strip("\n")
         if not record:
             continue
-        head, _, files = record.partition("\n")
-        sha, _, subject = head.partition("\x1f")
+        head, _, files = record.partition("\x1d")
+        sha, _, rest = head.partition("\x1f")
+        subject, _, body = rest.partition("\x1f")
+        declared = changelog_lines(body)
+        if declared is not None:
+            scope = (parse_subject(subject) or ("", "", ""))[1]
+            entries.extend(Entry(sha=sha, type=t, scope=scope, subject=text) for t, text in declared)
+            continue
         paths = [f for f in files.splitlines() if f.strip()]
         if paths and not any(ships(f) for f in paths):
             continue
