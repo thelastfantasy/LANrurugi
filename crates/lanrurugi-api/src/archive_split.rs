@@ -706,6 +706,8 @@ async fn analyze_split_suggestion(
     }
 }
 
+/// `{"suggestion": null}` when the archive has none: most archives have nothing to split, and the
+/// reader asks on every overview, so "none" is an ordinary answer rather than a 404.
 async fn get_split_suggestion(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<ArchiveId>,
@@ -714,16 +716,10 @@ async fn get_split_suggestion(
         Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
         Ok(None) => match generate_suggestion(&state, &id).await {
             Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
-            Ok(None) => crate::common::not_found(
-                "get_split_suggestion",
-                "No split suggestion for this archive.",
-            ),
+            Ok(None) => axum::Json(json!({ "suggestion": null })).into_response(),
             Err(e) => {
                 tracing::warn!(id = %id, error = %e, "archive_split: on-read analysis failed");
-                crate::common::not_found(
-                    "get_split_suggestion",
-                    "No split suggestion for this archive.",
-                )
+                axum::Json(json!({ "suggestion": null })).into_response()
             }
         },
         Err(e) => error(
