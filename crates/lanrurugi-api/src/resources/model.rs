@@ -237,8 +237,10 @@ pub struct ProcessEntry {
 pub struct ModelsSection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<ModelUsage>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub in_process: Vec<InProcessModel>,
+    /// The helper processes local models run in; their memory shows up there, not in
+    /// `server.rss_bytes` (translation's text detector is the one model loaded into the server).
+    #[serde(default)]
+    pub workers: Vec<ModelWorker>,
     pub note: String,
 }
 
@@ -252,11 +254,91 @@ pub struct ModelUsage {
     pub tokens_out: u64,
 }
 
+/// One kind of model helper process. They start on demand and exit when idle, so an empty `pids`
+/// is the normal resting state rather than a fault.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InProcessModel {
+pub struct ModelWorker {
+    /// `embed` or `gpu` — which helper binary.
+    pub worker: String,
+    /// The model families it serves (`embedding`; `ocr`, `inpainting`).
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub pids: Vec<u32>,
+    /// Summed over `pids`; absent while none is running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+}
+
+/// The server process's memory, read on request (`GET /api/resources/memory`) rather than on every
+/// sampler tick, because walking `/proc/self/smaps` costs more than the rest of a tick put together.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ServerMemory {
+    pub at: i64,
+    pub rss_bytes: Option<u64>,
+    pub allocator: Option<AllocatorStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allocator_unavailable: Option<String>,
+    pub regions: Option<MemoryRegions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regions_unavailable: Option<String>,
+}
+
+/// What the allocator itself says: memory handed to the program versus memory it holds free.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AllocatorStats {
+    /// `glibc`.
     pub name: String,
-    /// `true`/`false` when that is cheap and honest to read, `unknown` otherwise — never a guess.
-    pub loaded: String,
+    /// Allocated and not yet freed, including large blocks mapped on their own.
+    pub in_use_bytes: u64,
+    /// Freed by the program but kept in the allocator's pools. Some of it may already have been
+    /// handed back to the kernel (after a trim), so this can exceed what is resident.
+    pub free_bytes: u64,
+    /// Large allocations mapped on their own (part of `in_use_bytes`).
+    pub mmapped_bytes: u64,
+    /// Free space at the top of the main heap, which a trim can always return.
+    pub releasable_top_bytes: u64,
+    /// Allocator pools ("arenas"); each thread that allocates may get its own, up to `arena_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arenas: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arena_limit: Option<u64>,
+    /// Whether `arena_limit` was set through `MALLOC_ARENA_MAX`/`GLIBC_TUNABLES` rather than being
+    /// glibc's default of eight per core.
+    pub arena_limit_configured: bool,
+}
+
+/// The resident set split by where it lives, from `/proc/self/smaps`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryRegions {
+    /// The main heap (`[heap]`).
+    pub heap_bytes: u64,
+    /// Anonymous regions shaped like glibc's per-thread arena heaps (64 MiB-aligned, at most 64 MiB).
+    pub arena_bytes: u64,
+    pub arena_regions: u64,
+    /// Every other anonymous mapping: large allocations, thread stacks.
+    pub other_anon_bytes: u64,
+    pub stack_bytes: u64,
+    /// The `lanrurugi-server` binary itself.
+    pub binary_bytes: u64,
+    pub library_bytes: u64,
+    pub other_file_bytes: u64,
+    pub total_bytes: u64,
+    /// Whether an ONNX Runtime library is mapped into this process: true once translation has loaded
+    /// its text detector, the one model that runs in the server rather than a helper.
+    pub model_runtime_loaded: bool,
+}
+
+/// `POST /api/resources/memory/trim`: the resident set before and after asking the allocator to
+/// return free pages, and the breakdown read right after.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrimResult {
+    pub rss_before_bytes: Option<u64>,
+    pub rss_after_bytes: Option<u64>,
+    /// glibc's own answer: whether any memory was returned.
+    pub released: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    pub memory: ServerMemory,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -309,6 +391,10 @@ pub struct RedisSection {
     pub persistence_ok: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rdb_last_save_at: Option<i64>,
+    /// Redis runs in this process's own container (the bundled image), so its RSS is part of the
+    /// container's memory although it is not in the process tree — it is the server's sibling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_this_container: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

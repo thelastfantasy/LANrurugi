@@ -1,7 +1,9 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaCircleQuestion } from "react-icons/fa6"
 
+import { fetchJson, sendJson } from "@/api/client"
 import { Tooltip } from "@/components/common-ui/Display/Tooltip"
 import { note, setResourceContext } from "@/diagnostics/sdk"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -30,9 +32,12 @@ import {
 import { Sparkline } from "./Sparkline"
 import type {
   ResourceDisk,
+  ResourceModelWorker,
   ResourcePluginProcess,
   ResourceProcessEntry,
   ResourceSnapshot,
+  ServerMemory,
+  TrimResult,
 } from "./types"
 import { useResourceStream } from "./useResourceStream"
 
@@ -173,6 +178,10 @@ function SnapshotTables({
       ? hitRatio(redis.keyspace_hits, redis.keyspace_misses)
       : null
   const oomKills = cgroup?.events.oom_kill ?? null
+  // Everything the server started (plugins, model helpers, book workers); Redis is its sibling.
+  const childrenRss = snapshot.processes.tree
+    .filter((entry) => entry.depth > 0)
+    .reduce((sum, entry) => sum + (entry.rss_bytes ?? 0), 0)
   // Reasons come from the server as `code` or `code: detail`, so the sentence a user reads is
   // translated here instead of shipped as English prose from the backend.
   // `truncations` carries codes like `plugins.processes`; dots would read as an i18next path
@@ -264,6 +273,8 @@ function SnapshotTables({
         />
       </Group>
 
+      <ServerMemoryGroups reason={reason} />
+
       <Group title={t("settings.resources.cgroup")}>
         {!cgroup ? (
           <Row label={t("settings.resources.cgroup")} value={reason(snapshot.cgroup_unavailable)} />
@@ -273,6 +284,17 @@ function SnapshotTables({
               label={t("settings.resources.memoryCurrent")}
               value={`${bytes(cgroup.memory_current_bytes)} · ${t("settings.resources.pageCacheNote")}`}
               level={memoryReading(snapshot).level}
+            />
+            <Row
+              label={t("settings.resources.memoryByProcess")}
+              value={[
+                `${t("settings.resources.byProcessServer")} ${bytes(server.rss_bytes)}`,
+                `${t("settings.resources.byProcessChildren")} ${bytes(childrenRss)}`,
+                ...(redis?.in_this_container
+                  ? [`Redis ${bytes(redis.used_memory_rss_bytes)}`]
+                  : []),
+              ].join(" · ")}
+              hint={t("settings.resources.memoryByProcessHint")}
             />
             <Row label={t("settings.resources.memoryAnon")} value={bytes(cgroup.anon_bytes)} />
             <Row label={t("settings.resources.memoryFile")} value={bytes(cgroup.file_bytes)} />
@@ -366,11 +388,9 @@ function SnapshotTables({
             />
           ))
         )}
-        <Row
-          label={t("settings.resources.inProcess")}
-          value={t("settings.resources.inProcessHint")}
-          hint={t("settings.resources.inProcessNote")}
-        />
+        {snapshot.models.workers.map((worker) => (
+          <ModelWorkerRow key={worker.worker} worker={worker} />
+        ))}
       </Group>
 
       <Group title={t("settings.resources.queues")}>
@@ -695,9 +715,12 @@ function Row({
   hint,
   level,
   sparkline,
+  total,
 }: {
   label: string
   value: string | null
+  /** A sum of the rows above it: ruled off and bold. */
+  total?: boolean
   hint?: string
   /** A dot and a tinted value; omit when the row has no limit to be judged against. */
   level?: Level
@@ -706,7 +729,7 @@ function Row({
   const tone = level && level !== "unknown" ? `resources-${level}` : ""
   const emphasis = level === "warn" || level === "bad" ? tone : undefined
   return (
-    <tr className={level === "bad" ? "resources-alert" : undefined}>
+    <tr className={[level === "bad" ? "resources-alert" : "", total ? "resources-total" : ""].join(" ").trim() || undefined}>
       <th scope="row">
         {level ? <span className={`resources-dot ${tone}`} aria-hidden="true" /> : null}
         {label}
@@ -728,6 +751,170 @@ function Note({ text }: { text: string }) {
     <tr className="resources-note">
       <td colSpan={3}>{text}</td>
     </tr>
+  )
+}
+
+/** The server process's memory split two ways. Polled on its own slower clock rather than carried
+ * by the stream: walking `smaps` (about 10 ms on a real deployment) is not worth paying every second
+ * in the sampler. */
+function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefined) => string }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const memory = useQuery({
+    queryKey: ["resources", "memory"],
+    queryFn: () => fetchJson<ServerMemory>("/resources/memory"),
+    gcTime: 0,
+    refetchInterval: MEMORY_REFRESH_MS,
+    refetchIntervalInBackground: false,
+  })
+  const trim = useMutation({
+    mutationFn: () => sendJson<TrimResult>("POST", "/resources/memory/trim"),
+    onSuccess: (result) => queryClient.setQueryData(["resources", "memory"], result.memory),
+  })
+  const data = memory.data
+  const allocator = data?.allocator ?? null
+  const regions = data?.regions ?? null
+  const busy = trim.isPending
+  const retained =
+    allocator && allocator.in_use_bytes + allocator.free_bytes > 0
+      ? (allocator.free_bytes / (allocator.in_use_bytes + allocator.free_bytes)) * 100
+      : null
+  const result = trim.data
+  const failure = memory.error ?? trim.error
+
+  return (
+    <>
+      <Group title={t("settings.resources.memoryAllocatorTitle")}>
+        {!data ? (
+          <Note text={failure ? String(failure.message) : t("settings.resources.waiting")} />
+        ) : (
+          <>
+            <Row label={t("settings.resources.memoryRssNow")} value={bytes(data.rss_bytes)} />
+            {!allocator ? (
+              <Row label={t("settings.resources.memoryAllocator")} value={reason(data.allocator_unavailable)} />
+            ) : (
+              <>
+                <Row
+                  label={t("settings.resources.allocatorInUse")}
+                  value={bytes(allocator.in_use_bytes)}
+                  hint={t("settings.resources.allocatorInUseHint")}
+                />
+                <Row
+                  label={t("settings.resources.allocatorFree")}
+                  value={`${bytes(allocator.free_bytes)} · ${percent(retained) ?? missing}`}
+                  hint={t("settings.resources.allocatorFreeHint")}
+                  level={levelFor(retained, 50, 75)}
+                />
+                <Row label={t("settings.resources.allocatorMmapped")} value={bytes(allocator.mmapped_bytes)} />
+                <Row
+                  label={t("settings.resources.allocatorArenas")}
+                  value={t(
+                    allocator.arena_limit_configured
+                      ? "settings.resources.arenasConfigured"
+                      : "settings.resources.arenasDefault",
+                    { count: allocator.arenas ?? missing, limit: allocator.arena_limit ?? missing },
+                  )}
+                  hint={t("settings.resources.allocatorArenasHint")}
+                />
+              </>
+            )}
+          </>
+        )}
+        <tr>
+          <td colSpan={3} className="resources-actions">
+            <button
+              type="button"
+              className="stdbtn"
+              disabled={busy || !allocator}
+              onClick={() => trim.mutate()}
+            >
+              {t("settings.resources.memoryTrim")}
+            </button>
+          </td>
+        </tr>
+        {result ? (
+          <Note
+            text={
+              result.unavailable
+                ? reason(result.unavailable)
+                : t(result.released ? "settings.resources.trimDone" : "settings.resources.trimNothing", {
+                    before: bytes(result.rss_before_bytes),
+                    after: bytes(result.rss_after_bytes),
+                  })
+            }
+          />
+        ) : (
+          <Note text={t("settings.resources.memoryTrimHint")} />
+        )}
+      </Group>
+
+      <Group title={t("settings.resources.memoryRegionsTitle")}>
+        {!data ? (
+          <Note text={failure ? String(failure.message) : t("settings.resources.waiting")} />
+        ) : !regions ? (
+          <Row label={t("settings.resources.memoryRegionsTitle")} value={reason(data.regions_unavailable)} />
+        ) : (
+          <>
+            <Row
+              label={t("settings.resources.regionHeap")}
+              value={bytes(regions.heap_bytes)}
+              hint={t("settings.resources.regionHeapHint")}
+            />
+            <Row
+              label={t("settings.resources.regionArenas")}
+              value={t("settings.resources.regionArenasValue", {
+                bytes: bytes(regions.arena_bytes),
+                count: regions.arena_regions,
+              })}
+              hint={t("settings.resources.regionArenasHint")}
+            />
+            <Row
+              label={t("settings.resources.regionOtherAnon")}
+              value={bytes(regions.other_anon_bytes)}
+              hint={t("settings.resources.regionOtherAnonHint")}
+            />
+            <Row label={t("settings.resources.regionStack")} value={bytes(regions.stack_bytes)} />
+            <Row
+              label={t("settings.resources.regionBinary")}
+              value={bytes(regions.binary_bytes)}
+              hint={t("settings.resources.regionBinaryHint")}
+            />
+            <Row label={t("settings.resources.regionLibraries")} value={bytes(regions.library_bytes)} />
+            <Row label={t("settings.resources.regionOtherFiles")} value={bytes(regions.other_file_bytes)} />
+            <Row label={t("settings.resources.regionTotal")} value={bytes(regions.total_bytes)} total />
+            <Row
+              label={t("settings.resources.modelRuntime")}
+              value={t(
+                regions.model_runtime_loaded
+                  ? "settings.resources.modelRuntimeLoaded"
+                  : "settings.resources.modelRuntimeAbsent",
+              )}
+              hint={t("settings.resources.modelRuntimeHint")}
+            />
+          </>
+        )}
+      </Group>
+    </>
+  )
+}
+
+const MEMORY_REFRESH_MS = 5_000
+
+function ModelWorkerRow({ worker }: { worker: ResourceModelWorker }) {
+  const { t } = useTranslation()
+  return (
+    <Row
+      label={t(`settings.resources.worker.${worker.worker}`, { defaultValue: worker.worker })}
+      value={
+        worker.pids.length > 0
+          ? t("settings.resources.workerRunning", {
+              pids: worker.pids.join(", "),
+              rss: bytes(worker.rss_bytes),
+            })
+          : t("settings.resources.workerIdle")
+      }
+      hint={t("settings.resources.workersHint")}
+    />
   )
 }
 

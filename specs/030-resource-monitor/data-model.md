@@ -38,11 +38,15 @@ ResourceSnapshot
 
 `ProcessEntry`：`pid`、`ppid`、`depth`、`comm`（`/proc/<pid>/stat` 的第 2 字段，含 `deno`、`lanrurugi-book-worker` 这类名字）、`rss_bytes`、`cpu_percent`（相邻两次采样之差，首帧 `null`）、`started_at`。
 
-`ModelsSection`：`usage: [ModelUsage]`（当日 UTC，来自 `LANRURUGI_LLM_USAGE:<feature>:<date>` 这个 hash）、`in_process: [InProcessModel]`、`note`（进程内模型与主进程共用地址空间的说明）。
+`ModelsSection`：`usage: [ModelUsage]`（当日 UTC，来自 `LANRURUGI_LLM_USAGE:<feature>:<date>` 这个 hash）、`workers: [ModelWorker]`、`note`（本地模型大多跑在独立的模型进程里，内存不计入主进程；例外是翻译用的文字检测模型，首次翻译时载入主进程并常驻）。
 
 `ModelUsage`：`feature`、`requests`、`failures`、`elapsed_ms_total`、`tokens_in`、`tokens_out`。
 
-`InProcessModel`：`name`（`embed`/`ocr`/`translate`/`inpaint`）、`loaded`（`true`/`false`/`unknown`）。
+`ModelWorker`：`worker`（`embed`/`gpu`）、`models`（`embedding`；`ocr`、`inpainting`）、`pids`（按进程树里的 `comm` 找到的正在运行的进程，空闲退出时为空）、`rss_bytes`（这些进程之和）。原先的 `in_process` 只能报 `unknown`，而模型其实早已移到独立进程，因此换成这个。
+
+`ServerMemory`（`GET /api/resources/memory`，按需读取，不进采样）：`rss_bytes`、`allocator`（glibc 的 `mallinfo2`/`malloc_info`：`in_use_bytes`、`free_bytes`、`mmapped_bytes`、`releasable_top_bytes`、`arenas`、`arena_limit`、`arena_limit_configured`）、`regions`（`/proc/self/smaps` 按映射分类：主堆、64 MiB 对齐的线程内存池、其他匿名内存、主线程栈、程序文件、共享库、其他文件映射、合计，以及主进程是否映射了 ONNX Runtime，即翻译的文字检测模型是否已载入），读不到的部分为 `null` 并附 `*_unavailable`。`POST /api/resources/memory/trim` 调 `malloc_trim(0)`，返回前后的常驻内存与重读的 `ServerMemory`。
+
+`RedisSection.in_this_container`：Redis 的 `process_id` 在本进程的 pid 命名空间里是一个同 cgroup 的 `redis-server` 时为 `true`（自带 Redis 的镜像），此时它的 RSS 属于这个容器，但不在主进程的进程树里。
 
 ## E2 PluginProcess
 

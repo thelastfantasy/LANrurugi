@@ -12,7 +12,7 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -37,6 +37,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/resources", get(one_shot))
         .route("/resources/stream", get(stream))
+        .route("/resources/memory", get(memory))
+        .route("/resources/memory/trim", post(trim_memory))
 }
 
 /// Whether a frame recorded at `at` is far enough past the last one this subscriber saw.
@@ -61,6 +63,40 @@ struct StreamQuery {
 async fn one_shot(State(state): State<AppState>) -> Response {
     let _task = ResourceWatch::global().track_task();
     Json(collect(&state).await).into_response()
+}
+
+/// The server process's memory breakdown. On request only: it walks `/proc/self/smaps`.
+async fn memory() -> Response {
+    let at = chrono::Utc::now().timestamp_millis();
+    match tokio::task::spawn_blocking(move || crate::resources::memory::read(at)).await {
+        Ok(memory) => Json(memory).into_response(),
+        Err(error) => unavailable(&error.to_string()),
+    }
+}
+
+/// Asks the allocator to return its free pages, then reports the resident set before and after.
+async fn trim_memory() -> Response {
+    let at = chrono::Utc::now().timestamp_millis();
+    match tokio::task::spawn_blocking(move || crate::resources::memory::trim(at)).await {
+        Ok(result) => {
+            tracing::info!(
+                before = ?result.rss_before_bytes,
+                after = ?result.rss_after_bytes,
+                released = result.released,
+                "resources: allocator trim"
+            );
+            Json(result).into_response()
+        }
+        Err(error) => unavailable(&error.to_string()),
+    }
+}
+
+fn unavailable(detail: &str) -> Response {
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({ "error": format!("resources unavailable: {detail}") })),
+    )
+        .into_response()
 }
 
 fn event_json(name: &str, value: &serde_json::Value) -> Option<Event> {

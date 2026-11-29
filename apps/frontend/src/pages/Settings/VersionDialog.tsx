@@ -4,6 +4,14 @@ import { useServerInfo, useVersionDetails } from "@/api/hooks"
 import { Modal } from "@/components/common-ui/Display"
 import { Button } from "@/components/common-ui/Form"
 
+/** `.stdbtn` sizes a button's box but leaves an `<a>`'s text at the top of it; flex centres it. */
+const CHANGELOG_LINK_STYLE: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  textDecoration: "none",
+}
+
 /**
  * "LANrurugi version" dialog, opened from the version line on the Settings page — Zipline's own
  * `VersionDialog` is the model: what this instance runs, whether a newer release exists, and a way
@@ -105,7 +113,7 @@ export function VersionDialog({ onClose }: { onClose: () => void }) {
               href={encodeURI(releaseUrl)}
               target="_blank"
               rel="noreferrer"
-              style={{ display: "block", textAlign: "center", textDecoration: "none" }}
+              style={CHANGELOG_LINK_STYLE}
             >
               {t("settings.versionDialog.changelogs", { version: latest.tag })}
             </a>
@@ -126,7 +134,7 @@ export function VersionDialog({ onClose }: { onClose: () => void }) {
               href={encodeURI(releaseUrl)}
               target="_blank"
               rel="noreferrer"
-              style={{ display: "block", textAlign: "center", textDecoration: "none" }}
+              style={CHANGELOG_LINK_STYLE}
             >
               {t("settings.versionDialog.changelogs", { version: payload?.data.version?.tag ?? version })}
             </a>

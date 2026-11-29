@@ -61,3 +61,51 @@
               type: string
       "401": { description: No session. }
       "403": { description: An API token or guest visitor — this route needs a real session. }
+
+"/api/resources/memory":
+  get:
+    summary: Read the server process's memory breakdown
+    description: |
+      Read on request only, never by the sampler: it walks `/proc/self/smaps`. `allocator` is what
+      glibc's allocator reports (`mallinfo2` + `malloc_info`): memory in use versus freed but kept in
+      its pools, and how many pools ("arenas") it has against its limit. `regions` splits the
+      resident set by mapping — main heap, 64 MiB-aligned arena heaps, other anonymous memory, the
+      binary, shared libraries — and says whether an ONNX Runtime library is mapped into the server,
+      which happens once translation has loaded its text detector (every other model runs in a
+      helper process). Either part is `null` with a
+      `*_unavailable` code (`unsupported_allocator`, `smaps_unreadable: …`) where it cannot be read.
+    tags: [resources]
+    x-internal: true
+    responses:
+      "200":
+        description: The breakdown.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      "401": { description: No session. }
+      "403": { description: An API token or guest visitor — this route needs a real session. }
+      "503": { description: "`resources unavailable: …` — the reader failed." }
+
+"/api/resources/memory/trim":
+  post:
+    summary: Return the allocator's free memory to the system
+    description: |
+      Calls `malloc_trim(0)`, which hands every free page in every arena back to the kernel, and
+      returns the resident set before and after plus a fresh breakdown. Data is untouched; the cost is
+      that the next allocations fault pages back in. `released` is glibc's own answer, and on a
+      platform without glibc the call does nothing and carries `unavailable: unsupported_allocator`.
+    tags: [resources]
+    x-internal: true
+    responses:
+      "200":
+        description: Resident memory before and after, and the breakdown read afterwards.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      "401": { description: No session. }
+      "403": { description: An API token or guest visitor — this route needs a real session. }
+      "503": { description: "`resources unavailable: …` — the reader failed." }
