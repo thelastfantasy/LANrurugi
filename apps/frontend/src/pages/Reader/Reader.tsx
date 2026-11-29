@@ -38,7 +38,13 @@ import {
 } from "@/components/common-ui/Display";
 import { Badge } from "@/components/common-ui/Display"
 import { Keycap as Key } from "@/components/common-ui/Display/Keycap";
-import { IconButton, Slider, type SliderTick, ToggleButtonMenu } from "@/components/common-ui/Form";
+import {
+  IconButton,
+  Slider,
+  type SliderMark,
+  type SliderTick,
+  ToggleButtonMenu,
+} from "@/components/common-ui/Form";
 import { currentRating,RatingWidget } from "@/components/common-ui/Form/RatingWidget";
 import { isPlainLinkClick } from "@/components/common-ui/Link"
 import {
@@ -67,6 +73,7 @@ import {
   useReaderSettings,
 } from "@/hooks/useReaderSettings";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
+import { useStampedPageSet } from "@/hooks/useStampedPageSet";
 import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
@@ -87,7 +94,7 @@ import {
   type ResizedPageInfo,
 } from "@/lib/utils/imageMeta";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
-import { displayTocName } from "@/lib/utils/tocValidation";
+import { displayTocName, TOC_IDENTIFIER_TABLE_OF_CONTENTS } from "@/lib/utils/tocValidation";
 import { useSession } from "@/session/SessionProvider";
 import { useApplyTheme, Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme";
 import { toast } from "@/toast";
@@ -616,8 +623,9 @@ export function Reader() {
     }
     return groups;
   }, [isTank, metadata.data?.toc, t]);
-  // The G scrubber's marks: page numbers at a round interval (about ten labelled), finer marks
-  // between them, and every chapter start drawn taller.
+  // The G scrubber's marks: page numbers at a round interval (about ten labelled) and finer marks
+  // between them under the track; chapter starts as notches inside it, a video player's chapter
+  // marks (the table-of-contents page reaching a little past the track).
   const scrubberTicks = useMemo((): SliderTick[] => {
     if (totalPages < 2) return [];
     const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].find(
@@ -635,13 +643,33 @@ export function Reader() {
       const nearEnd = (totalPages - page) / totalPages < 0.04;
       ticks.push({ value: page, major: true, label: nearEnd ? undefined : String(page) });
     }
+    const tocPages = new Set(
+      (metadata.data?.toc ?? [])
+        .filter((entry) => entry.name.trim().toLowerCase() === TOC_IDENTIFIER_TABLE_OF_CONTENTS)
+        .map((entry) => entry.page),
+    );
     for (const group of chapterGroups) {
       for (const entry of [group, ...group.children]) {
-        if (entry.page > 1) ticks.push({ value: entry.page, accent: true, title: entry.title });
+        if (entry.page > 1) {
+          ticks.push({ value: entry.page, notch: true, tall: tocPages.has(entry.page), title: entry.title });
+        }
       }
     }
     return ticks;
-  }, [totalPages, chapterGroups]);
+  }, [totalPages, chapterGroups, metadata.data?.toc]);
+  // Bookmarks above the G scrubber's track and stamps below it, as icons outside the track.
+  const stampedPages = useStampedPageSet(archiveId, isTank ? tankReading.chapters : null);
+  const scrubberMarks = useMemo((): SliderMark[] => {
+    const marks: SliderMark[] = (bookmarks.data ?? []).map((bookmark) => ({
+      value: bookmark.page,
+      icon: "fas fa-bookmark",
+      title: t("reader.scrubberBookmark", { page: bookmark.page }),
+    }));
+    for (const page of stampedPages) {
+      marks.push({ value: Number(page), icon: "fas fa-stamp", title: t("reader.scrubberStamp", { page }), below: true });
+    }
+    return marks;
+  }, [bookmarks.data, stampedPages, t]);
   // The chapter a page belongs to: the last entry starting at or before it.
   const chapterOfPage = useCallback(
     (page: number) => {
@@ -5298,7 +5326,6 @@ export function Reader() {
                 field above too); releasing, or a plain click on the track, jumps there. */}
             {supportsHover && totalPages > 1 && (
               <div className="reader-goto-scrubber">
-                <span className="reader-goto-scrubber-end">1</span>
                 <Slider
                   min={1}
                   max={totalPages}
@@ -5313,6 +5340,14 @@ export function Reader() {
                   }}
                   thumbLabel={`${scrubPage ?? currentPage} / ${totalPages}`}
                   ticks={scrubberTicks}
+                  marks={scrubberMarks}
+                  // No "1" (it never changes); an invisible copy of the total keeps the bar centred.
+                  start={
+                    <span className="reader-goto-scrubber-end invisible" aria-hidden="true">
+                      {totalPages}
+                    </span>
+                  }
+                  end={<span className="reader-goto-scrubber-end">{totalPages}</span>}
                   preview={(page) => {
                     const target = isTank
                       ? tankReading.getArchiveForPage(page)
@@ -5338,7 +5373,6 @@ export function Reader() {
                   }}
                   aria-label={t("reader.goToPageTitle") ?? undefined}
                 />
-                <span className="reader-goto-scrubber-end">{totalPages}</span>
               </div>
             )}
           </>
