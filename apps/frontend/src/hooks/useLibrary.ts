@@ -758,7 +758,7 @@ const { t } = useTranslation();
       await queryClient.invalidateQueries({ queryKey: ["recycle-bin"] });
       await queryClient.invalidateQueries({ queryKey: ["archives"] });
       if (tankMode === "recycle") {
-        toast({ heading: t("recycleBin.movedToBin"), icon: "success", countdown: true });
+        toast({ heading: t("recycleBin.movedToBin"), icon: "success" });
       }
     } else if (!(await deleteArchiveToBin({ archiveId, reconsiderSource: source, queryClient, t }))) {
       return false;

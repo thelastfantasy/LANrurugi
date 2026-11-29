@@ -17,7 +17,7 @@ function digitOf(e: KeyboardEvent): string | null {
  * members in order.
  */
 export function PagePeek() {
-  const peek = useHoverPeek("data-page-peek", digitOf);
+  const { peek } = useHoverPeek("data-page-peek", digitOf);
   return peek ? <LibraryPagePeek key={`${peek.target}:${peek.key}`} id={peek.target} page={Number(peek.key)} x={peek.x} y={peek.y} /> : null;
 }
 

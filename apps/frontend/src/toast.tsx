@@ -16,8 +16,8 @@ export interface ToastConfig {
    * `.stdbtn` button inside the toast; clicking it does not dismiss the toast — the handler owns
    * that, so a failed undo can leave its own error visible. */
   action?: { label: string; onClick: () => void }
-  /** Shows the seconds left before the toast closes on its action button (or after the heading),
-   *  so an undo offer says how long it lasts. Pauses with the toast. */
+  /** Shows the seconds left before the toast closes on its action button, so an undo offer says
+   *  how long it lasts. Pauses with the toast. */
   countdown?: boolean
   /** Opt-in to rendering `text` as raw HTML — only for developer-authored strings with no user-
    * or plugin-controlled content; never interpolate untrusted input with `html: true`. */
@@ -86,7 +86,16 @@ export function AndroidToastTransition({
   done,
   nodeRef,
   preventExitTransition,
+  playToast,
 }: ToastTransitionProps) {
+  // The library starts every toast's timer paused and leaves starting it to the transition, as its
+  // own transitions do once they have entered. Without this, an auto-closing toast only began
+  // counting down after the mouse had passed over it.
+  useEffect(() => {
+    playToast()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useLayoutEffect(() => {
     const el = nodeRef.current
     if (!el) return
@@ -193,12 +202,7 @@ export function toast(c: ToastConfig) {
         // is added back manually to pick up lrr.css's h2 styling; textAlign overrides the theme's
         // centered body.
         <div className="Toastify__toast-body" style={{ textAlign: "left" }}>
-          {c.heading && (
-            <h2>
-              {c.heading}
-              {!c.action && seconds}
-            </h2>
-          )}
+          {c.heading && <h2>{c.heading}</h2>}
           {c.text && c.html && <div dangerouslySetInnerHTML={{ __html: c.text }} />}
           {c.text && !c.html && <div>{c.text}</div>}
           {c.action && (

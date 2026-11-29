@@ -31,12 +31,12 @@ function typing(target: EventTarget | null) {
  * opens a peek at it. `keyFor` names the key, or `null` for one that is not a peek key; modifiers
  * and keys typed into a field never count. The same key on the same element again closes it, as do
  * leaving both that element and the popover, scrolling the page, Escape (which goes no further)
- * and leaving the window.
+ * and leaving the window. `close` shuts it from outside (pinning it elsewhere, say).
  */
 export function useHoverPeek(
   attribute: string,
   keyFor: (e: KeyboardEvent) => string | null,
-): HoverPeek | null {
+): { peek: HoverPeek | null; close: () => void } {
   const mouse = useRef<{ x: number; y: number } | null>(null)
   const [peek, setPeek] = useState<HoverPeek | null>(null)
   const current = useRef<HoverPeek | null>(null)
@@ -100,5 +100,5 @@ export function useHoverPeek(
     }
   }, [attribute])
 
-  return peek
+  return { peek, close: () => setPeek(null) }
 }
