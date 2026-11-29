@@ -1075,13 +1075,8 @@ mod tests {
             which_deno()?;
             let dispatcher =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dispatcher/dispatcher.ts");
-            // `plugin-sdk.ts` must sit beside the dispatcher wherever it runs from (see
-            // `Worker::spawn`).
-            std::fs::write(
-                dispatcher.parent()?.join("plugin-sdk.ts"),
-                crate::PLUGIN_SDK_SCRIPT,
-            )
-            .ok()?;
+            // `plugin-sdk.ts` already sits beside the checked-in dispatcher. Rewriting it here would
+            // race other tests' Deno processes importing it.
             let dir = std::env::temp_dir().join(format!(
                 "lrr-descriptor-{namespace}-{}-{}",
                 std::process::id(),
@@ -1554,12 +1549,6 @@ mod tests {
         let dispatcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dispatcher/dispatcher.ts");
         let dir = std::env::temp_dir().join(format!("lrr-introspect-{name}"));
         std::fs::create_dir_all(&dir).ok()?;
-        // `plugin-sdk.ts` must sit beside the dispatcher wherever it runs from (see `Worker::spawn`).
-        std::fs::write(
-            dispatcher.parent()?.join("plugin-sdk.ts"),
-            crate::PLUGIN_SDK_SCRIPT,
-        )
-        .ok()?;
         let source = format!(
             "export function pluginInfo() {{\n  return {{\n    namespace: \"{name}\",\n    type: \"download\",\n    parameters: [],\n    declared_permissions: {{ net: [], read: false, write: false }},\n    name: \"{name}\",\n    author: \"t\",\n    description: \"t\",\n    version: \"1\",\n  }};\n}}\n\nexport async function execDownload(_hostArgs) {{\n{body}\n}}\n"
         );
@@ -1580,11 +1569,6 @@ mod tests {
         let dispatcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dispatcher/dispatcher.ts");
         let dir = std::env::temp_dir().join(format!("lrr-introspect-{name}"));
         std::fs::create_dir_all(&dir).ok()?;
-        std::fs::write(
-            dispatcher.parent()?.join("plugin-sdk.ts"),
-            crate::PLUGIN_SDK_SCRIPT,
-        )
-        .ok()?;
         let source = format!(
             "export function pluginInfo() {{\n  return {{\n    namespace: \"{name}\",\n    type: \"discovery\",\n    parameters: [],\n    declared_permissions: {{ net: [], read: false, write: false }},\n    name: \"{name}\",\n    author: \"t\",\n    description: \"t\",\n    version: \"1\",\n  }};\n}}\n\nexport async function discover(_criteria) {{\n{body}\n}}\n"
         );
