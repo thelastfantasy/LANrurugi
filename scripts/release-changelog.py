@@ -6,7 +6,9 @@ Why this file exists: GitHub Releases are the changelog the app itself reads (`G
 "the changelog" is the release body. Writing it here keeps commit history as the single source of
 truth instead of a second, hand-maintained file.
 
-Chinese comes straight from the commit subjects. English is a DeepSeek translation of those same
+Only changes to the program itself are listed: a commit must be of a type in `SHOWN_TYPES`, not
+scoped to the build/release pipeline alone (`PIPELINE_SCOPES`), and touch something that ships
+(`NOT_SHIPPED` lists what does not: the lrrg.dev sites, specs, CI, tests, developer tooling). Chinese comes straight from the commit subjects. English is a DeepSeek translation of those same
 lines — `DEEPSEEK_API_KEY` in the environment enables it; without a key (or when the call fails)
 the release still publishes, with the Chinese section only and a note saying why.
 
@@ -40,6 +42,53 @@ GROUPS: list[tuple[tuple[str, ...], str, str]] = [
     (("chore",), "其它", "Chores"),
 ]
 OTHER = ("其它", "Other")
+
+#: The only commit types that describe the program itself; dependency bumps, version bumps,
+#: toolchain, docs, tests and CI stay out.
+SHOWN_TYPES = {"feat", "fix", "perf", "refactor"}
+
+#: Scopes naming the build and release pipeline rather than a part of the program.
+PIPELINE_SCOPES = {"release", "ci", "docker", "build", "deps", "rust", "license"}
+
+#: Paths that are not part of what a user installs: the lrrg.dev sites, specs, CI, tests and
+#: developer tooling. A commit touching only these stays out of the notes.
+NOT_SHIPPED = (
+    "homepage/",
+    "apps/docs-site/",
+    "apps/frontend/tests/",
+    "specs/",
+    ".specify/",
+    "docs/",
+    ".github/",
+    ".claude/",
+    "tests/",
+    "test-fixtures/",
+    "testdata/",
+    "crates/lanrurugi-api-docgen/",
+    "crates/lanrurugi-bench/",
+    "CLAUDE.md",
+    "CODE_REVIEW.md",
+    "CONTRIBUTING.md",
+    "README",
+    "Dockerfile.dev",
+    "Dockerfile.act-runner",
+    "Dockerfile.test-e2e",
+    "compose.dev.yaml",
+    "lefthook.yml",
+    ".mise.toml",
+    ".actrc",
+)
+#: Scripts that do ship: the image's entrypoint and the native package's model fetchers.
+SHIPPED_SCRIPTS = ("scripts/docker-entrypoint.sh", "scripts/fetch-")
+
+
+def ships(path: str) -> bool:
+    if path.startswith("scripts/"):
+        return path.startswith(SHIPPED_SCRIPTS)
+    if "/tests/" in path:
+        return False
+    return not path.startswith(NOT_SHIPPED)
+
 
 #: One group larger than this is truncated with a "…还有 N 条" line: a 300-commit first release
 #: would otherwise bury the modal it renders in.
@@ -114,13 +163,14 @@ def parse_subject(shasubject: str) -> tuple[str, str, str] | None:
 
 def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
     rev = f"{from_ref}..{to_ref}" if from_ref else to_ref
-    # `%x1f`/`%x1e` rather than newlines: subjects are one line, bodies are not.
+    # `%x1e` starts each record, so the `--name-only` file list that follows a subject stays in it.
     out = run(
         "git",
         "log",
         "--no-merges",
         f"--max-count={max_commits}",
-        "--format=%H%x1f%s%x1e",
+        "--name-only",
+        "--format=%x1e%H%x1f%s",
         rev,
     ).stdout
     entries: list[Entry] = []
@@ -128,12 +178,18 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         record = record.strip("\n")
         if not record:
             continue
-        sha, _, subject = record.partition("\x1f")
+        head, _, files = record.partition("\n")
+        sha, _, subject = head.partition("\x1f")
+        paths = [f for f in files.splitlines() if f.strip()]
+        if paths and not any(ships(f) for f in paths):
+            continue
         parsed = parse_subject(subject)
         if parsed is None:
-            entries.append(Entry(sha=sha, type="other", scope="", subject=subject.strip()))
             continue
         type_, scope, text = parsed
+        scopes = {part.strip() for part in scope.split(",") if part.strip()}
+        if type_ not in SHOWN_TYPES or (scopes and scopes <= PIPELINE_SCOPES):
+            continue
         entries.append(Entry(sha=sha, type=type_, scope=scope, subject=text))
     return entries
 
