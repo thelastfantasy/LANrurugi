@@ -5576,11 +5576,8 @@ pub(crate) mod tests {
         let dispatcher_path = temp_dir.join("lrr-ehdl-integration-test-dispatcher.ts");
         std::fs::write(&dispatcher_path, lanrurugi_plugin::DISPATCHER_SCRIPT)
             .expect("failed to write out the real dispatcher script");
-        std::fs::write(
-            temp_dir.join("plugin-sdk.ts"),
-            lanrurugi_plugin::PLUGIN_SDK_SCRIPT,
-        )
-        .expect("failed to write out the real plugin SDK script");
+        lanrurugi_plugin::write_plugin_sdk(&temp_dir)
+            .expect("failed to write out the real plugin SDK script");
         let pool =
             lanrurugi_plugin::pool::PluginPool::new("deno", dispatcher_path.clone(), plugins_dir);
 
@@ -5711,11 +5708,8 @@ pub(crate) mod tests {
             std::env::temp_dir().join("lrr-nhsrcconv-integration-test-dispatcher.ts");
         std::fs::write(&dispatcher_path, lanrurugi_plugin::DISPATCHER_SCRIPT)
             .expect("failed to write out the real dispatcher script");
-        std::fs::write(
-            std::env::temp_dir().join("plugin-sdk.ts"),
-            lanrurugi_plugin::PLUGIN_SDK_SCRIPT,
-        )
-        .expect("failed to write out the real plugin SDK script");
+        lanrurugi_plugin::write_plugin_sdk(&std::env::temp_dir())
+            .expect("failed to write out the real plugin SDK script");
         let pool =
             lanrurugi_plugin::pool::PluginPool::new("deno", dispatcher_path.clone(), plugins_dir);
 
@@ -5778,11 +5772,8 @@ pub(crate) mod tests {
             std::env::temp_dir().join("lrr-login-headers-integration-test-dispatcher.ts");
         std::fs::write(&dispatcher_path, lanrurugi_plugin::DISPATCHER_SCRIPT)
             .expect("failed to write out the real dispatcher script");
-        std::fs::write(
-            std::env::temp_dir().join("plugin-sdk.ts"),
-            lanrurugi_plugin::PLUGIN_SDK_SCRIPT,
-        )
-        .expect("failed to write out the real plugin SDK script");
+        lanrurugi_plugin::write_plugin_sdk(&std::env::temp_dir())
+            .expect("failed to write out the real plugin SDK script");
         let pool =
             lanrurugi_plugin::pool::PluginPool::new("deno", dispatcher_path.clone(), plugins_dir);
 
@@ -5836,11 +5827,8 @@ pub(crate) mod tests {
             std::env::temp_dir().join("lrr-download-plugin-resolution-test-dispatcher.ts");
         std::fs::write(&dispatcher_path, lanrurugi_plugin::DISPATCHER_SCRIPT)
             .expect("failed to write out the real dispatcher script");
-        std::fs::write(
-            std::env::temp_dir().join("plugin-sdk.ts"),
-            lanrurugi_plugin::PLUGIN_SDK_SCRIPT,
-        )
-        .expect("failed to write out the real plugin SDK script");
+        lanrurugi_plugin::write_plugin_sdk(&std::env::temp_dir())
+            .expect("failed to write out the real plugin SDK script");
         state.plugins = Arc::new(lanrurugi_plugin::pool::PluginPool::new(
             "deno",
             dispatcher_path.clone(),

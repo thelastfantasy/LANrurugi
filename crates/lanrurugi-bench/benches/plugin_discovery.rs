@@ -15,7 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use criterion::{criterion_group, criterion_main, Criterion};
 use lanrurugi_core::jobs::JobRegistry;
 use lanrurugi_plugin::pool::PluginPool;
-use lanrurugi_plugin::PLUGIN_SDK_SCRIPT;
 
 const NAMESPACE: &str = "metadata/bench";
 
@@ -36,11 +35,6 @@ impl Scratch {
             .ok()?;
         let dispatcher = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../lanrurugi-plugin/dispatcher/dispatcher.ts");
-        std::fs::write(
-            dispatcher.parent()?.join("plugin-sdk.ts"),
-            PLUGIN_SDK_SCRIPT,
-        )
-        .ok()?;
         let dir = std::env::temp_dir().join(format!(
             "lrr-bench-descriptor-{}-{}",
             std::process::id(),

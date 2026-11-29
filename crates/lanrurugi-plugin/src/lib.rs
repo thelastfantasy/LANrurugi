@@ -44,3 +44,21 @@ pub const DISPATCHER_SCRIPT: &str = include_str!("../dispatcher/dispatcher.ts");
 /// under `plugins_dir` has no fixed relative path to `temp_dir`) as a real, single-source class
 /// instead of each plugin file hand-copying its own definition (issue #86).
 pub const PLUGIN_SDK_SCRIPT: &str = include_str!("../dispatcher/plugin-sdk.ts");
+
+/// Writes [`PLUGIN_SDK_SCRIPT`] into `dir` via a rename, so a Deno process importing it while
+/// another writer replaces it sees a whole file rather than a truncated one. Tests that share the
+/// system temp directory run in parallel and need this.
+pub fn write_plugin_sdk(dir: &Path) -> std::io::Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let staging = dir.join(format!(
+        ".plugin-sdk.{}.{nanos}.{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&staging, PLUGIN_SDK_SCRIPT)?;
+    std::fs::rename(&staging, dir.join("plugin-sdk.ts")).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staging);
+    })
+}

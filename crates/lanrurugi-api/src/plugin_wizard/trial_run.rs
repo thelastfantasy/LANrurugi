@@ -757,11 +757,8 @@ mod tests {
             std::env::temp_dir().join("lrr-trial-run-header-credential-test-dispatcher.ts");
         std::fs::write(&dispatcher_path, lanrurugi_plugin::DISPATCHER_SCRIPT)
             .expect("failed to write out the real dispatcher script");
-        std::fs::write(
-            std::env::temp_dir().join("plugin-sdk.ts"),
-            lanrurugi_plugin::PLUGIN_SDK_SCRIPT,
-        )
-        .expect("failed to write out the real plugin SDK script");
+        lanrurugi_plugin::write_plugin_sdk(&std::env::temp_dir())
+            .expect("failed to write out the real plugin SDK script");
         let state = AppState {
             restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
             equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
