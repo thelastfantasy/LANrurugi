@@ -1265,7 +1265,7 @@
   "upload.phaseQueued": "排队 {{duration}}",
   "upload.phaseTransfer": "下载 {{duration}}",
   "upload.phaseIngest": "入库 {{duration}}",
-  "upload.statElapsedIncludingQueue": "总耗时 {{duration}}（含排队）",
+  "upload.elapsedBreakdown": "下载 {{transfer}} + 入库 {{ingest}}（另排队 {{queued}}，不计入耗时）",
   "upload.statRateTransferOnly": "平均速率只统计传输阶段（不含排队与入库）",
   "upload.typeInYourUrlsSeparated": "输入您的URL（以换行分隔），然后点击添加到队列按钮。",
   "URL not found in database.": "数据库中未找到该 URL。",

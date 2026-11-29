@@ -656,7 +656,7 @@
   "upload.phaseQueued": "待機 {{duration}}",
   "upload.phaseTransfer": "ダウンロード {{duration}}",
   "upload.phaseIngest": "取り込み {{duration}}",
-  "upload.statElapsedIncludingQueue": "合計 {{duration}}（待機を含む）",
+  "upload.elapsedBreakdown": "ダウンロード {{transfer}} + 取り込み {{ingest}}（待機 {{queued}} は含まない）",
   "upload.statRateTransferOnly": "平均速度は転送のみ（待機・取り込みを除く）",
   "upload.typeInYourUrlsSeparated": "URLを入力し（改行で区切る）、キューボタンを押してください。",
   "URL to search.": "検索するURL。",

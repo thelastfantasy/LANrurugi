@@ -179,7 +179,7 @@ describe("RowStats", () => {
     expect(line).toMatch(/23:10:18|11:10:18/)
   })
 
-  it("breaks a finished run down into queueing, transfer and ingest", () => {
+  it("leaves queueing out of a finished run's elapsed time", () => {
     const started = new Date(2026, 9, 7, 10, 0, 0).getTime()
     vi.setSystemTime(started + 3_600_000)
     renderStats(
@@ -201,14 +201,12 @@ describe("RowStats", () => {
     )
 
     const line = screen.getByText(/started today/).textContent ?? ""
-    expect(line).toMatch(/queued 13:03/)
-    expect(line).toMatch(/downloading 4:27/)
-    expect(line).toMatch(/ingesting 0:06/)
-    // The headline figure says what it measures, now that the segments sit beside it.
-    expect(line).toMatch(/17:36 total \(queue included\)/)
+    // 4:27 transferring + 0:06 ingest; the 13:03 of queueing only shows in the tooltip.
+    expect(line).toMatch(/4:33 elapsed/)
+    expect(line).not.toMatch(/queued/)
   })
 
-  it("keeps the breakdown for a finished row whose job record is gone", () => {
+  it("still leaves queueing out for a finished row whose job record is gone", () => {
     // The registry is in-process only: a restart drops the job, and the item's own copy of the
     // timeline is then the only thing that can still separate transfer time from queueing.
     const started = new Date(2026, 9, 7, 10, 0, 0).getTime()
@@ -232,10 +230,8 @@ describe("RowStats", () => {
     )
 
     const line = screen.getByText(/started today/).textContent ?? ""
-    expect(line).toMatch(/queued 0:07/)
-    expect(line).toMatch(/downloading 0:08/)
-    expect(line).toMatch(/ingesting 0:00/)
-    expect(line).toMatch(/0:16 total \(queue included\)/)
+    expect(line).toMatch(/0:08 elapsed/)
+    expect(line).not.toMatch(/queued/)
     // The rate is the one persisted with the item, not a whole-span derivation.
     expect(line).toContain("4.0 MB/s")
   })

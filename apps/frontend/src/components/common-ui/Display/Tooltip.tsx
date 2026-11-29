@@ -144,8 +144,15 @@ export function Tooltip({
   }
 
   /** Only a mouse opens on hover; a finger opens the bubble by holding still instead. */
-  function openFromHover() {
+  function openFromHover(e: React.MouseEvent) {
     if (pointerType.current !== "mouse") return
+    // A tooltip nested inside this one (a figure's tooltip within a queue row's preview) gets the
+    // hover: React bubbles it on to here, and opening would close the inner bubble at once. That
+    // covers the inner bubble too, which is portalled out of this trigger's DOM.
+    const target = e.target instanceof Element ? e.target : null
+    if (target && !bubbleBoxRef.current?.contains(target)) {
+      if (target.closest("[data-tooltip-trigger]") !== wrapperRef.current) return
+    }
     open()
   }
 
@@ -299,6 +306,7 @@ export function Tooltip({
   return (
     <span
       ref={wrapperRef}
+      data-tooltip-trigger=""
       style={{
         position: "relative",
         display: "inline-flex",

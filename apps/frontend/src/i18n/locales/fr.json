@@ -496,7 +496,6 @@
   "upload.phaseQueued": "En file {{duration}}",
   "upload.phaseTransfer": "Téléchargement {{duration}}",
   "upload.phaseIngest": "Importation {{duration}}",
-  "upload.statElapsedIncludingQueue": "{{duration}} au total (file incluse)",
   "upload.statRateTransferOnly": "Le débit moyen ne couvre que le transfert (sans la file ni l'importation)",
   "upload.typeInYourUrlsSeparated": "Type in your URLs (separated by a newline), and click the queue button.",
   "URL to search.": "URL to search.",

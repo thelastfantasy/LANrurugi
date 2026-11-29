@@ -626,7 +626,7 @@
   "upload.phaseQueued": "排隊 {{duration}}",
   "upload.phaseTransfer": "下載 {{duration}}",
   "upload.phaseIngest": "入庫 {{duration}}",
-  "upload.statElapsedIncludingQueue": "總耗時 {{duration}}（含排隊）",
+  "upload.elapsedBreakdown": "下載 {{transfer}} + 入庫 {{ingest}}（另排隊 {{queued}}，不計入耗時）",
   "upload.statRateTransferOnly": "平均速率僅計傳輸階段（不含排隊與入庫）",
   "upload.typeInYourUrlsSeparated": "Type in your URLs (separated by a newline), and click the queue button.",
   "URL to search.": "要搜尋的 URL。",

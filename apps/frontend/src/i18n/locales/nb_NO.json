@@ -445,7 +445,6 @@
   "upload.phaseQueued": "I kø {{duration}}",
   "upload.phaseTransfer": "Nedlasting {{duration}}",
   "upload.phaseIngest": "Innlesing {{duration}}",
-  "upload.statElapsedIncludingQueue": "{{duration}} totalt (kø inkludert)",
   "upload.statRateTransferOnly": "Gjennomsnittshastigheten gjelder bare overføringen (uten kø og innlesing)",
   "upload.typeInYourUrlsSeparated": "Type in your URLs (separated by a newline), and click the queue button.",
   "URL to search.": "URL to search.",

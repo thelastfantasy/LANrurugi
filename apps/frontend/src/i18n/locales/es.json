@@ -435,7 +435,6 @@
   "upload.phaseQueued": "En cola {{duration}}",
   "upload.phaseTransfer": "Descarga {{duration}}",
   "upload.phaseIngest": "Importación {{duration}}",
-  "upload.statElapsedIncludingQueue": "{{duration}} en total (cola incluida)",
   "upload.statRateTransferOnly": "La velocidad media solo cubre la transferencia (sin cola ni importación)",
   "upload.typeInYourUrlsSeparated": "Type in your URLs (separated by a newline), and click the queue button.",
   "URL to search.": "URL to search.",
