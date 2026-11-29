@@ -1207,7 +1207,7 @@
   "upload.phaseQueued": "queued {{duration}}",
   "upload.phaseTransfer": "downloading {{duration}}",
   "upload.phaseIngest": "ingesting {{duration}}",
-  "upload.statElapsedIncludingQueue": "{{duration}} total (queue included)",
+  "upload.elapsedBreakdown": "downloading {{transfer}} + ingesting {{ingest}} (plus {{queued}} queued, not counted)",
   "upload.statRateTransferOnly": "Average rate covers the transfer only (no queueing or ingest)",
   "upload.typeInYourUrlsSeparated": "Type in your URLs (separated by a newline), and click the queue button.",
   "URL not found in database.": "URL not found in database.",
