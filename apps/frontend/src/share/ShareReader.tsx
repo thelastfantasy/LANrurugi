@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { Select } from "@/components/common-ui/Form"
 import { useReaderSettings } from "@/hooks/useReaderSettings"
+import { listenShortcutKeys } from "@/hooks/useShortcutKeys"
 import { withImageCapabilities } from "@/lib/utils/imageFormatSupport"
 import { fetchPageFileInfo, type ResizedPageInfo } from "@/lib/utils/imageMeta"
 import { displayTocName } from "@/lib/utils/tocValidation"
@@ -135,8 +136,7 @@ export function ShareReader({
       }
       e.preventDefault()
     }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    return listenShortcutKeys(window, onKey)
   }, [toward, go, goTo, count, rtl, updateSettings, onClose])
 
   const url = pages?.[index]

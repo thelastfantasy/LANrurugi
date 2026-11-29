@@ -41,6 +41,7 @@ export function CompactTableRow({
       ref={setRowEl}
       key={archive.arcid}
       className={selectedIds.includes(archive.arcid) ? "msm-selected" : undefined}
+      data-page-peek={archive.arcid}
       onContextMenu={(e) => onContextMenu(e, archive)}
     >
       <td className="itd title" style={{ textAlign: "left" }}>

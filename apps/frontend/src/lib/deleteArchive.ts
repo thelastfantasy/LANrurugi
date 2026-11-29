@@ -51,6 +51,7 @@ export async function deleteArchiveToBin({
   toast({
     heading: t("recycleBin.movedToBin"),
     icon: "success",
+    countdown: true,
     action: {
       label: t("recycleBin.undo"),
       onClick: () => {
