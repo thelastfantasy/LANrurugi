@@ -419,16 +419,19 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
         <br />
         <h2>{t("settings.selectACategoryToShow")}</h2>
         <br />
-        <Button id="plugin-config" onClick={() => navigate(routes.pluginSettings())}>
-          {t("common.pluginConfiguration")}
-        </Button>{" "}
-        <Button id="backup" onClick={() => navigate(routes.backup())}>
-          {t("settings.databaseBackupRestore")}
-        </Button>{" "}
-        {/* Renders nothing when the deployment switched the wizard off — see its own docs. */}
-        <WizardRerunButton />
-        <DiagnosticsButton />
-        <br />
+        {/* A flex row with one gap, so a button that renders nothing (or wraps) leaves no uneven
+            space behind, as inline buttons separated by text spaces did. */}
+        <div className="flex flex-wrap justify-center gap-1.5">
+          <Button id="plugin-config" onClick={() => navigate(routes.pluginSettings())}>
+            {t("common.pluginConfiguration")}
+          </Button>
+          <Button id="backup" onClick={() => navigate(routes.backup())}>
+            {t("settings.databaseBackupRestore")}
+          </Button>
+          {/* Renders nothing when the deployment switched the wizard off — see its own docs. */}
+          <WizardRerunButton />
+          <DiagnosticsButton />
+        </div>
         <br />
         <Button id="return" onClick={() => navigate(routes.library())}>
           {t("common.returnToLibrary")}
@@ -437,10 +440,12 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
         {status && <p style={{ fontSize: FONT_SIZE_SM }}>{status}</p>}
 
         <hr style={{ margin: "12px 0" }} />
-        <LanguageSelector variant="stdbtn" />{" "}
-        <Button id="logout" onClick={() => void handleLogout()}>
-          {t("settings.logout")}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <LanguageSelector variant="stdbtn" />
+          <Button id="logout" onClick={() => void handleLogout()}>
+            {t("settings.logout")}
+          </Button>
+        </div>
       </div>
 
       <form

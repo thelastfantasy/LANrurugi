@@ -119,8 +119,16 @@ export interface ResourceModelUsage {
 
 export interface ResourceModels {
   usage: ResourceModelUsage[]
-  in_process: { name: string; loaded: string }[]
+  workers: ResourceModelWorker[]
   note: string
+}
+
+/** A model helper process kind; `pids` is empty while none is running (they exit when idle). */
+export interface ResourceModelWorker {
+  worker: string
+  models: string[]
+  pids: number[]
+  rss_bytes?: number
 }
 
 export interface ResourceQueues {
@@ -150,6 +158,8 @@ export interface ResourceRedis {
   uptime_seconds: number | null
   persistence_ok: boolean | null
   rdb_last_save_at: number | null
+  /** Redis shares this container (the bundled image) without being in the server's process tree. */
+  in_this_container?: boolean | null
 }
 
 export interface ResourceNetwork {
@@ -241,4 +251,47 @@ export interface ResourceSample {
   tx_rate_bps?: number | null
   io_read_bytes?: number
   io_write_bytes?: number
+}
+
+/** `GET /api/resources/memory`: the server process's memory, read on request. */
+export interface ServerMemory {
+  at: number
+  rss_bytes: number | null
+  allocator: AllocatorStats | null
+  allocator_unavailable?: string
+  regions: MemoryRegions | null
+  regions_unavailable?: string
+}
+
+export interface AllocatorStats {
+  name: string
+  in_use_bytes: number
+  free_bytes: number
+  mmapped_bytes: number
+  releasable_top_bytes: number
+  arenas?: number
+  arena_limit?: number
+  arena_limit_configured: boolean
+}
+
+export interface MemoryRegions {
+  heap_bytes: number
+  arena_bytes: number
+  arena_regions: number
+  other_anon_bytes: number
+  stack_bytes: number
+  binary_bytes: number
+  library_bytes: number
+  other_file_bytes: number
+  total_bytes: number
+  model_runtime_loaded: boolean
+}
+
+/** `POST /api/resources/memory/trim`. */
+export interface TrimResult {
+  rss_before_bytes: number | null
+  rss_after_bytes: number | null
+  released: boolean
+  unavailable?: string
+  memory: ServerMemory
 }

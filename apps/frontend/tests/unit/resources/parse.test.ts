@@ -62,7 +62,7 @@ describe("resource snapshot normalisation", () => {
     expect(snapshot.plugins.processes).toEqual([])
     expect(snapshot.processes.tree).toEqual([])
     expect(snapshot.models.usage).toEqual([])
-    expect(snapshot.models.in_process).toEqual([])
+    expect(snapshot.models.workers).toEqual([])
     expect(snapshot.queues.phase_p50_ms).toEqual({})
     expect(snapshot.queues.phase_p95_ms).toEqual({})
     expect(snapshot.redis?.keys).toEqual({})

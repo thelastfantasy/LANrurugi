@@ -20,8 +20,6 @@ import {
   useSetArchiveThumbnail,
   useSetTankoubonThumbnail,
   useSettings,
-  useStampedPages,
-  useStampedPagesForArchives,
   useUpdateTankoubon,
 } from "@/api/hooks"
 import type {
@@ -37,6 +35,7 @@ import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
 import { usePaginatedOverview } from "@/hooks/usePaginatedOverview"
 import { useShortcutKeys } from "@/hooks/useShortcutKeys"
+import { useStampedPageSet } from "@/hooks/useStampedPageSet"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import type { TankoubonChapter } from "@/hooks/useTankoubonReading"
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive"
@@ -324,15 +323,7 @@ export function ArchiveOverviewOverlay({
 
   // Legacy's `#filter-stamped` — marks stamped thumbnails and toggles a stamped-only view.
   // Tankoubon mode merges stamped pages across members, converted to global page numbers.
-  const singleStampedPages = useStampedPages(isTank ? null : archive.arcid)
-  const tankStampedPageQueries = useStampedPagesForArchives(isTank ? (tankChapters ?? []).map((c) => c.arcId) : [])
-  const stampedPageSet = isTank
-    ? new Set(
-        (tankChapters ?? []).flatMap((chapter, i) =>
-          (tankStampedPageQueries[i]?.data?.result ?? []).map((localPage) => String(chapter.startPage + Number(localPage) - 1)),
-        ),
-      )
-    : new Set(singleStampedPages.data?.result ?? [])
+  const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
   const [removeTocMenuAt, setRemoveTocMenuAt] = useState<DOMRect | null>(null)
   const [editTocMenuAt, setEditTocMenuAt] = useState<DOMRect | null>(null)

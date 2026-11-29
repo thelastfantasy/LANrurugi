@@ -210,35 +210,30 @@ export function RowStats({
         })
     : null
   const startedParts = [startedLabel].filter(Boolean) as string[]
-  // Where the time went, when the server reports a timeline: the three phases a user can act on.
-  // A job without one keeps the single elapsed figure below rather than gaining three zeroed
-  // segments — an older server or a maintenance job must not look like a 0:00 download.
-  const phaseSegments = breakdown
-    ? [
-        {
-          key: "queued",
-          open: breakdown.currentPhase === "queued",
-          text: t("upload.phaseQueued", { duration: formatDuration(breakdown.queuedMs) }),
-        },
-        {
-          key: "transfer",
-          open: breakdown.currentPhase === "transfer",
-          text: t("upload.phaseTransfer", { duration: formatDuration(breakdown.transferMs) }),
-        },
-        {
-          key: "ingest",
-          open: breakdown.currentPhase === "ingest",
-          text: t("upload.phaseIngest", { duration: formatDuration(breakdown.ingestMs) }),
-        },
-      ]
+  // Where the time went, when the server reports a timeline: shown only as the elapsed figure's
+  // tooltip, so the row itself stays one short line.
+  // Elapsed leaves the queueing out: time spent waiting for a free slot says nothing about this
+  // download. The tooltip splits it into whole seconds that add up to the figure shown (ingest
+  // takes the rounding), and names the queueing apart. While the job is still waiting, the waiting
+  // itself is the figure worth showing.
+  const elapsedMs = breakdown ? breakdown.totalMs - breakdown.queuedMs : durationMs
+  const elapsedSeconds = elapsedMs != null ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0
+  const transferSeconds = breakdown
+    ? Math.min(elapsedSeconds, Math.floor(breakdown.transferMs / 1000))
+    : 0
+  const phaseBreakdown = breakdown
+    ? t("upload.elapsedBreakdown", {
+        transfer: formatDuration(transferSeconds * 1000),
+        ingest: formatDuration((elapsedSeconds - transferSeconds) * 1000),
+        queued: formatDuration(breakdown.queuedMs),
+      })
     : null
-  // The headline duration now says what it always measured — the whole job, queueing included;
-  // beside the breakdown, an unqualified "elapsed" would read as the transfer's own time.
-  const elapsedText = breakdown
-    ? t("upload.statElapsedIncludingQueue", { duration: formatDuration(breakdown.totalMs) })
-    : durationMs != null
-      ? t("upload.statElapsed", { duration: formatDuration(durationMs) })
-      : null
+  const elapsedText =
+    breakdown?.currentPhase === "queued"
+      ? t("upload.phaseQueued", { duration: formatDuration(breakdown.queuedMs) })
+      : elapsedMs != null
+        ? t("upload.statElapsed", { duration: formatDuration(elapsedMs) })
+        : null
   // The size is kept out of the wrapped text: on a phone it sits on the right of the two-line
   // block, vertically centered, so the numbers stay readable instead of trailing a wrapped line.
   const averageText =
@@ -249,29 +244,29 @@ export function RowStats({
       : null
   // The narrow line keeps the three phases and the remaining time, and drops the total: on a phone
   // the two already add up to it, and width is the scarce thing there.
-  const transferParts = [
-    ...(phaseSegments ?? []).map((segment) => segment.text),
-    ...(phaseSegments ? [] : [elapsedText]),
-    ...(remainingText ? [remainingText] : []),
-  ].filter(Boolean) as string[]
+  const transferParts = [elapsedText, ...(remainingText ? [remainingText] : [])].filter(
+    Boolean,
+  ) as string[]
   // The two figures on the right of the narrow layout: the rate keeps its /s suffix without the
   // "average" label, which the row's context already supplies.
   const speedText = average != null ? `${formatBytes(average)}/s` : null
   const sizeText = bytes != null ? formatBytes(bytes) : null
   const segments: { key: string; node: React.ReactNode }[] = []
   if (startedParts.length > 0) segments.push({ key: "started", node: startedParts.join(" · ") })
-  for (const segment of phaseSegments ?? []) {
-    // The running phase keeps the row's own opacity while its neighbours step back: same text
-    // colour, no new class and therefore no per-theme colour to keep in sync.
+  if (elapsedText) {
     segments.push({
-      key: `phase-${segment.key}`,
-      node: <span style={{ opacity: segment.open ? 1 : 0.6 }}>{segment.text}</span>,
+      key: "elapsed",
+      node: phaseBreakdown ? (
+        <Tooltip label={phaseBreakdown} wrapperStyle={{ display: "inline" }}>
+          {elapsedText}
+        </Tooltip>
+      ) : (
+        elapsedText
+      ),
     })
   }
-  if (elapsedText) segments.push({ key: "elapsed", node: elapsedText })
   if (averageText) {
-    // The rate is measured over the transfer window alone — worth a qualifier once the row shows
-    // queueing and ingest as separate figures, or "4.2 MB/s avg" reads as covering all of them.
+    // The rate is measured over the transfer window alone, which the tooltip says.
     segments.push({
       key: "average",
       node: (

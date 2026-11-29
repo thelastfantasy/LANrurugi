@@ -11,6 +11,7 @@
 pub mod alerts;
 pub mod api;
 pub mod gpu;
+pub mod memory;
 pub mod model;
 pub mod models;
 pub mod portable;
@@ -83,6 +84,7 @@ pub async fn collect(state: &AppState) -> ResourceSnapshot {
     let jobs = state.jobs.list_all().await;
     let queue = state.download_queue.list_all().await.unwrap_or_default();
 
+    let model_workers = models::workers(&blocking.processes.tree);
     let mut snapshot = ResourceSnapshot {
         at,
         monotonic_ms: 0,
@@ -108,7 +110,7 @@ pub async fn collect(state: &AppState) -> ResourceSnapshot {
         processes: blocking.processes,
         models: ModelsSection {
             usage: models::usage(state).await,
-            in_process: models::in_process(),
+            workers: model_workers,
             note: models::NOTE.to_string(),
         },
         queues: queue_section(&jobs, &queue),
@@ -424,7 +426,11 @@ async fn redis_section(state: &AppState) -> (Option<RedisSection>, Option<String
     .await;
 
     match fetched {
-        Ok(text) => (Some(parse_redis_info(&text)), None),
+        Ok(text) => {
+            let mut section = parse_redis_info(&text);
+            section.in_this_container = section.process_id.map(procfs::is_redis_in_own_cgroup);
+            (Some(section), None)
+        }
         Err(reason) => (None, Some(format!("info_failed: {reason}"))),
     }
 }
@@ -475,6 +481,7 @@ pub fn parse_redis_info(text: &str) -> RedisSection {
             .get("rdb_last_bgsave_status")
             .map(|status| *status == "ok"),
         rdb_last_save_at: number("rdb_last_save_time").map(|secs| secs as i64 * 1000),
+        in_this_container: None,
     }
 }
 
