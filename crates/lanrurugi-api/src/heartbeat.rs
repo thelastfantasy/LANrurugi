@@ -1,4 +1,4 @@
-//! Anonymous startup heartbeat, one request per installation per day (opt-out).
+//! Anonymous heartbeat, one request per installation per day while it runs (opt-out).
 //!
 //! This is *not* diagnostics: `diagnostics` captures errors locally and only ever leaves the
 //! machine through an administrator-opened forwarding window. The heartbeat is the opposite — it
@@ -23,10 +23,14 @@ use serde_json::json;
 
 /// Random per-install id, created on first run and kept for the installation's lifetime.
 const INSTANCE_ID_KEY: &str = "LANRURUGI_INSTANCE_ID";
-/// UTC day of the last successful send (`YYYY-MM-DD`), so a restart does not send twice.
+/// `<UTC day> <version>` of the last successful send, so a restart does not send twice but an
+/// upgrade on the same day still reports the new version.
 const LAST_SENT_KEY: &str = "LANRURUGI_HEARTBEAT_LAST";
 /// Kept a few days past the send it records, purely so a clock-skewed restart still sees it.
 const LAST_SENT_TTL_SECS: u64 = 3 * 86_400;
+/// How often a running instance re-checks whether today's heartbeat is due. Only a Redis read
+/// unless the UTC day has turned, so an instance that is never restarted is still counted daily.
+const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// The project's own sink, baked into the source rather than into one packaging.
 ///
@@ -78,10 +82,13 @@ pub fn spawn(redis: RedisDbs, options: Options) {
         return;
     };
     tokio::spawn(async move {
-        if let Err(error) = send_once(&redis, &url).await {
-            // Debug, not warn: an unreachable sink is an ordinary condition for a self-hosted
-            // instance behind a restrictive network, not something an operator needs to fix.
-            tracing::debug!(%error, "heartbeat: not sent");
+        loop {
+            if let Err(error) = send_once(&redis, &url).await {
+                // Debug, not warn: an unreachable sink is an ordinary condition for a self-hosted
+                // instance behind a restrictive network, not something an operator needs to fix.
+                tracing::debug!(%error, "heartbeat: not sent");
+            }
+            tokio::time::sleep(CHECK_INTERVAL).await;
         }
     });
 }
@@ -112,6 +119,12 @@ pub(crate) fn payload(instance_id: &str) -> serde_json::Value {
     })
 }
 
+/// What [`LAST_SENT_KEY`] holds after a send. A marker written by an older build (the day alone)
+/// never matches, so the first start after upgrading reports once.
+fn sent_marker(day: &str, version: &str) -> String {
+    format!("{day} {version}")
+}
+
 async fn send_once(redis: &RedisDbs, url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut conn = redis.config.get().await?;
 
@@ -131,9 +144,12 @@ async fn send_once(redis: &RedisDbs, url: &str) -> Result<(), Box<dyn std::error
         }
     };
 
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let marker = sent_marker(
+        &chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        crate::version::current_version(),
+    );
     let last: Option<String> = conn.get(LAST_SENT_KEY).await?;
-    if last.as_deref() == Some(today.as_str()) {
+    if last.as_deref() == Some(marker.as_str()) {
         return Ok(());
     }
 
@@ -151,7 +167,7 @@ async fn send_once(redis: &RedisDbs, url: &str) -> Result<(), Box<dyn std::error
     }
 
     let _: () = conn
-        .set_ex(LAST_SENT_KEY, &today, LAST_SENT_TTL_SECS)
+        .set_ex(LAST_SENT_KEY, &marker, LAST_SENT_TTL_SECS)
         .await?;
     tracing::info!(
         version = crate::version::current_version(),
@@ -163,6 +179,16 @@ async fn send_once(redis: &RedisDbs, url: &str) -> Result<(), Box<dyn std::error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upgrade_on_the_same_day_is_reported_but_a_restart_is_not() {
+        let sent = sent_marker("2026-11-29", "1.0.0-beta.9");
+        assert_eq!(sent, sent_marker("2026-11-29", "1.0.0-beta.9"));
+        assert_ne!(sent, sent_marker("2026-11-29", "1.0.0-beta.10"));
+        assert_ne!(sent, sent_marker("2026-11-30", "1.0.0-beta.9"));
+        // An older build stored the day alone; it must not suppress the first send after upgrading.
+        assert_ne!("2026-11-29", sent_marker("2026-11-29", "1.0.0-beta.9"));
+    }
 
     #[test]
     fn debug_builds_report_nothing() {

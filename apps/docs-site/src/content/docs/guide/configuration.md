@@ -22,7 +22,7 @@ Docker 用 `-e` 或 compose 的 `environment`。注意镜像的启动命令里�
 | --- | --- | --- |
 | `LANRURUGI_BIND`<br>`--bind` | `[::]:3000` | 监听地址，写成一整个地址加端口，例如 `0.0.0.0:8080`。`[::]` 是双栈套接字（IPv4 和 IPv6 都在听）；主机没有 IPv6 时退回 `0.0.0.0` |
 | `LANRURUGI_REDIS_URL`<br>`--redis-url` | `redis://127.0.0.1:6379` | 只写 `host:port`，不要带库号：五个逻辑库由程序自己选 |
-| `LANRURUGI_TELEMETRY_URL`<br>`--telemetry-url` | 未设置 | 匿名启动心跳（每天一次，只含安装 ID、版本、架构）的接收端；不设就完全不发 |
+| `LANRURUGI_TELEMETRY_URL`<br>`--telemetry-url` | 未设置 | 匿名心跳（运行期间每天一次，升级当天再报一次新版本；只含安装 ID、版本、架构、系统和安装渠道）的接收端；不设时正式版发往项目自己的 `https://hb.lrrg.dev/v1/hb`，调试版不发 |
 | `LANRURUGI_NO_TELEMETRY`<br>`--no-telemetry` | `false` | 即使上面那个设了也不发 |
 
 ## 目录
