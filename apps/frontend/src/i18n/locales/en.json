@@ -111,6 +111,7 @@
   "Add from URL(s)": "Add from URL(s)",
   "upload.addFromYourComputer": "Add from your computer",
   "library.addTo": "Add to",
+  "reader.dynamicCategoryHint": "Dynamic category: archives matching its saved search belong to it automatically and cannot be removed by hand; it follows the archive’s tags.",
   "reader.addTo": "Add to : ",
   "library.addToCategory": "Add to Category",
   "Add to Category :": "Add to Category :",
