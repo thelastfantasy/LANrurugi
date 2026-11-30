@@ -2829,6 +2829,11 @@ export function Reader() {
         ...scrollPosition(),
       });
 
+      // With Ctrl/Cmd/Alt held the key belongs to the browser or the OS (Ctrl+K search, Ctrl+F,
+      // Alt+←), not to the reader. Ctrl/Cmd+P is the one combination the reader claims.
+      const claimed = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p";
+      if ((e.ctrlKey || e.metaKey || e.altKey) && !claimed) return;
+
       // The chapter OSD owns the keyboard while it is open: arrows/space must not fall through to
       // the page-turning shortcuts on the reader behind it.
       if (overlay === "chapters") {

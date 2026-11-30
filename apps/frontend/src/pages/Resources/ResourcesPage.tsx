@@ -1,9 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaCircleQuestion } from "react-icons/fa6"
 
-import { fetchJson, sendJson } from "@/api/client"
+import { fetchJson } from "@/api/client"
 import { Tooltip } from "@/components/common-ui/Display/Tooltip"
 import { note, setResourceContext } from "@/diagnostics/sdk"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -31,13 +31,14 @@ import {
 } from "./health"
 import { Sparkline } from "./Sparkline"
 import type {
+  JobKindMemory,
   ResourceDisk,
   ResourceModelWorker,
   ResourcePluginProcess,
   ResourceProcessEntry,
   ResourceSnapshot,
   ServerMemory,
-  TrimResult,
+  StructureUsage,
 } from "./types"
 import { useResourceStream } from "./useResourceStream"
 
@@ -759,7 +760,6 @@ function Note({ text }: { text: string }) {
  * in the sampler. */
 function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefined) => string }) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
   const memory = useQuery({
     queryKey: ["resources", "memory"],
     queryFn: () => fetchJson<ServerMemory>("/resources/memory"),
@@ -767,20 +767,15 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
     refetchInterval: MEMORY_REFRESH_MS,
     refetchIntervalInBackground: false,
   })
-  const trim = useMutation({
-    mutationFn: () => sendJson<TrimResult>("POST", "/resources/memory/trim"),
-    onSuccess: (result) => queryClient.setQueryData(["resources", "memory"], result.memory),
-  })
   const data = memory.data
   const allocator = data?.allocator ?? null
   const regions = data?.regions ?? null
-  const busy = trim.isPending
+  const mimalloc = allocator?.name === "mimalloc"
   const retained =
     allocator && allocator.in_use_bytes + allocator.free_bytes > 0
       ? (allocator.free_bytes / (allocator.in_use_bytes + allocator.free_bytes)) * 100
       : null
-  const result = trim.data
-  const failure = memory.error ?? trim.error
+  const failure = memory.error
 
   return (
     <>
@@ -794,6 +789,7 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
               <Row label={t("settings.resources.memoryAllocator")} value={reason(data.allocator_unavailable)} />
             ) : (
               <>
+                <Row label={t("settings.resources.memoryAllocator")} value={allocator.name} />
                 <Row
                   label={t("settings.resources.allocatorInUse")}
                   value={bytes(allocator.in_use_bytes)}
@@ -802,50 +798,30 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
                 <Row
                   label={t("settings.resources.allocatorFree")}
                   value={`${bytes(allocator.free_bytes)} · ${percent(retained) ?? missing}`}
-                  hint={t("settings.resources.allocatorFreeHint")}
+                  hint={t(mimalloc ? "settings.resources.allocatorFreeHintMimalloc" : "settings.resources.allocatorFreeHint")}
                   level={levelFor(retained, 50, 75)}
                 />
-                <Row label={t("settings.resources.allocatorMmapped")} value={bytes(allocator.mmapped_bytes)} />
-                <Row
-                  label={t("settings.resources.allocatorArenas")}
-                  value={t(
-                    allocator.arena_limit_configured
-                      ? "settings.resources.arenasConfigured"
-                      : "settings.resources.arenasDefault",
-                    { count: allocator.arenas ?? missing, limit: allocator.arena_limit ?? missing },
-                  )}
-                  hint={t("settings.resources.allocatorArenasHint")}
-                />
+                {/* glibc-only readings: mimalloc has no separate large-block count and no arenas. */}
+                {!mimalloc && (
+                  <>
+                    <Row label={t("settings.resources.allocatorMmapped")} value={bytes(allocator.mmapped_bytes)} />
+                    <Row
+                      label={t("settings.resources.allocatorArenas")}
+                      value={t(
+                        allocator.arena_limit_configured
+                          ? "settings.resources.arenasConfigured"
+                          : "settings.resources.arenasDefault",
+                        { count: allocator.arenas ?? missing, limit: allocator.arena_limit ?? missing },
+                      )}
+                      hint={t("settings.resources.allocatorArenasHint")}
+                    />
+                  </>
+                )}
               </>
             )}
           </>
         )}
-        <tr>
-          <td colSpan={3} className="resources-actions">
-            <button
-              type="button"
-              className="stdbtn"
-              disabled={busy || !allocator}
-              onClick={() => trim.mutate()}
-            >
-              {t("settings.resources.memoryTrim")}
-            </button>
-          </td>
-        </tr>
-        {result ? (
-          <Note
-            text={
-              result.unavailable
-                ? reason(result.unavailable)
-                : t(result.released ? "settings.resources.trimDone" : "settings.resources.trimNothing", {
-                    before: bytes(result.rss_before_bytes),
-                    after: bytes(result.rss_after_bytes),
-                  })
-            }
-          />
-        ) : (
-          <Note text={t("settings.resources.memoryTrimHint")} />
-        )}
+        <Note text={t("settings.resources.memoryRefreshHint")} />
       </Group>
 
       <Group title={t("settings.resources.memoryRegionsTitle")}>
@@ -858,20 +834,24 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
             <Row
               label={t("settings.resources.regionHeap")}
               value={bytes(regions.heap_bytes)}
-              hint={t("settings.resources.regionHeapHint")}
+              hint={t(mimalloc ? "settings.resources.regionHeapHintMimalloc" : "settings.resources.regionHeapHint")}
             />
-            <Row
-              label={t("settings.resources.regionArenas")}
-              value={t("settings.resources.regionArenasValue", {
-                bytes: bytes(regions.arena_bytes),
-                count: regions.arena_regions,
-              })}
-              hint={t("settings.resources.regionArenasHint")}
-            />
+            {!mimalloc && (
+              <Row
+                label={t("settings.resources.regionArenas")}
+                value={t("settings.resources.regionArenasValue", {
+                  bytes: bytes(regions.arena_bytes),
+                  count: regions.arena_regions,
+                })}
+                hint={t("settings.resources.regionArenasHint")}
+              />
+            )}
             <Row
               label={t("settings.resources.regionOtherAnon")}
               value={bytes(regions.other_anon_bytes)}
-              hint={t("settings.resources.regionOtherAnonHint")}
+              hint={t(
+                mimalloc ? "settings.resources.regionOtherAnonHintMimalloc" : "settings.resources.regionOtherAnonHint",
+              )}
             />
             <Row label={t("settings.resources.regionStack")} value={bytes(regions.stack_bytes)} />
             <Row
@@ -894,7 +874,65 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
           </>
         )}
       </Group>
+
+      {data?.structures && data.structures.length > 0 && (
+        <StructuresGroup structures={data.structures} inUse={mimalloc ? (allocator?.in_use_bytes ?? null) : null} />
+      )}
+      {data?.job_kinds && data.job_kinds.length > 0 && <JobKindsGroup kinds={data.job_kinds} />}
     </>
+  )
+}
+
+/** Each long-lived structure's own estimate, then what the counted total leaves unexplained. */
+function StructuresGroup({ structures, inUse }: { structures: StructureUsage[]; inUse: number | null }) {
+  const { t } = useTranslation()
+  const counted = structures.reduce((sum, s) => sum + (s.bytes ?? 0), 0)
+  return (
+    <Group title={t("settings.resources.structuresTitle")}>
+      {structures.map((s) => (
+        <Row
+          key={s.key}
+          label={t(`settings.resources.structure.${s.key}`, { defaultValue: s.key })}
+          value={
+            s.entries != null
+              ? t("settings.resources.structureValue", { bytes: bytes(s.bytes), count: s.entries })
+              : bytes(s.bytes)
+          }
+          hint={t(`settings.resources.structureHint.${s.key}`, { defaultValue: "" }) || undefined}
+          level={s.bounded ? undefined : "warn"}
+        />
+      ))}
+      {inUse != null && (
+        <Row
+          label={t("settings.resources.structureOther")}
+          value={bytes(Math.max(0, inUse - counted))}
+          hint={t("settings.resources.structureOtherHint")}
+        />
+      )}
+      <Note text={t("settings.resources.structuresNote")} />
+    </Group>
+  )
+}
+
+/** How much the process's memory rose during recent runs of each job kind. */
+function JobKindsGroup({ kinds }: { kinds: JobKindMemory[] }) {
+  const { t } = useTranslation()
+  return (
+    <Group title={t("settings.resources.jobKindsTitle")}>
+      {kinds.map((k) => (
+        <Row
+          key={k.kind}
+          label={k.kind}
+          value={t("settings.resources.jobKindValue", {
+            median: bytes(k.median_increase_bytes),
+            max: bytes(k.max_increase_bytes),
+            runs: k.runs,
+            overlapped: k.overlapped_runs,
+          })}
+        />
+      ))}
+      <Note text={t("settings.resources.jobKindsNote")} />
+    </Group>
   )
 }
 

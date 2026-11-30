@@ -67,6 +67,16 @@ impl RecommendService {
         }
     }
 
+    /// Cached vectors and their approximate bytes, for the resources page.
+    pub fn vector_usage(&self) -> (usize, usize) {
+        let cache = self.vectors.lock().unwrap();
+        let bytes = cache
+            .iter()
+            .map(|(id, (title, vector))| id.len() + title.len() + vector.len() * 4)
+            .sum();
+        (cache.len(), bytes)
+    }
+
     /// Whether the embed worker currently has a live, connected session — informational only
     /// (`health.rs`'s own reporting), same role the pre-refactor `Embedder::is_some()` check
     /// played. Unlike that check, `false` here does *not* mean recommendations are unavailable —
@@ -150,7 +160,11 @@ impl RecommendService {
         // re-lock to insert. A failed individual embed (`.ok()`) is skipped rather than failing
         // the whole request — same degrade-gracefully behavior the pre-refactor `filter_map` had.
         let missing: Vec<(String, String)> = {
-            let cache = self.vectors.lock().unwrap();
+            let mut cache = self.vectors.lock().unwrap();
+            // Deleted archives leave the cache here, the one place that sees the whole library.
+            let live: std::collections::HashSet<&str> =
+                candidates.iter().map(|c| c.id.as_str()).collect();
+            cache.retain(|id, _| live.contains(id.as_str()));
             candidates
                 .iter()
                 .filter(|c| cache.get(&c.id).map(|(t, _)| t.as_str()) != Some(c.title.as_str()))

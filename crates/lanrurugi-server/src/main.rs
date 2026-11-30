@@ -239,7 +239,15 @@ struct BenchArgs {
     interactive_load_iterations: usize,
 }
 
+/// mimalloc rather than the platform allocator: glibc kept most of a long-running server's freed
+/// memory in per-thread arenas it could not return, and a compiled-in choice covers every
+/// packaging at once, unlike `MALLOC_ARENA_MAX`.
+#[global_allocator]
+static GLOBAL: lanrurugi_api::resources::memory::TrackedMimalloc =
+    lanrurugi_api::resources::memory::TrackedMimalloc;
+
 fn main() -> anyhow::Result<()> {
+    lanrurugi_api::resources::memory::disable_huge_pages();
     // Before any thread exists (it sets environment variables): a native package finds its own
     // frontend, plugins, libraries and models next to the executable.
     let from_install_prefix = lanrurugi_server::install_layout::apply();
@@ -1102,6 +1110,20 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                     started.elapsed(),
                     15,
                 );
+            }
+        });
+    }
+
+    // Jobs record the process's allocated bytes at start, peak and end; the peak needs a reading
+    // while they run. Twice a second, and only a lock check when no job is active.
+    lanrurugi_core::jobs::set_memory_gauge(lanrurugi_api::resources::memory::in_use_bytes);
+    {
+        let jobs = state.jobs.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+            loop {
+                interval.tick().await;
+                jobs.sample_memory().await;
             }
         });
     }

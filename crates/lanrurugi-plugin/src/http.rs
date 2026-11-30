@@ -30,6 +30,11 @@ const MAX_INFLIGHT_REQUESTS: usize = 16;
 /// Upper bound on a relayed body (a plugin pulling something huge should fail loudly, in the
 /// plugin, rather than through the host's own memory).
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Revalidation store bounds. Without them every distinct URL with a validator stayed for the
+/// process's lifetime; past either one the least recently used responses are dropped (which only
+/// costs a full refetch).
+const STORE_MAX_ENTRIES: usize = 512;
+const STORE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Redirect limit used when a plugin asks to follow redirects without naming a count.
 const DEFAULT_REDIRECT_LIMIT: usize = 10;
 /// Whole-request budget. Deliberately well under the pool's own per-call timeout
@@ -79,6 +84,69 @@ struct Stored {
     body: String,
     etag: Option<String>,
     last_modified: Option<String>,
+    /// Tick of the last lookup or insert, for least-recently-used eviction.
+    used: u64,
+}
+
+impl Stored {
+    fn size(&self) -> usize {
+        self.body.len()
+            + self.url.len()
+            + self
+                .headers
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    entries: HashMap<String, Stored>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl Store {
+    fn get(&mut self, key: &str) -> Option<&Stored> {
+        self.tick += 1;
+        let tick = self.tick;
+        let entry = self.entries.get_mut(key)?;
+        entry.used = tick;
+        Some(entry)
+    }
+
+    fn insert(&mut self, key: String, mut entry: Stored) {
+        let size = entry.size();
+        if size > STORE_MAX_BYTES {
+            self.remove(&key);
+            return;
+        }
+        self.tick += 1;
+        entry.used = self.tick;
+        self.remove(&key);
+        while !self.entries.is_empty()
+            && (self.entries.len() >= STORE_MAX_ENTRIES || self.bytes + size > STORE_MAX_BYTES)
+        {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, stored)| stored.used)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(oldest) => self.remove(&oldest),
+                None => break,
+            }
+        }
+        self.bytes += size;
+        self.entries.insert(key, entry);
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes -= old.size();
+        }
+    }
 }
 
 /// Cache key for [`HostHttp::redirecting_clients`]: the redirect limit, the declared hosts, and the
@@ -100,7 +168,7 @@ pub struct HostHttp {
     /// so keying by limit alone would hand a plugin a client built from another plugin's allow-list
     /// (`0` = hand the 3xx back, which needs no client of its own).
     redirecting_clients: Mutex<HashMap<ClientKey, reqwest::Client>>,
-    store: Mutex<HashMap<String, Stored>>,
+    store: Mutex<Store>,
     inflight: Singleflight<String, Arc<Result<RelayResponse, String>>>,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
@@ -116,7 +184,7 @@ impl HostHttp {
             )
             .unwrap_or_else(|_| lanrurugi_core::http_client::default_client()),
             redirecting_clients: Mutex::new(HashMap::new()),
-            store: Mutex::new(HashMap::new()),
+            store: Mutex::new(Store::default()),
             inflight: Singleflight::new(MAX_INFLIGHT_REQUESTS),
             hosts: Mutex::new(HashMap::new()),
         }
@@ -171,7 +239,7 @@ impl HostHttp {
         // Revalidate rather than guess: whatever was stored for this exact request is only reused
         // if the origin answers 304 to a conditional request right now.
         let (conditional, stored) = {
-            let store = self.store.lock().await;
+            let mut store = self.store.lock().await;
             match store.get(&key) {
                 Some(entry) => (
                     Some((entry.etag.clone(), entry.last_modified.clone())),
@@ -288,6 +356,7 @@ impl HostHttp {
                         body,
                         etag,
                         last_modified,
+                        used: 0,
                     },
                 );
             }
@@ -368,7 +437,13 @@ impl HostHttp {
 
     /// Number of stored revalidatable responses — diagnostics and tests only.
     pub async fn stored_count(&self) -> usize {
-        self.store.lock().await.len()
+        self.store.lock().await.entries.len()
+    }
+
+    /// Stored responses and their approximate bytes, for the resources page.
+    pub async fn stored_usage(&self) -> (usize, usize) {
+        let store = self.store.lock().await;
+        (store.entries.len(), store.bytes)
     }
 }
 
@@ -466,6 +541,48 @@ fn redact(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stored(body_len: usize) -> Stored {
+        Stored {
+            status: 200,
+            headers: BTreeMap::new(),
+            url: String::new(),
+            body: "x".repeat(body_len),
+            etag: Some("e".to_string()),
+            last_modified: None,
+            used: 0,
+        }
+    }
+
+    #[test]
+    fn the_store_drops_the_least_recently_used_response_first() {
+        let mut store = Store::default();
+        for i in 0..STORE_MAX_ENTRIES {
+            store.insert(format!("k{i}"), stored(1));
+        }
+        // Touch the oldest so the second oldest becomes the eviction victim.
+        assert!(store.get("k0").is_some());
+        store.insert("new".to_string(), stored(1));
+        assert_eq!(store.entries.len(), STORE_MAX_ENTRIES);
+        assert!(store.entries.contains_key("k0"));
+        assert!(!store.entries.contains_key("k1"));
+        assert!(store.entries.contains_key("new"));
+    }
+
+    #[test]
+    fn the_store_stays_under_its_byte_budget() {
+        let mut store = Store::default();
+        let big = STORE_MAX_BYTES / 3 + 1;
+        for i in 0..3 {
+            store.insert(format!("k{i}"), stored(big));
+        }
+        assert_eq!(store.entries.len(), 2);
+        assert!(store.bytes <= STORE_MAX_BYTES);
+        assert!(!store.entries.contains_key("k0"));
+        // Replacing an entry does not count it twice.
+        store.insert("k2".to_string(), stored(10));
+        assert_eq!(store.bytes, big + 10);
+    }
 
     #[test]
     fn only_bodyless_get_and_head_may_be_replayed() {

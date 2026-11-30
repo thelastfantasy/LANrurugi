@@ -16,6 +16,7 @@ pub mod model;
 pub mod models;
 pub mod portable;
 pub mod procfs;
+pub mod structures;
 pub mod watch;
 
 use std::collections::{BTreeMap, HashMap};

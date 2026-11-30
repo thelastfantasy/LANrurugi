@@ -977,10 +977,21 @@ export interface JobRecord {
    *  total instead of a breakdown. At most one entry is still open (`ended_at` absent) while it runs;
    *  a finished/failed job has them all closed. */
   phases?: JobPhase[]
+  /** The whole process's allocated bytes while the job ran. Absent for jobs that never became
+   *  active, and from servers that do not count allocations. */
+  memory?: JobMemory
   result: unknown | null
   /** `true` when the result exceeded the server's size cap and was dropped (not partially kept). */
   result_truncated: boolean
   error: string | null
+}
+
+export interface JobMemory {
+  start_bytes: number
+  peak_bytes: number
+  end_bytes?: number
+  /** Another job was active at some point during this one, so its memory is in these numbers too. */
+  overlapped: boolean
 }
 
 export interface JobsResponse {

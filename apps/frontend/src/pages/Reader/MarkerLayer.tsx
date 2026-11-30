@@ -554,6 +554,8 @@ export function MarkerLayer({
     function onKeyDown(e: KeyboardEvent) {
       const active = document.activeElement
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return
+      // Ctrl/Cmd/Alt combinations (Ctrl+B, Ctrl+T) are the browser's, not stamp commands.
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       if (!selectedStampId) return
       const stamp = stamps.data?.result.find((s) => s.id === selectedStampId)
       const storedRect = stamp ? parseStampRect(stamp.rect) : null

@@ -44,7 +44,9 @@ ResourceSnapshot
 
 `ModelWorker`：`worker`（`embed`/`gpu`）、`models`（`embedding`；`ocr`、`inpainting`）、`pids`（按进程树里的 `comm` 找到的正在运行的进程，空闲退出时为空）、`rss_bytes`（这些进程之和）。原先的 `in_process` 只能报 `unknown`，而模型其实早已移到独立进程，因此换成这个。
 
-`ServerMemory`（`GET /api/resources/memory`，按需读取，不进采样）：`rss_bytes`、`allocator`（glibc 的 `mallinfo2`/`malloc_info`：`in_use_bytes`、`free_bytes`、`mmapped_bytes`、`releasable_top_bytes`、`arenas`、`arena_limit`、`arena_limit_configured`）、`regions`（`/proc/self/smaps` 按映射分类：主堆、64 MiB 对齐的线程内存池、其他匿名内存、主线程栈、程序文件、共享库、其他文件映射、合计，以及主进程是否映射了 ONNX Runtime，即翻译的文字检测模型是否已载入），读不到的部分为 `null` 并附 `*_unavailable`。`POST /api/resources/memory/trim` 调 `malloc_trim(0)`，返回前后的常驻内存与重读的 `ServerMemory`。
+`ServerMemory`（`GET /api/resources/memory`，按需读取，不进采样）：`rss_bytes`、`allocator`（服务端用 mimalloc：`in_use_bytes` 来自全局分配器里的在用字节计数，`free_bytes` 是常驻匿名内存超出在用的部分，没有内存池字段；退回 glibc 时为 `mallinfo2`/`malloc_info`：`in_use_bytes`、`free_bytes`、`mmapped_bytes`、`releasable_top_bytes`、`arenas`、`arena_limit`、`arena_limit_configured`）、`regions`（`/proc/self/smaps` 按映射分类：主堆、64 MiB 对齐的线程内存池、其他匿名内存、主线程栈、程序文件、共享库、其他文件映射、合计，以及主进程是否映射了 ONNX Runtime，即翻译的文字检测模型是否已载入），读不到的部分为 `null` 并附 `*_unavailable`。`structures`：常驻的进程内数据结构各自的条数与字节估算（`recommend_vectors`、`plugin_http_cache`、`job_results`、`book_info_cache`、`patch_hashes`、`resource_history`，载入后还有 `translation_runtime`、`geoip`），`bounded: false` 表示随作品库增长。`job_kinds`：每类任务最近 20 次运行的内存增量（峰值 − 开始）中位数与最大值，以及其中与其他任务重叠的次数。任务记录（`JobStatus.memory`）带开始、峰值（每 0.5 秒采样）、结束时的全进程在用字节和 `overlapped`。
+
+服务端全局分配器为 mimalloc，并在启动时关闭本进程的透明大页（`PR_SET_THP_DISABLE`）：大页里的内存无法按 mimalloc 的 64 KiB 粒度归还。原先的 `POST /api/resources/memory/trim` 已删除——mimalloc 空闲约 1 秒后自行归还，手动归还几乎无效果。
 
 `RedisSection.in_this_container`：Redis 的 `process_id` 在本进程的 pid 命名空间里是一个同 cgroup 的 `redis-server` 时为 `true`（自带 Redis 的镜像），此时它的 RSS 属于这个容器，但不在主进程的进程树里。
 
