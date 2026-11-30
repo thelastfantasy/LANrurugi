@@ -153,6 +153,25 @@ export function DownloadQueuePanel({
     return out
   }, [grouped, tabByGroup, tabsFor])
 
+  // When the chosen side empties (e.g. the manual rows were cleared) the group falls back to the
+  // other tab; the address follows, so a refresh or the reader's back button lands on what was shown.
+  const urlGroup = searchParams.get("queue_group")
+  const urlTab = searchParams.get("queue_tab")
+  useEffect(() => {
+    const groupItems = urlGroup ? grouped.get(urlGroup) : undefined
+    if (!urlGroup || !urlTab || !groupItems) return
+    const { tabs, tab } = tabsFor(groupItems, tabByGroup[urlGroup])
+    if (!tabs || tab === urlTab) return
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.set("queue_tab", tab)
+        return next
+      },
+      { replace: true },
+    )
+  }, [grouped, setSearchParams, tabByGroup, tabsFor, urlGroup, urlTab])
+
   const itemIds = useMemo(() => new Set(items.map((i) => i.id)), [items])
   // Excludes ids whose item has since moved out of a selectable state (e.g. an auto-selected
   // fresh upload that finished before the user unchecked it) — selection must track live state,
