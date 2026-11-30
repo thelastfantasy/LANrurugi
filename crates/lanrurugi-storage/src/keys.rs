@@ -208,6 +208,12 @@ pub fn archive_version_history_key(archive_id: &str) -> String {
     format!("LANRURUGI_ARCHIVE_VERSION_HISTORY_{archive_id}")
 }
 
+/// Additive, LANrurugi-only. Reverse of [`archive_version_history_key`]: every source that appears
+/// in a stored revision chain (normalised by `repository::revision_source_key`) → the archive ids
+/// whose chain lists it, comma-separated. Lets a source lookup find an archive holding *another*
+/// revision of the same work. Rebuilt from the chains on every start, so it can never drift for long.
+pub const REVISION_SOURCES_KEY: &str = "LANRURUGI_REVISION_SOURCES";
+
 // Sharing (specs/017-archive-sharing data-model.md). Additive, LANrurugi-only.
 
 /// One share's hash.

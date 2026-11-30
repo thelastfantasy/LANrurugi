@@ -176,6 +176,8 @@ async fn lookup_sources(
         }
     }
 
+    let revisions = revision_matches(&state, &unique, &source_equivalences, &unpublished).await;
+
     let mut matches: Map<String, Value> = Map::with_capacity(unique.len());
     for (index, source) in unique.iter().enumerate() {
         let mut arcids: Vec<&String> = Vec::new();
@@ -192,14 +194,149 @@ async fn lookup_sources(
             }
             arcids.push(id);
         }
+        let held: Vec<Value> = revisions[index]
+            .iter()
+            .filter(|hit| {
+                !arcids
+                    .iter()
+                    .any(|id| Some(id.as_str()) == hit["arcid"].as_str())
+            })
+            .cloned()
+            .collect();
         matches.insert(
             source.clone(),
             json!({
                 "arcids": arcids,
                 "title": title,
+                "revisions": held,
             }),
         );
     }
 
     ok("lookup_sources", [("matches", Value::Object(matches))])
+}
+
+/// For each source, the readable archives holding *another* revision of the same work, found through
+/// the stored revision chains: `{arcid, title, source, posted_at, relation, latest}`, where
+/// `relation` is `newer` / `older` / `same` (the held revision against the one asked about, by the
+/// chain's `posted_at`) and `latest` says whether the held one is the newest the chain knows.
+/// Best effort: any read failure yields no revision hits rather than failing the lookup.
+async fn revision_matches(
+    state: &AppState,
+    sources: &[String],
+    source_equivalences: &[Vec<String>],
+    unpublished: &HashSet<String>,
+) -> Vec<Vec<Value>> {
+    use lanrurugi_storage::repository::revision_source_key;
+    let mut out: Vec<Vec<Value>> = vec![Vec::new(); sources.len()];
+    let spellings: Vec<Vec<String>> = sources
+        .iter()
+        .map(|source| lanrurugi_search::engine::source_spellings(source, source_equivalences))
+        .collect();
+    let flat: Vec<String> = spellings.iter().flatten().cloned().collect();
+    let Ok(holders_flat) = state.repos.archives.revision_holders(&flat).await else {
+        return out;
+    };
+    let mut holders: Vec<Vec<String>> = Vec::with_capacity(sources.len());
+    let mut offset = 0;
+    for variants in &spellings {
+        let mut ids: Vec<String> = Vec::new();
+        for held in &holders_flat[offset..offset + variants.len()] {
+            for id in held {
+                if !unpublished.contains(id) && !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        offset += variants.len();
+        holders.push(ids);
+    }
+    let mut wanted: Vec<lanrurugi_core::ids::ArchiveId> = Vec::new();
+    for id in holders.iter().flatten() {
+        let id = lanrurugi_core::ids::ArchiveId(id.clone());
+        if !wanted.contains(&id) {
+            wanted.push(id);
+        }
+    }
+    if wanted.is_empty() {
+        return out;
+    }
+    let Ok(chains) = state.repos.archives.version_histories_for(&wanted).await else {
+        return out;
+    };
+    let chains: HashMap<String, Vec<(String, String)>> = chains
+        .into_iter()
+        .map(|(id, chain)| (id.as_str().to_string(), chain))
+        .collect();
+    let mut records: HashMap<String, lanrurugi_core::entities::Archive> = HashMap::new();
+    for id in &wanted {
+        if let Ok(Some(archive)) = state.repos.archives.get(id).await
+            && !archive.file.is_empty()
+        {
+            records.insert(id.as_str().to_string(), archive);
+        }
+    }
+
+    for (index, ids) in holders.iter().enumerate() {
+        let asked: HashSet<String> = spellings[index]
+            .iter()
+            .map(|s| revision_source_key(s))
+            .collect();
+        for id in ids {
+            let (Some(archive), Some(chain)) = (records.get(id), chains.get(id)) else {
+                continue;
+            };
+            let asked_posted = chain
+                .iter()
+                .find(|(source, _)| asked.contains(&revision_source_key(source)))
+                .map(|(_, posted)| posted.clone());
+            let held_source = crate::subscriptions::api::archive_source(
+                archive.primary_source.as_deref(),
+                &archive.tags,
+            );
+            let held_posted = held_source.as_deref().and_then(|source| {
+                let key = revision_source_key(source);
+                chain
+                    .iter()
+                    .find(|(entry, _)| revision_source_key(entry) == key)
+                    .map(|(_, posted)| posted.clone())
+            });
+            let newest = chain.iter().map(|(_, posted)| posted.as_str()).max();
+            out[index].push(json!({
+                "arcid": id,
+                "title": archive.title,
+                "source": held_source,
+                "posted_at": held_posted,
+                "relation": relation(held_posted.as_deref(), asked_posted.as_deref()),
+                "latest": held_posted.as_deref().is_some_and(|held| Some(held) == newest),
+            }));
+        }
+    }
+    out
+}
+
+/// The held revision against the one asked about, by the chain's `posted_at` (ISO 8601, so string
+/// order is time order).
+fn relation(held: Option<&str>, asked: Option<&str>) -> &'static str {
+    match (held, asked) {
+        (Some(held), Some(asked)) if held > asked => "newer",
+        (Some(held), Some(asked)) if held < asked => "older",
+        (Some(_), Some(_)) => "same",
+        _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::relation;
+
+    #[test]
+    fn a_held_revision_is_placed_against_the_one_asked_about() {
+        let older = Some("2026-11-20T11:58:30.000Z");
+        let newer = Some("2026-11-27T10:49:48.000Z");
+        assert_eq!(relation(newer, older), "newer");
+        assert_eq!(relation(older, newer), "older");
+        assert_eq!(relation(newer, newer), "same");
+        assert_eq!(relation(None, newer), "unknown");
+    }
 }

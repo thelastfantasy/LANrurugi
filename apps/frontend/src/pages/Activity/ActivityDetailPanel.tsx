@@ -16,7 +16,7 @@ import { FONT_SIZE_SM } from "@/theme"
 import { actorChipParts } from "./activityActor"
 import { ActivityChip } from "./ActivityChip"
 import { outcomeColor } from "./activityColors"
-import { actionTypeLabel, outcomeLabel } from "./activityTarget"
+import { entryActionLabel, outcomeLabel } from "./activityTarget"
 import { DownloadActivityDetails } from "./DownloadActivityDetails"
 import { LlmCallActivityDetails } from "./LlmCallActivityDetails"
 import { MetadataDiff, type MetadataUpdateAfter, type MetadataUpdateBefore } from "./MetadataDiff"
@@ -156,7 +156,7 @@ export function ActivityDetailPanel({
   return (
     <Modal onClose={onClose} width={640} textAlign="left">
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-        <h2 style={{ margin: 0 }}>{actionTypeLabel(t, entry.action_type)}</h2>
+        <h2 style={{ margin: 0 }}>{entryActionLabel(t, entry)}</h2>
         {onDelete && (
           <button type="button" className="stdbtn stdbtn-danger" style={{ minWidth: 0, width: "auto", padding: "0 12px" }} onClick={onDelete}>
             {t("common.delete")}

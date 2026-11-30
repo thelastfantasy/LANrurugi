@@ -3065,7 +3065,48 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                             );
                             superseded_ids.clear();
                         }
+                        // What the activity log and the deletion journal say replaced what: the
+                        // new revision as catalogued, and each retired one as it was.
+                        let new_revision = match ids.first() {
+                            Some(new_id) if !superseded_ids.is_empty() => {
+                                let title = state_for_task
+                                    .repos
+                                    .archives
+                                    .get(&lanrurugi_core::ids::ArchiveId(new_id.clone()))
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|archive| archive.title);
+                                Some(json!({
+                                    "archive_id": new_id,
+                                    "title": title,
+                                    "source": source_url,
+                                    "plugin": plugin_namespace_for_task,
+                                    "policy": "always_overwrite",
+                                }))
+                            }
+                            _ => None,
+                        };
+                        let mut replaced: Vec<Value> = Vec::new();
                         for superseded in superseded_ids {
+                            let retired = state_for_task
+                                .repos
+                                .archives
+                                .get(&lanrurugi_core::ids::ArchiveId(superseded.clone()))
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|archive| {
+                                    json!({
+                                        "archive_id": superseded,
+                                        "title": archive.title,
+                                        "source": crate::subscriptions::api::archive_source(
+                                            archive.primary_source.as_deref(),
+                                            &archive.tags,
+                                        ),
+                                        "file": archive.file,
+                                    })
+                                });
                             // Read before the delete takes them: bookmarks, stamps, reading
                             // position and categories move to the revision that replaces it.
                             let carryover = crate::revision_carryover::capture(
@@ -3079,7 +3120,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &state_for_task,
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                                 None,
-                                crate::archives::PurgeOptions::PERMANENT,
+                                crate::archives::PurgeOptions::SUPERSEDED,
                             )
                             .await
                             {
@@ -3105,12 +3146,60 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         replaced_by = ?ids,
                                         "removed archive superseded by a newer revision"
                                     );
+                                    if let Some(new_revision) = &new_revision {
+                                        crate::deletions::note_replacement(
+                                            &state_for_task,
+                                            &superseded,
+                                            new_revision.clone(),
+                                        )
+                                        .await;
+                                    }
+                                    replaced.extend(retired);
                                     if let (Some(carryover), Some(new_id)) = (carryover, ids.first())
                                     {
                                         crate::revision_carryover::apply(
                                             &state_for_task,
                                             carryover,
                                             &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                        // One "replaced" record rather than an ingest and an unrelated-looking
+                        // delete: the retired revisions go onto the new revision's ingest entry.
+                        let ingest_entry = ids
+                            .iter()
+                            .filter_map(|id| crate::activity::take_ingest_entry(id))
+                            .next();
+                        if !replaced.is_empty() {
+                            match ingest_entry {
+                                Some(entry) => {
+                                    crate::activity::patch_after(
+                                        &state_for_task,
+                                        &entry,
+                                        json!({ "replaced": replaced }),
+                                    )
+                                    .await;
+                                }
+                                None => {
+                                    for retired in &replaced {
+                                        crate::activity::record_automatic(
+                                            &state_for_task,
+                                            "revision_supersede",
+                                            lanrurugi_storage::activity::action_types::ARCHIVE_DELETE,
+                                            lanrurugi_storage::activity::ActivityTarget {
+                                                id: retired["archive_id"].as_str().map(str::to_string),
+                                                label: retired["title"].as_str().map(str::to_string),
+                                                kind: Some("archive".to_string()),
+                                            },
+                                            lanrurugi_storage::activity::Outcome::Success,
+                                            Some(json!({
+                                                "file": retired["file"],
+                                                "replaced_by": new_revision,
+                                            })),
+                                            None,
                                         )
                                         .await;
                                     }
