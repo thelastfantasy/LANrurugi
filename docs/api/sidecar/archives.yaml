@@ -73,6 +73,10 @@
       Tankoubon's own aggregate id is never reported as an archive. Records a reader cannot open yet
       — catalogued but not yet published, or with the file still arriving — are omitted.
 
+      Besides exact matches, each answer lists the archives holding another revision of the same work
+      (`revisions`), so a client can say "a newer revision is already in the library" rather than
+      "not in the library" for a gallery whose older or newer revision was downloaded.
+
       At most 500 sources per request; a larger list is rejected rather than truncated. Reachable
       with a read-only (guest) token despite the POST: nothing is written.
     tags: [archives]
@@ -110,7 +114,7 @@
                     present with an empty `arcids`, never omitted.
                   additionalProperties:
                     type: object
-                    required: [arcids, title]
+                    required: [arcids, title, revisions]
                     properties:
                       arcids:
                         type: array
@@ -119,6 +123,26 @@
                           Every archive carrying this source tag — a list, because a duplicate
                           import can leave the same source on more than one record.
                       title: { type: [string, "null"], description: The first match's own title. }
+                      revisions:
+                        type: array
+                        description: |
+                          Archives holding *another* revision of the same work, found through the
+                          revision chains stored when a download plugin reports one (E-Hentai's
+                          parent/child galleries, for example). Not repeated from `arcids`; empty
+                          when nothing else is held. `relation` places the held revision against the
+                          one asked about by the chain's `posted_at` (`newer`, `older`, `same`, or
+                          `unknown` when either date is missing); `latest` says whether the held one
+                          is the newest revision the stored chain knows of.
+                        items:
+                          type: object
+                          required: [arcid, title, relation, latest]
+                          properties:
+                            arcid: { type: string }
+                            title: { type: string }
+                            source: { type: [string, "null"], description: The held archive's own source. }
+                            posted_at: { type: [string, "null"], description: When the held revision was posted. }
+                            relation: { type: string, enum: [newer, older, same, unknown] }
+                            latest: { type: boolean }
       "400":
         description: No sources given, or more than 500.
       "401":

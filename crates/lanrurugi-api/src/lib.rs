@@ -57,6 +57,7 @@ pub mod redownload_restore;
 pub mod repair;
 pub mod resources;
 pub(crate) mod revision_carryover;
+pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
 pub mod search;
@@ -132,6 +133,7 @@ pub fn router() -> Router<AppState> {
         .merge(upload::router())
         .merge(search::router())
         .merge(source_lookup::router())
+        .merge(revision_history::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())

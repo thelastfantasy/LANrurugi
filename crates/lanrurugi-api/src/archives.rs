@@ -466,12 +466,13 @@ pub(crate) struct PurgeOptions {
 }
 
 impl PurgeOptions {
-    /// A permanent delete of a live archive with no more specific origin (superseded revision).
-    pub(crate) const PERMANENT: Self = Self {
+    /// An older revision retired by the newer one just downloaded. No activity entry of its own:
+    /// the replacement is recorded on the new revision's ingest entry instead.
+    pub(crate) const SUPERSEDED: Self = Self {
         remove_archive_file: true,
         keep_thumbnails: false,
         permanent: true,
-        record_activity: true,
+        record_activity: false,
         journal_source: "superseded",
     };
     /// A user-initiated delete of one archive (the reader's own delete button), including the

@@ -9,7 +9,7 @@ import { DateTimeStack } from "@/components/Display"
 import { actorChipParts } from "./activityActor"
 import { ActivityChip } from "./ActivityChip"
 import { actionTypeColor, outcomeColor } from "./activityColors"
-import { actionTypeLabel, outcomeLabel } from "./activityTarget"
+import { entryActionLabel, outcomeLabel } from "./activityTarget"
 import { OperationDescription } from "./OperationDescription"
 
 /** One row of the Activity list. Wide mode is a CSS grid row (`display: contents`); narrow mode
@@ -48,7 +48,7 @@ export function ActivityRow({
       )}
     </ActivityChip>
   )
-  const actionChip = <ActivityChip color={actionTypeColor(entry.action_type)}>{actionTypeLabel(t, entry.action_type)}</ActivityChip>
+  const actionChip = <ActivityChip color={actionTypeColor(entry.action_type)}>{entryActionLabel(t, entry)}</ActivityChip>
   const outcomeChip = <ActivityChip color={outcomeColor(entry.outcome.status)}>{outcomeLabel(t, entry.outcome.status)}</ActivityChip>
 
   if (narrow) {

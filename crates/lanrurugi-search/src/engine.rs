@@ -1598,6 +1598,26 @@ fn strip_url_scheme(value: &str) -> &str {
     value
 }
 
+/// Every spelling a `source:` lookup for `source` also accepts (equivalent hosts included), as bare
+/// `host/path` strings without the `source:` prefix or a scheme.
+pub fn source_spellings(source: &str, source_equivalences: &[Vec<String>]) -> Vec<String> {
+    let value = source.trim();
+    let tag = if value.len() >= 7 && value.as_bytes()[..7].eq_ignore_ascii_case(b"source:") {
+        value.to_string()
+    } else {
+        format!("source:{value}")
+    };
+    let mut out: Vec<String> = Vec::new();
+    for variant in tag_index_variants(&tag, source_equivalences) {
+        let bare =
+            strip_url_scheme(variant.strip_prefix("source:").unwrap_or(&variant)).to_string();
+        if !bare.contains('*') && !out.contains(&bare) {
+            out.push(bare);
+        }
+    }
+    out
+}
+
 fn tag_index_variants(tag: &str, source_equivalences: &[Vec<String>]) -> Vec<String> {
     let Some(rest) = tag.strip_prefix("source:") else {
         return vec![tag.to_string()];

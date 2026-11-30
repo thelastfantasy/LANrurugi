@@ -56,6 +56,30 @@ export function actionTypeLabel(t: TFunction, actionType: string): string {
   return t(`activity.actionType.${actionType}`, { defaultValue: splitActionTypeNamespace(actionType).leaf }) ?? actionType
 }
 
+/** One older revision an ingest replaced, as the server patched it onto the ingest entry. */
+export interface ReplacedRevision {
+  archive_id: string
+  title?: string
+  source?: string | null
+}
+
+/** The older revisions an `archive.ingest` entry replaced (`after.replaced`); empty for any other entry. */
+export function replacedRevisions(entry: { action_type: string; after?: unknown }): ReplacedRevision[] {
+  if (entry.action_type !== "archive.ingest" || !entry.after || typeof entry.after !== "object") return []
+  const replaced = (entry.after as { replaced?: unknown }).replaced
+  if (!Array.isArray(replaced)) return []
+  return replaced.filter(
+    (r): r is ReplacedRevision => !!r && typeof r === "object" && typeof (r as ReplacedRevision).archive_id === "string",
+  )
+}
+
+/** The row's action label: an ingest that replaced older revisions reads as "replace". */
+export function entryActionLabel(t: TFunction, entry: { action_type: string; after?: unknown }): string {
+  return replacedRevisions(entry).length > 0
+    ? (t("activity.actionType.archive.ingest_replace") ?? actionTypeLabel(t, entry.action_type))
+    : actionTypeLabel(t, entry.action_type)
+}
+
 /** `action_type` values meaning "this resource no longer exists" — rendered as plain text instead
  * of a link, since the linked resource is gone by definition. An explicit set, not a suffix guess. */
 const DELETION_ACTION_TYPES = new Set([

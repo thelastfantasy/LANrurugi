@@ -2234,13 +2234,16 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Which in-library archives are older revisions of the ones just catalogued.
+/// The in-library revision the ones just catalogued supersede: per chain, the **newest** revision
+/// held besides them, and only when they are newer still. Older revisions coexisting with it (kept
+/// on purpose with "download anyway") are never the target — the newest one is what is kept up to
+/// date.
 ///
-/// Read from the revision chains stored with those archives (written moments earlier by this same
-/// download), compared by the chain's own `posted_at` — the only field that orders a chain. Used to
-/// finish the job `always_overwrite` starts before the bytes move, for the case that decision cannot
-/// see: a sibling revision fetched concurrently in the same listing.
-async fn older_chain_members_in_library(state: &AppState, new_ids: &[String]) -> Vec<String> {
+/// Read from the revision chains stored with those archives, compared by the chain's own
+/// `posted_at` — the only field that orders a chain. Finishes the job `always_overwrite` starts
+/// before the bytes move, for the case that decision cannot see: a sibling revision fetched
+/// concurrently in the same listing.
+async fn newest_superseded_in_library(state: &AppState, new_ids: &[String]) -> Vec<String> {
     if new_ids.is_empty() {
         return Vec::new();
     }
@@ -2273,21 +2276,26 @@ async fn older_chain_members_in_library(state: &AppState, new_ids: &[String]) ->
 
     let mut out = Vec::new();
     for (_, chain) in chains {
-        if chain.is_empty() {
-            continue;
-        }
-        let newest = chain
+        let held = |source: &String| held_by_source.get(source);
+        // The newly catalogued revision's own place in the chain, and the newest one held besides.
+        let incoming = chain
             .iter()
+            .filter(|(source, _)| held(source).is_some_and(|id| new_ids.contains(id)))
             .map(|(_, posted)| posted.as_str())
-            .max()
-            .unwrap_or_default();
-        for (source, posted) in &chain {
-            if posted.as_str() >= newest {
-                continue;
-            }
-            if let Some(archive_id) = held_by_source.get(source) {
-                out.push(archive_id.clone());
-            }
+            .max();
+        let newest_other = chain
+            .iter()
+            .filter_map(|(source, posted)| {
+                held(source)
+                    .filter(|id| !new_ids.contains(id))
+                    .map(|id| (posted.as_str(), id))
+            })
+            .max_by_key(|(posted, _)| *posted);
+        if let (Some(incoming), Some((posted, id))) = (incoming, newest_other)
+            && posted < incoming
+            && !out.contains(id)
+        {
+            out.push(id.clone());
         }
     }
     out
@@ -3032,6 +3040,28 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                 };
                 match outcome {
                     Ok(ids) => {
+                        // The revision chain this download came with, onto the archives it became —
+                        // before the sweep below, which reads it from there. Every later "is this
+                        // candidate an older revision of something we hold?" is then answerable
+                        // from Redis, with no E-Hentai round trips at all.
+                        if let Some((repo, item_id)) = &queue_link
+                            && let Ok(Some(item)) = repo.get(item_id).await
+                            && let Some(chain) = item.version_history
+                        {
+                            for archive_id in &ids {
+                                if let Err(e) = state_for_task
+                                    .repos
+                                    .archives
+                                    .set_version_history(
+                                        &lanrurugi_core::ids::ArchiveId(archive_id.clone()),
+                                        &chain,
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(archive_id, error = %e, "could not store the revision chain");
+                                }
+                            }
+                        }
                         // The new revision is catalogued now, so retiring the one it supersedes is
                         // finally safe (issue #107's `always_overwrite`). Skipped when ingestion
                         // resolved *onto* that same archive — a same-filename overwrite reuses the
@@ -3047,7 +3077,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                             supersedes_archive_id.into_iter().collect();
                         if overwrite_superseded {
                             superseded_ids
-                                .extend(older_chain_members_in_library(&state_for_task, &ids).await);
+                                .extend(newest_superseded_in_library(&state_for_task, &ids).await);
                         }
                         superseded_ids.retain(|superseded| !ids.contains(superseded));
                         superseded_ids.dedup();
@@ -3065,7 +3095,58 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                             );
                             superseded_ids.clear();
                         }
+                        // What the activity log and the deletion journal say replaced what: the
+                        // new revision as catalogued, and each retired one as it was.
+                        let new_revision = match ids.first() {
+                            Some(new_id) if !superseded_ids.is_empty() => {
+                                let catalogued = state_for_task
+                                    .repos
+                                    .archives
+                                    .get(&lanrurugi_core::ids::ArchiveId(new_id.clone()))
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                // The catalogued source, spelled like the retired revisions' own
+                                // (no scheme, no trailing slash), falling back to the request URL.
+                                let source = catalogued
+                                    .as_ref()
+                                    .and_then(|archive| {
+                                        crate::subscriptions::api::archive_source(
+                                            archive.primary_source.as_deref(),
+                                            &archive.tags,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| source_url.to_string());
+                                Some(json!({
+                                    "archive_id": new_id,
+                                    "title": catalogued.map(|archive| archive.title),
+                                    "source": source,
+                                    "plugin": plugin_namespace_for_task,
+                                    "policy": "always_overwrite",
+                                }))
+                            }
+                            _ => None,
+                        };
+                        let mut replaced: Vec<Value> = Vec::new();
                         for superseded in superseded_ids {
+                            let retired = state_for_task
+                                .repos
+                                .archives
+                                .get(&lanrurugi_core::ids::ArchiveId(superseded.clone()))
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|archive| {
+                                    json!({
+                                        "archive_id": superseded,
+                                        "title": archive.title,
+                                        "source": crate::subscriptions::api::archive_source(
+                                            archive.primary_source.as_deref(),
+                                            &archive.tags,
+                                        ),
+                                        "file": archive.file,
+                                    })
+                                });
                             // Read before the delete takes them: bookmarks, stamps, reading
                             // position and categories move to the revision that replaces it.
                             let carryover = crate::revision_carryover::capture(
@@ -3079,7 +3160,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &state_for_task,
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                                 None,
-                                crate::archives::PurgeOptions::PERMANENT,
+                                crate::archives::PurgeOptions::SUPERSEDED,
                             )
                             .await
                             {
@@ -3105,12 +3186,73 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         replaced_by = ?ids,
                                         "removed archive superseded by a newer revision"
                                     );
+                                    if let Some(new_revision) = &new_revision {
+                                        crate::deletions::note_replacement(
+                                            &state_for_task,
+                                            &superseded,
+                                            new_revision.clone(),
+                                        )
+                                        .await;
+                                    }
+                                    replaced.extend(retired);
                                     if let (Some(carryover), Some(new_id)) = (carryover, ids.first())
                                     {
                                         crate::revision_carryover::apply(
                                             &state_for_task,
                                             carryover,
                                             &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                        // One "replaced" record rather than an ingest and an unrelated-looking
+                        // delete: the retired revisions go onto the new revision's ingest entry.
+                        let ingest_entry = ids
+                            .iter()
+                            .filter_map(|id| crate::activity::take_ingest_entry(id))
+                            .next();
+                        if !replaced.is_empty() {
+                            match ingest_entry {
+                                Some(entry) => {
+                                    // The whole chain as it stood, so the record can list every
+                                    // revision even after the new one is itself gone.
+                                    let chain = match ids.first() {
+                                        Some(new_id) => state_for_task
+                                            .repos
+                                            .archives
+                                            .version_history(&lanrurugi_core::ids::ArchiveId(new_id.clone()))
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                            .unwrap_or_default(),
+                                        None => Vec::new(),
+                                    };
+                                    crate::activity::patch_after(
+                                        &state_for_task,
+                                        &entry,
+                                        json!({ "replaced": replaced, "revision_chain": chain }),
+                                    )
+                                    .await;
+                                }
+                                None => {
+                                    for retired in &replaced {
+                                        crate::activity::record_automatic(
+                                            &state_for_task,
+                                            "revision_supersede",
+                                            lanrurugi_storage::activity::action_types::ARCHIVE_DELETE,
+                                            lanrurugi_storage::activity::ActivityTarget {
+                                                id: retired["archive_id"].as_str().map(str::to_string),
+                                                label: retired["title"].as_str().map(str::to_string),
+                                                kind: Some("archive".to_string()),
+                                            },
+                                            lanrurugi_storage::activity::Outcome::Success,
+                                            Some(json!({
+                                                "file": retired["file"],
+                                                "replaced_by": new_revision,
+                                            })),
+                                            None,
                                         )
                                         .await;
                                     }
@@ -3142,25 +3284,6 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 apply_tag_list(&state_for_task, &ids, &item.metadata_tags).await;
                                 activity_title = item.title.clone();
                                 activity_metadata = item.metadata_preview.clone();
-                                // The revision chain this download came with, now that there is an
-                                // archive to hang it on: every later "is this candidate an older
-                                // revision of something we hold?" is then answerable from Redis, with
-                                // no E-Hentai round trips at all.
-                                if let Some(chain) = item.version_history.clone() {
-                                    for archive_id in &ids {
-                                        if let Err(e) = state_for_task
-                                            .repos
-                                            .archives
-                                            .set_version_history(
-                                                &lanrurugi_core::ids::ArchiveId(archive_id.clone()),
-                                                &chain,
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(archive_id, error = %e, "could not store the revision chain");
-                                        }
-                                    }
-                                }
                                 // Persisted onto the item here, not just left on the job: a
                                 // finished job is dropped when the process restarts, and "how big
                                 // was this" is exactly what a finished row still has to answer.

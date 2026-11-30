@@ -36,24 +36,17 @@ pub enum RevisionRelation {
     Unrelated,
 }
 
-/// Locates `downloaded_source` within `history`, finds whichever catalogued archive sits nearest to
-/// it in that same history, and reports the direction between them.
+/// Locates `downloaded_source` within `history`, finds the newest catalogued revision in that same
+/// history, and reports the direction between them.
 ///
 /// `history` need not be sorted; entries are ordered by `posted_at` here. Entries whose `posted_at`
 /// does not parse are dropped rather than failing the whole comparison — a single malformed
 /// timestamp should degrade to "we know less about this series", not block the download.
 ///
-/// When several catalogued archives appear in the same history (the library legitimately holds two
-/// revisions of one series), the one *nearest* the incoming download wins: it is the most specific
-/// thing to compare against, and it is what decides whether this download is a step forward or
-/// backward from the library's current position.
-///
-/// Ties — one catalogued archive equally distant on each side — resolve to the **older** one, so the
-/// download reports as [`RevisionRelation::NewerThan`]. The comparison below is strictly `<`, so the
-/// earlier-indexed (older) candidate is kept; that is a deliberate choice, not an accident of
-/// iteration order. It favors the less destructive branch: the newer-side policies at worst replace
-/// an archive this download genuinely supersedes, whereas treating the download as older can block
-/// it outright (`relative_older_policy: block`) over a relationship that is symmetric anyway.
+/// When several revisions coexist in the library (an older one the user kept by answering "download
+/// anyway"), the **newest** one is the one kept up to date: a download newer than it replaces it,
+/// and anything else is an older revision — even if some other held revision is older still. So a
+/// kept older revision is never what a new download replaces.
 pub fn classify(
     downloaded_source: &str,
     history: &[VersionHistoryEntry],
@@ -73,21 +66,19 @@ pub fn classify(
         return RevisionRelation::Unrelated;
     };
 
-    let mut nearest: Option<(usize, &CataloguedSource)> = None;
-    for (index, (source, _)) in ordered.iter().enumerate() {
-        if index == self_index {
-            continue;
-        }
-        let Some(hit) = catalogued.iter().find(|c| c.source == *source) else {
-            continue;
-        };
-        let distance = index.abs_diff(self_index);
-        if nearest.is_none_or(|(best, _)| distance < best.abs_diff(self_index)) {
-            nearest = Some((index, hit));
-        }
-    }
+    let newest = ordered
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != self_index)
+        .filter_map(|(index, (source, _))| {
+            catalogued
+                .iter()
+                .find(|c| c.source == *source)
+                .map(|hit| (index, hit))
+        })
+        .max_by_key(|(index, _)| *index);
 
-    match nearest {
+    match newest {
         None => RevisionRelation::Unrelated,
         Some((index, hit)) if index < self_index => RevisionRelation::NewerThan {
             archive_id: hit.archive_id.clone(),
@@ -257,10 +248,10 @@ mod tests {
         );
     }
 
-    /// Equidistant candidates on both sides resolve to the older one (reported as `NewerThan`) —
-    /// see [`classify`]'s own docs for why that side is the safe one to pick.
+    /// With revisions held on both sides, the newest held one decides: the download is older than
+    /// it, so nothing is replaced — the older held revision is not a replacement target.
     #[test]
-    fn an_equidistant_tie_resolves_to_the_older_candidate() {
+    fn with_revisions_on_both_sides_the_newest_held_one_decides() {
         // Download is b, with a one hop back and c one hop forward — both catalogued.
         let relation = classify(
             "e-hentai.org/g/2/b",
@@ -272,16 +263,16 @@ mod tests {
         );
         assert_eq!(
             relation,
-            RevisionRelation::NewerThan {
-                archive_id: "arc-a".to_string(),
+            RevisionRelation::OlderThan {
+                archive_id: "arc-c".to_string(),
                 hops: 1,
             }
         );
     }
 
-    /// The tie-break must not depend on which order the catalogue happens to arrive in.
+    /// The answer must not depend on which order the catalogue happens to arrive in.
     #[test]
-    fn the_tie_break_is_independent_of_catalogue_order() {
+    fn the_newest_held_revision_is_found_in_any_catalogue_order() {
         let reversed = classify(
             "e-hentai.org/g/2/b",
             &three_revision_history(),
@@ -292,8 +283,8 @@ mod tests {
         );
         assert_eq!(
             reversed,
-            RevisionRelation::NewerThan {
-                archive_id: "arc-a".to_string(),
+            RevisionRelation::OlderThan {
+                archive_id: "arc-c".to_string(),
                 hops: 1,
             }
         );
