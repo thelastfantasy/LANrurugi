@@ -303,7 +303,7 @@ pub(crate) async fn record_ingest_result(
         Ok(ingested) => {
             base.insert("archive_id".to_string(), json!(ingested.archive_id));
             base.insert("is_new".to_string(), json!(ingested.is_new));
-            crate::activity::record_archive_ingest(
+            let entry = crate::activity::record_archive_ingest(
                 state,
                 crate::activity::IngestActor::Manual(auth),
                 source,
@@ -313,6 +313,9 @@ pub(crate) async fn record_ingest_result(
                 Value::Object(base),
             )
             .await;
+            if let Some(entry) = entry {
+                crate::activity::remember_ingest_entry(&ingested.archive_id, entry);
+            }
         }
         Err(e) => {
             crate::activity::record_archive_ingest(

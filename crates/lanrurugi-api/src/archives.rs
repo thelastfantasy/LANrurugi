@@ -466,12 +466,13 @@ pub(crate) struct PurgeOptions {
 }
 
 impl PurgeOptions {
-    /// A permanent delete of a live archive with no more specific origin (superseded revision).
-    pub(crate) const PERMANENT: Self = Self {
+    /// An older revision retired by the newer one just downloaded. No activity entry of its own:
+    /// the replacement is recorded on the new revision's ingest entry instead.
+    pub(crate) const SUPERSEDED: Self = Self {
         remove_archive_file: true,
         keep_thumbnails: false,
         permanent: true,
-        record_activity: true,
+        record_activity: false,
         journal_source: "superseded",
     };
     /// A user-initiated delete of one archive (the reader's own delete button), including the
@@ -921,15 +922,22 @@ async fn get_archive_categories(
     // `list_all()` full-library scan + linear `.contains()` check per category.
     match state.repos.categories.for_archive(&id).await {
         Ok(categories) => {
+            // Static memberships from the reverse index, then the dynamic categories whose saved
+            // search this archive (or Tankoubon) matches right now — those keep no member list,
+            // so the reverse index cannot know them.
+            let dynamic = crate::search::matching_dynamic_categories(&state, id.as_str()).await;
             let matching: Vec<_> = categories
                 .into_iter()
-                .map(|c| {
+                .map(|c| (c, false))
+                .chain(dynamic.into_iter().map(|c| (c, true)))
+                .map(|(c, dynamic)| {
                     json!({
                         "id": c.catid,
                         "name": c.name,
                         "pinned": if c.pinned { 1 } else { 0 },
                         "search": c.search,
                         "archives": c.archives,
+                        "dynamic": dynamic,
                     })
                 })
                 .collect();

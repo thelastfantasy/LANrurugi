@@ -169,6 +169,32 @@ pub async fn record_manual(
     }
 }
 
+/// The `archive.ingest` entry written for each recently downloaded archive, so a step that runs
+/// after ingestion (retiring the revision it superseded) adds to that entry rather than writing a
+/// second, unrelated-looking one. Entries older than an hour are dropped on the next insert.
+static RECENT_INGESTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+> = std::sync::LazyLock::new(Default::default);
+const RECENT_INGEST_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+pub(crate) fn remember_ingest_entry(archive_id: &str, entry_id: String) {
+    if let Ok(mut map) = RECENT_INGESTS.lock() {
+        map.retain(|_, (_, at)| at.elapsed() < RECENT_INGEST_TTL);
+        map.insert(
+            archive_id.to_string(),
+            (entry_id, std::time::Instant::now()),
+        );
+    }
+}
+
+pub(crate) fn take_ingest_entry(archive_id: &str) -> Option<String> {
+    RECENT_INGESTS
+        .lock()
+        .ok()?
+        .remove(archive_id)
+        .map(|(entry_id, _)| entry_id)
+}
+
 /// Fetches entry `id`, merges `patch` into its own `after` (creating `after` from scratch if it
 /// was `None`, overwriting any keys `patch` also has), and re-`append`s it under the same id —
 /// `ActivityRepository` has no real partial-update primitive, only `get` + `append`-by-id

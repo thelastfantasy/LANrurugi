@@ -6,7 +6,14 @@ import type { ActivityEntry } from "@/api/types"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
 import { parseRating } from "@/lib/utils/rating"
 
-import { actionTypeLabel, hasNoTarget, isDeletionActionType, PLUGIN_TYPE_LABEL_KEYS, targetLink } from "./activityTarget"
+import {
+  actionTypeLabel,
+  hasNoTarget,
+  isDeletionActionType,
+  PLUGIN_TYPE_LABEL_KEYS,
+  replacedRevisions,
+  targetLink,
+} from "./activityTarget"
 
 /** `action_type` values whose `before`/`after` share a unified `{ name: string }` shape — these
  * get the "将 A 重命名为 B" two-value treatment instead of a plain single-title-link. */
@@ -237,6 +244,23 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
 
   if (isDeletionActionType(entry.action_type)) {
     return <>{t("activity.deletedTarget", { title }) ?? `已删除 ${title}`}</>
+  }
+
+  const replaced = replacedRevisions(entry)
+  if (replaced.length > 0) {
+    return (
+      <>
+        <TargetTitle entry={entry} title={title} />
+        <span style={{ opacity: 0.7 }}>
+          {" — "}
+          {t("activity.replacedRevisions", {
+            titles: replaced
+              .map((r) => (r.source ? `${r.title ?? r.archive_id} (${r.source})` : (r.title ?? r.archive_id)))
+              .join("、"),
+          })}
+        </span>
+      </>
+    )
   }
 
   if (DOWNLOAD_QUEUE_URL_ACTION_TYPES.has(entry.action_type)) {

@@ -1,12 +1,14 @@
 import type { CSSProperties } from "react"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 
 import { useDeletions, useRestoreAllDeletions, useRestoreDeletion } from "@/api/hooks"
 import type { DeletionEntry } from "@/api/types"
 import { Button, IconButton } from "@/components/common-ui/Form"
 import { confirmDialog } from "@/dialog"
 import { absoluteTimestamp, formatRelativeTime } from "@/lib/relativeTime"
+import { routes } from "@/lib/routes"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
@@ -153,6 +155,7 @@ export function DeletionJournal({
                       {t("recycleBin.journalFileMissing")}
                     </div>
                   )}
+                  <SupersededReason entry={entry} />
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: "8.5pt", opacity: 0.8, marginTop: 4 }}>
                     <span>{sourceLabel(entry.source)}</span>
                     <span title={absoluteTimestamp(iso, i18n.language)}>
@@ -202,6 +205,7 @@ export function DeletionJournal({
                         {t("recycleBin.journalFileMissing")}
                       </div>
                     )}
+                    <SupersededReason entry={entry} />
                   </div>
                   <div style={{ ...CELL, whiteSpace: "nowrap" }}>{sourceLabel(entry.source)}</div>
                   <div style={{ ...CELL, whiteSpace: "nowrap" }} title={absoluteTimestamp(iso, i18n.language)}>
@@ -226,5 +230,26 @@ export function DeletionJournal({
         </div>
       )}
     </>
+  )
+}
+
+/** Why a superseded revision skipped the recycle bin, and which revision replaced it. */
+function SupersededReason({ entry }: { entry: DeletionEntry }) {
+  const { t } = useTranslation()
+  if (entry.source !== "superseded") return null
+  const by = entry.replaced_by
+  return (
+    <div style={{ fontSize: "8.5pt", opacity: 0.8, marginTop: 2 }}>
+      {by ? (
+        <>
+          {t("recycleBin.supersededBy")}{" "}
+          <Link to={routes.reader(by.archive_id)}>{by.title || by.archive_id}</Link>
+          {by.source ? ` (${by.source})` : ""}
+          {t("recycleBin.supersededReason", { plugin: by.plugin ?? "" })}
+        </>
+      ) : (
+        t("recycleBin.supersededReasonGeneric")
+      )}
+    </div>
   )
 }

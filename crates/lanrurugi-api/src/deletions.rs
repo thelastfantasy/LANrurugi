@@ -52,6 +52,10 @@ pub struct JournalEntry {
     pub path: String,
     #[serde(default = "current_version")]
     pub journal_version: u32,
+    /// For a `superseded` entry: the revision that replaced it (`archive_id`, `title`, `source`)
+    /// and the plugin policy that retired it, so the page can say why it skipped the recycle bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<serde_json::Value>,
 }
 
 fn current_version() -> u32 {
@@ -98,6 +102,7 @@ pub(crate) async fn journal_put(
         source: source.to_string(),
         path: archive.file.clone(),
         journal_version: JOURNAL_VERSION,
+        replaced_by: None,
     };
     let value = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     let mut conn = state.redis.archive.get().await.map_err(|e| e.to_string())?;
@@ -476,6 +481,23 @@ pub async fn purge_expired(state: &AppState) -> u64 {
 
 /// Journal write for a delete path, converted into what the caller must report. Never returns an
 /// error: the delete itself always proceeds (`research.md` D9).
+/// Adds what replaced a superseded archive to its journal entry. Best effort: an entry that is
+/// missing (journal off, write failed) simply stays without the explanation.
+pub(crate) async fn note_replacement(state: &AppState, id: &str, replaced_by: serde_json::Value) {
+    let Ok(mut conn) = state.redis.archive.get().await else {
+        return;
+    };
+    let raw: Option<String> = conn.hget(DELETION_JOURNAL_KEY, id).await.unwrap_or(None);
+    let Some(mut entry) = raw.and_then(|raw| serde_json::from_str::<JournalEntry>(&raw).ok())
+    else {
+        return;
+    };
+    entry.replaced_by = Some(replaced_by);
+    if let Ok(value) = serde_json::to_string(&entry) {
+        let _: Result<(), _> = conn.hset(DELETION_JOURNAL_KEY, id, value).await;
+    }
+}
+
 pub(crate) async fn journal_put_best_effort(
     state: &AppState,
     archive: &Archive,
@@ -528,6 +550,7 @@ async fn list_deletions(State(state): State<AppState>) -> Response {
             "path": entry.path,
             "file_exists": file_exists,
             "record_exists": record_exists,
+            "replaced_by": entry.replaced_by,
         }));
     }
     let entries = listed;
@@ -781,6 +804,7 @@ mod tests {
             source: "clean".to_string(),
             path: format!("/library/{id}.zip"),
             journal_version: JOURNAL_VERSION,
+            replaced_by: None,
         }
     }
 

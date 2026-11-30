@@ -464,6 +464,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         Ok(n) => tracing::info!(count = n, "has:source index built"),
         Err(e) => tracing::warn!(error = %e, "has:source index backfill skipped"),
     }
+    // The source → revision-chain index is derived from the stored chains, so rebuilding it on every
+    // start covers libraries that predate it and repairs any drift.
+    {
+        let archives = repos.archives.clone();
+        tokio::spawn(async move {
+            match archives.rebuild_revision_index().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(chains = n, "revision source index rebuilt"),
+                Err(e) => tracing::warn!(error = %e, "revision source index rebuild skipped"),
+            }
+        });
+    }
     let recommend_cache = Arc::new(
         lanrurugi_storage::recommend_cache::RecommendCacheRepository::new(redis.config.clone()),
     );

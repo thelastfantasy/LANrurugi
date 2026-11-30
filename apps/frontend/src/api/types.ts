@@ -2032,6 +2032,15 @@ export interface DeletionEntry {
   file_exists: boolean
   /** The record is back already (a recycle-bin restore, a rescan); restoring would be refused. */
   record_exists: boolean
+  /** For `superseded`: the revision that replaced it and the plugin policy that retired it.
+   *  Absent on entries written before this was recorded. */
+  replaced_by?: {
+    archive_id: string
+    title?: string | null
+    source?: string | null
+    plugin?: string | null
+    policy?: string | null
+  } | null
 }
 
 export interface DeletionsResponse {

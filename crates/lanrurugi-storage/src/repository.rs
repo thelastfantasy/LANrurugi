@@ -96,6 +96,33 @@ fn date_added_of(tags: &str) -> Option<u64> {
     })
 }
 
+/// How a revision-chain source is keyed in [`crate::keys::REVISION_SOURCES_KEY`]: no `source:`
+/// prefix, no scheme, no `www.`, no trailing slash, lowercase — so a chain entry and a pasted URL
+/// for the same gallery land on one field.
+pub fn revision_source_key(source: &str) -> String {
+    let mut s = source.trim();
+    if s.len() >= 7 && s.as_bytes()[..7].eq_ignore_ascii_case(b"source:") {
+        s = &s[7..];
+    }
+    for scheme in ["https://", "http://"] {
+        if s.len() >= scheme.len()
+            && s.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+        {
+            s = &s[scheme.len()..];
+        }
+    }
+    let s = s.trim_end_matches('/').to_ascii_lowercase();
+    s.strip_prefix("www.").map(str::to_string).unwrap_or(s)
+}
+
+fn split_ids(held: Option<&str>) -> Vec<String> {
+    held.unwrap_or_default()
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct ArchiveRepository {
     pool: Pool,
@@ -499,6 +526,9 @@ impl ArchiveRepository {
     }
 
     pub async fn delete(&self, id: &ArchiveId) -> Result<()> {
+        if let Ok(Some(chain)) = self.version_history(id).await {
+            self.unindex_revision_sources(id, &chain).await?;
+        }
         let mut conn = self.pool.get().await?;
         let _: () = conn.del(id.as_str()).await?;
         // Its revision chain is part of the archive's own record and would otherwise outlive it —
@@ -517,6 +547,10 @@ impl ArchiveRepository {
         id: &ArchiveId,
         entries: &[(String, String)],
     ) -> Result<()> {
+        if let Ok(Some(previous)) = self.version_history(id).await {
+            self.unindex_revision_sources(id, &previous).await?;
+        }
+        self.index_revision_sources(id, entries).await?;
         let mut conn = self.pool.get().await?;
         let key = crate::keys::archive_version_history_key(id.as_str());
         if entries.is_empty() {
@@ -530,6 +564,122 @@ impl ArchiveRepository {
             let _: () = conn.set(&key, payload).await?;
         }
         Ok(())
+    }
+
+    async fn index_revision_sources(
+        &self,
+        id: &ArchiveId,
+        chain: &[(String, String)],
+    ) -> Result<()> {
+        if chain.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.pool.get().await?;
+        let fields: Vec<String> = chain.iter().map(|(s, _)| revision_source_key(s)).collect();
+        let current: Vec<Option<String>> = deadpool_redis::redis::cmd("HMGET")
+            .arg(crate::keys::REVISION_SOURCES_KEY)
+            .arg(&fields)
+            .query_async(&mut conn)
+            .await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        for (field, held) in fields.iter().zip(current) {
+            let mut ids = split_ids(held.as_deref());
+            if !ids.iter().any(|held| held == id.as_str()) {
+                ids.push(id.as_str().to_string());
+            }
+            pipe.hset(crate::keys::REVISION_SOURCES_KEY, field, ids.join(","));
+        }
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
+    async fn unindex_revision_sources(
+        &self,
+        id: &ArchiveId,
+        chain: &[(String, String)],
+    ) -> Result<()> {
+        if chain.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.pool.get().await?;
+        let fields: Vec<String> = chain.iter().map(|(s, _)| revision_source_key(s)).collect();
+        let current: Vec<Option<String>> = deadpool_redis::redis::cmd("HMGET")
+            .arg(crate::keys::REVISION_SOURCES_KEY)
+            .arg(&fields)
+            .query_async(&mut conn)
+            .await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        for (field, held) in fields.iter().zip(current) {
+            let ids: Vec<String> = split_ids(held.as_deref())
+                .into_iter()
+                .filter(|held| held != id.as_str())
+                .collect();
+            if ids.is_empty() {
+                pipe.hdel(crate::keys::REVISION_SOURCES_KEY, field);
+            } else {
+                pipe.hset(crate::keys::REVISION_SOURCES_KEY, field, ids.join(","));
+            }
+        }
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
+    /// Archive ids whose stored revision chain lists each source (any spelling), in input order.
+    pub async fn revision_holders(&self, sources: &[String]) -> Result<Vec<Vec<String>>> {
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.pool.get().await?;
+        let fields: Vec<String> = sources.iter().map(|s| revision_source_key(s)).collect();
+        let held: Vec<Option<String>> = deadpool_redis::redis::cmd("HMGET")
+            .arg(crate::keys::REVISION_SOURCES_KEY)
+            .arg(&fields)
+            .query_async(&mut conn)
+            .await?;
+        Ok(held.iter().map(|ids| split_ids(ids.as_deref())).collect())
+    }
+
+    /// Rebuilds [`crate::keys::REVISION_SOURCES_KEY`] from every stored chain. Run once at startup;
+    /// returns how many chains were read.
+    pub async fn rebuild_revision_index(&self) -> Result<usize> {
+        let mut conn = self.pool.get().await?;
+        let prefix = crate::keys::archive_version_history_key("");
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let mut iter: deadpool_redis::redis::AsyncIter<String> =
+                conn.scan_match(format!("{prefix}*")).await?;
+            while let Some(key) = iter.next_item().await {
+                keys.push(key?);
+            }
+        }
+        let mut index: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for chunk in keys.chunks(500) {
+            let payloads: Vec<Option<String>> = deadpool_redis::redis::cmd("MGET")
+                .arg(chunk)
+                .query_async(&mut conn)
+                .await?;
+            for (key, payload) in chunk.iter().zip(payloads) {
+                let id = key.trim_start_matches(&prefix);
+                let Some(chain) =
+                    payload.and_then(|p| serde_json::from_str::<Vec<(String, String)>>(&p).ok())
+                else {
+                    continue;
+                };
+                for (source, _) in chain {
+                    let holders = index.entry(revision_source_key(&source)).or_default();
+                    if !holders.iter().any(|held| held == id) {
+                        holders.push(id.to_string());
+                    }
+                }
+            }
+        }
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.del(crate::keys::REVISION_SOURCES_KEY);
+        for (field, ids) in &index {
+            pipe.hset(crate::keys::REVISION_SOURCES_KEY, field, ids.join(","));
+        }
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(keys.len())
     }
 
     /// The stored chains for many archives at once, as `(archive_id, chain)` pairs.
@@ -1498,6 +1648,58 @@ mod tests {
     /// container (T007); locally, point it at a throwaway container.
     async fn test_pool() -> Option<Pool> {
         crate::test_support::test_pool().await
+    }
+
+    #[test]
+    fn revision_sources_key_every_spelling_of_one_gallery_alike() {
+        let key = revision_source_key("e-hentai.org/g/4360774/1e1aa799fe");
+        for spelling in [
+            "https://e-hentai.org/g/4360774/1e1aa799fe/",
+            "source:http://www.E-Hentai.org/g/4360774/1e1aa799fe",
+            "  e-hentai.org/g/4360774/1e1aa799fe/ ",
+        ] {
+            assert_eq!(revision_source_key(spelling), key, "{spelling}");
+        }
+    }
+
+    #[tokio::test]
+    async fn revision_index_follows_chains_and_deletes() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ArchiveRepository::new(pool);
+        let old = ArchiveId("7".repeat(40));
+        let new = ArchiveId("8".repeat(40));
+        let chain = vec![
+            ("x.test/g/2/b".to_string(), "2026-11-27".to_string()),
+            ("x.test/g/1/a".to_string(), "2026-11-20".to_string()),
+        ];
+        repo.set_version_history(&old, &chain[1..]).await.unwrap();
+        repo.set_version_history(&new, &chain).await.unwrap();
+        let holders = repo
+            .revision_holders(&[
+                "https://x.test/g/1/a/".to_string(),
+                "x.test/g/2/b".to_string(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(holders[0].len(), 2);
+        assert_eq!(holders[1], vec![new.as_str().to_string()]);
+
+        repo.delete(&old).await.unwrap();
+        let holders = repo
+            .revision_holders(&["x.test/g/1/a".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(holders[0], vec![new.as_str().to_string()]);
+
+        repo.delete(&new).await.unwrap();
+        let holders = repo
+            .revision_holders(&["x.test/g/1/a".to_string()])
+            .await
+            .unwrap();
+        assert!(holders[0].is_empty());
     }
 
     #[tokio::test]
