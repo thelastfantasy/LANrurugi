@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import type { JobRecord, JobRecordState } from "@/api/types"
 import { CodeBlock } from "@/components/Display"
 import { JobProgressBar, STATE_COLOR } from "@/components/Display"
+import { formatBytes } from "@/lib/formatBytes"
 import { FONT_SIZE_SM } from "@/theme"
 
 /** State → i18n key. */
@@ -59,6 +60,7 @@ export function JobRow({
               page (the header cell and the row overlapped, with a horizontal scrollbar under
               them), because a table's min-content width counts every non-shrinkable piece. */}
           <JobProgressBar job={job} color={STATE_COLOR[job.state]} inlineLabel />
+          <JobMemoryLine job={job} />
         </td>
         <td
           style={{ textAlign: "center", cursor: "pointer" }}
@@ -83,6 +85,20 @@ export function JobRow({
         </tr>
       )}
     </>
+  )
+}
+
+/** "+X (peak Y)": how much the whole process's memory rose while this job ran. */
+function JobMemoryLine({ job }: { job: JobRecord }) {
+  const { t } = useTranslation()
+  const memory = job.memory
+  if (!memory) return null
+  const increase = Math.max(0, memory.peak_bytes - memory.start_bytes)
+  return (
+    <div style={{ fontSize: FONT_SIZE_SM, opacity: 0.75 }} title={t("jobs.memoryHint")}>
+      {t("jobs.memory", { increase: formatBytes(increase), peak: formatBytes(memory.peak_bytes) })}
+      {memory.overlapped && ` · ${t("jobs.memoryOverlapped")}`}
+    </div>
   )
 }
 

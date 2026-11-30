@@ -7,7 +7,9 @@ mod client;
 pub mod format;
 pub mod protocol;
 
-pub use client::{configure, inspect, read_page, BookConfig, BookError, DEFAULT_RENDER_WIDTH};
+pub use client::{
+    configure, info_cache_usage, inspect, read_page, BookConfig, BookError, DEFAULT_RENDER_WIDTH,
+};
 pub use format::{BookFormat, TXT_MIN_BYTES};
 pub use protocol::{
     page_entry_name, parse_page_entry_name, BookInfo, ImageKind, OutlineItem, PageSource,

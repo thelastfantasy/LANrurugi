@@ -129,6 +129,21 @@ static CONFIG: OnceLock<BookConfig> = OnceLock::new();
 static POOL: OnceLock<Pool> = OnceLock::new();
 static INFO_CACHE: OnceLock<Mutex<HashMap<String, Arc<BookInfo>>>> = OnceLock::new();
 
+/// Cached book descriptions and their approximate bytes (as JSON), for the resources page.
+pub fn info_cache_usage() -> (usize, usize) {
+    let Some(cache) = INFO_CACHE.get() else {
+        return (0, 0);
+    };
+    let Ok(cache) = cache.lock() else {
+        return (0, 0);
+    };
+    let bytes = cache
+        .iter()
+        .map(|(key, info)| key.len() + serde_json::to_vec(info.as_ref()).map_or(0, |v| v.len()))
+        .sum();
+    (cache.len(), bytes)
+}
+
 /// Overrides the defaults. Only the first call has any effect, and only if made before the
 /// first book is touched; returns `false` otherwise.
 pub fn configure(config: BookConfig) -> bool {

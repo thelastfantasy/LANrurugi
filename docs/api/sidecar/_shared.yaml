@@ -104,6 +104,23 @@ components:
                 description: >-
                   Epoch milliseconds, or `null` for the phase still running. A phase's end and the
                   next phase's start are the same timestamp; a terminal job closes every phase.
+        memory:
+          type: object
+          description: >-
+            The whole server process's allocated bytes while this job ran: at activation, the
+            highest reading (sampled twice a second), and at the end. Process-wide, so other work at
+            the same time is included; `overlapped` is true when another job was active at some
+            point. Absent for a job that never became active, and on a build whose allocator does
+            not count live bytes.
+          required: [start_bytes, peak_bytes, overlapped]
+          properties:
+            start_bytes: { type: integer, format: int64 }
+            peak_bytes: { type: integer, format: int64 }
+            end_bytes:
+              type: integer
+              format: int64
+              description: Absent while the job runs.
+            overlapped: { type: boolean }
 
     Session:
       type: object

@@ -261,6 +261,29 @@ export interface ServerMemory {
   allocator_unavailable?: string
   regions: MemoryRegions | null
   regions_unavailable?: string
+  /** Long-lived in-process structures with their own size estimates. Absent from older servers. */
+  structures?: StructureUsage[]
+  /** Recent jobs' memory increases per job kind. Absent from older servers. */
+  job_kinds?: JobKindMemory[]
+}
+
+export interface StructureUsage {
+  /** Stable key, translated as `settings.resources.structure.<key>`. */
+  key: string
+  entries?: number
+  bytes?: number
+  /** `false` means it grows with the library rather than having a limit. */
+  bounded: boolean
+}
+
+export interface JobKindMemory {
+  kind: string
+  runs: number
+  /** Runs during which another job was active too. */
+  overlapped_runs: number
+  median_increase_bytes: number
+  max_increase_bytes: number
+  last_finished_at: number
 }
 
 export interface AllocatorStats {
@@ -287,11 +310,3 @@ export interface MemoryRegions {
   model_runtime_loaded: boolean
 }
 
-/** `POST /api/resources/memory/trim`. */
-export interface TrimResult {
-  rss_before_bytes: number | null
-  rss_after_bytes: number | null
-  released: boolean
-  unavailable?: string
-  memory: ServerMemory
-}
