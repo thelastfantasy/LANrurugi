@@ -518,7 +518,9 @@ mod tests {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
         };
-        let id = "e".repeat(40);
+        // Not "e" × 40: an `engine` test in this same binary uses that id in this same DB and
+        // removes it from `LRR_UNTAGGED` while cleaning up, which raced this test.
+        let id = "7e".repeat(20);
         let eq = test_eq();
         let mut conn = pool.get().await.unwrap();
         let _: () = conn.sadd(UNTAGGED_KEY, &id).await.unwrap();
