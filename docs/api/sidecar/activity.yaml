@@ -119,6 +119,63 @@
           application/json:
             schema: { $ref: "#/components/schemas/OperationResponse" }
 
+"/api/activity/{id}/revisions":
+  get:
+    summary: List every revision of the work a replacement record is about
+    description: |
+      For an `archive.ingest` entry that replaced older revisions (`after.replaced`), lists every
+      revision in the work's revision chain, newest first, with where each stands *now*: in the
+      library, in the recycle bin, or deleted outright (from the deletion journal), plus when it was
+      added and when and how it left. The chain is the one stored on the entry
+      (`after.revision_chain`), else the new revision's own if it is still in the library; with
+      neither, `revisions` is empty.
+    tags: [activity]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    responses:
+      "200":
+        description: The revisions.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, success, revisions]
+              properties:
+                operation: { type: string, enum: [activity_revisions] }
+                success: { type: integer, enum: [1] }
+                revisions:
+                  type: array
+                  items:
+                    type: object
+                    required: [source, posted_at, in_library, archives]
+                    properties:
+                      source: { type: string }
+                      posted_at: { type: string }
+                      in_library: { type: boolean }
+                      archives:
+                        type: array
+                        items:
+                          type: object
+                          required: [arcid, title, status]
+                          properties:
+                            arcid: { type: string }
+                            title: { type: string }
+                            status: { type: string, enum: [in_library, recycled, deleted] }
+                            added_at: { type: [integer, "null"], description: Unix seconds. }
+                            removed_at: { type: [integer, "null"], description: Unix seconds. }
+                            removal:
+                              type: [string, "null"]
+                              description: "`recycled`, or the deletion journal's origin (`superseded`, `clean`, `single`, `split`, `other`)."
+                            replaced_by: { type: [object, "null"] }
+      "404":
+        description: No entry with that ID.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OperationResponse" }
+
 "/api/activity/facets":
   get:
     summary: List activity filter facets

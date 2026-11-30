@@ -16,11 +16,12 @@ import { FONT_SIZE_SM } from "@/theme"
 import { actorChipParts } from "./activityActor"
 import { ActivityChip } from "./ActivityChip"
 import { outcomeColor } from "./activityColors"
-import { entryActionLabel, outcomeLabel } from "./activityTarget"
+import { entryActionLabel, outcomeLabel, replacedRevisions } from "./activityTarget"
 import { DownloadActivityDetails } from "./DownloadActivityDetails"
 import { LlmCallActivityDetails } from "./LlmCallActivityDetails"
 import { MetadataDiff, type MetadataUpdateAfter, type MetadataUpdateBefore } from "./MetadataDiff"
 import { OperationDescription } from "./OperationDescription"
+import { RevisionHistory } from "./RevisionHistory"
 import { ShareTransferDetails } from "./ShareTransferDetails"
 
 /** `archive.metadata_update` gets the GitHub-commit-style word/tag diff (`MetadataDiff`) instead
@@ -281,6 +282,7 @@ export function ActivityDetailPanel({
           )}
         </>
       )}
+      {replacedRevisions(entry).length > 0 && <RevisionHistory entry={entry} />}
     </Modal>
   )
 }
