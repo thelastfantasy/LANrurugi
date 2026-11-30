@@ -3069,18 +3069,28 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                         // new revision as catalogued, and each retired one as it was.
                         let new_revision = match ids.first() {
                             Some(new_id) if !superseded_ids.is_empty() => {
-                                let title = state_for_task
+                                let catalogued = state_for_task
                                     .repos
                                     .archives
                                     .get(&lanrurugi_core::ids::ArchiveId(new_id.clone()))
                                     .await
                                     .ok()
-                                    .flatten()
-                                    .map(|archive| archive.title);
+                                    .flatten();
+                                // The catalogued source, spelled like the retired revisions' own
+                                // (no scheme, no trailing slash), falling back to the request URL.
+                                let source = catalogued
+                                    .as_ref()
+                                    .and_then(|archive| {
+                                        crate::subscriptions::api::archive_source(
+                                            archive.primary_source.as_deref(),
+                                            &archive.tags,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| source_url.to_string());
                                 Some(json!({
                                     "archive_id": new_id,
-                                    "title": title,
-                                    "source": source_url,
+                                    "title": catalogued.map(|archive| archive.title),
+                                    "source": source,
                                     "plugin": plugin_namespace_for_task,
                                     "policy": "always_overwrite",
                                 }))
