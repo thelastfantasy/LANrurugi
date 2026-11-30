@@ -385,6 +385,55 @@ pub(crate) async fn guest_readable_archive_ids(
     Ok(ids)
 }
 
+/// The dynamic (saved-search) categories whose search matches `id` — an archive, or a Tankoubon
+/// (`TANK_…`). Each category is one search restricted to that single id, so it costs a few Redis
+/// round trips rather than a library scan. A category whose search fails is left out.
+pub(crate) async fn matching_dynamic_categories(
+    state: &AppState,
+    id: &str,
+) -> Vec<lanrurugi_core::entities::Category> {
+    let Ok(categories) = state.repos.categories.list_all().await else {
+        return Vec::new();
+    };
+    let mut matching = Vec::new();
+    for category in categories {
+        let Some(filter) = category.search.clone().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let q = SearchQuery {
+            category: None,
+            filter: Some(filter),
+            start: None,
+            sortby: None,
+            order: None,
+            newonly: None,
+            untaggedonly: None,
+            hidecompleted: None,
+            groupby_tanks: Some(id.starts_with("TANK_")),
+            tankonly: None,
+        };
+        let Ok(mut params) = build_params(state, &q).await else {
+            continue;
+        };
+        params.restrict_to_archive_ids = Some(std::collections::HashSet::from([
+            lanrurugi_core::ids::ArchiveId(id.to_string()),
+        ]));
+        if let Ok(result) = search(
+            &state.redis.archive,
+            &state.redis.search,
+            &state.equivalence,
+            &state.bookmarks,
+            &params,
+        )
+        .await
+            && result.ids.iter().any(|hit| hit == id)
+        {
+            matching.push(category);
+        }
+    }
+    matching
+}
+
 async fn build_params(
     state: &AppState,
     q: &SearchQuery,

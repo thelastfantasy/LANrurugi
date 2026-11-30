@@ -39,6 +39,7 @@
   "upload.addFilesToYourLanrurugi": "PCやインターネットから、LANrurugi にファイルを追加できます。",
   "Add from URL(s)": "URLから追加",
   "upload.addFromYourComputer": "コンピューターから追加",
+  "reader.dynamicCategoryHint": "動的カテゴリ：保存された検索条件に合う書庫は自動で含まれ、手動では外せません。書庫のタグを変えると追随します。",
   "reader.addTo": "追加先 : ",
   "library.addToCategory": "カテゴリに追加",
   "Add to Category :": "カテゴリに追加 :",

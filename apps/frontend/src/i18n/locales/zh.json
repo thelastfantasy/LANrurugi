@@ -113,6 +113,7 @@
   "Add from URL(s)": "从URL添加",
   "upload.addFromYourComputer": "从您的计算机添加",
   "library.addTo": "添加到",
+  "reader.dynamicCategoryHint": "动态分类：档案满足它的搜索条件就自动归入，不能手动移除；改动档案的标签后会随之变化。",
   "reader.addTo": "添加到：",
   "library.addToCategory": "添加到分类",
   "Add to Category :": "添加到分类：",

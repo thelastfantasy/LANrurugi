@@ -1,9 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
 
+import { fetchJson } from "@/api/client"
 import {
   useAddTocEntry,
   useAddTocEntryForId,
@@ -312,6 +313,16 @@ export function ArchiveOverviewOverlay({
   const createCategory = useCreateCategory()
   const staticCategories = sortCategories((categories ?? []).filter((c) => !c.search))
   const archiveCategories = staticCategories.filter((c) => c.archives.includes(archive.arcid))
+  // Dynamic categories keep no member list: the server answers which saved searches this archive
+  // (or Tankoubon) matches right now.
+  const dynamicCategories = useQuery({
+    queryKey: ["archive-dynamic-categories", archive.arcid],
+    queryFn: () =>
+      fetchJson<{ categories: { id: string; name: string; dynamic?: boolean }[] }>(
+        `/archives/${archive.arcid}/categories`,
+      ),
+    select: (data) => data.categories.filter((c) => c.dynamic),
+  }).data
   const isTank = isTankoubonId(archive.arcid)
   const supportsHover = useSupportsHover()
   const [pageGridEl, setPageGridEl] = useState<HTMLDivElement | null>(null)
@@ -1139,6 +1150,19 @@ export function ArchiveOverviewOverlay({
                         ×
                       </a>
                     </div>
+                  ))}
+                  {dynamicCategories?.map((c) => (
+                    <Tooltip key={c.id} label={t("reader.dynamicCategoryHint")}>
+                      <div
+                        className="gt category-chip"
+                        style={{ fontSize: 14, height: 26, padding: 0, display: "inline-flex", alignItems: "stretch", gap: 0, lineHeight: 1 }}
+                      >
+                        <span className="label" style={{ padding: "0 8px", display: "flex", alignItems: "center", gap: 5 }}>
+                          <i className="fa fa-filter" aria-hidden="true" style={{ fontSize: "0.8em", opacity: 0.7 }}></i>
+                          {c.name}
+                        </span>
+                      </div>
+                    </Tooltip>
                   ))}
                 </div>
 

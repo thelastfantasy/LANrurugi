@@ -513,6 +513,10 @@ fn parse_u32(value: &Option<String>) -> u32 {
         .unwrap_or(0)
 }
 
+/// Up to this many `restrict_to_archive_ids`, an ungrouped search checks each id directly instead
+/// of starting from a scan of the whole archive keyspace.
+const SMALL_RESTRICTION: usize = 64;
+
 pub async fn search(
     archive_pool: &Pool,
     search_pool: &Pool,
@@ -553,6 +557,24 @@ pub async fn search(
             .smembers::<_, Vec<String>>(TANKGROUPED_KEY)
             .await?
             .into_iter()
+            .collect()
+    } else if let Some(allowed) = params
+        .restrict_to_archive_ids
+        .as_ref()
+        .filter(|allowed| allowed.len() <= SMALL_RESTRICTION)
+    {
+        // A handful of known ids (one archive checked against a dynamic category): ask whether
+        // each exists rather than listing every archive key in the library.
+        let ids: Vec<&ArchiveId> = allowed.iter().collect();
+        let mut pipe = deadpool_redis::redis::pipe();
+        for id in &ids {
+            pipe.exists(id.as_str());
+        }
+        let present: Vec<bool> = pipe.query_async(&mut *archive_conn).await?;
+        ids.into_iter()
+            .zip(present)
+            .filter(|(_, present)| *present)
+            .map(|(id, _)| id.as_str().to_string())
             .collect()
     } else {
         archive_conn
