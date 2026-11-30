@@ -1514,7 +1514,7 @@
   "activity.actionType.archive.delete": "Delete Archive",
   "activity.actionType.archive.ingest": "Ingest Archive",
   "activity.replacedRevisions": "replaced older revision: {{titles}}",
-  "activity.revisionHistory": "Every revision of this work",
+  "activity.revisionHistory": "Every revision of this work, as of this record",
   "activity.revisionHistoryLoading": "Loading revisions…",
   "activity.revisionHistoryEmpty": "This record kept no revision chain and the new revision is no longer in the library, so the revisions cannot be listed.",
   "activity.revisionInLibrary": "In library",

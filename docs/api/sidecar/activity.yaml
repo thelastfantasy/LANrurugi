@@ -124,9 +124,11 @@
     summary: List every revision of the work a replacement record is about
     description: |
       For an `archive.ingest` entry that replaced older revisions (`after.replaced`), lists every
-      revision in the work's revision chain, newest first, with where each stands *now*: in the
-      library, in the recycle bin, or deleted outright (from the deletion journal), plus when it was
-      added and when and how it left. The chain is the one stored on the entry
+      revision in the work's revision chain, newest first, **as the library stood right after the
+      record**: archives added later are left out, archives removed later read as still in the
+      library, and the revisions this record replaced read as removed. Each archive carries when it
+      was added and, if gone by then, when and how it left (recycle bin, or the deletion journal's
+      origin). The chain is the one stored on the entry
       (`after.revision_chain`), else the new revision's own if it is still in the library; with
       neither, `revisions` is empty.
     tags: [activity]

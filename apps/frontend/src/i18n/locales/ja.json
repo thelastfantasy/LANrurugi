@@ -1353,7 +1353,7 @@
   "activity.actionType.archive.delete": "アーカイブ削除",
   "activity.actionType.archive.ingest": "入庫",
   "activity.replacedRevisions": "旧版を置き換え：{{titles}}",
-  "activity.revisionHistory": "この作品のすべての版",
+  "activity.revisionHistory": "この記録の時点での、この作品の各版",
   "activity.revisionHistoryLoading": "版の情報を読み込み中…",
   "activity.revisionHistoryEmpty": "この記録には版のつながりが保存されておらず、新しい版もライブラリにないため一覧できません。",
   "activity.revisionInLibrary": "所蔵",

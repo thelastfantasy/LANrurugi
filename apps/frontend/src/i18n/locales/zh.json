@@ -1571,7 +1571,7 @@
   "activity.actionType.archive.delete": "删除档案",
   "activity.actionType.archive.ingest": "入库",
   "activity.replacedRevisions": "替换了旧版本：{{titles}}",
-  "activity.revisionHistory": "该作品的所有版本",
+  "activity.revisionHistory": "记录发生时该作品的各个版本",
   "activity.revisionHistoryLoading": "正在读取版本信息…",
   "activity.revisionHistoryEmpty": "这条记录没有保存版本链，新版本也已不在库中，无法列出。",
   "activity.revisionInLibrary": "在库",

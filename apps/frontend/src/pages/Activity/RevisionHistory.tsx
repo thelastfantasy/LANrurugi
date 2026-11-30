@@ -35,8 +35,8 @@ function formatTime(seconds: number | null | undefined, language: string): strin
   return seconds ? new Date(seconds * 1000).toLocaleString(language) : "—"
 }
 
-/** Every revision of the work a "replaced older revision" record is about, with where each one
- *  stands now: in the library (green) or not (red), when it came in and when and how it left. */
+/** Every revision of the work a "replaced older revision" record is about, as the library stood
+ *  right after the record: in the library (green) or not (red), when it came in and how it left. */
 export function RevisionHistory({ entry }: { entry: ActivityEntry }) {
   const { t, i18n } = useTranslation()
   const replaced = new Set(replacedRevisions(entry).map((r) => r.archive_id))

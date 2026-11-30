@@ -1,6 +1,6 @@
 //! `GET /activity/{id}/revisions` — every revision of the work a "replaced older revision" record
-//! is about, with where each one stands now: in the library, in the recycle bin, or deleted (and
-//! when, and by what). Read on demand when the record's detail is opened.
+//! is about, as the library stood right after that record: which revisions were in it, when each
+//! came in, and when and how the ones already gone left. Read on demand when the detail is opened.
 
 use std::collections::HashMap;
 
@@ -21,7 +21,9 @@ pub fn router() -> Router<AppState> {
 
 /// One row per revision in the chain, newest first: `{source, posted_at, in_library, archives}`,
 /// where each archive is `{arcid, title, status, added_at, removed_at?, removal?, replaced_by?}` and
-/// `status` is `in_library` / `recycled` / `deleted`. The chain is the one stored on the record
+/// `status` is `in_library` / `recycled` / `deleted` **as of the record's time**: an archive added
+/// later is left out, one removed later shows as still in the library, and the revisions this record
+/// replaced show as removed. The chain is the one stored on the record
 /// (`after.revision_chain`), else the new revision's own if it is still in the library; a record
 /// with neither answers an empty list.
 async fn revisions(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -63,7 +65,24 @@ async fn revisions(State(state): State<AppState>, Path(id): Path<String>) -> Res
     };
     chain.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let rows = rows_for(&state, &chain).await;
+    let replaced: Vec<String> = entry
+        .after
+        .as_ref()
+        .and_then(|after| after.get("replaced"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|r| r["archive_id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rows = rows_for(&state, &chain).await;
+    as_of(
+        &mut rows,
+        entry.timestamp,
+        entry.target.id.as_deref(),
+        &replaced,
+    );
     Json(json!({ "operation": "activity_revisions", "success": 1, "revisions": rows }))
         .into_response()
 }
@@ -181,6 +200,38 @@ async fn rows_for(state: &AppState, chain: &[(String, String)]) -> Vec<Value> {
         .collect()
 }
 
+/// Rewrites live `rows` to the library as it stood at `at`, right after the record: archives added
+/// later are dropped (the record's own new archive always stays), archives removed later read as
+/// still in the library, and the ones in `replaced` read as removed even if their deletion landed a
+/// few seconds after the record was written.
+fn as_of(rows: &mut [Value], at: i64, target: Option<&str>, replaced: &[String]) {
+    for row in rows.iter_mut() {
+        let Some(archives) = row["archives"].as_array_mut() else {
+            continue;
+        };
+        archives.retain(|a| {
+            let id = a["arcid"].as_str().unwrap_or_default();
+            Some(id) == target || a["added_at"].as_i64().is_none_or(|added| added <= at)
+        });
+        for archive in archives.iter_mut() {
+            let id = archive["arcid"].as_str().unwrap_or_default().to_string();
+            let removed_later = archive["removed_at"]
+                .as_i64()
+                .is_some_and(|removed| removed > at);
+            if archive["status"] != "in_library" && removed_later && !replaced.contains(&id) {
+                archive["status"] = json!("in_library");
+                if let Some(map) = archive.as_object_mut() {
+                    map.remove("removed_at");
+                    map.remove("removal");
+                    map.remove("replaced_by");
+                }
+            }
+        }
+        let in_library = archives.iter().any(|a| a["status"] == "in_library");
+        row["in_library"] = json!(in_library);
+    }
+}
+
 /// `date_added:<unix seconds>` from an archive's tags.
 fn date_added(tags: &str) -> Option<i64> {
     tags.split(',')
@@ -190,7 +241,44 @@ fn date_added(tags: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::date_added;
+    use super::{as_of, date_added};
+    use serde_json::json;
+
+    #[test]
+    fn rows_are_rewound_to_the_record_time() {
+        let mut rows = vec![
+            json!({"source": "c", "in_library": true, "archives": [
+                {"arcid": "new", "status": "in_library", "added_at": 100},
+            ]}),
+            json!({"source": "b", "in_library": true, "archives": [
+                {"arcid": "later", "status": "in_library", "added_at": 300},
+            ]}),
+            json!({"source": "a", "in_library": false, "archives": [
+                {"arcid": "replaced", "status": "deleted", "added_at": 50, "removed_at": 108, "removal": "superseded"},
+            ]}),
+            json!({"source": "z", "in_library": false, "archives": [
+                {"arcid": "gone-later", "status": "recycled", "added_at": 10, "removed_at": 500, "removal": "recycled"},
+            ]}),
+        ];
+        as_of(&mut rows, 103, Some("new"), &["replaced".to_string()]);
+        assert_eq!(rows[0]["in_library"], true);
+        assert_eq!(
+            rows[1]["archives"].as_array().unwrap().len(),
+            0,
+            "added after the record"
+        );
+        assert_eq!(rows[1]["in_library"], false);
+        assert_eq!(
+            rows[2]["archives"][0]["status"], "deleted",
+            "replaced by this record"
+        );
+        assert_eq!(
+            rows[3]["archives"][0]["status"], "in_library",
+            "removed only later"
+        );
+        assert!(rows[3]["archives"][0].get("removed_at").is_none());
+        assert_eq!(rows[3]["in_library"], true);
+    }
 
     #[test]
     fn date_added_is_read_from_the_tags() {
