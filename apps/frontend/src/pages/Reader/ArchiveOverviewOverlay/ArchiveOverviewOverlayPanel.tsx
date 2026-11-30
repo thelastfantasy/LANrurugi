@@ -599,6 +599,11 @@ export function ArchiveOverviewOverlay({
   })()
 
   const [highlightedPage, setHighlightedPage] = useState<number | null>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const panel = panelRef.current
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true })
+  }, [])
   // The `scrollTop` this effect last set — or, before it has centred anything, the one the overlay
   // opened at. Kept in a ref rather than a local because the effect re-runs on every batch load.
   const appliedTopRef = useRef<number | null>(null)
@@ -652,11 +657,15 @@ export function ArchiveOverviewOverlay({
       <div id="overlay-shade" style={{ display: "block", opacity: 0.6 }} onClick={onClose} />
       <div
         id="archivePagesOverlay"
+        ref={panelRef}
+        // Focusable so Home/End/PageUp/PageDown scroll the panel straight away; opened by a click,
+        // focus would otherwise stay on the toolbar button and the keys go to the page behind.
+        tabIndex={-1}
         className="id1 base-overlay page-overlay"
         // Same lock as the reader's other overlays: the panel has its own scroller, and the reader
         // page behind it must not move while this is open.
         data-overlay="modal"
-        style={{ padding: "0 16px", boxSizing: "border-box", overscrollBehavior: "contain" }}
+        style={{ padding: "0 16px", boxSizing: "border-box", overscrollBehavior: "contain", outline: "none" }}
       >
         <h2 className="ih" style={{ textAlign: "center" }}>
           {t("reader.archiveOverview")}

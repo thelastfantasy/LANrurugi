@@ -12,7 +12,7 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -38,7 +38,6 @@ pub fn router() -> Router<AppState> {
         .route("/resources", get(one_shot))
         .route("/resources/stream", get(stream))
         .route("/resources/memory", get(memory))
-        .route("/resources/memory/trim", post(trim_memory))
 }
 
 /// Whether a frame recorded at `at` is far enough past the last one this subscriber saw.
@@ -66,29 +65,20 @@ async fn one_shot(State(state): State<AppState>) -> Response {
 }
 
 /// The server process's memory breakdown. On request only: it walks `/proc/self/smaps`.
-async fn memory() -> Response {
+async fn memory(State(state): State<AppState>) -> Response {
     let at = chrono::Utc::now().timestamp_millis();
     match tokio::task::spawn_blocking(move || crate::resources::memory::read(at)).await {
-        Ok(memory) => Json(memory).into_response(),
+        Ok(mut memory) => {
+            attach_usage(&state, &mut memory).await;
+            Json(memory).into_response()
+        }
         Err(error) => unavailable(&error.to_string()),
     }
 }
 
-/// Asks the allocator to return its free pages, then reports the resident set before and after.
-async fn trim_memory() -> Response {
-    let at = chrono::Utc::now().timestamp_millis();
-    match tokio::task::spawn_blocking(move || crate::resources::memory::trim(at)).await {
-        Ok(result) => {
-            tracing::info!(
-                before = ?result.rss_before_bytes,
-                after = ?result.rss_after_bytes,
-                released = result.released,
-                "resources: allocator trim"
-            );
-            Json(result).into_response()
-        }
-        Err(error) => unavailable(&error.to_string()),
-    }
+async fn attach_usage(state: &AppState, memory: &mut crate::resources::model::ServerMemory) {
+    memory.structures = crate::resources::structures::collect(state).await;
+    memory.job_kinds = crate::resources::structures::job_kinds(state);
 }
 
 fn unavailable(detail: &str) -> Response {

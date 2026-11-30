@@ -243,6 +243,21 @@ static TARGET_HASHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<TargetKey, String>>,
 > = std::sync::LazyLock::new(Default::default);
 
+/// Past this many remembered file states the map starts over: a file whose size or mtime changes
+/// gets a new key, so without a bound stale states piled up for the process's lifetime.
+const TARGET_HASHES_LIMIT: usize = 8192;
+
+/// Remembered file states and their approximate bytes, for the resources page.
+pub fn target_hash_usage() -> (usize, usize) {
+    TARGET_HASHES.lock().map_or((0, 0), |map| {
+        let bytes = map
+            .iter()
+            .map(|((path, _, _), hash)| path.as_os_str().len() + hash.len() + 40)
+            .sum();
+        (map.len(), bytes)
+    })
+}
+
 /// The target archive's BLAKE3 (lowercase hex): `known` (its record's) when the caller has it, else
 /// one learned earlier for the same state of the file, else the sidecar's while it still matches
 /// the file, else the file is hashed.
@@ -251,6 +266,9 @@ pub fn target_blake3(path: &Path, known: Option<&str>) -> std::io::Result<String
     let key: TargetKey = (path.to_path_buf(), meta.len(), meta.modified().ok());
     let remember = |hash: &str| {
         if let Ok(mut map) = TARGET_HASHES.lock() {
+            if map.len() >= TARGET_HASHES_LIMIT && !map.contains_key(&key) {
+                map.clear();
+            }
             map.insert(key.clone(), hash.to_string());
         }
     };

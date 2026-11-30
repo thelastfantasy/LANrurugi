@@ -45,6 +45,12 @@ pub struct ResourceWatch {
 }
 
 impl ResourceWatch {
+    /// Kept samples and their approximate bytes, for the resources page.
+    pub fn history_usage(&self) -> (usize, usize) {
+        let len = self.history.lock().unwrap_or_else(|e| e.into_inner()).len();
+        (len, len * std::mem::size_of::<Sample>())
+    }
+
     pub fn new() -> Arc<Self> {
         Self::with_interval(Duration::from_secs(1))
     }

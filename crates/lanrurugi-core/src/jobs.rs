@@ -3,8 +3,8 @@
 //! `/minion/{jobid}`-shaped polling contract (`contracts/rest-api.md`) without a separate Minion
 //! process (constitution Principle III).
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -38,6 +38,42 @@ pub const PHASE_INGEST: &str = "ingest";
 pub const PHASE_PUBLISH: &str = "publish";
 
 /// One interval of a job's own timeline. Epoch milliseconds, the same unit as `started_at`.
+/// How much memory the whole process was using while a job ran. Process-wide: whatever else ran at
+/// the same time is in these numbers too, which `overlapped` flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMemory {
+    pub start_bytes: u64,
+    pub peak_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_bytes: Option<u64>,
+    /// Another job was active at some point during this one.
+    pub overlapped: bool,
+}
+
+/// One finished job's memory increase, kept per job kind for the resources page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMemoryRecord {
+    pub finished_at: i64,
+    /// Peak minus start.
+    pub increase_bytes: u64,
+    pub overlapped: bool,
+}
+
+/// Records per job kind kept for [`JobRegistry::memory_history`].
+const MEMORY_HISTORY_PER_KIND: usize = 20;
+
+/// Reads the bytes the program currently has allocated. Set once by the server, whose global
+/// allocator counts them; unset (tests, tools) means jobs carry no memory reading.
+static MEMORY_GAUGE: OnceLock<fn() -> Option<u64>> = OnceLock::new();
+
+pub fn set_memory_gauge(gauge: fn() -> Option<u64>) {
+    let _ = MEMORY_GAUGE.set(gauge);
+}
+
+fn memory_now() -> Option<u64> {
+    MEMORY_GAUGE.get().and_then(|gauge| gauge())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobPhase {
     pub name: String,
@@ -118,6 +154,11 @@ pub struct JobStatus {
     /// clients; a job in a terminal state has every entry closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<JobPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<JobMemory>,
+    /// Serialized size of `result`, measured once in `finish()`.
+    #[serde(skip)]
+    result_bytes: usize,
     /// [`JobStatus::average_bytes_per_sec`]'s window: the first progress tick's byte count and
     /// wall-clock time. Not serialized — the UI only needs the derived rate.
     #[serde(skip)]
@@ -163,6 +204,8 @@ impl JobStatus {
             started_at: None,
             finished_at: None,
             phases: Vec::new(),
+            memory: None,
+            result_bytes: 0,
             transfer_started_at: None,
             transfer_start_bytes: 0,
             result: None,
@@ -237,6 +280,7 @@ pub struct JobRegistry {
     /// first ordering and `create()`'s eviction a well-defined "oldest terminal job" to pick
     /// (research.md §2). Kept in lockstep with `jobs` under the same write lock acquisitions.
     order: Arc<RwLock<Vec<String>>>,
+    memory_history: Arc<std::sync::Mutex<HashMap<String, VecDeque<JobMemoryRecord>>>>,
 }
 
 impl JobRegistry {
@@ -290,6 +334,93 @@ impl JobRegistry {
             // failed run's phases would break the "one monotonic timeline" invariant (V6).
             job.phases.clear();
         }
+        let Some(now) = memory_now() else {
+            return;
+        };
+        let mut jobs = self.jobs.write().await;
+        let mut others_active = false;
+        for (other_id, other) in jobs.iter_mut() {
+            if other_id != id && other.state == JobState::Active {
+                others_active = true;
+                if let Some(memory) = other.memory.as_mut() {
+                    memory.overlapped = true;
+                }
+            }
+        }
+        if let Some(job) = jobs.get_mut(id) {
+            job.memory = Some(JobMemory {
+                start_bytes: now,
+                peak_bytes: now,
+                end_bytes: None,
+                overlapped: others_active,
+            });
+        }
+    }
+
+    /// Raises every active job's memory peak to the current reading. Called on a short timer while
+    /// jobs run; a no-op when none is active.
+    pub async fn sample_memory(&self) {
+        if !self
+            .jobs
+            .read()
+            .await
+            .values()
+            .any(|job| job.state == JobState::Active)
+        {
+            return;
+        }
+        let Some(now) = memory_now() else {
+            return;
+        };
+        for job in self.jobs.write().await.values_mut() {
+            if job.state == JobState::Active
+                && let Some(memory) = job.memory.as_mut()
+            {
+                memory.peak_bytes = memory.peak_bytes.max(now);
+            }
+        }
+    }
+
+    /// Closes a job's memory reading and files it under the job's kind.
+    fn settle_memory(&self, job: &mut JobStatus, finished_at: i64) {
+        let Some(memory) = job.memory.as_mut() else {
+            return;
+        };
+        if let Some(now) = memory_now() {
+            memory.peak_bytes = memory.peak_bytes.max(now);
+            memory.end_bytes = Some(now);
+        }
+        let record = JobMemoryRecord {
+            finished_at,
+            increase_bytes: memory.peak_bytes.saturating_sub(memory.start_bytes),
+            overlapped: memory.overlapped,
+        };
+        if let Ok(mut history) = self.memory_history.lock() {
+            let kind = history.entry(job.name.clone()).or_default();
+            if kind.len() >= MEMORY_HISTORY_PER_KIND {
+                kind.pop_front();
+            }
+            kind.push_back(record);
+        }
+    }
+
+    /// The last [`MEMORY_HISTORY_PER_KIND`] memory increases per job kind, oldest first.
+    pub fn memory_history(&self) -> Vec<(String, Vec<JobMemoryRecord>)> {
+        let Ok(history) = self.memory_history.lock() else {
+            return Vec::new();
+        };
+        let mut kinds: Vec<_> = history
+            .iter()
+            .map(|(name, records)| (name.clone(), records.iter().cloned().collect()))
+            .collect();
+        kinds.sort_by(|a, b| a.0.cmp(&b.0));
+        kinds
+    }
+
+    /// Tracked jobs and the bytes their stored results take, for the resources page.
+    pub async fn result_usage(&self) -> (usize, usize) {
+        let jobs = self.jobs.read().await;
+        (jobs.len(), jobs.values().map(|job| job.result_bytes).sum())
     }
 
     /// Opens `name` as the job's current phase, closing whatever phase was still open. Re-entering
@@ -389,8 +520,14 @@ impl JobRegistry {
             let now = now_ms();
             job.finished_at = Some(now);
             close_open_phase(&mut job.phases, now);
+            job.result_bytes = if result.is_some() {
+                size.unwrap_or(0)
+            } else {
+                0
+            };
             job.result = result;
             job.result_truncated = result_truncated;
+            self.settle_memory(job, now);
         }
     }
 
@@ -401,6 +538,7 @@ impl JobRegistry {
             job.finished_at = Some(now);
             close_open_phase(&mut job.phases, now);
             job.error = Some(error.into());
+            self.settle_memory(job, now);
         }
     }
 
@@ -799,6 +937,57 @@ mod tests {
             MAX_TRACKED_JOBS + 1,
             "registry temporarily exceeds the cap rather than dropping an in-flight job"
         );
+    }
+
+    static TEST_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+    fn test_gauge() -> Option<u64> {
+        Some(TEST_MEMORY.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn a_job_records_its_memory_peak_and_files_it_under_its_kind() {
+        set_memory_gauge(test_gauge);
+        let reg = JobRegistry::new();
+        let id = reg.create("memory_probe_kind").await;
+        TEST_MEMORY.store(1_000, std::sync::atomic::Ordering::SeqCst);
+        reg.mark_active(&id).await;
+        TEST_MEMORY.store(5_000, std::sync::atomic::Ordering::SeqCst);
+        reg.sample_memory().await;
+        TEST_MEMORY.store(2_000, std::sync::atomic::Ordering::SeqCst);
+        reg.finish(&id, json!({})).await;
+
+        let memory = reg
+            .get(&id)
+            .await
+            .unwrap()
+            .memory
+            .expect("a memory reading");
+        assert_eq!(memory.start_bytes, 1_000);
+        assert_eq!(memory.peak_bytes, 5_000);
+        assert_eq!(memory.end_bytes, Some(2_000));
+        assert!(!memory.overlapped);
+        let history = reg.memory_history();
+        let (_, records) = history
+            .iter()
+            .find(|(name, _)| name == "memory_probe_kind")
+            .expect("the kind is filed");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].increase_bytes, 4_000);
+    }
+
+    #[tokio::test]
+    async fn jobs_running_at_the_same_time_are_both_marked_overlapped() {
+        set_memory_gauge(test_gauge);
+        let reg = JobRegistry::new();
+        let first = reg.create("scan").await;
+        let second = reg.create("scan").await;
+        reg.mark_active(&first).await;
+        reg.mark_active(&second).await;
+        reg.finish(&first, json!({})).await;
+        reg.finish(&second, json!({})).await;
+        assert!(reg.get(&first).await.unwrap().memory.unwrap().overlapped);
+        assert!(reg.get(&second).await.unwrap().memory.unwrap().overlapped);
     }
 
     #[tokio::test]

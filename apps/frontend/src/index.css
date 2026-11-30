@@ -5744,12 +5744,6 @@ div.gt.gt-single > span {
   font-weight: bold;
 }
 
-/* The memory card's release button, on a row of its own below the readings. */
-.resources-actions {
-  padding: 8px 0 2px;
-  text-align: left;
-}
-
 /* The explanation hangs off a small question-mark icon: it reads as a control, where a bare " ?"
  * inside the label read as debris. */
 .resources-hint-icon {

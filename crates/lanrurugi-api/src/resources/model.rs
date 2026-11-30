@@ -281,6 +281,38 @@ pub struct ServerMemory {
     pub regions: Option<MemoryRegions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub regions_unavailable: Option<String>,
+    /// The long-lived in-process structures that can grow large, each with its own estimate.
+    #[serde(default)]
+    pub structures: Vec<StructureUsage>,
+    /// Recent jobs' memory increases, summarised per job kind.
+    #[serde(default)]
+    pub job_kinds: Vec<JobKindMemory>,
+}
+
+/// One long-lived structure's size. `bytes` is an estimate of its payload, not counting allocator
+/// overhead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructureUsage {
+    /// Stable key the frontend translates (`recommend_vectors`, `plugin_http_cache`, …).
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entries: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Whether it has a size limit; `false` means it grows with the library.
+    pub bounded: bool,
+}
+
+/// How much the process's memory rose during recent runs of one kind of job.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobKindMemory {
+    pub kind: String,
+    pub runs: u64,
+    /// Runs during which another job was active too, so their figures include that job's memory.
+    pub overlapped_runs: u64,
+    pub median_increase_bytes: u64,
+    pub max_increase_bytes: u64,
+    pub last_finished_at: i64,
 }
 
 /// What the allocator itself says: memory handed to the program versus memory it holds free.
@@ -290,12 +322,12 @@ pub struct AllocatorStats {
     pub name: String,
     /// Allocated and not yet freed, including large blocks mapped on their own.
     pub in_use_bytes: u64,
-    /// Freed by the program but kept in the allocator's pools. Some of it may already have been
-    /// handed back to the kernel (after a trim), so this can exceed what is resident.
+    /// Freed by the program but kept by the allocator. Under glibc some of it may already have been
+    /// handed back to the kernel, so this can exceed what is resident.
     pub free_bytes: u64,
     /// Large allocations mapped on their own (part of `in_use_bytes`).
     pub mmapped_bytes: u64,
-    /// Free space at the top of the main heap, which a trim can always return.
+    /// Free space at the top of the main heap (glibc only; `malloc_trim` could always return it).
     pub releasable_top_bytes: u64,
     /// Allocator pools ("arenas"); each thread that allocates may get its own, up to `arena_limit`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -326,19 +358,6 @@ pub struct MemoryRegions {
     /// Whether an ONNX Runtime library is mapped into this process: true once translation has loaded
     /// its text detector, the one model that runs in the server rather than a helper.
     pub model_runtime_loaded: bool,
-}
-
-/// `POST /api/resources/memory/trim`: the resident set before and after asking the allocator to
-/// return free pages, and the breakdown read right after.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TrimResult {
-    pub rss_before_bytes: Option<u64>,
-    pub rss_after_bytes: Option<u64>,
-    /// glibc's own answer: whether any memory was returned.
-    pub released: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unavailable: Option<String>,
-    pub memory: ServerMemory,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

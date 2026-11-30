@@ -477,6 +477,11 @@ pub struct PluginPool {
 }
 
 impl PluginPool {
+    /// Stored plugin HTTP responses and their approximate bytes, for the resources page.
+    pub async fn http_cache_usage(&self) -> (usize, usize) {
+        self.http.stored_usage().await
+    }
+
     pub fn new(
         deno_binary: impl Into<String>,
         dispatcher_path: PathBuf,

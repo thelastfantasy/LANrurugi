@@ -1962,6 +1962,9 @@ impl TranslationScheduler {
 #[derive(Default)]
 pub struct TranslationRuntime {
     inner: tokio::sync::OnceCell<Arc<LoadedRuntime>>,
+    /// How much the program's allocations grew while the detector and fonts loaded: an estimate of
+    /// what the loaded runtime keeps resident (other work at the same moment is counted too).
+    loaded_bytes: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for TranslationRuntime {
@@ -2011,7 +2014,15 @@ impl TranslationRuntime {
             .map(Arc::clone)
     }
 
+    /// `Some(estimated bytes)` once the runtime has loaded, for the resources page.
+    pub fn loaded_usage(&self) -> Option<u64> {
+        self.inner
+            .initialized()
+            .then(|| self.loaded_bytes.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     async fn load(&self) -> Result<Arc<LoadedRuntime>, RuntimeError> {
+        let before = crate::resources::memory::in_use_bytes();
         // GPU EP integration plan v9 (issue #103): `TextRecognizer`/`Inpainter`/`BubbleSegmenter`
         // (every model with a CUDA session) moved out of this process entirely, into
         // `lanrurugi-gpu-worker` — see `crate::gpu_worker_client`'s own module doc for why. This
@@ -2042,6 +2053,12 @@ impl TranslationRuntime {
         .map_err(|e| RuntimeError::Model(e.to_string()))??;
 
         tracing::info!("translation runtime loaded (text detector + fonts; GPU workers start lazily on first use)");
+        if let (Some(before), Some(after)) = (before, crate::resources::memory::in_use_bytes()) {
+            self.loaded_bytes.store(
+                after.saturating_sub(before),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
 
         let engine = Arc::new(OcrEngine::new(
             detector,

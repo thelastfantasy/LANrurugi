@@ -21,9 +21,17 @@ const DEFAULT_DB_PATH: &str = "/var/lib/GeoIP/GeoLite2-City.mmdb";
 /// degrade to "no geo data", not a panic or a repeated failed-open attempt on every request.
 /// Opened once, lazily, on first use — not at process startup — so a server with no geo database
 /// installed pays zero cost for this feature ever existing.
+static READER: std::sync::OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = std::sync::OnceLock::new();
+
+/// Bytes of the database held in memory, once a lookup has loaded it.
+pub fn loaded_bytes() -> Option<u64> {
+    READER.get()?.as_ref()?;
+    let path =
+        std::env::var("LANRURUGI_GEOIP_DB_PATH").unwrap_or_else(|_| DEFAULT_DB_PATH.to_string());
+    std::fs::metadata(path).ok().map(|meta| meta.len())
+}
+
 fn reader() -> &'static Option<maxminddb::Reader<Vec<u8>>> {
-    static READER: std::sync::OnceLock<Option<maxminddb::Reader<Vec<u8>>>> =
-        std::sync::OnceLock::new();
     READER.get_or_init(|| {
         let path = std::env::var("LANRURUGI_GEOIP_DB_PATH")
             .unwrap_or_else(|_| DEFAULT_DB_PATH.to_string());

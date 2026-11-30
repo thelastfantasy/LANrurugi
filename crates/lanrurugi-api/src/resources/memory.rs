@@ -2,7 +2,72 @@
 //! free, and where the resident set lives (`/proc/self/smaps`). Read on request only — see
 //! [`ServerMemory`] — and never on the sampler's tick.
 
-use crate::resources::model::{AllocatorStats, MemoryRegions, ServerMemory, TrimResult};
+use std::alloc::{GlobalAlloc, Layout};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::resources::model::{AllocatorStats, MemoryRegions, ServerMemory};
+
+/// Bytes the program holds through [`TrackedMimalloc`]. Zero means the binary uses another global
+/// allocator (tests, tools), and the glibc readings apply instead.
+static IN_USE: AtomicU64 = AtomicU64::new(0);
+
+/// mimalloc, plus a running count of live bytes: mimalloc itself only reports what it has committed,
+/// which cannot tell memory in use from memory it is keeping for reuse. `lanrurugi-server` installs
+/// this as its `#[global_allocator]`.
+pub struct TrackedMimalloc;
+
+// SAFETY: every call is forwarded unchanged to `MiMalloc`; the counter never affects the pointers.
+unsafe impl GlobalAlloc for TrackedMimalloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { mimalloc::MiMalloc.alloc(layout) };
+        if !ptr.is_null() {
+            IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) };
+        IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new = unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) };
+        if !new.is_null() {
+            IN_USE.fetch_add(new_size as u64, Ordering::Relaxed);
+            IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
+        }
+        new
+    }
+}
+
+/// Opts this process out of transparent huge pages. With THP on (always on TrueNAS, for one), most
+/// of the heap sat in 2 MiB pages that mimalloc's 64 KiB purges could not return, so freed memory
+/// stayed resident. Call first thing in `main`; pages already huge stay as they are.
+pub fn disable_huge_pages() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `PR_SET_THP_DISABLE` only sets a flag on this process's memory descriptor.
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+/// Bytes the program currently has allocated, when the server's counting allocator is installed.
+pub fn in_use_bytes() -> Option<u64> {
+    mimalloc_active().then(|| IN_USE.load(Ordering::Relaxed))
+}
+
+fn mimalloc_active() -> bool {
+    IN_USE.load(Ordering::Relaxed) > 0
+}
 
 /// glibc gives every arena but the main one a heap of this size, aligned to it (`HEAP_MAX_SIZE` on
 /// 64-bit), which is what makes those heaps recognisable in `smaps`.
@@ -17,6 +82,15 @@ pub fn read(at: i64) -> ServerMemory {
         Ok(regions) => (Some(regions), None),
         Err(reason) => (None, Some(reason)),
     };
+    let mut allocator = allocator;
+    if let (Some(stats), Some(regions)) = (allocator.as_mut(), regions.as_ref())
+        && stats.name == "mimalloc"
+    {
+        // mimalloc's commit counter does not fall when it purges, so it overstates what is held;
+        // the anonymous resident set does not.
+        stats.free_bytes = (regions.heap_bytes + regions.arena_bytes + regions.other_anon_bytes)
+            .saturating_sub(stats.in_use_bytes);
+    }
     ServerMemory {
         at,
         rss_bytes: resident_bytes(),
@@ -24,24 +98,9 @@ pub fn read(at: i64) -> ServerMemory {
         allocator_unavailable,
         regions,
         regions_unavailable,
-    }
-}
-
-/// Asks the allocator to hand its free pages back to the kernel, and reports the resident set either
-/// side of it. Blocking: glibc walks every arena under its lock.
-pub fn trim(at: i64) -> TrimResult {
-    let rss_before_bytes = resident_bytes();
-    let (released, unavailable) = match release_free_memory() {
-        Ok(released) => (released, None),
-        Err(reason) => (false, Some(reason)),
-    };
-    let memory = read(at);
-    TrimResult {
-        rss_before_bytes,
-        rss_after_bytes: memory.rss_bytes,
-        released,
-        unavailable,
-        memory,
+        // Filled in by the route, which has the app state these need.
+        structures: Vec::new(),
+        job_kinds: Vec::new(),
     }
 }
 
@@ -55,11 +114,13 @@ fn read_regions() -> Result<MemoryRegions, String> {
     let exe = std::fs::read_link("/proc/self/exe")
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(classify_smaps(&text, &exe))
+    Ok(classify_smaps(&text, &exe, !mimalloc_active()))
 }
 
 /// Sorts every mapping's `Rss:` into one bucket. Pure, so it is tested against real kernel text.
-pub fn classify_smaps(text: &str, exe: &str) -> MemoryRegions {
+/// `glibc_arenas` says whether 64 MiB-aligned anonymous regions are glibc arena heaps; under
+/// mimalloc they are its own segments and count as other anonymous memory.
+pub fn classify_smaps(text: &str, exe: &str, glibc_arenas: bool) -> MemoryRegions {
     let exe = exe.trim_end_matches(" (deleted)");
     let mut regions = MemoryRegions::default();
     let mut current: Option<(u64, u64, String)> = None;
@@ -89,7 +150,7 @@ pub fn classify_smaps(text: &str, exe: &str) -> MemoryRegions {
         match path {
             "[heap]" => regions.heap_bytes += rss,
             "[stack]" => regions.stack_bytes += rss,
-            "" if start % ARENA_HEAP_BYTES == 0 && *size <= ARENA_HEAP_BYTES => {
+            "" if glibc_arenas && start % ARENA_HEAP_BYTES == 0 && *size <= ARENA_HEAP_BYTES => {
                 regions.arena_bytes += rss;
                 regions.arena_regions += 1;
             }
@@ -142,8 +203,48 @@ pub fn arena_limit(
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn allocator_stats() -> Result<AllocatorStats, String> {
+    if mimalloc_active() {
+        Ok(mimalloc_stats())
+    } else {
+        system_allocator_stats()
+    }
+}
+
+fn mimalloc_stats() -> AllocatorStats {
+    let mut commit = 0usize;
+    let mut ignored = [0usize; 7];
+    let [elapsed, user, system, rss, peak_rss, peak_commit, faults] = &mut ignored;
+    // SAFETY: every out-pointer is a valid `usize` for the duration of the call.
+    unsafe {
+        libmimalloc_sys::mi_process_info(
+            elapsed,
+            user,
+            system,
+            rss,
+            peak_rss,
+            &mut commit,
+            peak_commit,
+            faults,
+        )
+    };
+    let in_use = IN_USE.load(Ordering::Relaxed);
+    AllocatorStats {
+        name: "mimalloc".to_string(),
+        in_use_bytes: in_use,
+        // Committed but not handed out. Replaced in `read` by the resident figure when `smaps` is
+        // readable, since this counter stays high after mimalloc returns memory.
+        free_bytes: (commit as u64).saturating_sub(in_use),
+        mmapped_bytes: 0,
+        releasable_top_bytes: 0,
+        arenas: None,
+        arena_limit: None,
+        arena_limit_configured: false,
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn system_allocator_stats() -> Result<AllocatorStats, String> {
     // SAFETY: `mallinfo2` only reads the allocator's own counters.
     let info = unsafe { libc::mallinfo2() };
     let cores = std::thread::available_parallelism()
@@ -189,19 +290,8 @@ fn malloc_info_xml() -> Option<String> {
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn release_free_memory() -> Result<bool, String> {
-    // SAFETY: `malloc_trim` takes the arena locks itself; it only returns pages that hold no data.
-    Ok(unsafe { libc::malloc_trim(0) } == 1)
-}
-
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn allocator_stats() -> Result<AllocatorStats, String> {
-    Err("unsupported_allocator".to_string())
-}
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn release_free_memory() -> Result<bool, String> {
+fn system_allocator_stats() -> Result<AllocatorStats, String> {
     Err("unsupported_allocator".to_string())
 }
 
@@ -237,7 +327,7 @@ Rss:                  24 kB
 
     #[test]
     fn smaps_rss_is_split_by_mapping_kind() {
-        let regions = classify_smaps(SMAPS, "/usr/local/bin/lanrurugi-server");
+        let regions = classify_smaps(SMAPS, "/usr/local/bin/lanrurugi-server", true);
         assert_eq!(regions.binary_bytes, 200 * 1024);
         assert_eq!(regions.heap_bytes, 3000 * 1024);
         assert_eq!(regions.arena_bytes, 61068 * 1024);
@@ -256,12 +346,20 @@ Rss:                  24 kB
     }
 
     #[test]
+    fn under_mimalloc_aligned_regions_are_not_called_arenas() {
+        let regions = classify_smaps(SMAPS, "/usr/local/bin/lanrurugi-server", false);
+        assert_eq!(regions.arena_bytes, 0);
+        assert_eq!(regions.arena_regions, 0);
+        assert_eq!(regions.other_anon_bytes, (61068 + 40) * 1024);
+    }
+
+    #[test]
     fn a_replaced_binary_still_counts_as_the_binary() {
         let text = "\
 55d0a7dc1000-55d0a7e00000 r--p 00000000 00:3a 1234 /usr/local/bin/lanrurugi-server (deleted)
 Rss:                 8 kB
 ";
-        let regions = classify_smaps(text, "/usr/local/bin/lanrurugi-server (deleted)");
+        let regions = classify_smaps(text, "/usr/local/bin/lanrurugi-server (deleted)", true);
         assert_eq!(regions.binary_bytes, 8 * 1024);
     }
 
@@ -271,7 +369,7 @@ Rss:                 8 kB
 7f0000000000-7f0000100000 r-xp 00000000 00:3a 5 /opt/onnxruntime/lib/libonnxruntime.so.1.22.0
 Rss:                 16 kB
 ";
-        let regions = classify_smaps(text, "");
+        let regions = classify_smaps(text, "", true);
         assert!(regions.model_runtime_loaded);
         assert_eq!(regions.library_bytes, 16 * 1024);
     }
