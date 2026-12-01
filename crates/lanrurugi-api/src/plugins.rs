@@ -3235,6 +3235,12 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         json!({ "replaced": replaced, "revision_chain": chain }),
                                     )
                                     .await;
+                                    crate::activity::retype(
+                                        &state_for_task,
+                                        &entry,
+                                        lanrurugi_storage::activity::action_types::ARCHIVE_REPLACE,
+                                    )
+                                    .await;
                                 }
                                 None => {
                                     for retired in &replaced {

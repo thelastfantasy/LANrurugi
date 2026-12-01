@@ -512,6 +512,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         Ok(n) => tracing::info!(count = n, "activity: backfilled outcome index"),
         Err(e) => tracing::warn!(error = %e, "activity: outcome-index backfill skipped"),
     }
+    // Ingest entries that replaced older revisions before `archive.replace` existed: retyped once.
+    {
+        let activity = activity.clone();
+        tokio::spawn(async move {
+            let ttl = activity.retention_secs().await.unwrap_or(None);
+            match activity.backfill_replace_type(ttl).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(moved = n, "activity: replacement entries retyped"),
+                Err(e) => tracing::warn!(error = %e, "activity: replacement retype skipped"),
+            }
+        });
+    }
 
     // Constructed *before* the watcher/startup-scan below (which used to run first) so both can
     // be given a live `AppState` clone — needed to run every "自动运行"/enabled metadata plugin on

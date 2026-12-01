@@ -63,9 +63,11 @@ export interface ReplacedRevision {
   source?: string | null
 }
 
-/** The older revisions an `archive.ingest` entry replaced (`after.replaced`); empty for any other entry. */
+/** The older revisions a replacement entry replaced (`after.replaced`) — an `archive.replace`, or an
+ *  `archive.ingest` written before that type existed; empty for any other entry. */
 export function replacedRevisions(entry: { action_type: string; after?: unknown }): ReplacedRevision[] {
-  if (entry.action_type !== "archive.ingest" || !entry.after || typeof entry.after !== "object") return []
+  if (entry.action_type !== "archive.replace" && entry.action_type !== "archive.ingest") return []
+  if (!entry.after || typeof entry.after !== "object") return []
   const replaced = (entry.after as { replaced?: unknown }).replaced
   if (!Array.isArray(replaced)) return []
   return replaced.filter(
@@ -73,10 +75,11 @@ export function replacedRevisions(entry: { action_type: string; after?: unknown 
   )
 }
 
-/** The row's action label: an ingest that replaced older revisions reads as "replace". */
+/** The row's action label: an ingest that replaced older revisions reads as "replace" even before
+ *  the server retyped it. */
 export function entryActionLabel(t: TFunction, entry: { action_type: string; after?: unknown }): string {
   return replacedRevisions(entry).length > 0
-    ? (t("activity.actionType.archive.ingest_replace") ?? actionTypeLabel(t, entry.action_type))
+    ? actionTypeLabel(t, "archive.replace")
     : actionTypeLabel(t, entry.action_type)
 }
 
