@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 
 import type { CategoryMetadata } from "@/api/types"
+import { Select } from "@/components/common-ui/Form/Select"
 import { StatusIcon } from "@/components/Display"
 import {
   CATEGORY_BUTTON_CAP,
@@ -25,6 +26,10 @@ export function CategoryBar({
   const { t } = useTranslation()
   const visible = sortedCategories.slice(0, CATEGORY_BUTTON_CAP)
   const overflow = sortedCategories.slice(CATEGORY_BUTTON_CAP)
+  // The overflow menu always reads "more categories" (it's a menu, not a state display), so a filter
+  // picked from it is re-rendered as a chip that clears on click — without this, an active category
+  // from the overflow was only visible in the URL.
+  const activeOverflow = overflow.find((c) => c.id === selectedCategory)
 
   return (
     <div id="category-container">
@@ -87,25 +92,37 @@ export function CategoryBar({
           {c.name}
         </button>
       ))}
-      {overflow.length > 0 && (
-        <select
-          id="catdropdown"
-          className="favtag-btn"
-          value=""
-          onChange={(e) => {
-            if (e.target.value) onToggleCategory(e.target.value)
-          }}
+      {activeOverflow && (
+        <button
+          type="button"
+          className="favtag-btn toggled"
+          aria-pressed
+          title={t("library.clearFilter") ?? undefined}
+          onClick={() => onToggleCategory(activeOverflow.id)}
         >
-          <option value="" disabled>
-            {t("library.moreCategories")}
-          </option>
-          {overflow.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.pinned ? "📌 " : ""}
-              {c.name}
-            </option>
-          ))}
-        </select>
+          {activeOverflow.pinned ? "📌 " : ""}
+          {activeOverflow.name}
+          <i className="fa fa-xmark ms-1" aria-hidden="true" />
+        </button>
+      )}
+      {overflow.length > 0 && (
+        <Select<string>
+          value=""
+          onValueChange={(id) => {
+            if (id) onToggleCategory(id)
+          }}
+          items={overflow.map((c) => ({
+            value: c.id,
+            label: (
+              <>
+                {c.pinned ? "📌 " : ""}
+                {c.name}
+              </>
+            ),
+          }))}
+          placeholder={t("library.moreCategories")}
+          ariaLabel={t("library.moreCategories") ?? undefined}
+        />
       )}
     </div>
   )
