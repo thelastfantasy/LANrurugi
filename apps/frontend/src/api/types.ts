@@ -27,6 +27,11 @@ export interface ArchiveMetadata {
   /** Only present on a synthetic Tankoubon entry (`arcid` starting with `TANK_`); `null`
    * otherwise. */
   archive_count: number | null
+  /** LANrurugi-only: the hand-typed tags, comma-separated — every other tag on the record is
+   * plugin output (or scanner bookkeeping). `GET /archives/{id}/metadata` fills it, and so do
+   * list/search entries (so a card's tooltip can mark them); a synthetic Tankoubon has no record
+   * of its own, and an entry with no hand-typed tag leaves it out entirely. */
+  manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
   /** LANrurugi-only: names the current cover file; `null` while there is none. See `coverUrl`. */

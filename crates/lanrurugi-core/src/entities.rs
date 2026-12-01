@@ -30,9 +30,10 @@ pub struct Archive {
     pub title: String,
     /// Absolute path on disk. Legacy field `file`.
     pub file: String,
-    /// Comma-separated `namespace:value` tag string, kept flat (not normalized) to match legacy
-    /// storage; namespace:tag parsing is a read-time concern for `lanrurugi-search`.
-    pub tags: String,
+    /// `namespace:value` tags, in stored order, each carrying its own origin mark (see [`Tag`]).
+    /// Flat rather than normalized, matching legacy storage's own shape; namespace parsing stays a
+    /// read-time concern for `lanrurugi-search`.
+    pub tags: TagList,
     pub summary: String,
     /// File size in bytes at last scan/update. Legacy field `arcsize`.
     pub arcsize: u64,
@@ -114,11 +115,229 @@ impl Archive {
     /// this method — it never has a full `Archive` in hand, just the bare tags string). Tolerates
     /// a malformed/missing value (`None`) rather than erroring.
     pub fn date_added(&self) -> Option<u64> {
-        self.tags.split(',').find_map(|t| {
-            t.trim()
+        self.tags.iter().find_map(|t| {
+            t.tag
+                .trim()
                 .strip_prefix("date_added:")
                 .and_then(|v| v.trim().parse().ok())
         })
+    }
+}
+
+/// Tag namespaces the scanner itself writes: where the archive came from, when it was imported,
+/// and when a plugin last scraped it. They are always automatic and always refused by the
+/// eraser's "only" modes, so nothing may mark them manual.
+pub const SYSTEM_TAG_NAMESPACES: [&str; 3] = ["date_added", "source", "timestamp"];
+
+/// Whether `tag` sits in one of [`SYSTEM_TAG_NAMESPACES`].
+pub fn is_system_tag(tag: &str) -> bool {
+    tag.split_once(':').is_some_and(|(namespace, _)| {
+        SYSTEM_TAG_NAMESPACES.contains(&namespace.trim().to_ascii_lowercase().as_str())
+    })
+}
+
+/// One tag of an archive, and where it came from.
+///
+/// `is_manual` is marked, not inferred: a person typing a tag sets it, and nothing else ever
+/// does. A tag a metadata plugin contributes is automatic by construction, and so are the
+/// scanning facts (`source:`, `date_added:`, `timestamp:`) nobody types. A record written before
+/// this bookkeeping existed parses as all-automatic, which is exactly the intended reading of
+/// "nobody marked it".
+///
+/// This is the per-record half of the tag model; the library-wide half (equivalence groups,
+/// aliases, favourite marks — issues #356/#361/#405) keys on the `namespace:value` text and lives
+/// in its own store, so the two never have to agree on a shape. New per-record facts belong here
+/// as `#[serde(default)]` fields: a record written before the field existed still parses, and
+/// nothing outside this module may depend on the exact set of fields (the HTTP API deliberately
+/// keeps reporting `tags` as a comma string plus `manual_tags`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    /// The whole `namespace:value` string, as stored.
+    pub tag: String,
+    /// Typed by a person rather than contributed by a plugin or the scanner.
+    #[serde(default)]
+    pub is_manual: bool,
+}
+
+impl Tag {
+    pub fn automatic(tag: impl Into<String>) -> Self {
+        Self {
+            tag: tag.into(),
+            is_manual: false,
+        }
+    }
+
+    pub fn manual(tag: impl Into<String>) -> Self {
+        Self {
+            tag: tag.into(),
+            is_manual: true,
+        }
+    }
+}
+
+/// An archive's tags, each carrying its own mark, serialized to Redis as a JSON array.
+///
+/// Legacy LANraragi stored this field as one comma-separated string; [`TagList::from_stored`]
+/// still reads that shape (every tag arriving as automatic), so an archive, sidecar or backup
+/// written by an older version — or by the legacy system itself — loads unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TagList(Vec<Tag>);
+
+impl TagList {
+    pub fn new(tags: Vec<Tag>) -> Self {
+        Self(tags)
+    }
+
+    /// Parse the legacy comma-separated shape. Every tag is automatic.
+    pub fn parse(tags: &str) -> Self {
+        Self(
+            tags.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(Tag::automatic)
+                .collect(),
+        )
+    }
+
+    /// Read the stored field: the JSON array this version writes, or the legacy comma string.
+    pub fn from_stored(raw: &str) -> Self {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with('[') {
+            match serde_json::from_str(raw) {
+                Ok(list) => list,
+                Err(e) => {
+                    tracing::warn!(error = %e, "unreadable stored tags, falling back to the legacy shape");
+                    Self::parse(raw)
+                }
+            }
+        } else {
+            Self::parse(raw)
+        }
+    }
+
+    /// The JSON array this version stores.
+    pub fn to_stored(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// The legacy comma-separated rendering (API responses third-party clients read).
+    pub fn as_string(&self) -> String {
+        self.iter()
+            .map(|t| t.tag.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Tag> {
+        self.0.iter()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|t| t.tag.as_str())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains(&self, tag: &str) -> bool {
+        self.0.iter().any(|t| t.tag == tag)
+    }
+
+    pub fn manual_names(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|t| t.is_manual)
+            .map(|t| t.tag.as_str())
+            .collect()
+    }
+
+    /// Replace the whole list from the legacy shape, keeping the mark of every tag that survives
+    /// — a save that only rewrites the tag string must not silently demote hand-typed tags.
+    pub fn set_from(&mut self, tags: &str) {
+        let marks: std::collections::HashSet<String> = self
+            .0
+            .iter()
+            .filter(|t| t.is_manual)
+            .map(|t| t.tag.clone())
+            .collect();
+        self.0 = Self::parse(tags)
+            .0
+            .into_iter()
+            .map(|mut t| {
+                t.is_manual = marks.contains(&t.tag);
+                t
+            })
+            .collect();
+    }
+
+    /// Replace the whole list from the object shape, keeping the caller's marks as given.
+    pub fn set_marks(&mut self, tags: Vec<Tag>) {
+        self.0 = tags;
+    }
+
+    /// Append tags from the legacy shape as automatic ones, skipping any already present
+    /// (legacy `set_tags(..., append=1)` semantics; a tag that is already manual stays manual).
+    pub fn merge_from(&mut self, tags: &str) {
+        for tag in Self::parse(tags).0 {
+            if !self.contains(&tag.tag) {
+                self.0.push(tag);
+            }
+        }
+    }
+
+    /// Sets the manual mark of every tag from an explicit set of names: a name in `marked` makes
+    /// its tag manual, and every other tag — including ones the set does not mention — automatic.
+    pub fn set_marks_of(&mut self, marked: &std::collections::HashSet<String>) {
+        for tag in &mut self.0 {
+            tag.is_manual = marked.contains(&tag.tag);
+        }
+    }
+
+    /// Keeps only the tags the predicate accepts, marks included.
+    pub fn retain<F: FnMut(&Tag) -> bool>(&mut self, mut keep: F) {
+        self.0.retain(|tag| keep(tag));
+    }
+
+    /// Drop every automatic tag, keeping the marked ones.
+    pub fn retain_manual(&mut self) {
+        self.0.retain(|t| t.is_manual);
+    }
+
+    /// Mark an existing tag as typed by a person (no-op when absent).
+    pub fn mark_manual(&mut self, tag: &str) {
+        if let Some(t) = self.0.iter_mut().find(|t| t.tag == tag) {
+            t.is_manual = true;
+        }
+    }
+}
+
+impl std::fmt::Display for TagList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.as_string())
+    }
+}
+
+impl From<&str> for TagList {
+    fn from(tags: &str) -> Self {
+        Self::parse(tags)
+    }
+}
+
+impl From<String> for TagList {
+    fn from(tags: String) -> Self {
+        Self::parse(&tags)
+    }
+}
+
+impl From<Vec<Tag>> for TagList {
+    fn from(tags: Vec<Tag>) -> Self {
+        Self(tags)
     }
 }
 

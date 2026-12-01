@@ -74,7 +74,17 @@ pub async fn restore_with_progress(
         let restored = archives
             .update(&ArchiveId(backup_archive.arcid.clone()), |archive| {
                 archive.title = backup_archive.title.clone();
-                archive.tags = backup_archive.tags.clone();
+                archive.tags = lanrurugi_core::entities::TagList::from_stored(&backup_archive.tags);
+                if !backup_archive.manual_tags.is_empty() {
+                    let manual: std::collections::HashSet<String> = backup_archive
+                        .manual_tags
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|tag| !tag.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    archive.tags.set_marks_of(&manual);
+                }
                 archive.summary = backup_archive.summary.clone().unwrap_or_default();
                 // A backup without one keeps the hash already here.
                 if backup_archive.thumbhash.is_some() {
@@ -251,7 +261,7 @@ mod tests {
                 name: "n".into(),
                 title: "n".into(),
                 file: "/x.zip".into(),
-                tags: String::new(),
+                tags: lanrurugi_core::entities::TagList::default(),
                 summary: String::new(),
                 arcsize: 1,
                 pagecount: 1,
@@ -276,6 +286,7 @@ mod tests {
                 arcid: id.to_string(),
                 title: "Restored Title".into(),
                 tags: "artist:restored".into(),
+                manual_tags: String::new(),
                 summary: Some("restored summary".into()),
                 thumbhash: Some("deadbeef".into()),
                 filename: "n".into(),
@@ -305,7 +316,7 @@ mod tests {
 
         let restored = archives.get(&id).await.unwrap().unwrap();
         assert_eq!(restored.title, "Restored Title");
-        assert_eq!(restored.tags, "artist:restored");
+        assert_eq!(restored.tags.as_string(), "artist:restored");
         assert_eq!(restored.summary, "restored summary");
         assert_eq!(restored.thumbhash.as_deref(), Some("deadbeef"));
 
@@ -329,6 +340,7 @@ mod tests {
                 arcid: "0".repeat(40),
                 title: "Ghost".into(),
                 tags: String::new(),
+                manual_tags: String::new(),
                 summary: None,
                 thumbhash: None,
                 filename: "ghost".into(),

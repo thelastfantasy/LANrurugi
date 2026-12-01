@@ -178,7 +178,7 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         .unwrap_or_default();
 
     RecycleSnapshot {
-        tags: archive.tags.clone(),
+        tags: archive.tags.to_stored(),
         summary: archive.summary.clone(),
         isnew: archive.isnew,
         lastreadpage: archive.lastreadpage,
@@ -280,8 +280,10 @@ pub(crate) async fn recycle_archive(
 
     // A record whose file is already gone (legacy leftovers, a manually deleted file) has nothing
     // to move: purge it like a cleanup would rather than failing the delete.
-    let source =
-        crate::subscriptions::api::archive_source(archive.primary_source.as_deref(), &archive.tags);
+    let source = crate::subscriptions::api::archive_source(
+        archive.primary_source.as_deref(),
+        &archive.tags.as_string(),
+    );
     if archive.file.is_empty() || !Path::new(&archive.file).is_file() {
         tracing::warn!(%id, "deleting an archive whose file is already gone");
         let outcome = purge_one_archive(state, id, auth, PurgeOptions::SINGLE).await;
@@ -1036,7 +1038,7 @@ async fn restore_record(
         name: entry.name.clone(),
         title: entry.title.clone(),
         file: destination.to_string(),
-        tags: snap.tags.clone(),
+        tags: lanrurugi_core::entities::TagList::from_stored(&snap.tags),
         summary: snap.summary.clone(),
         arcsize,
         pagecount: entry.page_count,
@@ -1128,7 +1130,7 @@ async fn restore_record(
         &state.equivalence,
         entry.id.as_str(),
         "",
-        &archive.tags,
+        &archive.tags.as_string(),
     )
     .await
     {
@@ -1770,7 +1772,7 @@ mod tests {
             name: id.to_string(),
             title: "Reconcile fixture".to_string(),
             file: file.to_string_lossy().into_owned(),
-            tags: "artist:fixture".to_string(),
+            tags: "artist:fixture".into(),
             summary: String::new(),
             arcsize: 5,
             pagecount: 1,

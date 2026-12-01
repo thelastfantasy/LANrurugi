@@ -435,7 +435,7 @@ mod tests {
             name: format!("stamp-sync-{id}"),
             title: format!("stamp-sync-{id}"),
             file: format!("/nonexistent/{id}.zip"),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,

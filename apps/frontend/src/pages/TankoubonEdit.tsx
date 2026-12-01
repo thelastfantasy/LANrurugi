@@ -352,7 +352,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
 
       <form
         autoComplete="off"
-        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "8pt" }}
+        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "10.67px" }}
         onSubmit={(e) => e.preventDefault()}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 10, textAlign: "left" }}>
@@ -379,7 +379,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
 
           <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>
             <span>
-              {t("common.tags")} <span style={{ fontSize: "6pt" }}>{t("edit.separatedByHyphensIE")}</span> :
+              {t("common.tags")} <span style={{ fontSize: "8px" }}>{t("edit.separatedByHyphensIE")}</span> :
             </span>
             <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} />
           </div>

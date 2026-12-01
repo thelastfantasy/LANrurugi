@@ -6,6 +6,7 @@ import {
   displayNamespace,
   formatTagValue,
   getTagSearchURL,
+  isProtectedTag,
   splitTagsByNamespace,
   tagValueForSearch,
 } from "@/lib/tagFormat"
@@ -15,11 +16,15 @@ import { parseRating } from "@/lib/utils/rating"
  * Plain flex layout (not legacy's flexbox-hostile `<table class="itg">`); chip classes still match. */
 export function TagTable({
   tags,
+  manualTags,
   onSearchTag,
   links = true,
   loadSettings = true,
 }: {
   tags: string
+  /** Names of the tags a person typed, so they can be marked. Omitted where the payload has no
+   *  marks at all (a plugin's metadata preview), which renders every chip plain. */
+  manualTags?: ReadonlySet<string>
   onSearchTag?: (namespace: string, value: string) => void
   /** Whether each value links to a search for it. Off in read-only contexts (the subscription
    *  preview's tag tooltip), where a list of searchable namespaces is not what the reader wants —
@@ -75,12 +80,16 @@ export function TagTable({
                 </a>
               </div>
             ) : (
-              byNamespace[namespace].map((value, i) => (
+              byNamespace[namespace].map((value, i) => {
+                const full = namespace === BARE_TAG_NAMESPACE ? value : `${namespace}:${value}`
+                const marksManual =
+                  manualTags !== undefined && manualTags.has(full) && !isProtectedTag(full)
+                return (
                 <div
                   key={i}
                   // `gt-single` (index.css) keeps CJK and Latin chips the same height; URLs are left
                   // out so they can still wrap.
-                  className={isUrlTag ? "gt" : "gt gt-single"}
+                  className={`${isUrlTag ? "gt" : "gt gt-single"}${marksManual ? " tag-manual" : ""}`}
                   style={{ maxWidth: "100%", whiteSpace: "normal", overflow: "visible", textOverflow: "clip" }}
                 >
                   {!links ? (
@@ -119,7 +128,8 @@ export function TagTable({
                     </a>
                   )}
                 </div>
-              ))
+                )
+              })
             )}
           </div>
         </div>

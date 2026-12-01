@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 
@@ -13,11 +13,12 @@ import {
 } from "@/api/hooks"
 import type { ArchiveMetadata } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
+import { CheckboxField } from "@/components/common-ui/Form"
 import { TagInput } from "@/components/Form"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { routes } from "@/lib/routes"
-import { clearTagsExcept, PROTECTED_TAG_NAMESPACES } from "@/lib/tagFormat"
+import { clearAutomaticTags, clearTagsExcept, isProtectedTag, PROTECTED_TAG_NAMESPACES } from "@/lib/tagFormat"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { toast } from "@/toast"
 
@@ -77,6 +78,15 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const [title, setTitle] = useState(archive.title)
   const [summary, setSummary] = useState(archive.summary ?? "")
   const [tags, setTags] = useState(archive.tags)
+  // Which tags a person typed (`manual_tags` on the record) — everything else is plugin output, so
+  // "overwrite" and "clear" scope themselves to the automatic ones by excluding these. Local state
+  // because editing a tag changes its mark; the save sends the resulting set back.
+  const [manualTags, setManualTags] = useState(archive.manual_tags ?? "")
+  // Both default to on: a scrape and the eraser are what people use to redo plugin metadata, and
+  // silently dropping hand-typed tags is the surprise this feature exists to prevent.
+  const [overwriteAutoOnly, setOverwriteAutoOnly] = useState(true)
+  const [clearAutoOnly, setClearAutoOnly] = useState(true)
+  const manualSet = useMemo(() => new Set(splitTagList(manualTags)), [manualTags])
   const [selectedPlugin, setSelectedPlugin] = useState("")
   const [pluginArg, setPluginArg] = useState("")
   const [pluginRunning, setPluginRunning] = useState(false)
@@ -85,7 +95,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
   async function handleSave() {
-    await updateMetadata.mutateAsync({ title, summary, tags })
+    await updateMetadata.mutateAsync({ title, summary, tags, manual_tags: manualTags })
     toast({ heading: t("edit.metadataSaved") ?? undefined, icon: "success" })
   }
 
@@ -116,7 +126,33 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
     })
   }
 
+  /// Every tag typed or pasted here is a person's contribution, so it joins the manual set; the
+  /// eraser and the plugin paths are what produce automatic tags. Removal needs no bookkeeping —
+  /// the server drops marks whose tag the record no longer carries.
+  function changeTags(next: string) {
+    const before = splitTagList(tags)
+    const added = splitTagList(next).filter((tag) => !before.includes(tag))
+    if (added.length > 0) {
+      setManualTags((prev) => [...new Set([...splitTagList(prev), ...added])].join(", "))
+    }
+    setTags(next)
+  }
+
   function clearTags() {
+    if (clearAutoOnly) {
+      // Only what a plugin added goes; hand-added tags stay exactly as they are, and the
+      // scanner's own namespaces stay whether or not the box is ticked (both branches keep them).
+      const kept = clearAutomaticTags(tags, manualSet)
+      if (kept === tags) return
+      const previous = tags
+      setTags(kept)
+      toast({
+        heading: t("edit.autoTagsCleared"),
+        icon: "info",
+        action: { label: t("recycleBin.undo"), onClick: () => setTags(previous) },
+      })
+      return
+    }
     const kept = clearTagsExcept(tags, PROTECTED_TAG_NAMESPACES)
     if (kept === tags) return
     const previous = tags
@@ -145,11 +181,16 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         added_tags: number
         title: string
         tags: string
+        manual_tags: string
         summary: string
-      }>("POST", `/plugins/auto?id=${encodeURIComponent(archiveId)}`)
+      }>(
+        "POST",
+        `/plugins/auto?id=${encodeURIComponent(archiveId)}${overwriteAutoOnly ? "&replace_auto=1" : ""}`,
+      )
       setTitle(result.title)
       setSummary(result.summary)
       setTags(result.tags)
+      setManualTags(result.manual_tags)
       if (result.successes === 0 && result.failures === 0 && result.declined === 0) {
         toast({ heading: t("edit.autoScrapeNoPlugin"), icon: "info" })
       } else if (result.successes === 0 && result.failures === 0) {
@@ -177,7 +218,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
     if (!plugin) return
     setPluginRunning(true)
     try {
-      await updateMetadata.mutateAsync({ title, summary, tags })
+      await updateMetadata.mutateAsync({ title, summary, tags, manual_tags: manualTags })
       const response = await fetch(
         `/api/plugins/use?plugin=${encodeURIComponent(plugin)}&id=${encodeURIComponent(archiveId)}&arg=${encodeURIComponent(arg)}`,
         { method: "POST" },
@@ -192,6 +233,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         let nextTitle = title
         let nextSummary = summary
         let nextTags = tags
+        let nextManual = manualTags
         if (result.title && (settings.data?.replacetitles ?? true)) {
           nextTitle = result.title
           setTitle(nextTitle)
@@ -203,10 +245,12 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
           toast({ heading: t("edit.archiveSummaryUpdated") ?? undefined, icon: "info" })
         }
         if (result.tags) {
-          const existing = tags
-            .split(/,\s?/)
-            .map((t) => t.trim())
-            .filter(Boolean)
+          // "Only overwrite the tags the plugins added": start from the hand-typed ones (plus the
+          // scanner's own namespaces), so a scrape replaces last run's plugin tags instead of
+          // piling on top of them.
+          const existing = overwriteAutoOnly
+            ? splitTagList(tags).filter((t) => isProtectedTag(t) || manualSet.has(t))
+            : splitTagList(tags)
           const actuallyNew: string[] = []
           const merged = [...existing]
           for (const tag of result.tags.split(/,\s?/)) {
@@ -218,6 +262,11 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
           }
           nextTags = merged.join(", ")
           setTags(nextTags)
+          // A hand-typed tag the plugin's output replaced is no longer in the text; drop its mark
+          // so the record cannot carry a mark for a tag it does not have.
+          nextManual = splitTagList(manualTags)
+            .filter((tag) => splitTagList(nextTags).includes(tag))
+            .join(", ")
           if (actuallyNew.length > 0) {
             toast({
               heading: t("edit.addedTheFollowingTags") ?? undefined,
@@ -231,8 +280,17 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         } else {
           toast({ heading: t("edit.noNewTagsAdded") ?? undefined, icon: "info" })
         }
+        // The plugin's tags arrive unmarked, so the hand-typed set is untouched by a scrape — it
+        // only shrinks when one of those tags disappears from the text (see `handleSave`'s own
+        // `manual_tags` contract, which clamps server-side too).
+        setManualTags(nextManual)
         if (nextTitle !== title || nextSummary !== summary || nextTags !== tags) {
-          await updateMetadata.mutateAsync({ title: nextTitle, summary: nextSummary, tags: nextTags })
+          await updateMetadata.mutateAsync({
+            title: nextTitle,
+            summary: nextSummary,
+            tags: nextTags,
+            manual_tags: nextManual,
+          })
         }
       } else {
         toast({ text: data.error ?? t("edit.unknownError") ?? undefined, icon: "error" })
@@ -252,18 +310,18 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
 
       <form
         autoComplete="off"
-        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "8pt" }}
+        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "10.67px" }}
         onSubmit={(e) => e.preventDefault()}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 10, textAlign: "left" }}>
           {/* maxWidth: 'none' overrides .stdinput's theme cap of 450px so fields fill the
               grid column on this page's wider card. */}
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "center", gap: 6 }}>
+          <div className="edit-row edit-row-center">
             <span>{t("edit.id")}</span>
             <input readOnly className="stdinput" type="text" style={{ width: "100%", maxWidth: "none" }} maxLength={255} value={archiveId} />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "center", gap: 6 }}>
+          <div className="edit-row edit-row-center">
             <span>{t("edit.title")}</span>
             <input
               id="title"
@@ -276,7 +334,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
             />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>
+          <div className="edit-row">
             <span>{t("edit.summary")}</span>
             <textarea
               id="summary"
@@ -287,37 +345,58 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
             />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
-              <span>
-                {t("common.tags")} <span style={{ fontSize: "6pt" }}>{t("edit.separatedByHyphensIE")}</span> :
-              </span>
-              <button
-                type="button"
-                className="stdbtn"
-                title={t("edit.clearTagsHint")}
-                aria-label={t("edit.clearTags")}
-                onClick={clearTags}
-                style={{ width: "auto", minWidth: 0, padding: "2px 8px" }}
-              >
-                <i className="fas fa-eraser" aria-hidden="true"></i>
-              </button>
+          <div className="edit-row">
+            <span>
+              {t("common.tags")} <span style={{ fontSize: "8px" }}>{t("edit.separatedByHyphensIE")}</span> :
+            </span>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+              <TagInput
+                value={tags}
+                onChange={changeTags}
+                suggestions={tagSuggestions}
+                formatTag={formatSourceTag}
+                manualTags={manualSet}
+              />
+              {/* The eraser acts on the box above it, so it sits under that box rather than in the
+                  120px label column, where its label had to wrap onto two lines. */}
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="stdbtn"
+                  title={t("edit.clearTagsHint")}
+                  aria-label={t("edit.clearTags")}
+                  onClick={clearTags}
+                  style={{ width: "auto", minWidth: 0, padding: "2px 8px" }}
+                >
+                  <i className="fas fa-eraser" aria-hidden="true"></i>
+                </button>
+                <CheckboxField checked={clearAutoOnly} onCheckedChange={setClearAutoOnly}>
+                  {t("edit.clearAutoTagsOnly")}
+                </CheckboxField>
+              </div>
             </div>
-            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} formatTag={formatSourceTag} />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>
-            <span>{t("edit.importTagsFromPlugin")}</span>
+          <div className="edit-row">
+            {/* Giving the label the button's own 25px line box centres the two exactly; a fixed
+                padding nudge overshot once the button's height changed (it was 6px off). */}
+            <span style={{ lineHeight: "25px" }}>{t("edit.importTagsFromPlugin")}</span>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "stretch", textAlign: "left" }}>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <input
                   className="stdbtn"
                   type="button"
-                  style={{ minWidth: 90, height: 25, boxSizing: "border-box" }}
+                  // A flex item shrinks below its own text unless told not to, which squeezed the
+                  // button to "自动刮削" wrapped over two lines on a phone.
+                  style={{ minWidth: 90, height: 25, boxSizing: "border-box", flexShrink: 0, whiteSpace: "nowrap" }}
                   disabled={pluginRunning}
                   onClick={() => void autoScrape()}
                   value={t("edit.autoScrape")}
                 />
+
+                <CheckboxField checked={overwriteAutoOnly} onCheckedChange={setOverwriteAutoOnly}>
+                  {t("edit.overwriteAutoTagsOnly")}
+                </CheckboxField>
 
                 <Tooltip
                   label={
@@ -423,4 +502,12 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
       </form>
     </div>
   )
+}
+
+/** The tag strings of a comma-joined list, trimmed, empties dropped. */
+function splitTagList(tags: string): string[] {
+  return tags
+    .split(/,\s?/)
+    .map((tag) => tag.trim())
+    .filter(Boolean)
 }

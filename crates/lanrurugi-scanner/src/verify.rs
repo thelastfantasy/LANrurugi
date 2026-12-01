@@ -144,7 +144,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: file.to_string_lossy().to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,

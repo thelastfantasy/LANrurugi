@@ -401,7 +401,7 @@ mod tests {
             name: id.to_string(),
             title: id.to_string(),
             file,
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,

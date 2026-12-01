@@ -34,7 +34,7 @@ mod tests {
             name: "n".to_string(),
             title: "t".to_string(),
             file: file.to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,

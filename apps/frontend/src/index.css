@@ -4557,6 +4557,72 @@ div.gt.gt-single > span {
   text-overflow: ellipsis;
 }
 
+/* One row's chip list. Legacy floats each `div.gt`, and a float that does not fit on the line
+ * drops below the whole float band — that is why the quick-add "+" kept landing underneath the
+ * last chip however its own height was tuned. A flex row keeps the chips on one line (wrapping as
+ * a unit only when the row is genuinely full) and centres the "+" against them by `align-items`,
+ * with no dependence on the font's line box. */
+.tag-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tag-flow > div.gt {
+  float: none;
+}
+
+/* The reader overview's per-namespace "+". Hidden on pointer devices until its row is hovered (it
+ * holds a spot either way, so hovering never reflows the row); touch devices have no hover, so
+ * they always see it. */
+.tag-quick-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* The chip's own bottom margin, so the row keeps legacy's rhythm. */
+  margin: 0 2px 5px;
+  padding: 0 3px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.tag-flow:hover > .tag-quick-add,
+.tag-quick-add:focus-within {
+  opacity: 0.55;
+}
+@media (hover: none), (max-width: 767px) {
+  .tag-quick-add {
+    opacity: 0.55;
+  }
+}
+/* The open editor wears a chip's own look (`div.gt`), so it sits in the row at the same size and
+ * in the same place the "+" had. A chip hides its overflow to ellipsize long values; here that
+ * would clip the completion list, hence the override. The stacking context keeps the list above
+ * the next rows' chips, which are `position: relative` floats themselves. */
+.tag-quick-add-open {
+  position: relative;
+  z-index: 40;
+  overflow: visible;
+  max-width: none;
+  cursor: text;
+}
+.tag-quick-add-open > input {
+  width: 7em;
+  height: 1.25em;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.25em;
+  vertical-align: top;
+}
+
 /* A subscription's heading inside the approval list when several subscriptions have works waiting:
    spans every column; neutral rule so it fits every theme. */
 .preview-group-head {
@@ -5959,4 +6025,23 @@ div.gt.gt-single > span {
    only pushes the trigger below the centred line. */
 .upload-category-row > .favtag-btn {
   margin-top: 0;
+}
+
+/* The edit page's label column. Legacy is a fixed two-column table; on a phone that leaves the
+   field about half the screen, so the label takes its own line instead. */
+.edit-row {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 6px;
+    align-items: start;
+}
+.edit-row-center {
+    align-items: center;
+}
+@media (max-width: 767px) {
+    .edit-row,
+    .edit-row-center {
+        grid-template-columns: 1fr;
+        gap: 2px;
+    }
 }

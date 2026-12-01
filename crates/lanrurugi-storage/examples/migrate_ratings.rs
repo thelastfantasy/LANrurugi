@@ -40,8 +40,12 @@ async fn main() {
 
     let mut migrated = 0usize;
     for mut archive in archives {
-        let Some((tag_index, new_value)) =
-            archive.tags.split(',').enumerate().find_map(|(i, raw)| {
+        let Some((tag_index, new_value)) = archive
+            .tags
+            .as_string()
+            .split(',')
+            .enumerate()
+            .find_map(|(i, raw)| {
                 let trimmed = raw.trim();
                 let rest = trimmed.strip_prefix("rating:")?;
                 let stars = parse_legacy_star_rating(rest)?;
@@ -51,13 +55,13 @@ async fn main() {
             continue;
         };
 
-        let mut parts: Vec<String> = archive
-            .tags
+        let tag_string = archive.tags.as_string();
+        let mut parts: Vec<String> = tag_string
             .split(',')
             .map(|s| s.trim().to_string())
             .collect();
         parts[tag_index] = format!("rating:{new_value}");
-        archive.tags = parts.join(", ");
+        archive.tags.set_from(&parts.join(", "));
 
         println!(
             "  {} ({}): rating tag -> rating:{new_value}",

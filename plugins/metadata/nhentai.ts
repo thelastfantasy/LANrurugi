@@ -30,7 +30,7 @@ export function pluginInfo() {
     declared_permissions: { net: ["nhentai.net"], read: false, write: false },
     name: "nHentai",
     author: "thelastfantasy",
-    description: "Searches nHentai for tags matching your archive.\n          <br>Supports reading the ID from files formatted as \"{Id} Title\" and if not, tries to search for a matching gallery.\n          <br><i class='fa fa-exclamation-circle'></i> This plugin will use the source: tag of the archive if it exists.",
+    description: "Searches nHentai for tags matching your archive.\n          <br>Supports reading the ID from files formatted as \"{Id} Title\" and if not, tries to search for a matching gallery.\n          <br><i class='fa fa-exclamation-circle'></i> This plugin will use the source: tag of the archive if it exists, and skips archives whose source: names another site.",
     version: "0.1",
     icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAACXBIWXMAAAsTAAALEwEAmpwYAAAA\nB3RJTUUH4wYCFA8s1yKFJwAAAB1pVFh0Q29tbWVudAAAAAAAQ3JlYXRlZCB3aXRoIEdJTVBkLmUH\nAAACL0lEQVQ4y6XTz0tUURQH8O+59773nLFcaGWTk4UUVCBFiJs27VxEQRH0AyRo4x8Q/Qtt2rhr\nU6soaCG0KYKSwIhMa9Ah+yEhZM/5oZMG88N59717T4sxM8eZCM/ycD6Xwznn0pWhG34mh/+PA8mk\n8jO5heziP0sFYwfgMDFQJg4IUjmquSFGG+OIlb1G9li5kykgTgvzSoUCaIYlo8/Igcjpj5wOkARp\n8AupP0uzJLijCY4zzoXOxdBLshAgABr8VOp7bpAXDEI7IBrhdksnjNr3WzI4LaIRV9fk2iAaYV/y\nA1dPiYjBAALgpQxnhV2XzTCAGWGeq7ACBvCdzKQyTH+voAm2hGlpcmQt2Bc2K+ymAhWPxTzPDQLt\nOKo1FiNBQaArq9WNRQwEgKl7XQ1duzSRSn/88vX0qf7DPQddx1nI5UfHxt+m0sLYPiP3shRAG8MD\nok1XEEXR/EI2ly94nrNYWG6Nx0/2Hp2b94dv34mlZge1e4hVCJ4jc6tl9ZP803n3/i4lpdyzq2N0\n7M3DkSeF5ZVYS8v1qxcGz5+5eey4nPDbmGdE9FpGeWErVNe2tTabX3r0+Nk3PwOgXFkdfz99+exA\nMtFZITEt9F23mpLG0hYTVQCKpfKPlZ/rqWKpYoAPcTmpginW76QBbb0OBaBaDdjaDbNlJmQE3/d0\nMYoaybU9126oPkrEhpr+U2wjtoVVGBowkslEsVSupRKdu0Mduq7q7kqExjSS3V2dvwDLavx0eczM\neAAAAABJRU5ErkJggg==",
     oneshot_arg: "nHentai Gallery URL (Will attach tags matching this exact gallery to your archive)",
@@ -67,9 +67,16 @@ export async function execMetadata(hostArgs: Record<string, unknown>) {
   let prefer_japanese_title = (lrr_info.customargs?.[1] as boolean | undefined) ?? false;
   let logger = legacyCompat.getLogger("nHentai", "plugins");
   let galleryID = "";
-  if ((match = (lrr_info["arg"] ?? "").match(/.*\/g\/([0-9]+).*/))) {
-    galleryID = match[1];
+  let oneshot = gallery_id_from_arg(String(lrr_info["arg"] ?? ""));
+  if (typeof oneshot === "string") {
+    galleryID = oneshot;
     logger.debug(`Skipping search and using gallery ${galleryID} from oneshot args`);
+  } else if (oneshot) {
+    // A `/g/<id>` link from another site carries that site's own numbering — e-hentai's URLs look
+    // exactly the same — so using the number here fetches a different work, and quietly falling
+    // back to a title search would hide that. Refuse the argument instead.
+    logger.info(oneshot["error"]);
+    throw new PluginSkipException(oneshot["error"]);
   } else if (
     // No `/g` here: with the global flag `.match()` returns whole-match strings and `match[1]` is
     // `undefined`, so the source tag was found and then silently dropped — the archive was told
@@ -80,6 +87,16 @@ export async function execMetadata(hostArgs: Record<string, unknown>) {
   ) {
     galleryID = match[1];
     logger.debug(`Skipping search and using gallery ${galleryID} from source tag`);
+  } else if (foreign_source_host(lrr_info["existing_tags"] ?? "")) {
+    // Deliberate departure from the legacy Perl plugin: an archive whose own tags already name a
+    // different site as where it came from is not ours to enrich. The title search below finds the
+    // mirror copy of the same work every time and then appends this plugin's own `source:` (plus a
+    // contradicting `category:`), so an e-hentai download ended up claiming two origins. A gallery
+    // explicitly handed to us (the oneshot argument above) is the one deliberate exception.
+    let host = foreign_source_host(lrr_info["existing_tags"] ?? "");
+    let message = `Archive already has a source from ${host}; not tagging it from nHentai.`;
+    logger.info(message);
+    throw new PluginSkipException(message);
   } else if ((match = gallery_id_from_name(lrr_info))) {
     // `{177013} Title.zip` / `{177013} Title`: the gallery id itself, not a search term.
     galleryID = match[1];
@@ -138,6 +155,42 @@ function search_candidates(info: Record<string, any>): string[] {
   let bare = (info["archive_title"] ?? "").replace(/^\s*\[[^\]]*\]\s*/, "");
   push(bare);
   return out;
+}
+
+/// The gallery id an explicit oneshot argument names, or why that argument cannot be honoured.
+///
+/// `nhentai.net/g/695705` (with or without a scheme) is ours to read. Anything else shaped like a
+/// gallery link belongs to a different site whose ids are unrelated — e-hentai's are
+/// `e-hentai.org/g/<id>/<token>`, the same `/g/<id>` prefix — so it is refused rather than turned
+/// into a lookup for an unrelated work. A non-link argument (the legacy plugin's own case) is
+/// ignored, leaving the source tag and title search to decide.
+export function gallery_id_from_arg(
+  arg: string,
+): string | { error: string } | null {
+  let text = arg.trim();
+  if (text === "") return null;
+  let own = text.match(/^(?:https?:\/\/)?(?:[\w-]+\.)*nhentai\.net\/g\/([0-9]+)/i);
+  if (own) return own[1];
+  if (/\/g\/[0-9]+/i.test(text)) {
+    return {
+      error: `Argument ${text} is not an nHentai gallery URL (its /g/ id belongs to another site).`,
+    };
+  }
+  return null;
+}
+
+/// The host of the first `source:` tag that is not nHentai's own, if the archive has one.
+///
+/// A source tag is `source:e-hentai.org/g/4320983/4501bdc711`-shaped: no scheme, host first. Only
+/// the host matters here — the point is "somebody else already owns this archive's origin".
+export function foreign_source_host(existing_tags: string): string {
+  for (let tag of existing_tags.split(/,\s?/)) {
+    let found = tag.trim().match(/^source:\s*(?:https?:\/\/)?([^/\s]+)/i);
+    if (!found) continue;
+    let host = found[1].toLowerCase().replace(/^www\./, "");
+    if (host !== "nhentai.net" && !host.endsWith(".nhentai.net")) return host;
+  }
+  return "";
 }
 
 /// A `{digits}` gallery id in the file name or the stored title.

@@ -38,7 +38,7 @@ fn test_archive(id: &str, title: &str) -> lanrurugi_core::entities::Archive {
         name: title.to_string(),
         title: title.to_string(),
         file: format!("/nonexistent/{id}.zip"),
-        tags: String::new(),
+        tags: lanrurugi_core::entities::TagList::default(),
         summary: String::new(),
         arcsize: 1,
         pagecount: 1,

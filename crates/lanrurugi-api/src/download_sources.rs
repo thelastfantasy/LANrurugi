@@ -175,7 +175,9 @@ pub async fn backfill_primary_sources(state: &AppState) -> usize {
             .repos
             .archives
             .update(&lanrurugi_core::ids::ArchiveId::from(id), |a| {
-                if a.primary_source.is_none() && a.tags.split(',').any(|t| t.trim() == tag) {
+                if a.primary_source.is_none()
+                    && a.tags.as_string().split(',').any(|t| t.trim() == tag)
+                {
                     a.primary_source = Some(source);
                     set = true;
                 }

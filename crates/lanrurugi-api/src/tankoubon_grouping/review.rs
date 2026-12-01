@@ -450,7 +450,7 @@ pub(super) async fn member_facts(state: &AppState, ids: &[String]) -> Vec<Member
             out.push(MemberFacts {
                 id: id.clone(),
                 title: a.title,
-                tags: split_tags(&a.tags),
+                tags: split_tags(&a.tags.as_string()),
             });
         }
     }

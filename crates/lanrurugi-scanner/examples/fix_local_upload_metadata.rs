@@ -93,8 +93,8 @@ async fn main() {
             .and_then(|n| n.to_str())
             .map(trim_like_source_tag);
 
-        let without_bogus_source: Vec<&str> = archive
-            .tags
+        let tag_string = archive.tags.as_string();
+        let without_bogus_source: Vec<&str> = tag_string
             .split(',')
             .map(str::trim)
             .filter(|t| {
@@ -108,12 +108,12 @@ async fn main() {
                 trim_like_source_tag(&value).to_lowercase() != own.to_lowercase()
             })
             .collect();
-        if without_bogus_source.len() != archive.tags.split(',').count() {
+        if without_bogus_source.len() != archive.tags.as_string().split(',').count() {
             println!(
                 "  {} ({}): removing bogus source: tag (matched own filename)",
                 archive.id, archive.title
             );
-            archive.tags = without_bogus_source.join(", ");
+            archive.tags.set_from(&without_bogus_source.join(", "));
             changed = true;
             fixed_source_tag += 1;
         }
@@ -124,7 +124,7 @@ async fn main() {
             archives
                 .update(&archive.id, |a| {
                     a.pagecount = pagecount;
-                    a.tags = tags;
+                    a.tags = tags.clone();
                 })
                 .await
                 .expect("failed to save archive");

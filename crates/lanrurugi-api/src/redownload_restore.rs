@@ -291,7 +291,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: String::new(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 12,

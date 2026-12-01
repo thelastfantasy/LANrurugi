@@ -21,6 +21,10 @@ pub struct BackupArchive {
     pub arcid: String,
     pub title: String,
     pub tags: String,
+    /// The `tags` a person typed; the rest came from a plugin. Empty means "all plugin output",
+    /// which is also how a backup written before marks existed restores.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manual_tags: String,
     pub summary: Option<String>,
     pub thumbhash: Option<String>,
     pub filename: String,
@@ -173,7 +177,8 @@ pub async fn build(
             .map(|a| BackupArchive {
                 arcid: a.id.into_string(),
                 title: a.title,
-                tags: a.tags,
+                tags: a.tags.as_string(),
+                manual_tags: a.tags.manual_names().join(","),
                 summary: (!a.summary.is_empty()).then_some(a.summary),
                 thumbhash: a.thumbhash,
                 filename: a.name,

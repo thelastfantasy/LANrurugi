@@ -10,6 +10,7 @@ import { FormatBadge, StatusIcon } from "@/components/Display"
 import { fullTitleOverlayStyle, useFullTitle } from "@/hooks/useFullTitle"
 import { useLongPress } from "@/hooks/useLongPress"
 import { routes } from "@/lib/routes"
+import { manualTagSet } from "@/lib/tagFormat"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { coverUrl } from "@/lib/utils/coverUrl"
 import { highlightText } from "@/lib/utils/highlightText"
@@ -245,7 +246,7 @@ export function ArchiveCard({
       </div>
       <div className="id4">
         <PageCountBadge archive={archive} />
-        <TagLine tags={archive.tags} onSearchTag={onSearchTag} />
+        <TagLine tags={archive.tags} manualTags={manualTagSet(archive.manual_tags)} onSearchTag={onSearchTag} />
       </div>
     </div>
   )

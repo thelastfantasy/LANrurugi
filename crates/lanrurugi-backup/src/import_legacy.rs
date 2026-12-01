@@ -661,7 +661,7 @@ async fn import_from_legacy_inner(
                     // (reported live, 2026-08-29). This instance's own rating wins when it has
                     // one at all — a user opting into "merge" is trusting this library's own
                     // metadata over the incoming one for anything already rated here.
-                    let mut current_tags = normalized_tags(&current.tags);
+                    let mut current_tags = normalized_tags(&current.tags.as_string());
                     let mut legacy_tags = normalized_tags(&legacy_archive.tags_or_empty());
                     let current_rating = extract_rating_tag(&mut current_tags);
                     let legacy_rating = extract_rating_tag(&mut legacy_tags);
@@ -712,7 +712,8 @@ async fn import_from_legacy_inner(
                 before = Some(BackupArchive {
                     arcid: archive.id.as_str().to_string(),
                     title: archive.title.clone(),
-                    tags: archive.tags.clone(),
+                    tags: archive.tags.as_string(),
+                    manual_tags: archive.tags.manual_names().join(","),
                     summary: (!archive.summary.is_empty()).then(|| archive.summary.clone()),
                     thumbhash: archive.thumbhash.clone(),
                     filename: archive.name.clone(),
@@ -720,11 +721,13 @@ async fn import_from_legacy_inner(
                 archive.title = title;
                 // Pass 1 strips the legacy `date_added:` from every mode; in overwrite mode that would
                 // otherwise leave the archive with none at all, so re-attach this instance's own.
-                archive.tags = if on_existing == ImportConflictMode::Overwrite {
-                    attach_newest_date_added(&archive.tags, tags)
+                archive.tags = lanrurugi_core::entities::TagList::from_stored(&if on_existing
+                    == ImportConflictMode::Overwrite
+                {
+                    attach_newest_date_added(&archive.tags.as_string(), tags)
                 } else {
                     tags
-                };
+                });
                 archive.summary = summary_text;
                 if thumbhash.is_some() {
                     archive.thumbhash = thumbhash;
@@ -1191,7 +1194,7 @@ mod tests {
             name: name.to_string(),
             title: title.to_string(),
             file: file.to_string(),
-            tags: tags.to_string(),
+            tags: tags.into(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,
@@ -1271,7 +1274,7 @@ mod tests {
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(updated.title, "Legacy Title");
-        assert_eq!(updated.tags, "artist:legacy");
+        assert_eq!(updated.tags.as_string(), "artist:legacy");
 
         archives.delete(&ArchiveId(id)).await.unwrap();
     }
@@ -1446,7 +1449,8 @@ mod tests {
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(updated.title, "Current Title");
-        let mut tags: Vec<&str> = updated.tags.split(',').collect();
+        let tag_string = updated.tags.as_string();
+        let mut tags: Vec<&str> = tag_string.split(',').collect();
         tags.sort();
         assert_eq!(tags, vec!["artist:current", "artist:legacy", "rating:5"]);
 
@@ -1502,7 +1506,8 @@ mod tests {
         .unwrap();
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
-        let mut tags: Vec<&str> = updated.tags.split(',').collect();
+        let tag_string = updated.tags.as_string();
+        let mut tags: Vec<&str> = tag_string.split(',').collect();
         tags.sort();
         assert_eq!(tags, vec!["artist:current", "artist:legacy", "rating:4"]);
 
@@ -1560,7 +1565,8 @@ mod tests {
         .unwrap();
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
-        let mut tags: Vec<&str> = updated.tags.split(',').collect();
+        let tag_string = updated.tags.as_string();
+        let mut tags: Vec<&str> = tag_string.split(',').collect();
         tags.sort();
         assert_eq!(
             tags,
@@ -1620,7 +1626,10 @@ mod tests {
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(updated.title, "Legacy Title");
-        assert_eq!(updated.tags, "artist:legacy,date_added:1793928516");
+        assert_eq!(
+            updated.tags.as_string(),
+            "artist:legacy,date_added:1793928516"
+        );
 
         archives.delete(&ArchiveId(id)).await.unwrap();
     }
@@ -1696,7 +1705,7 @@ mod tests {
 
         let untouched = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(untouched.title, "Current Title");
-        assert_eq!(untouched.tags, "artist:current");
+        assert_eq!(untouched.tags.as_string(), "artist:current");
 
         archives.delete(&ArchiveId(id)).await.unwrap();
     }
@@ -2100,12 +2109,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            four_star_updated.tags.split(',').any(|t| t == "rating:4"),
+            four_star_updated
+                .tags
+                .as_string()
+                .split(',')
+                .any(|t| t == "rating:4"),
             "expected a rating:4 tag, got: {}",
             four_star_updated.tags
         );
         assert!(
-            !four_star_updated.tags.contains('⭐'),
+            !four_star_updated.tags.as_string().contains('⭐'),
             "star-repeat rating should have been converted, got: {}",
             four_star_updated.tags
         );
@@ -2121,7 +2134,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            five_star_updated.tags.split(',').any(|t| t == "rating:5"),
+            five_star_updated
+                .tags
+                .as_string()
+                .split(',')
+                .any(|t| t == "rating:5"),
             "expected a rating:5 tag, got: {}",
             five_star_updated.tags
         );

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 
 import {
   buildSearchToken,
+  clearAutomaticTags,
   clearTagsExcept,
   getTagSearchURL,
+  isProtectedTag,
   normalizeTag,
   PROTECTED_TAG_NAMESPACES,
   sourceTagValues,
@@ -101,6 +103,38 @@ describe("clearTagsExcept", () => {
   it("returns the same string when nothing would go", () => {
     const tags = "source:x, date_added:1"
     expect(clearTagsExcept(tags, PROTECTED_TAG_NAMESPACES)).toBe(tags)
+  })
+
+  it("keeps hand-typed tags and the scanner's own namespaces when only auto tags go", () => {
+    const manual = new Set(["female:milf"])
+    expect(
+      clearAutomaticTags("female:stockings, female:milf, source:e-hentai.org/g/1/a, date_added:1700000000", manual),
+    ).toBe("female:milf, source:e-hentai.org/g/1/a, date_added:1700000000")
+  })
+
+  it("keeps the scanner's namespaces whether or not anyone marked them", () => {
+    // `timestamp:` is automatic in every library that predates the marks, and still survives.
+    expect(clearAutomaticTags("timestamp:1600000000, artist:foo", new Set())).toBe(
+      "timestamp:1600000000",
+    )
+  })
+
+  it("returns the same string when there is nothing automatic to clear", () => {
+    const tags = "artist:foo, date_added:1"
+    expect(clearAutomaticTags(tags, new Set(["artist:foo", "date_added:1"]))).toBe(tags)
+  })
+
+  it("drops every unmarked tag, which is what a library that predates the marks has", () => {
+    expect(clearAutomaticTags("artist:foo, female:bar", new Set())).toBe("")
+  })
+
+  it("detects the scanner-owned namespaces a scrape and the eraser must leave alone", () => {
+    expect(isProtectedTag("source:e-hentai.org/g/1/a")).toBe(true)
+    expect(isProtectedTag("date_added:1700000000")).toBe(true)
+    expect(isProtectedTag(" timestamp:1600000000")).toBe(true)
+    expect(isProtectedTag("female:stockings")).toBe(false)
+    // A bare tag whose text happens to start with a protected word is not that namespace.
+    expect(isProtectedTag("sourcecode")).toBe(false)
   })
 
   it("does not keep a bare tag that merely starts with a protected word", () => {

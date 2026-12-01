@@ -557,7 +557,7 @@ mod tests {
             name: "Book".into(),
             title: "Book".into(),
             file: path.to_string_lossy().to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 6,
             pagecount: 1,

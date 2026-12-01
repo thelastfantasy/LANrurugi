@@ -228,6 +228,7 @@ mod tests {
             arcid: "a".repeat(40),
             title: "Original Title".to_string(),
             tags: "artist:original".to_string(),
+            manual_tags: String::new(),
             summary: None,
             thumbhash: None,
             filename: "original.zip".to_string(),

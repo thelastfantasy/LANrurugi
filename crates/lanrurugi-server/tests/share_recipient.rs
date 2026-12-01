@@ -30,7 +30,7 @@ fn archive(id: &str, file: &std::path::Path) -> Archive {
         name: id.to_string(),
         title: format!("title {id}"),
         file: file.to_string_lossy().into_owned(),
-        tags: "artist:test".to_string(),
+        tags: "artist:test".into(),
         summary: String::new(),
         arcsize: 5,
         pagecount: 1,

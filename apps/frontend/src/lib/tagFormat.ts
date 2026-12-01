@@ -137,6 +137,13 @@ export function getTagSearchURL(namespace: string, tag: string, timezone?: strin
 /** Namespaces the archive editor's "clear tags" keeps: where the archive came from and when. */
 export const PROTECTED_TAG_NAMESPACES = ["date_added", "source", "timestamp"]
 
+/** Whether `tag` sits in one of those scanner-owned namespaces: neither a plugin's own output nor
+ * something a person typed, so "only overwrite the plugin tags" and the eraser both leave it be. */
+export function isProtectedTag(tag: string): boolean {
+  const colon = tag.indexOf(":")
+  return colon > 0 && PROTECTED_TAG_NAMESPACES.includes(tag.slice(0, colon).trim().toLowerCase())
+}
+
 /** `tags` with every tag removed except those in `keep`'s namespaces; `tags` itself (same string)
  * when nothing would be removed. */
 export function clearTagsExcept(tags: string, keep: readonly string[]): string {
@@ -151,6 +158,18 @@ export function clearTagsExcept(tags: string, keep: readonly string[]): string {
   return kept.length === all.length ? tags : kept.join(", ")
 }
 
+/** The eraser with "only clear plugin-added tags" on: a tag a person marked survives, and so does
+ * every scanner-owned namespace (`source:`, `date_added:`, `timestamp:`) whether or not one of
+ * them ever ends up marked; everything unmarked is plugin output and goes. */
+export function clearAutomaticTags(tags: string, manual: ReadonlySet<string>): string {
+  const all = tags
+    .split(/,\s?/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  const kept = all.filter((tag) => isProtectedTag(tag) || manual.has(tag))
+  return kept.length === all.length ? tags : kept.join(", ")
+}
+
 /** The values of every `source:` tag in a comma-joined tag string. */
 export function sourceTagValues(tags: string): string[] {
   return tags
@@ -159,4 +178,17 @@ export function sourceTagValues(tags: string): string[] {
     .filter((t) => t.toLowerCase().startsWith("source:"))
     .map((t) => t.slice("source:".length).trim())
     .filter(Boolean)
+}
+
+/** The manual tags of a list/search payload as a lookup set, or `undefined` when the payload
+ * carries none at all — `undefined` means "unknown", which renders no marks, while an empty set
+ * means "this record has none". */
+export function manualTagSet(manualTags: string | null | undefined): ReadonlySet<string> | undefined {
+  if (manualTags === undefined || manualTags === null) return undefined
+  return new Set(
+    manualTags
+      .split(",")
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+  )
 }

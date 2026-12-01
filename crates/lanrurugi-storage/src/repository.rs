@@ -75,7 +75,7 @@ where
 }
 
 /// 40 lowercase-hex-char pattern, matching legacy `$redis->keys('????????????????????????????????????????')`.
-const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
+pub(crate) const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
 
 /// A library archive that claims a subscription source. `added_at` is its own `date_added:` —
 /// when it entered the library — and is absent when the tag was never stamped (`usedateadded` off,
@@ -84,16 +84,6 @@ const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
 pub struct HeldSource {
     pub archive_id: String,
     pub added_at: Option<u64>,
-}
-
-/// The `date_added:<unix_seconds>` value out of a raw `tags` string, matching
-/// [`lanrurugi_core::entities::Archive::date_added`]'s tolerance for a missing or malformed one.
-fn date_added_of(tags: &str) -> Option<u64> {
-    tags.split(',').find_map(|t| {
-        t.trim()
-            .strip_prefix("date_added:")
-            .and_then(|v| v.trim().parse().ok())
-    })
 }
 
 /// How a revision-chain source is keyed in [`crate::keys::REVISION_SOURCES_KEY`]: no `source:`
@@ -235,9 +225,14 @@ impl ArchiveRepository {
             let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
             for (id, tags) in chunk.iter().zip(tags) {
                 let Some(tags) = tags else { continue };
-                let added_at = date_added_of(&tags);
-                for tag in tags.split(',') {
-                    let Some(source) = tag.trim().strip_prefix("source:") else {
+                let tags = lanrurugi_core::entities::TagList::from_stored(&tags);
+                let added_at = tags.iter().find_map(|tag| {
+                    tag.tag
+                        .strip_prefix("date_added:")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                });
+                for tag in tags.names() {
+                    let Some(source) = tag.strip_prefix("source:") else {
                         continue;
                     };
                     let source = source.trim();
@@ -343,7 +338,7 @@ impl ArchiveRepository {
             ("name", Some(archive.name.clone())),
             ("title", Some(archive.title.clone())),
             ("file", Some(archive.file.clone())),
-            ("tags", Some(archive.tags.clone())),
+            ("tags", Some(archive.tags.to_stored())),
             ("summary", Some(archive.summary.clone())),
             ("arcsize", Some(archive.arcsize.to_string())),
             ("pagecount", Some(archive.pagecount.to_string())),
@@ -826,7 +821,9 @@ fn archive_from_fields(
         name,
         title,
         file: fields.remove("file").unwrap_or_default(),
-        tags: fields.remove("tags").unwrap_or_default(),
+        tags: lanrurugi_core::entities::TagList::from_stored(
+            &fields.remove("tags").unwrap_or_default(),
+        ),
         summary: fields.remove("summary").unwrap_or_default(),
         arcsize: arcsize.parse().unwrap_or(0),
         pagecount: pagecount.parse().unwrap_or(0),
@@ -1715,7 +1712,7 @@ mod tests {
             name: "some manga v1".to_string(),
             title: "Some Manga Vol. 1".to_string(),
             file: "/library/some manga v1.zip".to_string(),
-            tags: "artist:jane,language:english".to_string(),
+            tags: "artist:jane,language:english".to_string().into(),
             summary: "a summary".to_string(),
             arcsize: 123456,
             pagecount: 20,
@@ -1757,9 +1754,11 @@ mod tests {
         let dated = ArchiveId("5".repeat(40));
         let undated = ArchiveId("6".repeat(40));
         let mut dated_archive = minimal_archive(&dated, 1);
-        dated_archive.tags = "source:e-hentai.org/g/1/abc,date_added:1793928516".to_string();
+        dated_archive.tags = "source:e-hentai.org/g/1/abc,date_added:1793928516"
+            .to_string()
+            .into();
         let mut undated_archive = minimal_archive(&undated, 1);
-        undated_archive.tags = "source:e-hentai.org/g/2/def,artist:x".to_string();
+        undated_archive.tags = "source:e-hentai.org/g/2/def,artist:x".to_string().into();
         repo.create_or_replace(&dated_archive).await.unwrap();
         repo.create_or_replace(&undated_archive).await.unwrap();
 
@@ -1795,7 +1794,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/x.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -1854,7 +1853,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/x.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -1881,11 +1880,7 @@ mod tests {
             let id = id.clone();
             tokio::spawn(async move {
                 repo.update(&id, |a| {
-                    a.tags = if a.tags.is_empty() {
-                        format!("t{i}")
-                    } else {
-                        format!("{},t{i}", a.tags)
-                    };
+                    a.tags.merge_from(&format!("t{i}"));
                 })
                 .await
                 .unwrap()
@@ -1900,7 +1895,7 @@ mod tests {
             .unwrap();
         repo.update(&id, |a| a.heal_failed_at = None).await.unwrap();
         let after = repo.get(&id).await.unwrap().unwrap();
-        assert_eq!(after.tags.split(',').count(), 20);
+        assert_eq!(after.tags.as_string().split(',').count(), 20);
         assert_eq!((after.lastreadpage, after.lastreadtime), (3, 1_794_797_658));
         assert_eq!(after.heal_failed_at, None);
         let mut conn = pool.get().await.unwrap();
@@ -1974,7 +1969,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/library/n.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,
@@ -2192,7 +2187,7 @@ mod tests {
             name: "n".to_string(),
             title: "t".to_string(),
             file: "/x.zip".to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -2275,7 +2270,7 @@ mod tests {
             name: "n".to_string(),
             title: "t".to_string(),
             file: "/x.zip".to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -2332,7 +2327,7 @@ mod tests {
             name: id.as_str().to_string(),
             title: id.as_str().to_string(),
             file: format!("/x/{}.zip", id.as_str()),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,

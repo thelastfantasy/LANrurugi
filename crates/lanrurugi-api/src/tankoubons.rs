@@ -1465,6 +1465,7 @@ async fn common_member_tags(state: &AppState, archive_ids: &[ArchiveId]) -> Stri
     let tag_sets: Vec<HashSet<String>> = join_all(archive_ids.iter().map(|id| async move {
         let tags = state.repos.archives.get(id).await.ok().flatten()?.tags;
         let set: HashSet<String> = tags
+            .as_string()
             .split(',')
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty() && !is_bookkeeping_tag(t))

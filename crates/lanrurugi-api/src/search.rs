@@ -71,7 +71,7 @@ pub(crate) async fn resolve_search_entry_with_mode(
             aggregate_size += a.arcsize;
             latest_readtime = latest_readtime.max(a.lastreadtime);
             if !a.tags.is_empty() {
-                tags.push(a.tags.clone());
+                tags.push(a.tags.as_string());
             }
         }
         let cover_format = crate::archives::thumb_settings(state).await.format;
@@ -152,6 +152,12 @@ async fn search_entry_json(
         .flatten()
         .is_some();
     obj.insert("has_split_suggestion".into(), json!(has_split_suggestion));
+    // Additive: which of `tags` a person typed. A card's hover tooltip marks those, and the list
+    // payload is the only place it can learn them without a per-card metadata request.
+    let manual_tags = a.tags.manual_names().join(", ");
+    if !manual_tags.is_empty() {
+        obj.insert("manual_tags".into(), json!(manual_tags));
+    }
     // Additive: names the cover file, so a card can request it by version and cache it for good
     // (see `archives::cover_version`).
     let cover_format = crate::archives::thumb_settings(state).await.format;

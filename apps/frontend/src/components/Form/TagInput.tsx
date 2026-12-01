@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { expandNamespaceAlias } from "@/lib/namespaceAliases"
-import { normalizeTag } from "@/lib/tagFormat"
+import { isProtectedTag, normalizeTag } from "@/lib/tagFormat"
 
 /** Replicates legacy's `tagger` jQuery plugin markup (`<div class="tagger"><ul><li><a>`) so its
  * theme CSS applies unmodified. Controlled on the flat `"namespace:tag, namespace:tag"` string. */
@@ -34,9 +34,12 @@ export function TagInput({
   suggestions = [],
   disabled,
   formatTag,
+  manualTags,
 }: {
   value: string
   onChange: (next: string) => void
+  /** Tags a metadata plugin added; every other tag is one a person typed and renders marked. */
+  manualTags?: ReadonlySet<string>
   suggestions?: string[]
   disabled?: boolean
   /** Rewrites a tag the user just added or edited (e.g. a `source:` URL into its stored form).
@@ -46,6 +49,11 @@ export function TagInput({
   const { t } = useTranslation()
   const [draft, setDraft] = useState("")
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  /** The suggestion the arrow keys are on; -1 = none, so Enter still commits what was typed. */
+  const [active, setActive] = useState(-1)
+  /** Escape closes the list only; the draft stays, so the next keystroke reopens it. */
+  const [listOpen, setListOpen] = useState(true)
   const [editing, setEditing] = useState<{ original: string; draft: string } | null>(null)
   const pressTimerRef = useRef<number | undefined>(undefined)
   const touchPressRef = useRef(false)
@@ -102,6 +110,24 @@ export function TagInput({
       .filter((s) => s.toLowerCase().includes(lower) && !tags.includes(s))
       .slice(0, 8)
   }, [draft, suggestions, tags])
+
+  const showing = listOpen && filteredSuggestions.length > 0
+
+  /** Wraps around both ends, so holding Down from the last row returns to the first. */
+  function move(step: number) {
+    const count = filteredSuggestions.length
+    const next = active < 0 ? (step > 0 ? 0 : count - 1) : (active + step + count) % count
+    setActive(next)
+    listRef.current?.querySelectorAll("li")[next]?.scrollIntoView({ block: "nearest" })
+  }
+
+  /** Commits a suggestion — the tag goes in whole, not as the fragment that was typed. */
+  function pick(suggestion: string) {
+    commit(suggestion)
+    setDraft("")
+    setActive(-1)
+    setListOpen(true)
+  }
 
   /** Swaps `tag` for its `formatTag` form in whatever the value is by the time that answers. Kept
    * out of undo history, so one undo still removes the tag as a whole. */
@@ -180,10 +206,28 @@ export function TagInput({
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (handleUndoRedoKeyDown(e)) return
+    if (showing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault()
+      move(e.key === "ArrowDown" ? 1 : -1)
+      return
+    }
+    if (e.key === "Escape" && showing) {
+      e.preventDefault()
+      setListOpen(false)
+      setActive(-1)
+      return
+    }
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault()
-      commit(draft)
-      setDraft("")
+      // An arrow-key selection wins over the raw fragment: picking `female:big breasts` is the whole
+      // point of the list, and the fragment alone would be stored as a near-duplicate tag.
+      const picked = showing && active >= 0 ? filteredSuggestions[active] : undefined
+      if (picked) {
+        pick(picked)
+      } else {
+        commit(draft)
+        setDraft("")
+      }
     } else if (e.key === "Backspace" && draft === "" && tags.length > 0) {
       removeTag(tags[tags.length - 1])
     }
@@ -236,7 +280,11 @@ export function TagInput({
           }}
         >
           {tags.map((tag) => (
-            <li key={tag} style={{ margin: "0.4rem 0", paddingLeft: 10, display: "flex" }}>
+            <li
+              key={tag}
+              className={manualTags?.has(tag) && !isProtectedTag(tag) ? "tag-manual" : undefined}
+              style={{ margin: "0.4rem 0", paddingLeft: 10, display: "flex" }}
+            >
               {editing?.original === tag ? (
                 <a style={{ padding: "4px 8px", display: "inline-flex", alignItems: "center", lineHeight: 1.25, minHeight: "1.5em" }}>
                   <input
@@ -333,9 +381,16 @@ export function TagInput({
               <input
                 ref={inputRef}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  setDraft(e.target.value)
+                  setActive(-1)
+                  setListOpen(true)
+                }}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
+                role="combobox"
+                aria-expanded={showing}
+                aria-autocomplete="list"
                 onBlur={() => {
                   if (draft.trim()) {
                     commit(draft)
@@ -353,8 +408,10 @@ export function TagInput({
                   padding: 0,
                 }}
               />
-              {filteredSuggestions.length > 0 && (
+              {showing && (
                 <ul
+                  ref={listRef}
+                  role="listbox"
                   style={{
                     position: "absolute",
                     zIndex: 100,
@@ -366,14 +423,16 @@ export function TagInput({
                     listStyle: "none",
                   }}
                 >
-                  {filteredSuggestions.map((s) => (
-                    <li key={s}>
+                  {filteredSuggestions.map((s, index) => (
+                    <li key={s} role="option" aria-selected={index === active}>
                       <button
                         type="button"
+                        className="tag-search-field-item"
+                        data-highlighted={index === active ? "" : undefined}
+                        onMouseEnter={() => setActive(index)}
                         onMouseDown={(e) => {
                           e.preventDefault()
-                          commit(s)
-                          setDraft("")
+                          pick(s)
                         }}
                         style={{
                           textAlign: "left",

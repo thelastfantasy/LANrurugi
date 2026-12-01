@@ -3565,6 +3565,7 @@ mod tests {
             arcid: id.to_string(),
             title: id.to_string(),
             tags: tags.to_string(),
+            manual_tags: String::new(),
             summary: None,
             thumbhash: None,
             filename: format!("{id}.zip"),

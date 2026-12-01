@@ -1257,7 +1257,7 @@ fn start_of_day(ts: u64) -> u64 {
 }
 
 fn rating_of(archive: &Archive) -> Option<u8> {
-    archive.tags.split(',').find_map(|t| {
+    archive.tags.as_string().split(',').find_map(|t| {
         let value = t.trim().strip_prefix("rating:")?;
         value
             .trim()
@@ -1344,18 +1344,19 @@ fn namespace_weights(
     weights: &HashMap<String, f64>,
     excluded: &HashSet<String>,
 ) -> Vec<NamespaceStat> {
-    let mut totals: HashMap<&str, (f64, HashSet<String>)> = HashMap::new();
+    let mut totals: HashMap<String, (f64, HashSet<String>)> = HashMap::new();
     for a in archives {
         let w = weights.get(a.id.as_str()).copied().unwrap_or(0.0);
         if w <= 0.0 {
             continue;
         }
         let mut seen: HashSet<&str> = HashSet::new();
-        for (ns, _) in content_tags(a, excluded) {
+        let tags = a.tags.as_string();
+        for (ns, _) in content_tags(&tags, excluded) {
             if !seen.insert(ns) {
                 continue;
             }
-            let entry = totals.entry(ns).or_default();
+            let entry = totals.entry(ns.to_owned()).or_default();
             entry.0 += w;
             entry.1.insert(a.id.to_string());
         }
@@ -1420,21 +1421,22 @@ fn tags_for_namespaces(
         .collect();
     let mut out = Vec::with_capacity(namespaces.len());
     for ns in namespaces {
-        let mut totals: HashMap<&str, (f64, u64)> = HashMap::new();
+        let mut totals: HashMap<String, (f64, u64)> = HashMap::new();
         for a in archives {
             let w = weights.get(a.id.as_str()).copied().unwrap_or(0.0);
             if w <= 0.0 {
                 continue;
             }
             let mut seen: HashSet<&str> = HashSet::new();
-            for (tag_ns, value) in content_tags(a, excluded) {
+            let tags = a.tags.as_string();
+            for (tag_ns, value) in content_tags(&tags, excluded) {
                 let is_axis_value = NON_AXIS_TAG_VALUES
                     .iter()
                     .any(|(namespace, blocked)| *namespace == tag_ns && *blocked == value);
                 if tag_ns != ns.namespace.as_str() || is_axis_value || !seen.insert(value) {
                     continue;
                 }
-                let entry = totals.entry(value).or_insert((0.0, 0));
+                let entry = totals.entry(value.to_owned()).or_insert((0.0, 0));
                 entry.0 += w;
                 entry.1 += 1;
             }
@@ -1464,10 +1466,8 @@ fn tags_for_namespaces(
 }
 
 /// `(namespace, value)` pairs of an archive's tags, minus the record-keeping namespaces.
-fn content_tags<'a>(archive: &'a Archive, excluded: &HashSet<String>) -> Vec<(&'a str, &'a str)> {
-    archive
-        .tags
-        .split(',')
+fn content_tags<'a>(tags: &'a str, excluded: &HashSet<String>) -> Vec<(&'a str, &'a str)> {
+    tags.split(',')
         .filter_map(|t| t.trim().split_once(':'))
         .map(|(ns, v)| (ns.trim(), v.trim()))
         .filter(|(ns, v)| !ns.is_empty() && !v.is_empty() && !excluded.contains(*ns))
@@ -1735,7 +1735,7 @@ mod tests {
             name: id.to_string(),
             title: format!("Title {id}"),
             file: format!("/content/{id}.zip"),
-            tags: tags.to_string(),
+            tags: tags.into(),
             summary: String::new(),
             arcsize,
             pagecount,
@@ -2143,7 +2143,7 @@ mod tests {
             read_archive("five2", "rating:5", 10, 10, now),
             read_archive("unrated", "", 10, 10, now),
             Archive {
-                tags: "rating:5".to_string(),
+                tags: "rating:5".into(),
                 ..archive("unread", "", 0, 0)
             },
         ];

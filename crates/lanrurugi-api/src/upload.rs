@@ -913,7 +913,7 @@ async fn finalize_staged_upload(
                                 archive.summary = s;
                             }
                             if let Some(t) = tags {
-                                archive.tags = t;
+                                archive.tags.set_from(&t);
                             }
                         },
                     )
@@ -928,6 +928,7 @@ async fn finalize_staged_upload(
                 state,
                 &ingested.archive_id,
                 None,
+                false,
             )
             .await;
             if let Some(pending) = pending {
