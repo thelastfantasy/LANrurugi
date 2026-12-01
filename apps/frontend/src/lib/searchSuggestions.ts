@@ -1,5 +1,7 @@
 import { buildSearchToken } from "@/lib/tagFormat"
 
+import { expandNamespace } from "./namespaceAliases"
+
 /**
  * Suggestion construction for the Library search box's autocomplete.
  *
@@ -250,7 +252,9 @@ export function tagSuggestions(
   const trailing = terms[terms.length - 1]
   if (!trailing) return []
 
-  const namespace = NAMESPACE_PREFIX.exec(trailing.text)?.[1] ?? null
+  // A shorthand (`f:big`) completes within the namespace it stands for, and inserts that namespace.
+  const typedNamespace = NAMESPACE_PREFIX.exec(trailing.text)?.[1] ?? null
+  const namespace = typedNamespace !== null ? expandNamespace(typedNamespace) : null
   const needle = (
     namespace !== null
       ? (NAMESPACE_PREFIX.exec(trailing.text)?.[2] ?? "")
@@ -259,6 +263,16 @@ export function tagSuggestions(
     .replace(/\$$/, "")
     .replace(/"$/, "")
     .toLowerCase()
+
+  // The bare words typed just before a bare trailing term (`female pie`): what the tag was meant to
+  // be about. Nearest first, at most three.
+  const context: SearchTerm[] = []
+  if (namespace === null && !trailing.negated) {
+    for (let i = terms.length - 2; i >= 0 && context.length < 3; i--) {
+      if (!isPhraseWord(terms[i])) break
+      context.push(terms[i])
+    }
+  }
 
   const matched = stats
     .map((s) => ({
@@ -273,7 +287,10 @@ export function tagSuggestions(
           s.text.toLowerCase().includes(needle)
         : s.label.toLowerCase().includes(needle),
     )
-    .sort((a, b) => b.weight - a.weight)
+    .map((s) => ({ ...s, ...relevance(s, needle, context) }))
+    // Relevance first, then how often the tag is used: weight alone put a popular tag that merely
+    // contains the fragment (`artist:pierre …` for `female pie`) above the one that was meant.
+    .sort((a, b) => b.score - a.score || b.weight - a.weight)
     .slice(0, limit)
 
   return matched.map((s) => ({
@@ -281,8 +298,45 @@ export function tagSuggestions(
     label: s.label,
     insertValue: `${trailing.negated ? "-" : ""}${buildSearchToken(s.namespace ?? "", s.text)}`,
     count: s.weight,
-    replaceRange: { start: trailing.start, end: trailing.end },
+    // A tag the preceding words led to replaces them too: `female pie` → `female:piercing`, not
+    // `female female:piercing`.
+    replaceRange: { start: s.consumedFrom ?? trailing.start, end: trailing.end },
   }))
+}
+
+/** How well a tag answers the fragment being typed and the bare words before it, and the earliest
+ *  of those words the tag accounts for (so picking it replaces them too). */
+function relevance(
+  tag: { namespace: string | null; text: string },
+  needle: string,
+  context: readonly SearchTerm[],
+): { score: number; consumedFrom: number | null } {
+  const text = tag.text.toLowerCase()
+  const ns = (tag.namespace ?? "").toLowerCase()
+  let score = 0
+  if (text.startsWith(needle)) score += 4
+  else if (text.split(/[\s_-]+/).some((word) => word.startsWith(needle))) score += 3
+  else if (text.includes(needle)) score += 1
+  let consumedFrom: number | null = null
+  // `context` runs nearest-first; only an unbroken run of matching words is consumed.
+  let consuming = true
+  for (const term of context) {
+    const word = term.text.toLowerCase()
+    let matched = false
+    if (ns !== "" && ns === word) {
+      score += 6
+      matched = true
+    } else if (ns !== "" && ns.startsWith(word)) {
+      score += 4
+      matched = true
+    } else if (text.includes(word)) {
+      score += 2
+      matched = true
+    }
+    if (matched && consuming) consumedFrom = term.start
+    else consuming = false
+  }
+  return { score, consumedFrom }
 }
 
 /**

@@ -36,6 +36,7 @@ const DOWNLOAD_DETAIL_ACTION_TYPES = new Set([
   "download_queue.add",
   "download_queue.start",
   "archive.ingest",
+  "archive.replace",
 ])
 
 /** `translation.llm_call` gets a labeled provider/model/token/cost summary (`LlmCallActivityDetails`)

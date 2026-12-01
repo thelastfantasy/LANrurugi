@@ -4291,6 +4291,8 @@ export function Reader() {
       ? infiniteToolbarPage
       : currentPage;
   const toolbarChapter = chapterForPage(toolbarPage);
+  // The bookmark button acts on that same page, so it has to show that page's bookmark.
+  const toolbarBookmark = (bookmarks.data ?? []).find((b) => b.page === toolbarPage);
   // The phone counterpart to headless reading's bottom-left chapter line: which chapter this page
   // belongs to, plus legacy's flag on the chapter's own first page. A caption, not a control.
   const toolbarChapterLabel = toolbarChapter && (
@@ -4399,9 +4401,9 @@ export function Reader() {
         {loggedIn && archiveId && (
           <BookmarkButton
             archiveId={archiveId}
-            page={currentPage}
-            bookmarked={isPageBookmarked}
-            name={currentBookmark?.name}
+            page={toolbarPage}
+            bookmarked={toolbarBookmark !== undefined}
+            name={toolbarBookmark?.name}
             loggedIn={loggedIn}
             onEditName={
               supportsHover

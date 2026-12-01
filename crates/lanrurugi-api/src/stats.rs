@@ -1020,7 +1020,11 @@ async fn excluded_namespaces(state: &AppState) -> HashSet<String> {
 /// failed page.
 async fn ingest_sources(state: &AppState) -> (Vec<SourceCount>, u64, bool) {
     let filter = ActivityFilter {
-        action_types: vec![action_types::ARCHIVE_INGEST.to_string()],
+        // A replacement is an ingest too.
+        action_types: vec![
+            action_types::ARCHIVE_INGEST.to_string(),
+            action_types::ARCHIVE_REPLACE.to_string(),
+        ],
         ..ActivityFilter::default()
     };
     let Ok(page) = state

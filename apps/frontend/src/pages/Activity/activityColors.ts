@@ -21,6 +21,8 @@ const NAMESPACE_COLORS: Record<string, ChipColor> = {
   auto_download: { bg: "#84cc16", text: "#1f2937" },
   // Not gray — gray reads as automated/system here, but bookmarking is a manual action.
   bookmark: { bg: "#f43f5e", text: "#ffffff" },
+  deletion: { bg: "#b45309", text: "#ffffff" },
+  backup: { bg: "#0f766e", text: "#ffffff" },
 }
 
 const FALLBACK_NAMESPACE_COLOR: ChipColor = { bg: "#6b7280", text: "#ffffff" }

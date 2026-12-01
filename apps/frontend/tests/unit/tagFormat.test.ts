@@ -53,6 +53,15 @@ describe("getTagSearchURL", () => {
 
 // #297: a tag copied as a search token is stored in its plain form.
 describe("normalizeTag", () => {
+  it("stores a namespace shorthand as the namespace it stands for", () => {
+    expect(normalizeTag("f:big breasts")).toBe("female:big breasts")
+    expect(normalizeTag('F:"big breasts"$')).toBe("female:big breasts")
+    expect(normalizeTag("cos:misaya")).toBe("cosplayer:misaya")
+    expect(normalizeTag("s:e-hentai.org/g/1/a")).toBe("source:e-hentai.org/g/1/a")
+    // Only a whole shorthand namespace expands.
+    expect(normalizeTag("fx:thing")).toBe("fx:thing")
+  })
+
   it("drops the quotes and the exact-match suffix of a copied search token", () => {
     expect(normalizeTag('female:"hair buns$"')).toBe("female:hair buns")
     expect(normalizeTag('female:"cervix penetration$"')).toBe("female:cervix penetration")

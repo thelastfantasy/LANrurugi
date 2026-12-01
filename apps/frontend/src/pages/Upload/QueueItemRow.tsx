@@ -338,7 +338,17 @@ export function RowStats({
             )}
             {transferParts.length > 0 && (
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {transferParts.join(" · ")}
+                {/* The elapsed time keeps its phase breakdown here too: the narrow line is the only
+                    place a phone shows it. */}
+                {elapsedText && phaseBreakdown ? (
+                  <Tooltip label={phaseBreakdown} wrapperStyle={{ display: "inline" }}>
+                    {elapsedText}
+                  </Tooltip>
+                ) : (
+                  elapsedText
+                )}
+                {elapsedText && remainingText ? " · " : null}
+                {remainingText}
               </span>
             )}
           </span>
@@ -357,7 +367,9 @@ export function RowStats({
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {speedText}
+              <Tooltip label={t("upload.statRateTransferOnly")} wrapperStyle={{ display: "inline" }}>
+                {speedText}
+              </Tooltip>
             </span>
           )}
           {sizeText && (

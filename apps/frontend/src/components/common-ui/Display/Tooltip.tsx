@@ -17,6 +17,9 @@ const CLOSE_DELAY_MS = 150
  * finished download's title could not be opened on a phone (reported 2026-11-25). */
 const LONG_PRESS_MS = 500
 
+/** How far (px, squared) a finger may travel and still count as a tap rather than a scroll. */
+const TAP_SLOP_SQ = 100
+
 /** Elements a tap already does something with. */
 const ACTIONABLE =
   "a[href], button, input, select, textarea, label, summary, [role='button'], [role='link'], [role='checkbox'], [role='tab'], [contenteditable='true']"
@@ -102,6 +105,9 @@ export function Tooltip({
   const swallowLeave = useRef(false)
   /** Whether the open bubble came from a long press, which is dismissed by tapping outside. */
   const touchOpened = useRef(false)
+  /** Where a finger landed on the trigger of a touch-opened bubble: lifting it there (a tap)
+   *  closes the bubble, sliding away first (a scroll) does not. */
+  const closeTap = useRef<{ x: number; y: number } | null>(null)
   const cursorPos = useRef<{ x: number; y: number } | null>(null)
 
   function cancelClose() {
@@ -157,22 +163,30 @@ export function Tooltip({
   }
 
   function handlePointerDown(e: React.PointerEvent) {
+    // A press on a tooltip nested inside this one (a figure within a queue row) is that tooltip's:
+    // React bubbles it on to here, and opening this one would close the inner bubble at once.
+    const target = e.target instanceof Element ? e.target : null
+    if (target && !bubbleBoxRef.current?.contains(target)) {
+      if (target.closest("[data-tooltip-trigger]") !== wrapperRef.current) return
+    }
     pointerType.current = e.pointerType || "mouse"
     // A press that never produced its click (the finger slid away) must not eat a later one.
     swallowClick.current = false
     swallowLeave.current = false
     cancelLongPress()
     if (pointerType.current === "mouse") return
+    if (touchOpened.current) {
+      // Already open from a touch: a tap on the trigger closes it when the finger lifts, but a
+      // finger that lands here only to scroll the page must leave it open.
+      closeTap.current = { x: e.clientX, y: e.clientY }
+      swallowClick.current = true
+      return
+    }
     if (openOnTap ?? !tapHasAction(e.target, wrapperRef.current)) {
       // No hold needed: this trigger has no action of its own, so the tap is for the bubble. The
       // click it ends with is still swallowed — the trigger may sit inside a link (a library card).
       swallowClick.current = true
       swallowLeave.current = true
-      if (touchOpened.current) {
-        hide()
-        if (activeTooltip === self.current) activeTooltip = null
-        return
-      }
       touchOpened.current = true
       open()
       return
@@ -193,9 +207,29 @@ export function Tooltip({
       const dx = e.clientX - pressOrigin.current.x
       const dy = e.clientY - pressOrigin.current.y
       // Scrolling or dragging the row is not a long press.
-      if (dx * dx + dy * dy > 100) cancelLongPress()
+      if (dx * dx + dy * dy > TAP_SLOP_SQ) cancelLongPress()
+    }
+    if (closeTap.current) {
+      const dx = e.clientX - closeTap.current.x
+      const dy = e.clientY - closeTap.current.y
+      if (dx * dx + dy * dy > TAP_SLOP_SQ) closeTap.current = null
     }
     handleMouseMove(e)
+  }
+
+  function handlePointerUp() {
+    cancelLongPress()
+    if (closeTap.current) {
+      closeTap.current = null
+      hide()
+      if (activeTooltip === self.current) activeTooltip = null
+    }
+  }
+
+  function handlePointerCancel() {
+    // The browser took the gesture over (a scroll): neither a long press nor a closing tap.
+    cancelLongPress()
+    closeTap.current = null
   }
 
   function handleLeave() {
@@ -203,6 +237,9 @@ export function Tooltip({
       swallowLeave.current = false
       return
     }
+    // A finger leaving the trigger is a scroll or a drag, not a pointer moving away: a bubble a
+    // touch opened stays until a tap closes it.
+    if (touchOpened.current) return
     scheduleClose()
   }
 
@@ -273,17 +310,43 @@ export function Tooltip({
   )
 
   // A bubble opened by a long press has no pointer-leave to close it: the finger is already where
-  // it opened it. Tap anywhere outside — the row, the bubble's own text excepted — to dismiss.
+  // it opened it. Tap anywhere outside — the row, the bubble's own text excepted — to dismiss. A
+  // tap, not a press: a finger that lands outside to scroll the page leaves the bubble open.
   useEffect(() => {
     if (!visible || !touchOpened.current) return
-    function onOutside(event: PointerEvent) {
+    let outsidePress: { x: number; y: number } | null = null
+    function isOutside(event: PointerEvent) {
       const target = event.target as Node
-      if (wrapperRef.current?.contains(target) || bubbleBoxRef.current?.contains(target)) return
+      return !(wrapperRef.current?.contains(target) || bubbleBoxRef.current?.contains(target))
+    }
+    function onDown(event: PointerEvent) {
+      outsidePress = isOutside(event) ? { x: event.clientX, y: event.clientY } : null
+    }
+    function onMove(event: PointerEvent) {
+      if (!outsidePress) return
+      const dx = event.clientX - outsidePress.x
+      const dy = event.clientY - outsidePress.y
+      if (dx * dx + dy * dy > TAP_SLOP_SQ) outsidePress = null
+    }
+    function onUp() {
+      if (!outsidePress) return
+      outsidePress = null
       hide()
       if (activeTooltip === self.current) activeTooltip = null
     }
-    document.addEventListener("pointerdown", onOutside, true)
-    return () => document.removeEventListener("pointerdown", onOutside, true)
+    function onCancel() {
+      outsidePress = null
+    }
+    document.addEventListener("pointerdown", onDown, true)
+    document.addEventListener("pointermove", onMove, true)
+    document.addEventListener("pointerup", onUp, true)
+    document.addEventListener("pointercancel", onCancel, true)
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true)
+      document.removeEventListener("pointermove", onMove, true)
+      document.removeEventListener("pointerup", onUp, true)
+      document.removeEventListener("pointercancel", onCancel, true)
+    }
   }, [visible])
 
   useLayoutEffect(() => {
@@ -315,8 +378,8 @@ export function Tooltip({
         ...wrapperStyle,
       }}
       onPointerDown={handlePointerDown}
-      onPointerUp={cancelLongPress}
-      onPointerCancel={cancelLongPress}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onPointerMove={handlePointerMove}
       onPointerLeave={handleLeave}
       onMouseEnter={openFromHover}

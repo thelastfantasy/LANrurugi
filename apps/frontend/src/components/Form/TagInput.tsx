@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { expandNamespaceAlias } from "@/lib/namespaceAliases"
 import { normalizeTag } from "@/lib/tagFormat"
 
 /** Replicates legacy's `tagger` jQuery plugin markup (`<div class="tagger"><ul><li><a>`) so its
@@ -95,7 +96,8 @@ export function TagInput({
 
   const filteredSuggestions = useMemo(() => {
     if (!draft.trim()) return []
-    const lower = draft.trim().toLowerCase()
+    // `f:big` looks for `female:big…`, the tag it will be stored as.
+    const lower = expandNamespaceAlias(draft.trim()).toLowerCase()
     return suggestions
       .filter((s) => s.toLowerCase().includes(lower) && !tags.includes(s))
       .slice(0, 8)

@@ -83,6 +83,49 @@ describe("Tooltip on a touch screen", () => {
     expect(screen.getByText("help text")).toBeInTheDocument()
   })
 
+  it("stays open while the finger that lands on the row scrolls the page", () => {
+    vi.useFakeTimers()
+    render(<Subject onFollow={vi.fn()} />)
+    const link = screen.getByText("finished item")
+    touchPointer(link, "pointerDown")
+    act(() => {
+      vi.advanceTimersByTime(600)
+    })
+    touchPointer(link, "pointerUp")
+    fireEvent.pointerLeave(link, { pointerType: "touch" })
+
+    // A second finger-down on the row that turns into a scroll: the browser cancels the pointer
+    // and reports it leaving the trigger.
+    fireEvent.pointerDown(link, { pointerType: "touch", clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(link, { pointerType: "touch", clientX: 10, clientY: 80 })
+    fireEvent.pointerCancel(link, { pointerType: "touch" })
+    fireEvent.pointerLeave(link, { pointerType: "touch" })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(screen.getByText("preview tags")).toBeInTheDocument()
+
+    // A plain tap on the row still closes it.
+    touchPointer(link, "pointerDown")
+    touchPointer(link, "pointerUp")
+    expect(screen.queryByText("preview tags")).not.toBeInTheDocument()
+  })
+
+  it("lets a tooltip nested inside another open on a tap without the outer one taking it", () => {
+    render(
+      <Tooltip label={<span>row tags</span>}>
+        <span data-testid="row">
+          <Tooltip label={<span>time breakdown</span>}>
+            <span data-testid="elapsed">took 0:19</span>
+          </Tooltip>
+        </span>
+      </Tooltip>,
+    )
+    touchPointer(screen.getByTestId("elapsed"), "pointerDown")
+    expect(screen.getByText("time breakdown")).toBeInTheDocument()
+    expect(screen.queryByText("row tags")).not.toBeInTheDocument()
+  })
+
   it("keeps the long press for a trigger that only shows a pointer cursor", () => {
     render(
       <Tooltip label={<span>row details</span>}>

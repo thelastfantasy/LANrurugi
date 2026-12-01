@@ -1813,3 +1813,11 @@ textarea {
 .reader-magnifier {
     border-color: rgb(216, 59, 102);
 }
+
+/* `.tag-search-field-item`: the tag-completion list in the new-category dialog — the row the arrow
+   keys are on. This theme's own search-panel hue, stronger than that panel's hover tint plus a solid
+   bar, because here the highlight is the only sign of what Enter will pick. */
+.tag-search-field-item[data-highlighted] {
+  background-color: rgba(216, 59, 102, 0.32);
+  box-shadow: inset 3px 0 0 rgb(216, 59, 102);
+}

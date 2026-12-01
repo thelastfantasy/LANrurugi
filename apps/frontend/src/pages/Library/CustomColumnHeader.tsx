@@ -28,7 +28,7 @@ export function CustomColumnHeader({
         onClick={(e) => {
           e.stopPropagation()
           void (async () => {
-            const next = await promptDialog(t("library.tagNamespace") ?? "", namespace)
+            const next = await promptDialog(t("library.tagNamespace") ?? "", namespace, { required: true })
             if (next?.trim()) setNamespace(next.trim())
           })()
         }}
