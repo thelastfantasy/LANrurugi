@@ -669,6 +669,7 @@ const { t } = useTranslation();
       }
       const name = await promptDialog(t("hooks.enterANameForThe") ?? "", "", {
         placeholder: t("hooks.tankoubonNamePlaceholder") ?? undefined,
+        required: true,
       });
       if (!name?.trim()) return;
       const result = await createTankoubon.mutateAsync(name.trim());

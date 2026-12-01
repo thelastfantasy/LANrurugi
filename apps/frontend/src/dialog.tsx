@@ -120,6 +120,8 @@ type DialogRequest =
       multiline: boolean
       presets: PromptPreset[]
       rememberKey?: string
+      /** OK on an empty field says so instead of answering `""`. */
+      required: boolean
       resolve: (value: string | null) => void
     }
   | {
@@ -193,7 +195,15 @@ export function promptDialog(
     multiline = false,
     presets = [],
     rememberKey,
-  }: { placeholder?: string; multiline?: boolean; presets?: PromptPreset[]; rememberKey?: string } = {},
+    required = false,
+  }: {
+    placeholder?: string
+    multiline?: boolean
+    presets?: PromptPreset[]
+    rememberKey?: string
+    /** For a value that cannot be empty: OK on an empty field shows a hint instead of closing. */
+    required?: boolean
+  } = {},
 ): Promise<string | null> {
   return new Promise((resolve) => {
     setRequest({
@@ -204,6 +214,7 @@ export function promptDialog(
       multiline,
       presets,
       rememberKey,
+      required,
       resolve,
     })
   })
@@ -861,6 +872,8 @@ function StampEditorForm({
 }) {
   const { t } = useTranslation()
   const palette = useMenuPalette()
+  /** OK was pressed with an empty name; any edit clears it. */
+  const [contentMissing, setContentMissing] = useState(false)
   const [content, setContent] = useState(
     defaultContent || (defaultRect ? t("app.selection") : t("app.marker")) || "Marker",
   )
@@ -884,7 +897,11 @@ function StampEditorForm({
 
   function submit() {
     const trimmed = content.trim()
-    if (!trimmed) return
+    if (!trimmed) {
+      setContentMissing(true)
+      nameRef.current?.focus()
+      return
+    }
     const rect = defaultRect ? { ...defaultRect, anchor, color: rectColor, fill, corner, display } : null
     if (isFaIcon) iconColorHistory = recordColorHistory(iconColorHistory, color)
     if (rect) rectColorHistory = recordColorHistory(rectColorHistory, rectColor)
@@ -919,7 +936,11 @@ function StampEditorForm({
           value={content}
           placeholder={t("app.marker") ?? undefined}
           autoFocus
-          onChange={(e) => setContent(e.target.value)}
+          aria-invalid={contentMissing || undefined}
+          onChange={(e) => {
+            setContent(e.target.value)
+            setContentMissing(false)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit()
           }}
@@ -935,6 +956,11 @@ function StampEditorForm({
           }}
         />
       </div>
+      {contentMissing && (
+        <div className="diag-field-error" role="alert" style={{ fontSize: 12, margin: "-8px 0 12px", textAlign: "left" }}>
+          {t("app.stampNameRequired")}
+        </div>
+      )}
       <IconPicker icon={icon} onChange={setIcon} />
       {defaultRect && (
         <div style={{ textAlign: "left", marginBottom: 12, paddingTop: 12, borderTop: "1px solid currentColor" }}>
@@ -1377,6 +1403,8 @@ function RenameArchiveForm({
 }) {
   const { t } = useTranslation()
   const [stem, setStem] = useState(currentStem)
+  /** OK was pressed with an empty name; any edit clears it. */
+  const [stemMissing, setStemMissing] = useState(false)
   const stemRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -1384,7 +1412,11 @@ function RenameArchiveForm({
   }, [])
 
   function submit() {
-    if (!stem.trim()) return
+    if (!stem.trim()) {
+      setStemMissing(true)
+      stemRef.current?.focus()
+      return
+    }
     onSubmit(stem.trim())
   }
 
@@ -1399,7 +1431,11 @@ function RenameArchiveForm({
           className="stdinput"
           style={{ flex: 1, height: 25, boxSizing: "border-box" }}
           value={stem}
-          onChange={(e) => setStem(e.target.value)}
+          aria-invalid={stemMissing || undefined}
+          onChange={(e) => {
+            setStem(e.target.value)
+            setStemMissing(false)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit()
           }}
@@ -1417,6 +1453,11 @@ function RenameArchiveForm({
           />
         )}
       </div>
+      {stemMissing && (
+        <div className="diag-field-error" role="alert" style={{ fontSize: 12, margin: "-8px 0 12px", textAlign: "left" }}>
+          {t("app.fileNameRequired")}
+        </div>
+      )}
       <div className="swal2-actions" style={{ display: "flex", justifyContent: "center", gap: 8 }}>
         <input type="button" className="stdbtn" value={t("common.cancel") ?? "Cancel"} onClick={onCancel} />
         <input type="button" className="stdbtn" value={t("common.ok") ?? "OK"} onClick={submit} />
@@ -1437,6 +1478,8 @@ export function DialogHost() {
   const [rememberPreset, setRememberPreset] = useState(false)
   // Set when OK was pressed on an unfilled preset; any edit clears it.
   const [unfilled, setUnfilled] = useState<PromptPreset | null>(null)
+  // Set when OK was pressed on an empty required field; any edit clears it.
+  const [promptMissing, setPromptMissing] = useState(false)
   const phone = useIsNarrowViewport(PHONE_QUERY)
 
   useEffect(() => {
@@ -1460,6 +1503,7 @@ export function DialogHost() {
       setPromptValue(preset ? preset.value : request.defaultValue)
       setRememberPreset(!!preset)
       setUnfilled(null)
+      setPromptMissing(false)
       if (preset) selectPresetPart(preset)
     }
   }
@@ -1480,6 +1524,11 @@ export function DialogHost() {
 
   function submitPrompt() {
     if (request?.kind !== "prompt") return
+    if (request.required && !promptValue.trim()) {
+      setPromptMissing(true)
+      document.getElementById(PROMPT_FIELD_ID)?.focus()
+      return
+    }
     const blank = unfilledPreset(promptValue, request.presets)
     if (blank) {
       setUnfilled(blank)
@@ -1781,6 +1830,7 @@ export function DialogHost() {
             onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
             placeholder={request.placeholder || undefined}
             autoFocus
@@ -1793,12 +1843,18 @@ export function DialogHost() {
             onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
             placeholder={request.placeholder || undefined}
             autoFocus
             enterKeyHint="done"
             style={{ ...SHEET_FIELD_STYLE, height: 48, padding: "0 12px" }}
           />
+        )}
+        {promptMissing && (
+          <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4, textAlign: "left" }}>
+            {t("common.fieldRequired")}
+          </div>
         )}
         <div style={{ marginTop: 16 }}>
           <PromptPresets
@@ -1895,6 +1951,7 @@ export function DialogHost() {
               onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
               placeholder={request.placeholder || undefined}
               autoFocus
@@ -1907,6 +1964,7 @@ export function DialogHost() {
               onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
               placeholder={request.placeholder || undefined}
               autoFocus
@@ -1919,6 +1977,11 @@ export function DialogHost() {
               }}
             />
           ))}
+        {request.kind === "prompt" && promptMissing && (
+          <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4, textAlign: "left" }}>
+            {t("common.fieldRequired")}
+          </div>
+        )}
         {request.kind === "prompt" && (
           <PromptPresets
             presets={request.presets}

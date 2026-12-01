@@ -431,6 +431,7 @@ export function ArchiveOverviewOverlay({
           { id: "chapter", label: t("reader.tocPresetChapter"), value: t("reader.tocPresetChapter"), select: "..." },
         ],
         rememberKey: "lrr-toc-title-default-preset",
+        required: true,
       })
       if (input === null) return null
       const trimmed = input.trim()

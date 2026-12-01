@@ -1,5 +1,6 @@
 {
   "share.network.bindInterfaceUnsupported": "Platform limitation: only Linux can bind iroh's sockets to a named interface (SO_BINDTODEVICE). On this platform sharing traffic always takes the system's default route, so this setting is not offered.",
+  "settings.tokenNameRequired": "Enter a name for the token",
   "settings.pluginInterfaceUnsupported": "This platform cannot pin plugin traffic to an interface, so this setting is not available here.",
   "settings.pluginInterfaceHintPartial": "This build can only pin the requests the app makes itself (downloads, metadata fetches). A plugin's own fetch from its subprocess still takes the system route on this platform, so the setting is partial here — pick a tunnel only when the traffic that matters comes from the app itself.",
   "settings.pluginInterface": "Plugin network interface",
@@ -8,6 +9,7 @@
   "settings.pluginInterfaceSystemRoute": "system default route",
   "settings.pluginInterfaceReset": "Reset to system default",
   "settings.pluginInterfaceHint": "Every plugin request leaves through this interface — discovery, login, metadata and the download itself. Pick a tunnel interface such as tun0 to send plugins over the VPN; when a site restricts by IP, the login and the download have to share one egress for either to work. Requests already in flight keep their route; the next one uses the new one.",
+  "common.fieldRequired": "This field cannot be empty",
   "common.NoCategory": " -- No Category -- ",
   " -- Select Rating -- ": " -- Select Rating -- ",
   "settings.newBadgeDuration": "\"New\" badge duration",
@@ -101,6 +103,8 @@
   "tankoubonEdit.add": "Add",
   "Add Archive to Category": "Add Archive to Category",
   "tankoubonEdit.addArchiveToTankoubon": "Add Archive to Tankoubon:",
+  "app.fileNameRequired": "The file name cannot be empty",
+  "app.stampNameRequired": "Enter a name for the stamp",
   "app.addArchives": "Add Archives",
   "reader.addChapterAtThisPage": "Add Chapter at this Page",
   "Add Rating": "Add Rating",

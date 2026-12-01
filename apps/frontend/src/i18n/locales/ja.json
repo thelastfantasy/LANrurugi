@@ -1,5 +1,6 @@
 {
   "share.network.bindInterfaceUnsupported": "システム側の制約です。iroh のソケットをインターフェースに固定できるのは Linux だけです（SO_BINDTODEVICE）。このプラットフォームでは共有通信が常にシステム既定の経路を使うため、この設定は提供されません。",
+  "settings.tokenNameRequired": "トークン名を入力してください",
   "settings.pluginInterfaceUnsupported": "このプラットフォームではプラグインの通信を特定のインターフェースに固定できないため、この設定は提供されません。",
   "settings.pluginInterfaceHintPartial": "このビルドで固定できるのは、アプリ自身が発行するリクエスト（ダウンロード、メタデータ取得）だけです。プラグインのサブプロセス内の fetch はこのプラットフォームではシステム既定の経路を使うため、この設定は部分的なものになります。",
   "settings.pluginInterface": "プラグインのネットワーク出口",
@@ -8,6 +9,7 @@
   "settings.pluginInterfaceSystemRoute": "システム既定ルート",
   "settings.pluginInterfaceReset": "システム既定に戻す",
   "settings.pluginInterfaceHint": "検索・ログイン・メタデータ・ダウンロードまで、プラグインの通信はすべてこのインターフェースから出ます。tun0 などのトンネルを選ぶと VPN 経由になり、IP 制限のあるサイトではログインとダウンロードの出口を揃えられます。実行中のリクエストは変わりません（次のリクエストから反映）。",
+  "common.fieldRequired": "この項目は空にできません",
   "common.NoCategory": " -- なし -- ",
   " -- Select Rating -- ": " -- 評価を選択 -- ",
   "stats.theseStatisticsOnlyShowTags": "（これらの統計には、データベース内で2回以上出現するタグのみが表示されます。）",
@@ -30,6 +32,8 @@
   "tankoubonEdit.add": "追加する",
   "Add Archive to Category": "アーカイブをカテゴリに追加",
   "tankoubonEdit.addArchiveToTankoubon": "単行本にアーカイブを追加 :",
+  "app.fileNameRequired": "ファイル名は空にできません",
+  "app.stampNameRequired": "スタンプ名を入力してください",
   "app.addArchives": "アーカイブを追加",
   "reader.addChapterAtThisPage": "このページに区切りを追加",
   "Add Rating": "評価を追加",
