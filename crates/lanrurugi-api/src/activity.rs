@@ -206,6 +206,15 @@ pub(crate) fn take_ingest_entry(archive_id: &str) -> Option<String> {
 /// docs) rather than trying to preserve whatever TTL the original `append` computed, since a
 /// retention-window change between the original write and this patch should apply to the patch
 /// the same way it would to a fresh write.
+/// Moves entry `id` to `action_type` (an ingest that turned out to replace older revisions becomes
+/// `archive.replace`). Best-effort, like [`patch_after`].
+pub async fn retype(state: &AppState, id: &str, action_type: &str) {
+    let ttl = state.activity.retention_secs().await.unwrap_or(None);
+    if let Err(e) = state.activity.retype(id, action_type, ttl).await {
+        tracing::warn!(error = %e, id, "failed to retype activity entry");
+    }
+}
+
 pub async fn patch_after(state: &AppState, id: &str, patch: Value) {
     let Ok(Some(mut entry)) = state.activity.get(id).await else {
         tracing::warn!(id, "failed to patch activity entry: not found");

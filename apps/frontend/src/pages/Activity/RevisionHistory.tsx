@@ -32,13 +32,82 @@ interface RevisionRow {
 const REMOVALS = new Set(["recycled", "superseded", "clean", "single", "split"])
 
 function formatTime(seconds: number | null | undefined, language: string): string {
-  return seconds ? new Date(seconds * 1000).toLocaleString(language) : "—"
+  return seconds
+    ? new Date(seconds * 1000).toLocaleString(language, {
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—"
+}
+
+const ELLIPSIS: React.CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }
+
+/** One archive of a revision as label/value rows, like the record's own fields above. */
+function ArchiveFacts({
+  archive,
+  ingestedHere,
+  replacedHere,
+}: {
+  archive: RevisionArchive
+  ingestedHere: boolean
+  replacedHere: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const title = archive.title || archive.arcid
+  const removal = REMOVALS.has(archive.removal ?? "") ? archive.removal : "other"
+  return (
+    <dl
+      style={{
+        display: "grid",
+        gridTemplateColumns: "auto minmax(0, 1fr)",
+        columnGap: 12,
+        rowGap: 2,
+        margin: "6px 0 0 12px",
+        alignItems: "baseline",
+      }}
+    >
+      <dt style={{ opacity: 0.65 }}>{t("activity.revisionArchive")}</dt>
+      <dd style={{ margin: 0, display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
+        <span style={ELLIPSIS} title={title}>
+          {archive.status === "in_library" ? <Link to={routes.reader(archive.arcid)}>{title}</Link> : title}
+        </span>
+        {(ingestedHere || replacedHere) && (
+          <ActivityChip color={outcomeColor(ingestedHere ? "success" : "failure")}>
+            {ingestedHere ? t("activity.revisionThisIngest") : t("activity.revisionReplacedHere")}
+          </ActivityChip>
+        )}
+      </dd>
+      <dt style={{ opacity: 0.65 }}>{t("activity.revisionAddedLabel")}</dt>
+      <dd style={{ margin: 0 }}>{formatTime(archive.added_at, i18n.language)}</dd>
+      {archive.status !== "in_library" && (
+        <>
+          <dt style={{ opacity: 0.65 }}>{t("activity.revisionRemovedLabel")}</dt>
+          <dd style={{ margin: 0 }}>
+            {t(`activity.revisionRemovalKind.${removal}`)} · {formatTime(archive.removed_at, i18n.language)}
+          </dd>
+        </>
+      )}
+      {archive.replaced_by && (
+        <>
+          <dt style={{ opacity: 0.65 }}>{t("activity.revisionReplacedByLabel")}</dt>
+          <dd style={{ margin: 0, ...ELLIPSIS }} title={archive.replaced_by.title ?? archive.replaced_by.archive_id}>
+            <Link to={routes.reader(archive.replaced_by.archive_id)}>
+              {archive.replaced_by.title || archive.replaced_by.archive_id}
+            </Link>
+          </dd>
+        </>
+      )}
+    </dl>
+  )
 }
 
 /** Every revision of the work a "replaced older revision" record is about, as the library stood
  *  right after the record: in the library (green) or not (red), when it came in and how it left. */
 export function RevisionHistory({ entry }: { entry: ActivityEntry }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const replaced = new Set(replacedRevisions(entry).map((r) => r.archive_id))
   const query = useQuery({
     queryKey: ["activity", entry.id, "revisions"],
@@ -69,40 +138,12 @@ export function RevisionHistory({ entry }: { entry: ActivityEntry }) {
                 </span>
               </div>
               {row.archives.map((archive) => (
-                <div key={archive.arcid} style={{ marginTop: 4, paddingLeft: 12, opacity: archive.status === "in_library" ? 1 : 0.8 }}>
-                  {archive.status === "in_library" ? (
-                    <Link to={routes.reader(archive.arcid)}>{archive.title || archive.arcid}</Link>
-                  ) : (
-                    <span>{archive.title || archive.arcid}</span>
-                  )}
-                  {archive.arcid === entry.target.id && (
-                    <span style={{ opacity: 0.7 }}> · {t("activity.revisionThisIngest")}</span>
-                  )}
-                  {replaced.has(archive.arcid) && (
-                    <span style={{ opacity: 0.7 }}> · {t("activity.revisionReplacedHere")}</span>
-                  )}
-                  <div style={{ opacity: 0.75 }}>
-                    {t("activity.revisionAdded", { time: formatTime(archive.added_at, i18n.language) })}
-                    {archive.status !== "in_library" && (
-                      <>
-                        {" · "}
-                        {t(
-                          `activity.revisionRemoval.${REMOVALS.has(archive.removal ?? "") ? archive.removal : "other"}`,
-                          { time: formatTime(archive.removed_at, i18n.language) },
-                        )}
-                        {archive.replaced_by && (
-                          <>
-                            {" "}
-                            {t("activity.revisionReplacedBy")}{" "}
-                            <Link to={routes.reader(archive.replaced_by.archive_id)}>
-                              {archive.replaced_by.title || archive.replaced_by.archive_id}
-                            </Link>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
+                <ArchiveFacts
+                  key={archive.arcid}
+                  archive={archive}
+                  ingestedHere={archive.arcid === entry.target.id}
+                  replacedHere={replaced.has(archive.arcid)}
+                />
               ))}
             </div>
           ))}

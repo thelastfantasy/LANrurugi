@@ -122,6 +122,10 @@ pub mod action_types {
     /// initiating action (`download_queue.start`, `archive.upload`) where that carries extra
     /// context, but this is the one type a user filters by to see everything that was ingested.
     pub const ARCHIVE_INGEST: &str = "archive.ingest";
+    /// An [`ARCHIVE_INGEST`] whose new revision replaced older ones (`after.replaced`). Written as
+    /// an ingest first and retyped once the replacement lands, so it can be filtered on its own;
+    /// anything counting ingests counts both.
+    pub const ARCHIVE_REPLACE: &str = "archive.replace";
     pub const DOWNLOAD_QUEUE_STOP: &str = "download_queue.stop";
     /// A transfer cancelled by Pause rather than by Stop (issue #88) — same cancellation mechanism,
     /// different resulting queue state (`paused`, resumable) and wording in the activity log.
@@ -894,6 +898,68 @@ impl ActivityRepository {
         Ok(Some(entry))
     }
 
+    /// Moves an entry to another action type: drops it from the old type's index and writes it back
+    /// under the new one. `false` when the entry is gone or already of that type.
+    pub async fn retype(&self, id: &str, action_type: &str, ttl_secs: Option<i64>) -> Result<bool> {
+        let Some(mut entry) = self.get(id).await? else {
+            return Ok(false);
+        };
+        if entry.action_type == action_type {
+            return Ok(false);
+        }
+        let mut conn = self.pool.get().await?;
+        let _: () = conn
+            .zrem(by_action_type_key(&entry.action_type), id)
+            .await?;
+        entry.action_type = action_type.to_string();
+        self.append(&entry, ttl_secs).await?;
+        Ok(true)
+    }
+
+    /// One-time retype of ingest entries recorded before [`action_types::ARCHIVE_REPLACE`] existed
+    /// whose `after.replaced` lists the revisions they replaced. Guarded by a marker key, so later
+    /// starts cost one `EXISTS`; returns how many were moved.
+    pub async fn backfill_replace_type(&self, ttl_secs: Option<i64>) -> Result<usize> {
+        const MARKER: &str = "LANRURUGI_ACTIVITY_REPLACE_TYPE_BACKFILLED";
+        let mut conn = self.pool.get().await?;
+        if conn.exists(MARKER).await? {
+            return Ok(0);
+        }
+        let ids: Vec<String> = conn
+            .zrange(by_action_type_key(action_types::ARCHIVE_INGEST), 0, -1)
+            .await?;
+        let mut moved = 0;
+        for chunk in ids.chunks(500) {
+            let keys: Vec<String> = chunk.iter().map(|id| entry_key(id)).collect();
+            let raws: Vec<Option<String>> = deadpool_redis::redis::cmd("MGET")
+                .arg(&keys)
+                .query_async(&mut conn)
+                .await?;
+            for (id, raw) in chunk.iter().zip(raws) {
+                let Some(entry) =
+                    raw.and_then(|raw| serde_json::from_str::<ActivityEntry>(&raw).ok())
+                else {
+                    continue;
+                };
+                let replaced = entry
+                    .after
+                    .as_ref()
+                    .and_then(|after| after.get("replaced"))
+                    .and_then(|r| r.as_array())
+                    .is_some_and(|r| !r.is_empty());
+                if replaced
+                    && self
+                        .retype(id, action_types::ARCHIVE_REPLACE, ttl_secs)
+                        .await?
+                {
+                    moved += 1;
+                }
+            }
+        }
+        let _: () = conn.set(MARKER, "1").await?;
+        Ok(moved)
+    }
+
     /// Bulk delete — a plain loop over [`delete`](Self::delete). Not pipelined: activity-record
     /// deletion is a rare, Session-only, human-triggered action (see `require_session`'s own
     /// gating in the API layer), never a hot path, so the simplicity of reusing the single-delete
@@ -975,6 +1041,37 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock is before UNIX_EPOCH")
             .as_secs() as i64
+    }
+
+    #[tokio::test]
+    async fn retype_moves_an_entry_between_action_type_indexes() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ActivityRepository::new(pool.clone());
+        // Run-unique types: every test in this module shares one Redis.
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let from = format!("test_from.{unique}");
+        let to = format!("test_to.{unique}");
+        let id = uuid::Uuid::new_v4().to_string();
+        repo.append(
+            &sample_entry(&id, test_time_base(), session_actor(), &from),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(repo.retype(&id, &to, None).await.unwrap());
+        assert_eq!(repo.get(&id).await.unwrap().unwrap().action_type, to);
+        let mut conn = pool.get().await.unwrap();
+        let old: usize = conn.zcard(by_action_type_key(&from)).await.unwrap();
+        let new: usize = conn.zcard(by_action_type_key(&to)).await.unwrap();
+        assert_eq!((old, new), (0, 1));
+        // Already of that type: nothing to do.
+        assert!(!repo.retype(&id, &to, None).await.unwrap());
+
+        repo.delete(&id).await.unwrap();
     }
 
     #[tokio::test]
