@@ -341,7 +341,7 @@ async fn reindex_restored(state: &AppState, record: &Archive) {
         &state.equivalence,
         record.id.as_str(),
         "",
-        &record.tags,
+        &record.tags.as_string(),
     )
     .await
     {
@@ -783,7 +783,7 @@ mod tests {
                 name: "n".to_string(),
                 title: "t".to_string(),
                 file: format!("/library/{id}.zip"),
-                tags: "artist:x".to_string(),
+                tags: "artist:x".into(),
                 summary: String::new(),
                 arcsize: 1,
                 pagecount: 1,

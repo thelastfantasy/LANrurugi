@@ -82,6 +82,7 @@ async fn load_real_templates(archives: &ArchiveRepository) -> Vec<SeriesTemplate
         .map(|a| {
             let artist_tags: Vec<String> = a
                 .tags
+                .as_string()
                 .split(',')
                 .map(|t| t.trim().to_string())
                 .filter(|t| t.starts_with("artist:"))
@@ -150,7 +151,7 @@ fn synthetic_archive(index: usize, templates: &[SeriesTemplate]) -> Archive {
         name: title.clone(),
         title,
         file: format!("/synthetic/archive_{index:06}.zip"),
-        tags,
+        tags: lanrurugi_core::entities::TagList::parse(&tags),
         summary: String::new(),
         arcsize: 50_000_000 + (h % 100_000_000),
         pagecount,

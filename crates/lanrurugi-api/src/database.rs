@@ -127,7 +127,7 @@ async fn stats(
 
     let mut counts: HashMap<String, i64> = HashMap::new();
     for archive in &archives {
-        for tag in archive.tags.split(',') {
+        for tag in archive.tags.as_string().split(',') {
             let tag = tag.trim();
             if !tag.is_empty() {
                 *counts.entry(tag.to_string()).or_insert(0) += 1;

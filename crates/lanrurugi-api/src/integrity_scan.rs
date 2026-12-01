@@ -468,7 +468,7 @@ async fn status(State(state): State<AppState>) -> Response {
             "arcsize": a.arcsize,
             "heal_failed_at": a.heal_failed_at,
             "finding": finding,
-            "sources": crate::plugins::source_urls(&a.tags),
+            "sources": crate::plugins::source_urls(&a.tags.as_string()),
             "primary_source": a.primary_source.as_deref().map(|p| format!("https://{p}")),
             "redownload": redownload,
         }));

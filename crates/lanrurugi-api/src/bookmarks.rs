@@ -1122,7 +1122,7 @@ mod tests {
             name: format!("{id}-basename"),
             title: format!("{id}-title"),
             file: format!("/nonexistent/{id}.zip"),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,

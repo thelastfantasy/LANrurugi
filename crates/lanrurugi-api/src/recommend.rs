@@ -146,7 +146,7 @@ impl RecommendService {
             .map(|a| ArchiveMeta {
                 id: a.id.to_string(),
                 title: a.title.clone(),
-                tags: a.tags.clone(),
+                tags: a.tags.as_string(),
                 pagecount: a.pagecount,
             })
             .collect();
@@ -239,7 +239,7 @@ impl RecommendService {
         .await
         .map_err(|e| RecommendServiceError::Embedding(embed_err_from_join(e)))?;
 
-        let current_tags = current.tags.clone();
+        let current_tags = current.tags.as_string();
         let current_pagecount = current.pagecount;
         let anchor = ArchiveMeta {
             id: archive_id.to_string(),
@@ -247,27 +247,32 @@ impl RecommendService {
             tags: current_tags,
             pagecount: current_pagecount,
         };
-        let all_by_id: std::collections::HashMap<String, (&str, u32, u32, u64)> = all
+        let all_by_id: std::collections::HashMap<String, (String, u32, u32, u64)> = all
             .iter()
             .map(|a| {
                 (
                     a.id.to_string(),
-                    (a.tags.as_str(), a.pagecount, a.lastreadpage, a.lastreadtime),
+                    (
+                        a.tags.as_string(),
+                        a.pagecount,
+                        a.lastreadpage,
+                        a.lastreadtime,
+                    ),
                 )
             })
             .collect();
         let candidates: Vec<RankedCandidate> = scored
             .into_iter()
             .filter_map(|(id, title, similarity)| {
-                let &(tags, pagecount, last_read_page, last_read_time) = all_by_id.get(&id)?;
+                let (tags, pagecount, last_read_page, last_read_time) = all_by_id.get(&id)?;
                 Some(RankedCandidate {
                     meta: ArchiveMeta {
                         id,
                         title,
-                        tags: tags.to_string(),
-                        pagecount,
+                        tags: tags.clone(),
+                        pagecount: *pagecount,
                     },
-                    state: ReadingState::new(last_read_page, pagecount, last_read_time),
+                    state: ReadingState::new(*last_read_page, *pagecount, *last_read_time),
                     similarity,
                 })
             })
@@ -385,7 +390,7 @@ impl RecommendService {
                 meta: ArchiveMeta {
                     id: id.clone(),
                     title: meta.title,
-                    tags: meta.tags,
+                    tags: meta.tags.as_string(),
                     pagecount: meta.pagecount,
                 },
                 state,
@@ -401,7 +406,7 @@ impl RecommendService {
         let anchor = ArchiveMeta {
             id: archive_id.to_string(),
             title: current.title.clone(),
-            tags: current.tags.clone(),
+            tags: current.tags.as_string(),
             pagecount: current.pagecount,
         };
         let outcome = rank(&anchor, &candidates, prefilter_limit);

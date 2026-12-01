@@ -19,6 +19,7 @@ export function Select<Value extends string>({
   onValueChange,
   items,
   ariaLabel,
+  placeholder,
   variant = "favtag-btn",
   showItemIndicator = true,
   style,
@@ -41,6 +42,9 @@ export function Select<Value extends string>({
     itemStyle?: React.CSSProperties
   }[]
   ariaLabel?: string
+  /** Trigger text for the "nothing selected" state: a controlled `value` no item matches renders
+   *  this instead of an empty trigger. */
+  placeholder?: ReactNode
   /** Pick `"stdbtn"` to match a neighboring `.stdbtn`'s height exactly. */
   variant?: "stdbtn" | "favtag-btn"
   /** Whether each popup item reserves a leading column for a checkmark on the selected item. */
@@ -85,7 +89,7 @@ export function Select<Value extends string>({
         <BaseSelect.Value>
           {(value: Value | null) => {
             const selected = items.find((item) => item.value === value)
-            return selected ? selected.label : String(value ?? "")
+            return selected ? selected.label : (placeholder ?? String(value ?? ""))
           }}
         </BaseSelect.Value>
         <BaseSelect.Icon style={{ display: "flex", alignItems: "center" }}>

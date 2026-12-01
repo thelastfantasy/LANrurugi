@@ -13,9 +13,12 @@ import { parseRating } from "@/lib/utils/rating"
  * the tags are too small to tap one by one, and a tap meant to open the list used to run a search. */
 export function TagLine({
   tags,
+  manualTags,
   onSearchTag,
 }: {
   tags: string
+  /** Names of the hand-typed tags, from the list payload's own `manual_tags`. */
+  manualTags?: ReadonlySet<string>
   onSearchTag: (namespacedTag: string) => void
 }) {
   const timezone = useSettings().data?.timezone ?? ""
@@ -31,7 +34,11 @@ export function TagLine({
   // 150ms default because the pointer often dips into the bubble to click a tag; another tooltip
   // opening still closes this one at once (`activeTooltip` in Tooltip.tsx).
   const table = (
-    <TagTable tags={tags} onSearchTag={(ns, v) => onSearchTag(buildSearchToken(ns, v, !TIMESTAMP_NAMESPACE.test(ns)))} />
+    <TagTable
+      tags={tags}
+      manualTags={manualTags}
+      onSearchTag={(ns, v) => onSearchTag(buildSearchToken(ns, v, !TIMESTAMP_NAMESPACE.test(ns)))}
+    />
   )
 
   if (!supportsHover) {

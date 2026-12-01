@@ -67,7 +67,7 @@ export function RecycleRow({
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: "bold" }}>{entry.title}</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: "8.5pt", opacity: 0.8, marginTop: 4 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: "11.33px", opacity: 0.8, marginTop: 4 }}>
               <span>{t("recycleBin.tankoubon")}</span>
               <span>{t("recycleBin.tankVolumeCount", { count: entry.member_count })}</span>
               <span>{formatBytes(entry.size)}</span>
@@ -128,7 +128,7 @@ export function RecycleRow({
         </div>
         <div style={{ ...CELL, flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
           <RecycleTitle title={entry.title} />
-          <div style={{ fontSize: "8pt", opacity: 0.8 }}>
+          <div style={{ fontSize: "10.67px", opacity: 0.8 }}>
             {t("recycleBin.tankoubon")} · {t("recycleBin.tankVolumeCount", { count: entry.member_count })}
           </div>
           {!entry.restorable && entry.conflict && (
@@ -211,7 +211,7 @@ export function RecycleRow({
               display: "flex",
               flexWrap: "wrap",
               gap: "2px 10px",
-              fontSize: "8.5pt",
+              fontSize: "11.33px",
               opacity: 0.8,
               marginTop: 4,
             }}
@@ -309,7 +309,7 @@ function TankMemberList({ members }: { members: RecycleEntry["members"] }) {
         display: "flex",
         flexDirection: "column",
         gap: 4,
-        fontSize: "8.5pt",
+        fontSize: "11.33px",
         width: "100%",
       }}
     >

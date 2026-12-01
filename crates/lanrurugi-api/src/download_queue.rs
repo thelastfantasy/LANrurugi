@@ -2290,7 +2290,7 @@ mod tests {
             name: archive_id.clone(),
             title: archive_id.clone(),
             file: file.to_string_lossy().into_owned(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 4,
             pagecount: 1,

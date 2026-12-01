@@ -16,7 +16,7 @@ export function GenerationProgressView({ items, elapsedSeconds }: { items: Progr
         maxHeight: 200,
         overflowY: "auto",
         fontFamily: "monospace",
-        fontSize: "9pt",
+        fontSize: "12px",
       }}
     >
       <div style={{ fontWeight: "bold" }}>{t("pluginWizard.streamElapsed", { seconds: elapsedSeconds })}</div>

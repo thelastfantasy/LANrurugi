@@ -253,6 +253,7 @@ mod tests {
                     arcid: format!("a{i:04}"),
                     title: format!("title {i}"),
                     tags: "artist:x".to_string(),
+                    manual_tags: String::new(),
                     summary: None,
                     thumbhash: None,
                     filename: format!("a{i:04}.zip"),

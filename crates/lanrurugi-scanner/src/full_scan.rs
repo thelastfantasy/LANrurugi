@@ -828,7 +828,7 @@ mod tests {
 
         // B's record kept its original metadata under its new, correct identity.
         let rekeyed = archives.get(new_id_for_b).await.unwrap().unwrap();
-        assert_eq!(rekeyed.tags, "artist:legacy");
+        assert_eq!(rekeyed.tags.as_string(), "artist:legacy");
         assert_eq!(rekeyed.lastreadpage, 7);
 
         // A is still completely untracked at this point — only a fresh scan discovers it.
@@ -863,7 +863,7 @@ mod tests {
 
         // B's originally-tracked metadata is untouched by the scan.
         let b_record_after_scan = archives.get(new_id_for_b).await.unwrap().unwrap();
-        assert_eq!(b_record_after_scan.tags, "artist:legacy");
+        assert_eq!(b_record_after_scan.tags.as_string(), "artist:legacy");
 
         archives.delete(new_id_for_b).await.unwrap();
         archives.delete(&expected_id_for_a).await.unwrap();
@@ -958,7 +958,7 @@ mod tests {
                 name: "known".into(),
                 title: "Known".into(),
                 file: path_str.clone(),
-                tags: String::new(),
+                tags: lanrurugi_core::entities::TagList::default(),
                 summary: String::new(),
                 arcsize: 1,
                 pagecount: 1,
@@ -1309,7 +1309,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: file.to_string_lossy().to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 123, // Deliberately wrong — this is what `heal_pagecounts` must correct.
             pagecount: 0,

@@ -566,7 +566,13 @@ export function fetchAllSearchResults(options: Omit<SearchOptions, "start" | "en
 export function useUpdateArchiveMetadata(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (fields: { title?: string; summary?: string; tags?: string }) => {
+    mutationFn: (fields: {
+      title?: string
+      summary?: string
+      tags?: string
+      /** Which tags a person typed; omitted keeps the stored marks wherever the tag still exists. */
+      manual_tags?: string
+    }) => {
       const query = new URLSearchParams(
         Object.entries(fields).filter(([, v]) => v !== undefined) as [string, string][],
       )

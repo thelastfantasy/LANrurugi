@@ -111,7 +111,7 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
         .map(|a| ArchiveMeta {
             id: a.id.as_str().to_string(),
             title: a.title.clone(),
-            tags: split_tags(&a.tags),
+            tags: split_tags(&a.tags.as_string()),
             pages: a.pagecount,
             size: a.arcsize,
         })
@@ -584,7 +584,7 @@ async fn group_view(
             "pages": pages,
             "patch_pages": patch_pages,
             "cover": format!("/api/archives/{id}/thumbnail"),
-            "tags": split_tags(&archive.tags),
+            "tags": split_tags(&archive.tags.as_string()),
             "decision": decision.state(id),
             "recommended": recommended,
         }));

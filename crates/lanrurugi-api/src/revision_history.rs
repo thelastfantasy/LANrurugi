@@ -124,7 +124,7 @@ async fn rows_for(state: &AppState, chain: &[(String, String)]) -> Vec<Value> {
                         "arcid": id,
                         "title": archive.title,
                         "status": "in_library",
-                        "added_at": date_added(&archive.tags),
+                        "added_at": date_added(&archive.tags.as_string()),
                     }));
             }
         }
@@ -161,7 +161,7 @@ async fn rows_for(state: &AppState, chain: &[(String, String)]) -> Vec<Value> {
         for record in journal {
             let Some(source) = crate::subscriptions::api::archive_source(
                 record.record.primary_source.as_deref(),
-                &record.record.tags,
+                &record.record.tags.as_string(),
             ) else {
                 continue;
             };
@@ -175,7 +175,7 @@ async fn rows_for(state: &AppState, chain: &[(String, String)]) -> Vec<Value> {
                 "arcid": record.record.id.as_str(),
                 "title": record.record.title,
                 "status": "deleted",
-                "added_at": date_added(&record.record.tags),
+                "added_at": date_added(&record.record.tags.as_string()),
                 "removed_at": record.deleted_at_ms / 1000,
                 "removal": record.source,
                 "replaced_by": record.replaced_by,

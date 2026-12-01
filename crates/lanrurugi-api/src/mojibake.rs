@@ -92,7 +92,9 @@ pub async fn run(state: &AppState, apply: bool) -> Result<RepairReport, String> 
             "summary",
             &mut archive.summary,
         );
-        repair_field(&mut touched, "archive", &id, "tags", &mut archive.tags);
+        let mut touched_tags = archive.tags.as_string();
+        repair_field(&mut touched, "archive", &id, "tags", &mut touched_tags);
+        archive.tags.set_from(&touched_tags);
         if touched.is_empty() {
             continue;
         }
@@ -109,7 +111,9 @@ pub async fn run(state: &AppState, apply: bool) -> Result<RepairReport, String> 
                         repair_field(&mut again, "archive", &id, "name", &mut a.name);
                         repair_field(&mut again, "archive", &id, "title", &mut a.title);
                         repair_field(&mut again, "archive", &id, "summary", &mut a.summary);
-                        repair_field(&mut again, "archive", &id, "tags", &mut a.tags);
+                        let mut again_tags = a.tags.as_string();
+                        repair_field(&mut again, "archive", &id, "tags", &mut again_tags);
+                        a.tags.set_from(&again_tags);
                     },
                     |old, new| async move {
                         if old.title != new.title {

@@ -58,21 +58,27 @@ where
     let mut report = TidyTagsReport::default();
     for archive in archives.list_all().await? {
         report.scanned += 1;
-        if tidy_tag_string(&archive.tags) == archive.tags {
+        let before = archive.tags.as_string();
+        let tidied = tidy_tag_string(&before);
+        if tidied == before {
             continue;
         }
         let mut change = None;
         archives
             .update_then(
                 &archive.id,
-                |a| a.tags = tidy_tag_string(&a.tags),
+                |a| a.tags.set_from(&tidy_tag_string(&a.tags.as_string())),
                 |before, after| {
                     change = Some(TidyTagsChange {
                         id: after.id.to_string(),
-                        old_tags: before.tags.clone(),
-                        new_tags: after.tags.clone(),
+                        old_tags: before.tags.as_string(),
+                        new_tags: after.tags.as_string(),
                     });
-                    reindex(after.id.to_string(), before.tags, after.tags)
+                    reindex(
+                        after.id.to_string(),
+                        before.tags.as_string(),
+                        after.tags.as_string(),
+                    )
                 },
             )
             .await?;
@@ -131,7 +137,7 @@ mod tests {
             name: id.to_string(),
             title: id.to_string(),
             file: format!("/x/{id}.zip"),
-            tags: tags.to_string(),
+            tags: tags.to_string().into(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,
@@ -224,13 +230,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(dirty.tags, "artist:a,date_added:1793928516");
+        assert_eq!(dirty.tags.as_string(), "artist:a,date_added:1793928516");
         let clean = archives
             .get(&ArchiveId(clean_id.clone()))
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(clean.tags, "artist:a,date_added:1793928516");
+        assert_eq!(clean.tags.as_string(), "artist:a,date_added:1793928516");
 
         // Idempotent: a second run finds nothing left to do.
         let again = tidy_tags(&archives, |_, _, _| async {}).await.unwrap();

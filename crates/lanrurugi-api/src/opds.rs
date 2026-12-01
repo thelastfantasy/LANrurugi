@@ -84,14 +84,14 @@ async fn negotiated_data_types(
 fn entry_xml(archive: &Archive, types: DataTypes) -> String {
     let title = xml_escape(&archive.title);
     let id = &archive.id;
-    let author = xml_escape(&first_tag_value(&archive.tags, "artist"));
-    let publisher = xml_escape(&first_tag_value(&archive.tags, "group"));
+    let author = xml_escape(&first_tag_value(&archive.tags.as_string(), "artist"));
+    let publisher = xml_escape(&first_tag_value(&archive.tags.as_string(), "group"));
     let category = if archive.isnew {
         "New Archive"
     } else {
         "Archive"
     };
-    let summary = xml_escape(&archive.tags);
+    let summary = xml_escape(&archive.tags.as_string());
     let extension = archive.extension();
 
     format!(

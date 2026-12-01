@@ -97,7 +97,7 @@ pub(crate) fn effective_isnew(a: &lanrurugi_core::entities::Archive, mode: &str)
                 // Unknown mode — fall back to showing the badge rather than silently hiding it.
                 return true;
             };
-            let Some(added) = a.tags.split(',').find_map(|t| {
+            let Some(added) = a.tags.as_string().split(',').find_map(|t| {
                 t.trim()
                     .strip_prefix("date_added:")
                     .and_then(|v| v.parse::<u64>().ok())
@@ -184,7 +184,7 @@ impl From<&Archive> for ArchiveMetadataJson {
             arcid: a.id.to_string(),
             title: a.title.clone(),
             filename: a.name.clone(),
-            tags: a.tags.clone(),
+            tags: a.tags.as_string(),
             summary: (!a.summary.is_empty()).then(|| a.summary.clone()),
             isnew: a.isnew,
             extension: a.extension(),
@@ -222,7 +222,7 @@ impl From<Archive> for ArchiveMetadataJson {
             summary: (!a.summary.is_empty()).then_some(a.summary),
             title: a.title,
             filename: a.name,
-            tags: a.tags,
+            tags: a.tags.as_string(),
             toc: a
                 .toc
                 .into_iter()
@@ -318,7 +318,7 @@ async fn list_archives(State(state): State<AppState>) -> Response {
             // first — this is the one page in the app that reads `GET /archives` directly rather
             // than going through `/search`'s own `sortby` param (issue #63's own follow-on), so it
             // has to reproduce that ordering itself rather than getting it for free.
-            archives.sort_by_key(|a| std::cmp::Reverse(parse_date_added(&a.tags)));
+            archives.sort_by_key(|a| std::cmp::Reverse(parse_date_added(&a.tags.as_string())));
             let json: Vec<ArchiveMetadataJson> = archives.into_iter().map(Into::into).collect();
             axum::Json(json).into_response()
         }
@@ -337,7 +337,7 @@ async fn untagged_archives(State(state): State<AppState>) -> Response {
             let untagged: Vec<String> = archives
                 .into_iter()
                 .filter(|a| !pending.contains(a.id.as_str()))
-                .filter(|a| !has_meaningful_tags(&a.tags))
+                .filter(|a| !has_meaningful_tags(&a.tags.as_string()))
                 .map(|a| a.id.into_string())
                 .collect();
             axum::Json(untagged).into_response()
@@ -429,8 +429,49 @@ async fn get_archive_metadata(
         return not_found("get_archive_metadata", format!("{id} does not exist."));
     }
     match crate::search::resolve_search_entry(&state, id.as_str()).await {
-        Some(json) => axum::Json(json).into_response(),
+        Some(mut json) => {
+            // Which tags a person typed rather than a metadata plugin — the editor's "only
+            // overwrite the plugin-added tags" and its clear action both need this. The record
+            // stores the mark on each tag, while every other caller of this endpoint (and of the
+            // search entry behind it) still expects `tags` as the comma string, so the marks come
+            // back as this one extra field. A `TANK_` aggregate has no record of its own, so it
+            // never carries the field.
+            if !id.as_str().starts_with("TANK_")
+                && let Some(map) = json.as_object_mut()
+                && let Ok(Some(archive)) = state.repos.archives.get(&id).await
+            {
+                let mut names = archive.tags.manual_names();
+                names.sort_unstable();
+                map.insert(
+                    "manual_tags".to_string(),
+                    serde_json::Value::String(names.join(",")),
+                );
+            }
+            axum::Json(json).into_response()
+        }
         None => not_found("get_archive_metadata", format!("{id} does not exist.")),
+    }
+}
+
+/// An archive's hand-typed tags as they stand now, sorted and comma-joined — the `manual_tags`
+/// field of the auto-plugin response, `""` when nothing is marked.
+pub(crate) async fn current_manual_tags(state: &AppState, id: &str) -> String {
+    match state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(id.to_string()))
+        .await
+    {
+        Ok(Some(archive)) => {
+            let mut names = archive.tags.manual_names();
+            names.sort_unstable();
+            names.join(",")
+        }
+        Ok(None) => String::new(),
+        Err(e) => {
+            tracing::warn!(%id, error = %e, "failed to read the archive's manual tag marks");
+            String::new()
+        }
     }
 }
 
@@ -568,7 +609,7 @@ pub(crate) async fn purge_one_archive(
                 &state.equivalence,
                 id,
                 &archive.title,
-                &archive.tags,
+                &archive.tags.as_string(),
             )
             .await
             {
@@ -2989,6 +3030,10 @@ pub struct UpdateMetadataParams {
     title: Option<String>,
     tags: Option<String>,
     summary: Option<String>,
+    /// The tags a person typed, comma-separated. Clamped to what the record ends up carrying;
+    /// omitted keeps the stored marks wherever their tag still exists. Every other tag is
+    /// automatic.
+    manual_tags: Option<String>,
 }
 
 /// `PUT /archives/{id}/metadata` (US3): overwrites title/tags/summary and keeps the search
@@ -3020,8 +3065,8 @@ pub(crate) async fn reindex_title_and_tags(
             &state.redis.search,
             &state.equivalence,
             id,
-            &old.tags,
-            &new.tags,
+            &old.tags.as_string(),
+            &new.tags.as_string(),
         )
         .await
     {
@@ -3035,6 +3080,14 @@ async fn update_archive_metadata(
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<UpdateMetadataParams>,
 ) -> Response {
+    let UpdateMetadataParams {
+        title,
+        tags,
+        summary,
+        manual_tags,
+    } = params;
+    let tags_given = tags.is_some();
+    let manual_given = manual_tags.is_some();
     // The values it replaced are read under the record's lock along with the change, so the tag
     // diff and the index updates below describe exactly this write.
     let mut before: Option<(String, String, String)> = None;
@@ -3049,27 +3102,51 @@ async fn update_archive_metadata(
             |archive| {
                 before = Some((
                     archive.title.clone(),
-                    archive.tags.clone(),
+                    archive.tags.as_string(),
                     archive.summary.clone(),
                 ));
-                if let Some(title) = params.title.filter(|t| !t.is_empty()) {
+                if let Some(title) = title.filter(|t| !t.is_empty()) {
                     archive.title = title;
                 }
-                if let Some(tags) = params.tags {
-                    archive.tags = tags;
+                if let Some(tags) = &tags {
+                    // `set_from` keeps the mark of every tag that survives the edit, so a plain
+                    // text edit cannot silently turn hand-typed tags back into plugin output.
+                    archive.tags.set_from(tags);
                     // A hand-typed (or plugin-supplied) `source:` tag is the archive's origin, and
                     // the record's `primary_source` plus its sidecar copy are where a rebuild reads
                     // that from. Removing the tag deliberately does *not* clear `primary_source`:
                     // where an archive came from is history, not a live tag.
-                    if let Some(source) = crate::download_sources::source_tag_value(&archive.tags)
+                    if let Some(source) =
+                        crate::download_sources::source_tag_value(&archive.tags.as_string())
                         && archive.primary_source.as_deref() != Some(source.as_str())
                     {
                         archive.primary_source = Some(source);
                         source_changed = true;
                     }
                 }
-                if let Some(summary) = params.summary {
+                if let Some(summary) = summary {
                     archive.summary = summary;
+                }
+                // Where each tag came from: an explicit set from the client wins (it is the side
+                // that knows what a person typed), otherwise the marks already on the record
+                // stand — including for tags this edit did not touch. Both are clamped to the tags
+                // the record actually carries, so a deleted tag cannot keep counting as manual.
+                if tags_given || manual_given {
+                    let marked: std::collections::HashSet<String> = match &manual_tags {
+                        Some(explicit) => explicit
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                        None => archive
+                            .tags
+                            .manual_names()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    };
+                    archive.tags.set_marks_of(&marked);
                 }
             },
             |old, new| reindex_title_and_tags(&state, old, new),
@@ -3092,8 +3169,8 @@ async fn update_archive_metadata(
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .collect();
-            let new_tag_set: std::collections::HashSet<&str> = archive
-                .tags
+            let new_tags_string = archive.tags.as_string();
+            let new_tag_set: std::collections::HashSet<&str> = new_tags_string
                 .split(',')
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
@@ -5645,7 +5722,7 @@ mod tests {
             name: name.to_string(),
             title: title.to_string(),
             file: file.to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 0,
             pagecount: 0,

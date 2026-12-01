@@ -178,7 +178,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/x.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,

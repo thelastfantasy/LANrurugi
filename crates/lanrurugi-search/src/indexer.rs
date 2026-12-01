@@ -143,14 +143,20 @@ pub async fn rebuild_folded_indexes(
 
     for archive in archives {
         write_title_indexes(&mut conn, eq, archive.id.as_str(), &archive.title).await?;
-        write_tag_indexes(&mut conn, eq, archive.id.as_str(), &archive.tags).await?;
+        write_tag_indexes(
+            &mut conn,
+            eq,
+            archive.id.as_str(),
+            &archive.tags.as_string(),
+        )
+        .await?;
         // The two derived membership sets are rebuilt here too rather than only on tag edits:
         // otherwise a library that has never had a tag change since this key was introduced reads
         // as "no archive has a source" (`has:source` empty) until every archive is edited by hand.
-        if has_source_tag(&archive.tags) {
+        if has_source_tag(&archive.tags.as_string()) {
             let _: () = conn.sadd(SOURCE_TAGGED_KEY, archive.id.as_str()).await?;
         }
-        if !has_meaningful_tags(&archive.tags) {
+        if !has_meaningful_tags(&archive.tags.as_string()) {
             let _: () = conn.sadd(UNTAGGED_KEY, archive.id.as_str()).await?;
         }
     }
@@ -181,7 +187,7 @@ pub async fn backfill_source_tagged(
     let mut written = 0;
     let mut pipe = deadpool_redis::redis::pipe();
     for archive in &all {
-        if has_source_tag(&archive.tags) {
+        if has_source_tag(&archive.tags.as_string()) {
             pipe.sadd(SOURCE_TAGGED_KEY, archive.id.as_str());
             written += 1;
         }

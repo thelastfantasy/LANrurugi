@@ -43,11 +43,11 @@ export function WizardSteps({
           value={t("pluginWizard.previousStep") ?? ""}
           onClick={onBack}
         />
-        <nav style={{ display: "flex", gap: 8, fontSize: "9pt", alignItems: "center" }}>
+        <nav style={{ display: "flex", gap: 8, fontSize: "12px", alignItems: "center" }}>
           <button
             type="button"
             className="favtag-btn"
-            style={{ fontSize: "8pt", padding: "0 8px" }}
+            style={{ fontSize: "10.67px", padding: "0 8px" }}
             onClick={onGoToLookup}
           >
             {t("pluginWizard.step.lookup")}
@@ -62,7 +62,7 @@ export function WizardSteps({
                 type="button"
                 aria-current={isCurrent ? "step" : undefined}
                 className={`favtag-btn${isCurrent ? " toggled" : ""}`}
-                style={{ fontSize: "8pt", padding: "0 8px" }}
+                style={{ fontSize: "10.67px", padding: "0 8px" }}
                 onClick={() => onGoToStep(step)}
               >
                 {label}
@@ -94,7 +94,7 @@ export function WizardSteps({
               role="tab"
               aria-selected={type === activeType}
               className={`favtag-btn${type === activeType ? " toggled" : ""}`}
-              style={{ flex: 1, fontSize: "8pt" }}
+              style={{ flex: 1, fontSize: "10.67px" }}
               onClick={() => onActiveTypeChanged(type)}
             >
               {t(`pluginWizard.type.${type}`)}

@@ -24,6 +24,7 @@ pub mod repository;
 pub mod shares;
 pub mod sidecar;
 pub mod subscriptions;
+pub mod tag_migration;
 pub mod test_support;
 pub mod thumbnail_failures;
 pub mod tidy_tags;

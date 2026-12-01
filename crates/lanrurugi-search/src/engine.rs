@@ -506,6 +506,14 @@ async fn hmget_many(
     Ok(pipe.query_async(conn).await?)
 }
 
+/// An archive's tags as the legacy comma string.
+///
+/// Records store them as tag objects (`[{"tag":"…","is_manual":false}]`) now that the origin of
+/// each tag is remembered; everything below only wants the names, in the order they were written.
+fn tag_string(raw: &str) -> String {
+    lanrurugi_core::entities::TagList::from_stored(raw).as_string()
+}
+
 fn parse_u32(value: &Option<String>) -> u32 {
     value
         .as_deref()
@@ -676,7 +684,8 @@ pub async fn search(
             let mut row = row.into_iter();
             let progress = parse_u32(&row.next().flatten());
             let pagecount = parse_u32(&row.next().flatten());
-            stats.insert(id, (progress, pagecount, row.next().flatten()));
+            let tags = row.next().flatten().map(|raw| tag_string(&raw));
+            stats.insert(id, (progress, pagecount, tags));
         }
         for id in &filtered {
             if !new_set.contains(id) {
@@ -1275,7 +1284,8 @@ async fn phrase_filter(
             continue;
         }
         let title: String = archive_conn.hget(id, "title").await.unwrap_or_default();
-        let tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+        let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+        let tags = tag_string(&raw_tags);
         let raw = format!("{title} {tags}").to_lowercase();
         // Fast path first: an unfolded containment check answers the common case (ASCII, already
         // matching case) without paying for the equivalence folding below.
@@ -1993,7 +2003,8 @@ async fn token_matches(
             // numeric value (treated as not matching) rather than erroring, matching the rest of
             // this function's own `unwrap_or_default()` resilience. `time:` matches when *either*
             // namespace lands in the range (see `date_filter_tags`).
-            let tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+            let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+            let tags = tag_string(&raw_tags);
             let matches = tags.split(',').any(|t| {
                 let t = t.trim();
                 filter.tags.iter().any(|ns| {
@@ -2044,7 +2055,8 @@ async fn token_matches(
             // than being treated as `rating:0` — an unrated archive isn't the same claim as one
             // explicitly rated zero stars, and `rating:>=0` matching every unrated archive in the
             // library would be a surprising, almost certainly unwanted result for that query.
-            let tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+            let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
+            let tags = tag_string(&raw_tags);
             let matches = tags
                 .split(',')
                 .find_map(|t| t.trim().strip_prefix("rating:")?.trim().parse::<f64>().ok())
@@ -2501,7 +2513,7 @@ async fn sort_ids(
         for (id, row) in ids.iter().zip(rows) {
             let mut row = row.into_iter();
             let title = row.next().flatten().unwrap_or_default();
-            let tags = row.next().flatten().unwrap_or_default();
+            let tags = tag_string(&row.next().flatten().unwrap_or_default());
             documents.insert(id, (title, tags));
         }
         let mut scored: Vec<(i64, String)> = Vec::with_capacity(filtered.len());
@@ -2816,7 +2828,8 @@ async fn tank_date_sort_value(
         .unwrap_or_default();
     let mut max = None;
     for member in &members {
-        let tags: String = archive_conn.hget(member, "tags").await.unwrap_or_default();
+        let raw_tags: String = archive_conn.hget(member, "tags").await.unwrap_or_default();
+        let tags = tag_string(&raw_tags);
         if let Some(v) = tags
             .split(',')
             .find_map(|t| t.trim().strip_prefix(sortkey_prefix))

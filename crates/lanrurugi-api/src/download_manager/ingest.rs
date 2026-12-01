@@ -444,14 +444,14 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
                     // `set_tags(..., append=1)`: new tags after the existing ones, first occurrence
                     // wins — the same merge the plugin chain performs for a live result.
                     let mut seen = std::collections::HashSet::new();
-                    let merged: Vec<&str> = archive
-                        .tags
+                    let existing = archive.tags.as_string();
+                    let merged: Vec<&str> = existing
                         .split(',')
                         .chain(tags.split(','))
                         .map(str::trim)
                         .filter(|t| !t.is_empty() && seen.insert(*t))
                         .collect();
-                    archive.tags = merged.join(",");
+                    archive.tags.set_from(&merged.join(","));
                 }
                 if let Some(title) = &title {
                     archive.title = title.clone();
@@ -754,12 +754,8 @@ pub(crate) async fn catalogue_staged_file(
                         // The URL this download actually came from is the one known to work.
                         archive.primary_source = Some(crate::plugins::trim_url(source_url));
                         let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
-                        if !archive.tags.split(',').any(|t| t.trim() == source_tag) {
-                            archive.tags = if archive.tags.is_empty() {
-                                source_tag
-                            } else {
-                                format!("{},{source_tag}", archive.tags)
-                            };
+                        if !archive.tags.contains(&source_tag) {
+                            archive.tags.merge_from(&source_tag);
                         }
                     }
                 },
@@ -807,8 +803,13 @@ pub(crate) async fn catalogue_staged_file(
         let skip = preview
             .as_ref()
             .and_then(|item| item.metadata_preview_namespace.as_deref());
-        crate::plugins::run_enabled_metadata_plugins_on_archive(state, archive_id.as_str(), skip)
-            .await;
+        crate::plugins::run_enabled_metadata_plugins_on_archive(
+            state,
+            archive_id.as_str(),
+            skip,
+            false,
+        )
+        .await;
         if let (Some(_), Some(item)) = (skip, &preview)
             && let Some(preview_data) = item.metadata_preview.as_ref()
         {
@@ -1749,7 +1750,7 @@ mod tests {
                 &lanrurugi_core::ids::ArchiveId(done.archive_id.clone()),
                 |archive| {
                     archive.title = "from-the-filename".to_string();
-                    archive.tags = "language:japanese,artist:existing".to_string();
+                    archive.tags = "language:japanese,artist:existing".into();
                 },
             )
             .await
@@ -1771,7 +1772,7 @@ mod tests {
             .expect("the archive is still there");
         assert_eq!(record.title, "Plugin Title");
         assert_eq!(
-            record.tags,
+            record.tags.as_string(),
             "language:japanese,artist:existing,language:english"
         );
     }
@@ -1823,14 +1824,10 @@ async fn stamp_source_tag(state: &AppState, archive_id: &str, source_url: Option
             &ArchiveId(archive_id.to_string()),
             |archive| {
                 archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                if archive.tags.split(',').any(|t| t.trim() == source_tag) {
+                if archive.tags.contains(&source_tag) {
                     return;
                 }
-                archive.tags = if archive.tags.is_empty() {
-                    source_tag
-                } else {
-                    format!("{},{source_tag}", archive.tags)
-                };
+                archive.tags.merge_from(&source_tag);
             },
             |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )

@@ -1139,13 +1139,13 @@ async fn inherit_metadata_to_split_archives(
     // all of them left their order to Redis's set iteration, so the same five volumes came back
     // in a different order on every refresh (reported 2026-11-26).
     for (index, new_id) in new_ids.iter().enumerate() {
-        let tags = stamped_tags(&original.tags, index);
+        let tags = stamped_tags(&original.tags.as_string(), index);
         let _ = state
             .repos
             .archives
             .update_then(
                 new_id,
-                |a| a.tags = tags.clone(),
+                |a| a.tags.set_from(&tags),
                 |old, new| crate::archives::reindex_title_and_tags(state, old, new),
             )
             .await;
@@ -1637,7 +1637,7 @@ async fn run_split_job(
             state,
             &archive.title,
             "",
-            &archive.tags,
+            &archive.tags.as_string(),
             ordered,
         )
         .await

@@ -168,6 +168,7 @@ pub async fn record_merge(
 pub fn source_sites(archive: &Archive) -> Vec<String> {
     let mut sites: Vec<String> = archive
         .tags
+        .as_string()
         .split(',')
         .filter_map(|tag| tag.trim().strip_prefix("source:"))
         .map(|site| site.trim().to_string())
@@ -563,7 +564,7 @@ mod tests {
             name: name.to_string(),
             title: title.to_string(),
             file: String::new(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 0,
             pagecount: 0,
@@ -607,7 +608,7 @@ mod tests {
         let mut archive = archive_named("B", "B");
         archive.tags =
             "artist:someone,source:https://example.org/b,source:https://mirror.example/b,other:x"
-                .to_string();
+                .into();
         archive.primary_source = Some("https://example.org/b".to_string());
         assert_eq!(
             source_sites(&archive),

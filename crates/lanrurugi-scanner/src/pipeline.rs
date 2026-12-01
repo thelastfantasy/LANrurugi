@@ -569,7 +569,7 @@ async fn delete_existing_archive(
         equivalence,
         existing.id.as_str(),
         &existing.title,
-        &existing.tags,
+        &existing.tags.as_string(),
     )
     .await
     {
@@ -698,7 +698,7 @@ async fn catalogue_new_archive(
         } else {
             path.to_string_lossy().to_string()
         },
-        tags,
+        tags: lanrurugi_core::entities::TagList::parse(&tags),
         summary: String::new(),
         arcsize,
         pagecount,
@@ -787,7 +787,7 @@ async fn catalogue_new_archive(
         equivalence,
         id.as_str(),
         "",
-        &archive.tags,
+        &archive.tags.as_string(),
     )
     .await
     {

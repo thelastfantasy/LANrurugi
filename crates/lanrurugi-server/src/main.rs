@@ -40,6 +40,9 @@ enum Command {
     /// Recompute archive IDs with the size-aware algorithm, splitting any historically
     /// false-merged pairs (User Story 6).
     RebuildIndex(RebuildIndexArgs),
+    /// Rewrite every archive's stored `tags` from the legacy comma string to the object shape
+    /// that carries each tag's own "a person typed this" mark. One-shot; safe to re-run.
+    MigrateTags(MigrateTagsArgs),
     /// Run the concurrency/throughput benchmark against a synthetic library (User Story 8 — not
     /// yet implemented).
     Bench(BenchArgs),
@@ -287,6 +290,7 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             serve(args).await
         }
         Command::RebuildIndex(args) => rebuild_index(args).await,
+        Command::MigrateTags(args) => migrate_tags(args).await,
         Command::ResetSafetyPassword(args) => reset_safety_password(args).await,
         Command::EvalGrouping(args) => lanrurugi_server::cli::eval_grouping::run(args).await,
         Command::ShareNode(args) => lanrurugi_server::cli::share_node::run(args).await,
@@ -1011,7 +1015,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                         // happens inside this call itself (once, after every enabled plugin has
                         // run) — see its own doc comment.
                         lanrurugi_api::plugins::run_enabled_metadata_plugins_on_archive(
-                            &state, &id, None,
+                            &state, &id, None, false,
                         )
                         .await;
 
@@ -1650,7 +1654,7 @@ async fn repair_zombie_archives(state: &AppState) {
             &state.equivalence,
             archive.id.as_str(),
             &archive.title,
-            &archive.tags,
+            &archive.tags.as_string(),
         )
         .await
         {
@@ -1723,6 +1727,33 @@ async fn reset_safety_password(args: ResetSafetyPasswordArgs) -> anyhow::Result<
 
     println!(
         "safety password cleared ({removed} lockout key(s) removed); set a new one in Settings"
+    );
+    Ok(())
+}
+
+#[derive(clap::Args)]
+struct MigrateTagsArgs {
+    /// Bare `redis://host:port`, same shape as `serve`'s own (LANrurugi selects the logical
+    /// databases itself).
+    #[arg(
+        long,
+        env = "LANRURUGI_REDIS_URL",
+        default_value = DEFAULT_REDIS_URL
+    )]
+    redis_url: String,
+}
+
+/// `lanrurugi migrate-tags`: converts pre-object-shape `tags` fields in place. Every tag ends up
+/// unmarked ("plugin-added") because the old shape recorded no origin at all; nothing else about
+/// an archive changes.
+async fn migrate_tags(args: MigrateTagsArgs) -> anyhow::Result<()> {
+    let redis = RedisDbs::connect(&args.redis_url)?;
+    let report = lanrurugi_storage::tag_migration::migrate_legacy_tags(&redis.archive).await?;
+    tracing::info!(
+        scanned = report.scanned,
+        converted = report.converted,
+        marked_manual = report.marked_manual,
+        "Tag migration complete"
     );
     Ok(())
 }
