@@ -1,3 +1,5 @@
+import { expandNamespace } from "./namespaceAliases"
+
 export type TagsByNamespace = Record<string, string[]>
 
 /** Bucket key for bare tags — distinct from a real `"other"` namespace to avoid collision. */
@@ -47,7 +49,8 @@ function unquote(text: string): string {
 export function normalizeTag(raw: string): string {
   const tag = unquote(raw.trim())
   const colon = tag.indexOf(":")
-  const namespace = colon > 0 ? tag.slice(0, colon).trim().toLowerCase() : ""
+  // A shorthand (`f:`) is stored as the namespace it stands for.
+  const namespace = colon > 0 ? expandNamespace(tag.slice(0, colon).trim().toLowerCase()) : ""
   let value = colon > 0 ? tag.slice(colon + 1).trim() : tag
   value = unquote(value)
   if (value.endsWith("$")) value = value.slice(0, -1).trim()

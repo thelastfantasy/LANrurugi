@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
-import { BottomSheet, ChoiceSheet, ConfirmSheet, PopupMenu, PopupMenuItem } from "@/components/common-ui/Display"
+import { BottomSheet, ChoiceSheet, ConfirmSheet, PopupMenu } from "@/components/common-ui/Display"
 import { Tooltip } from "@/components/common-ui/Display"
 import { Checkbox, CheckboxField, Input } from "@/components/common-ui/Form"
 import { SearchSyntaxHelp } from "@/components/Display"
@@ -11,7 +11,7 @@ import { SearchSyntaxHelp } from "@/components/Display"
 import { useStats } from "./api/hooks"
 import { PHONE_QUERY, useIsNarrowViewport } from "./hooks/useIsNarrowViewport"
 import { useMenuPalette } from "./hooks/useMenuPalette"
-import { buildSearchToken } from "./lib/tagFormat"
+import { type FilterSuggestion, tagSuggestions } from "./lib/searchSuggestions"
 import { Z_DIALOG } from "./theme"
 
 // Themed prompt/confirm replacements driven by module-level state, rendered by <DialogHost />.
@@ -120,6 +120,8 @@ type DialogRequest =
       multiline: boolean
       presets: PromptPreset[]
       rememberKey?: string
+      /** OK on an empty field says so instead of answering `""`. */
+      required: boolean
       resolve: (value: string | null) => void
     }
   | {
@@ -193,7 +195,15 @@ export function promptDialog(
     multiline = false,
     presets = [],
     rememberKey,
-  }: { placeholder?: string; multiline?: boolean; presets?: PromptPreset[]; rememberKey?: string } = {},
+    required = false,
+  }: {
+    placeholder?: string
+    multiline?: boolean
+    presets?: PromptPreset[]
+    rememberKey?: string
+    /** For a value that cannot be empty: OK on an empty field shows a hint instead of closing. */
+    required?: boolean
+  } = {},
 ): Promise<string | null> {
   return new Promise((resolve) => {
     setRequest({
@@ -204,6 +214,7 @@ export function promptDialog(
       multiline,
       presets,
       rememberKey,
+      required,
       resolve,
     })
   })
@@ -756,7 +767,9 @@ function ColorPickerWithHistory({
   )
   if (history.length === 0) return input
   return (
+    // Above the stamp editor dialog it sits in: the default tooltip layer is below `Z_DIALOG`.
     <Tooltip
+      zIndex={Z_DIALOG + 2}
       maxWidth={100}
       label={
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4, padding: 2 }}>
@@ -859,6 +872,8 @@ function StampEditorForm({
 }) {
   const { t } = useTranslation()
   const palette = useMenuPalette()
+  /** OK was pressed with an empty name; any edit clears it. */
+  const [contentMissing, setContentMissing] = useState(false)
   const [content, setContent] = useState(
     defaultContent || (defaultRect ? t("app.selection") : t("app.marker")) || "Marker",
   )
@@ -882,7 +897,11 @@ function StampEditorForm({
 
   function submit() {
     const trimmed = content.trim()
-    if (!trimmed) return
+    if (!trimmed) {
+      setContentMissing(true)
+      nameRef.current?.focus()
+      return
+    }
     const rect = defaultRect ? { ...defaultRect, anchor, color: rectColor, fill, corner, display } : null
     if (isFaIcon) iconColorHistory = recordColorHistory(iconColorHistory, color)
     if (rect) rectColorHistory = recordColorHistory(rectColorHistory, rectColor)
@@ -917,7 +936,11 @@ function StampEditorForm({
           value={content}
           placeholder={t("app.marker") ?? undefined}
           autoFocus
-          onChange={(e) => setContent(e.target.value)}
+          aria-invalid={contentMissing || undefined}
+          onChange={(e) => {
+            setContent(e.target.value)
+            setContentMissing(false)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit()
           }}
@@ -933,6 +956,11 @@ function StampEditorForm({
           }}
         />
       </div>
+      {contentMissing && (
+        <div className="diag-field-error" role="alert" style={{ fontSize: 12, margin: "-8px 0 12px", textAlign: "left" }}>
+          {t("app.stampNameRequired")}
+        </div>
+      )}
       <IconPicker icon={icon} onChange={setIcon} />
       {defaultRect && (
         <div style={{ textAlign: "left", marginBottom: 12, paddingTop: 12, borderTop: "1px solid currentColor" }}>
@@ -1038,8 +1066,8 @@ function StampEditorForm({
   )
 }
 
-// Matches Library.tsx's autocomplete rule: fragment after the last separator, case-insensitive
-// substring, weight-descending.
+// The library search box's own tag completion (`tagSuggestions`): relevance to the term being typed
+// and the words before it, then usage.
 function TagSearchField({
   id,
   value,
@@ -1058,25 +1086,34 @@ function TagSearchField({
   inputStyle?: React.CSSProperties
 }) {
   const stats = useStats()
+  const palette = useMenuPalette()
   const [open, setOpen] = useState(false)
+  /** The suggestion the arrow keys are on; -1 = none, so Enter still submits. */
+  const [active, setActive] = useState(-1)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLSpanElement>(null)
 
-  const currentFragment = value.match(/[^,\s-]*$/)?.[0] ?? ""
-  const suggestions = useMemo(() => {
-    if (!currentFragment) return []
-    const needle = currentFragment.toLowerCase()
-    return (stats.data ?? [])
-      .map((s) => ({
-        label: s.namespace ? `${s.namespace}:${s.text}` : s.text,
-        // Quoted when the text has a space — a real AND-separator in the search grammar.
-        insertValue: buildSearchToken(s.namespace ?? "", s.text),
-      }))
-      .filter((s) => s.label.toLowerCase().includes(needle))
-      .slice(0, 15)
-  }, [stats.data, currentFragment])
+  const suggestions = useMemo(() => tagSuggestions(value, stats.data ?? [], 15), [stats.data, value])
+
+  const showing = open && suggestions.length > 0
+
+  function pick(suggestion: FilterSuggestion) {
+    const { start, end } = suggestion.replaceRange
+    onChange(`${value.slice(0, start)}${suggestion.insertValue}${value.slice(end)}`)
+    setOpen(false)
+    setActive(-1)
+    inputRef.current?.focus()
+  }
+
+  function move(step: number) {
+    const count = suggestions.length
+    const next = active < 0 ? (step > 0 ? 0 : count - 1) : (active + step + count) % count
+    setActive(next)
+    listRef.current?.querySelectorAll("li")[next]?.scrollIntoView({ block: "nearest" })
+  }
 
   return (
-    <span style={{ position: "relative", display: "block" }}>
+    <span ref={listRef} style={{ position: "relative", display: "block" }}>
       <input
         ref={inputRef}
         id={id}
@@ -1087,31 +1124,58 @@ function TagSearchField({
         placeholder={placeholder}
         autoComplete="off"
         autoFocus={autoFocus}
+        role="combobox"
+        aria-expanded={showing}
+        aria-autocomplete="list"
         onChange={(e) => {
           onChange(e.target.value)
           setOpen(true)
+          setActive(-1)
         }}
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onEnter()
-          if (e.key === "Escape") setOpen(false)
+          if (showing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault()
+            move(e.key === "ArrowDown" ? 1 : -1)
+            return
+          }
+          if (e.key === "Enter") {
+            if (showing && active >= 0 && suggestions[active]) {
+              e.preventDefault()
+              pick(suggestions[active])
+              return
+            }
+            onEnter()
+          }
+          if (e.key === "Escape" && showing) {
+            // Only the list closes; the dialog stays.
+            e.stopPropagation()
+            setOpen(false)
+            setActive(-1)
+          }
         }}
       />
-      {open && suggestions.length > 0 && (
+      {showing && (
         <PopupMenu portal={false} style={{ position: "absolute", top: "100%", left: 0, zIndex: Z_DIALOG + 2, minWidth: "100%", maxHeight: 180, overflowY: "auto" }}>
-          {suggestions.map((s) => (
-            <PopupMenuItem
+          {suggestions.map((s, index) => (
+            // A plain row rather than `PopupMenuItem`, whose hover writes an inline background that
+            // would hide the theme's highlight class.
+            <li
               key={s.label}
+              role="option"
+              aria-selected={index === active}
+              data-highlighted={index === active ? "" : undefined}
+              className="tag-search-field-item relative box-content whitespace-nowrap select-none px-4 py-[.3em]"
+              style={{ cursor: "pointer", color: palette.text }}
+              onMouseEnter={() => setActive(index)}
               onMouseDown={(e) => {
                 e.preventDefault()
-                onChange(`${value.replace(/[^,\s-]*$/, "")}${s.insertValue}`)
-                setOpen(false)
-                inputRef.current?.focus()
+                pick(s)
               }}
             >
               {s.label}
-            </PopupMenuItem>
+            </li>
           ))}
         </PopupMenu>
       )}
@@ -1140,6 +1204,8 @@ function NewCategoryForm({
   const [isDynamic, setIsDynamic] = useState(false)
   const [search, setSearch] = useState("")
   const [visibleToGuest, setVisibleToGuest] = useState(false)
+  /** Which required field OK was pressed without — shown under that field until it is edited. */
+  const [missing, setMissing] = useState<"name" | "search" | null>(null)
   const nameRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -1147,7 +1213,15 @@ function NewCategoryForm({
   }, [])
 
   function submit() {
-    if (!name.trim()) return
+    if (!name.trim()) {
+      setMissing("name")
+      nameRef.current?.focus()
+      return
+    }
+    if (isDynamic && !search.trim()) {
+      setMissing("search")
+      return
+    }
     onSubmit({ name: name.trim(), isDynamic, search: isDynamic ? search : "", visibleToGuest })
   }
 
@@ -1192,11 +1266,21 @@ function NewCategoryForm({
           value={name}
           placeholder={t("app.myCategory") ?? undefined}
           enterKeyHint={sheet && !isDynamic ? "done" : undefined}
-          onChange={(e) => setName(e.target.value)}
+          aria-invalid={missing === "name" || undefined}
+          aria-describedby={missing === "name" ? "new-category-name-error" : undefined}
+          onChange={(e) => {
+            setName(e.target.value)
+            if (missing === "name") setMissing(null)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !isDynamic) submit()
           }}
         />
+        {missing === "name" && (
+          <div id="new-category-name-error" className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4 }}>
+            {t("categories.nameRequired")}
+          </div>
+        )}
       </div>
       <div style={{ textAlign: "left", marginBottom: 12 }}>
         <Checkbox
@@ -1211,19 +1295,28 @@ function NewCategoryForm({
         <div style={{ textAlign: "left", marginBottom: 12 }}>
           <label htmlFor="new-category-search" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13, marginBottom: 4 }}>
             {t("app.searchPredicate")}
-            <Tooltip label={<SearchSyntaxHelp />}>
+            {/* Above the dialog: the default tooltip layer sits below `Z_DIALOG`. */}
+            <Tooltip label={<SearchSyntaxHelp />} zIndex={Z_DIALOG + 2}>
               <i className="fas fa-question-circle" style={{ fontSize: 14, cursor: "help" }} aria-hidden="true"></i>
             </Tooltip>
           </label>
           <TagSearchField
             id="new-category-search"
             value={search}
-            onChange={setSearch}
+            onChange={(value) => {
+              setSearch(value)
+              if (missing === "search") setMissing(null)
+            }}
             autoFocus={false}
             onEnter={submit}
             placeholder="language:chinese"
             inputStyle={sheet ? SHEET_INPUT_STYLE : undefined}
           />
+          {missing === "search" && (
+            <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4 }}>
+              {t("categories.searchRequired")}
+            </div>
+          )}
         </div>
       )}
       {sheet ? (
@@ -1310,6 +1403,8 @@ function RenameArchiveForm({
 }) {
   const { t } = useTranslation()
   const [stem, setStem] = useState(currentStem)
+  /** OK was pressed with an empty name; any edit clears it. */
+  const [stemMissing, setStemMissing] = useState(false)
   const stemRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -1317,7 +1412,11 @@ function RenameArchiveForm({
   }, [])
 
   function submit() {
-    if (!stem.trim()) return
+    if (!stem.trim()) {
+      setStemMissing(true)
+      stemRef.current?.focus()
+      return
+    }
     onSubmit(stem.trim())
   }
 
@@ -1332,7 +1431,11 @@ function RenameArchiveForm({
           className="stdinput"
           style={{ flex: 1, height: 25, boxSizing: "border-box" }}
           value={stem}
-          onChange={(e) => setStem(e.target.value)}
+          aria-invalid={stemMissing || undefined}
+          onChange={(e) => {
+            setStem(e.target.value)
+            setStemMissing(false)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit()
           }}
@@ -1350,6 +1453,11 @@ function RenameArchiveForm({
           />
         )}
       </div>
+      {stemMissing && (
+        <div className="diag-field-error" role="alert" style={{ fontSize: 12, margin: "-8px 0 12px", textAlign: "left" }}>
+          {t("app.fileNameRequired")}
+        </div>
+      )}
       <div className="swal2-actions" style={{ display: "flex", justifyContent: "center", gap: 8 }}>
         <input type="button" className="stdbtn" value={t("common.cancel") ?? "Cancel"} onClick={onCancel} />
         <input type="button" className="stdbtn" value={t("common.ok") ?? "OK"} onClick={submit} />
@@ -1370,6 +1478,8 @@ export function DialogHost() {
   const [rememberPreset, setRememberPreset] = useState(false)
   // Set when OK was pressed on an unfilled preset; any edit clears it.
   const [unfilled, setUnfilled] = useState<PromptPreset | null>(null)
+  // Set when OK was pressed on an empty required field; any edit clears it.
+  const [promptMissing, setPromptMissing] = useState(false)
   const phone = useIsNarrowViewport(PHONE_QUERY)
 
   useEffect(() => {
@@ -1393,6 +1503,7 @@ export function DialogHost() {
       setPromptValue(preset ? preset.value : request.defaultValue)
       setRememberPreset(!!preset)
       setUnfilled(null)
+      setPromptMissing(false)
       if (preset) selectPresetPart(preset)
     }
   }
@@ -1413,6 +1524,11 @@ export function DialogHost() {
 
   function submitPrompt() {
     if (request?.kind !== "prompt") return
+    if (request.required && !promptValue.trim()) {
+      setPromptMissing(true)
+      document.getElementById(PROMPT_FIELD_ID)?.focus()
+      return
+    }
     const blank = unfilledPreset(promptValue, request.presets)
     if (blank) {
       setUnfilled(blank)
@@ -1714,6 +1830,7 @@ export function DialogHost() {
             onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
             placeholder={request.placeholder || undefined}
             autoFocus
@@ -1726,12 +1843,18 @@ export function DialogHost() {
             onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
             placeholder={request.placeholder || undefined}
             autoFocus
             enterKeyHint="done"
             style={{ ...SHEET_FIELD_STYLE, height: 48, padding: "0 12px" }}
           />
+        )}
+        {promptMissing && (
+          <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4, textAlign: "left" }}>
+            {t("common.fieldRequired")}
+          </div>
         )}
         <div style={{ marginTop: 16 }}>
           <PromptPresets
@@ -1828,6 +1951,7 @@ export function DialogHost() {
               onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
               placeholder={request.placeholder || undefined}
               autoFocus
@@ -1840,6 +1964,7 @@ export function DialogHost() {
               onValueChange={(value) => {
               setPromptValue(value)
               setUnfilled(null)
+              setPromptMissing(false)
             }}
               placeholder={request.placeholder || undefined}
               autoFocus
@@ -1852,6 +1977,11 @@ export function DialogHost() {
               }}
             />
           ))}
+        {request.kind === "prompt" && promptMissing && (
+          <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginTop: 4, textAlign: "left" }}>
+            {t("common.fieldRequired")}
+          </div>
+        )}
         {request.kind === "prompt" && (
           <PromptPresets
             presets={request.presets}

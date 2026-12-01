@@ -140,6 +140,42 @@ describe("tagSuggestions", () => {
     expect(apply("tari", suggestions[0])).toBe("artist:tari")
   })
 
+  it("completes a namespace shorthand within the namespace it stands for and inserts it in full", () => {
+    const input = "f:big"
+    const suggestions = tagSuggestions(input, stats, 8)
+    expect(suggestions.map((s) => s.label)).toEqual(["female:big breasts"])
+    expect(apply(input, suggestions[0])).toBe('female:"big breasts"')
+  })
+
+  it("ranks the tag the preceding words point at above a merely more popular one", () => {
+    const tags = [
+      { namespace: "artist", text: "pierre norano", weight: 900 },
+      { namespace: "male", text: "piercing", weight: 500 },
+      { namespace: null, text: "piercing", weight: 400 },
+      { namespace: "female", text: "piercing", weight: 300 },
+    ]
+    const input = "female pie"
+    const suggestions = tagSuggestions(input, tags, 8)
+    expect(suggestions[0].label).toBe("female:piercing")
+    // The word that led to it is replaced along with the fragment.
+    expect(apply(input, suggestions[0])).toBe("female:piercing")
+    // Extra spaces between the words change nothing.
+    expect(tagSuggestions("female  pie", tags, 8).map((s) => s.label)).toEqual(
+      suggestions.map((s) => s.label),
+    )
+  })
+
+  it("puts a value that starts with the fragment ahead of one that only contains it", () => {
+    const tags = [
+      { namespace: "female", text: "spierced", weight: 900 },
+      { namespace: "female", text: "piercing", weight: 10 },
+    ]
+    expect(tagSuggestions("pie", tags, 8).map((s) => s.label)).toEqual([
+      "female:piercing",
+      "female:spierced",
+    ])
+  })
+
   it("offers nothing after a delimiter or an empty input", () => {
     expect(tagSuggestions("", stats, 8)).toEqual([])
     expect(tagSuggestions("artist:jane ", stats, 8)).toEqual([])

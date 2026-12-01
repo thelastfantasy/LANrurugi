@@ -70,10 +70,16 @@ function CreateTokenForm({
   const [role, setRole] = useState<TokenRole>("guest")
   const [expiryValue, setExpiryValue] = useState("1w")
   const nameRef = useRef<HTMLInputElement>(null)
+  /** OK was pressed with an empty name; any edit clears it. */
+  const [nameMissing, setNameMissing] = useState(false)
 
   function submit() {
     const trimmed = name.trim()
-    if (!trimmed) return
+    if (!trimmed) {
+      setNameMissing(true)
+      nameRef.current?.focus()
+      return
+    }
     const expiresInSecs = EXPIRY_OPTIONS.find((o) => o.value === expiryValue)?.secs
     onSubmit({ name: trimmed, role, expiresInSecs })
   }
@@ -85,14 +91,23 @@ function CreateTokenForm({
         ref={nameRef}
         type="text"
         className="stdinput"
-        style={{ width: "100%", height: 25, boxSizing: "border-box", marginBottom: 12 }}
+        style={{ width: "100%", height: 25, boxSizing: "border-box", marginBottom: nameMissing ? 4 : 12 }}
         value={name}
         autoFocus
-        onChange={(e) => setName(e.target.value)}
+        aria-invalid={nameMissing || undefined}
+        onChange={(e) => {
+          setName(e.target.value)
+          setNameMissing(false)
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") submit()
         }}
       />
+      {nameMissing && (
+        <div className="diag-field-error" role="alert" style={{ fontSize: 12, marginBottom: 12, textAlign: "left" }}>
+          {t("settings.tokenNameRequired")}
+        </div>
+      )}
       <div style={{ display: "flex", gap: 12, marginBottom: 12, textAlign: "left" }}>
         <label style={{ flex: 1 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13, marginBottom: 4 }}>
@@ -186,7 +201,7 @@ export function ApiTokensSection() {
   }
 
   async function handleRename(id: string, currentName: string) {
-    const name = await promptDialog(t("settings.renameThisToken") ?? "", currentName)
+    const name = await promptDialog(t("settings.renameThisToken") ?? "", currentName, { required: true })
     if (!name || !name.trim() || name.trim() === currentName) return
     try {
       await renameToken.mutateAsync({ id, name: name.trim() })

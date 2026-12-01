@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NAMESPACE_ALIASES } from "@/lib/namespaceAliases"
 import { FONT_SIZE_SM } from "@/theme"
 
 /** Inline `<code>`-styled span for a literal search-syntax example (`pages:>100`, `-tag`, …). */
@@ -52,6 +53,16 @@ export function SearchSyntaxHelp() {
           <SyntaxExample>
             female:&quot;huge breasts&quot; female:milf
           </SyntaxExample>
+        </li>
+        <li style={{ listStyleType: "disc", marginBottom: 6 }}>
+          {t("library.searchSyntaxNamespaceAliases")} <SyntaxExample>f:milf</SyntaxExample>
+          <div style={{ display: "grid", gridTemplateColumns: "auto auto", gap: "2px 16px", marginTop: 4, justifyContent: "start" }}>
+            {NAMESPACE_ALIASES.map(([alias, full]) => (
+              <span key={alias}>
+                <SyntaxExample>{alias}:</SyntaxExample> = {full}:
+              </span>
+            ))}
+          </div>
         </li>
         <li style={{ listStyleType: "disc", marginBottom: 6 }}>
           {t("library.searchSyntaxEscapedQuote")}{" "}
