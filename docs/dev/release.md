@@ -2,38 +2,92 @@
 
 `dev` 是日常开发分支，`main` 是发布分支。发布就是把 `dev` 合进 `main`，再在 `main` 上打 tag。
 
+发布期间状态会一直变：`dev` 会进新的 PR（包括 Dependabot 自己开的）、CI 会重跑、`main` 会前进。**每一步开始前都要重新确认当前状态，不能只在最开始查一次。**
+
+## 三条硬规则
+
+1. **冻结**：从第 3 步（改版本号）开始，`dev` 不再进任何新提交。发布期间出现任何该进这次版本的 PR——功能、修复、Dependabot 都算——先按第 2 步合进 `dev`、等 CI 绿，再继续原来的步骤。
+2. **Dependabot 要查三次**：改版本号前、建 `dev` → `main` 的 PR 前、打 tag 前，各查一次。它是定时任务，会在发布过程中自己开 PR；"一开始查过"不代表后面没有。
+3. **tag 是最后一步**：打 tag 之前，open PR 里不能有该合未合的，`main` 必须已经包含这次发布的全部内容。
+
 ## 步骤
 
-1. **冻结 `dev`**：这次要发布的功能 PR 都合进 `dev`。
-2. **处理 Dependabot**：把 `dev` 上开着的 dependabot PR 处理掉。
-   - 例行检查每周一次（`.github/dependabot.yml` 的 `interval: weekly`），实际落在周五 10:20 UTC 左右。发布前想拿到最新结果，可以在仓库 Insights → Dependency graph → Dependabot 里对各生态点 “Check for updates”。
-   - 改动 `dependabot.yml` 并合进 `dev` 后，几分钟内会重新扫描一次，可能马上开出新 PR。
-   - 主版本升级单独成 PR，合并前先读它的 breaking changes，确认项目没有用到被删的选项或规则。
-   - 多个 PR 改同一个 lockfile 时依次合并；冲突的那个留言 `@dependabot rebase` 让它自己重建。
-3. **改版本号**：开一个 PR 到 `dev`，改三处：
-   - `Cargo.toml` 的 `[workspace.package] version`；
-   - `Cargo.lock` 里所有 `lanrurugi-*` 包的版本；
-   - `apps/docs-site/public/versions.json` 开头加一条（`version`、`tag`、`date`、`prerelease`）。文档站构建时会按 git tag 重新生成这个文件，这里改的是仓库里的副本。
+### 1. 冻结 `dev`
 
-   改完版本号后不再往 `dev` 合并别的东西，否则就要回到第 2 步。
-4. **`dev` → `main` 的 PR**：标题 `release: <版本号>`，正文列出这次合入 `dev` 的 PR。CI 全部通过后合并。
-   - 这个 PR 上会额外跑 `Docs (build + publish all three)`：按正式部署的方式构建文档站、API、SDK 和首页，再用 `mise run docs-check-indexing` 检查搜索引擎收录信号（规范地址、站点地图、会跳转或不存在的链接、旧版本是否退出索引）。它不通过就不要合并，否则问题会直接发布到线上。
-   - 推送到 `main` 时 `ci.yml` 会发布三个 Cloudflare Pages 站点：docs（`docs.lrrg.dev`）、API（`api.lrrg.dev`）、SDK（`sdk.lrrg.dev`）。docs 的最新版本放在根路径，`/v<版本号>/` 301 到根路径的同一页；旧版本在 `/v<旧版本号>/` 下，最近几个是静态文件，更早的由 Pages Function 从 R2 里的发布 zip 读出（#305）。
-   - 这时还没有 tag，但构建时会把正在构建的版本放进版本列表，「版本历史」页和版本选择器都已经有新版本。
-5. **打 tag**：在 `main` 的合并提交上打 `v<版本号>` 并推送：
+这次要发布的功能 PR 都合进 `dev`，并等 `dev` 的 CI 绿：
 
-   ```sh
-   git fetch origin
-   git tag v1.2.3 origin/main
-   git push origin v1.2.3
-   ```
+```sh
+gh run list --branch dev --limit 3
+```
 
-   `release.yml` 会先检查 tag 和 `Cargo.toml` 版本一致，不一致直接失败。之后构建镜像和各平台安装包，全部成功后才发布 Release。带预发布后缀（如 `-beta.7`）的版本推到镜像的 `beta` tag，Release 标为 pre-release；正式版推到 `latest`。
-6. **发布后检查**：
-   - GitHub Release：`SHA256SUMS`、`docs-<版本号>.zip`、各平台的 `lanrurugi-<版本号>-*.tar.gz` 都在（`release.yml` 最后一步也会核对；FreeBSD 自 1.0.0-beta.9 起暂停，恢复方法见 `release.yml` 里注释掉的 `freebsd` 任务）；
-   - 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`；
-   - **第一个正式版（1.0）**：`latest` 这时才第一次出现。在 `latest` 能拉取之后，把文档里暂时写成 `:beta` 的示例改回 `:latest`：三份 README 的「快速开始」（并删掉旁边的注释）、文档站中英文 `guide/install.mdx`（取消 stable 那段的注释，放回 beta 前面作为默认页）、`guide/reverse-proxy.md`，以及首页（`homepage/src/index.html` 取消 stable 标签页的注释并设为默认，`homepage/src/copy.mjs` 三种语言 compose 里的 `:beta`）；
-   - 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 和 SDK 站点显示新版本号。
+### 2. 处理 Dependabot
+
+**每一步开始前都执行这一节**（第 3 步之前、第 4 步之前、第 5 步之前各一次）：
+
+```sh
+gh pr list --state open --author app/dependabot
+```
+
+- 有 PR：逐个合进 `dev`。多个 PR 改同一个 lockfile 时依次合并；冲突的那个留言 `@dependabot rebase` 让它自己重建。
+- 合完再等 `dev` 的 CI 绿，然后继续原来的步骤。
+- **如果此时版本号已经改过（第 3 步之后）**：依赖升级通常不改版本号，合并后确认 `Cargo.toml` / `Cargo.lock` 里的版本仍是这次要发的 `<版本号>`，再继续。
+- 合并前先看 PR 内容：主版本升级要读 breaking changes，确认项目没有用到被删的选项或规则。
+
+例行扫描每周一次（`.github/dependabot.yml` 的 `interval: weekly`），实际落在周五 10:20 UTC 左右。发布前想拿到最新结果，可以在仓库 Insights → Dependency graph → Dependabot 里对各生态点 "Check for updates"。改动 `dependabot.yml` 并合进 `dev` 后，几分钟内会重新扫描一次，可能马上开出新 PR——所以查完不等于查完，下一个检查点还要再查。
+
+### 3. 改版本号
+
+开一个 PR 到 `dev`，改三处：
+
+- `Cargo.toml` 的 `[workspace.package] version`；
+- `Cargo.lock` 里所有 `lanrurugi-*` 包的版本；
+- `apps/docs-site/public/versions.json` 开头加一条（`version`、`tag`、`date`、`prerelease`）。文档站构建时会按 git tag 重新生成这个文件，这里改的是仓库里的副本。
+
+**改完版本号后 `dev` 就冻结了**：之后再有提交进入 `dev`（包括 Dependabot），按第 2 步处理，处理完继续第 4 步；版本号本身一般不用重改，除非依赖升级动了版本文件。
+
+### 4. `dev` → `main` 的 PR
+
+**建 PR 之前，先回到第 2 步查一次 Dependabot。**
+
+标题 `release: <版本号>`，正文列出这次合入 `dev` 的 PR（从上一次 tag 算起）：
+
+```sh
+git log --oneline v<上一个版本号>..origin/dev
+gh pr list --state merged --base dev --limit 20
+```
+
+标签用 `type: improvement` + `area: infra`。CI 全部通过后合并。
+
+- 这个 PR 上会额外跑 `Docs (build + publish all three)`：按正式部署的方式构建文档站、API、SDK 和首页，再用 `mise run docs-check-indexing` 检查搜索引擎收录信号（规范地址、站点地图、会跳转或不存在的链接、旧版本是否退出索引）。它不通过就不要合并，否则问题会直接发布到线上。
+- 如果 PR 显示 "head branch is not up to date"（`main` 上有 `dev` 没有的合并提交，分支保护要求 head 最新），用 `gh pr update-branch <PR>` 更新。这是纯历史合并，不改任何文件；更新后 CI 会重跑，等绿再合并。
+- 推送到 `main` 时 `ci.yml` 会发布三个 Cloudflare Pages 站点：docs（`docs.lrrg.dev`）、API（`api.lrrg.dev`）、SDK（`sdk.lrrg.dev`）。docs 的最新版本放在根路径，`/v<版本号>/` 301 到根路径的同一页；旧版本在 `/v<旧版本号>/` 下，最近几个是静态文件，更早的由 Pages Function 从 R2 里的发布 zip 读出（#305）。
+- 这时还没有 tag，但构建时会把正在构建的版本放进版本列表，「版本历史」页和版本选择器都已经有新版本。
+
+### 5. 打 tag
+
+**打 tag 前做最后一次检查**，两项都通过才继续：
+
+```sh
+gh pr list --state open                    # 应为空；有 PR 就回到第 2 步
+git fetch origin
+git show origin/main:Cargo.toml | grep -m1 '^version'   # 与要打的 tag 一致
+```
+
+然后在 `main` 的合并提交上打 tag 并推送：
+
+```sh
+git tag v1.2.3 origin/main
+git push origin v1.2.3
+```
+
+`release.yml` 会先检查 tag 和 `Cargo.toml` 版本一致，不一致直接失败。之后构建镜像和各平台安装包，全部成功后才发布 Release。带预发布后缀（如 `-beta.7`）的版本推到镜像的 `beta` tag，Release 标为 pre-release；正式版推到 `latest`。
+
+### 6. 发布后检查
+
+- GitHub Release：`SHA256SUMS`、`docs-<版本号>.zip`、各平台的 `lanrurugi-<版本号>-*.tar.gz` 都在（`release.yml` 最后一步也会核对；FreeBSD 自 1.0.0-beta.9 起暂停，恢复方法见 `release.yml` 里注释掉的 `freebsd` 任务）；
+- 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`。Docker Hub 的仓库名取自仓库变量 `DOCKERHUB_IMAGE`（当前是 `jade913/lanrurugi`），不要按 GitHub 的组织名去猜；
+- **第一个正式版（1.0）**：`latest` 这时才第一次出现。在 `latest` 能拉取之后，把文档里暂时写成 `:beta` 的示例改回 `:latest`：三份 README 的「快速开始」（并删掉旁边的注释）、文档站中英文 `guide/install.mdx`（取消 stable 那段的注释，放回 beta 前面作为默认页）、`guide/reverse-proxy.md`，以及首页（`homepage/src/index.html` 取消 stable 标签页的注释并设为默认，`homepage/src/copy.mjs` 三种语言 compose 里的 `:beta`）；
+- 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号。
 
 ## 出问题时
 
@@ -46,3 +100,5 @@
   ```
 
 - **忘了改版本号就打了 tag**：`release.yml` 第一步会失败。删 tag，补第 3 步，再从第 4 步继续。
+
+- **tag 打完后才发现还有该合的 PR（例如 Dependabot）**：不删 tag、不重发已经公开的版本。把那个 PR 按第 2 步合进 `dev`，留到下一个版本；如果它是安全修复且需要尽快上线，直接发下一个 beta，而不是覆盖已发布的版本。
