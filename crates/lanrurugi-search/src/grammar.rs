@@ -291,6 +291,7 @@ fn lex(filter: &str) -> Vec<Piece> {
         }
 
         let (raw, isexact) = read_term(&mut chars);
+        let raw = expand_namespace_alias(&raw);
         let (field, raw) = split_field_prefix(&raw);
         // `title:`/`work:` values end where the value does: at the closing quote, or at the first
         // space when unquoted (`title:fate zero` is title `fate` plus an ordinary `zero`). Inside the
@@ -420,6 +421,34 @@ fn read_term(chars: &mut std::iter::Peekable<std::str::Chars>) -> (String, bool)
     }
 }
 
+/// E-Hentai's own namespace shorthands, plus `s:` for `source:`. Fixed: the search help lists them,
+/// and the frontend expands the same table when a tag is typed (`lib/namespaceAliases.ts`).
+pub const NAMESPACE_ALIASES: &[(&str, &str)] = &[
+    ("f", "female"),
+    ("m", "male"),
+    ("x", "mixed"),
+    ("o", "other"),
+    ("a", "artist"),
+    ("g", "group"),
+    ("c", "character"),
+    ("p", "parody"),
+    ("l", "language"),
+    ("cos", "cosplayer"),
+    ("s", "source"),
+];
+
+/// `f:big breasts` → `female:big breasts`. Anything else, including a term with no namespace, is
+/// returned unchanged.
+pub fn expand_namespace_alias(term: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((namespace, value)) = term.split_once(':') {
+        let lower = namespace.to_ascii_lowercase();
+        if let Some((_, full)) = NAMESPACE_ALIASES.iter().find(|(alias, _)| *alias == lower) {
+            return std::borrow::Cow::Owned(format!("{full}:{value}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(term)
+}
+
 /// Recognizes the `title:` and `work:` field prefixes, returning the remaining text. Any other
 /// namespace is left alone, so a real tagged namespace can't be shadowed by accident. (`filename:`
 /// is not one of them: it is the archive's actual file name, an engine operator like `stamp:`.)
@@ -495,6 +524,36 @@ mod tests {
             isexact,
             field: Field::Title,
         })
+    }
+
+    #[test]
+    fn namespace_shorthands_expand_in_every_spelling() {
+        assert_eq!(parse_query("f:milf"), tok("female:milf", false));
+        assert_eq!(
+            parse_query(r#"f:"big breasts""#),
+            tok("female:big breasts", true)
+        );
+        assert_eq!(
+            parse_query(r#""f:big breasts""#),
+            tok("female:big breasts", true)
+        );
+        assert_eq!(parse_query("F:milf$"), tok("female:milf", true));
+        assert_eq!(
+            parse_query("-m:shota cos:misaya"),
+            Expr::And(vec![
+                Expr::Not(Box::new(tok("male:shota", false))),
+                tok("cosplayer:misaya", false),
+            ])
+        );
+        assert_eq!(
+            parse_query("s:e-hentai.org/g/1"),
+            tok("source:e-hentai.org/g/1", false)
+        );
+        // A full namespace, and one that merely starts with a shorthand, are left alone.
+        assert_eq!(parse_query("female:milf"), tok("female:milf", false));
+        assert_eq!(parse_query("fx:milf"), tok("fx:milf", false));
+        // So is a bare word that happens to be a shorthand.
+        assert_eq!(parse_query("f"), tok("f", false));
     }
 
     #[test]
