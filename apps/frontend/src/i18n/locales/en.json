@@ -3453,6 +3453,8 @@
   "reader.unreadable.archive_missing": "This archive's file is missing",
   "reader.unreadable.reason": "Reason: {{reason}}",
   "reader.unreadable.hint": "Retrying will not help. Replace the file and rescan, or move the archive to the recycle bin.",
+  "reader.unreadable.showDamagedList": "Show all damaged archives",
+  "reader.unreadable.redownloadConfirm": "Move “{{title}}” to the recycle bin and download it again from its source tag?",
   "library.damaged": "Damaged: the file cannot be read",
   "library.quickFilterHintIsDamaged": "Archives whose file is known to be unreadable (a damaged-archive scan or a failed repair found it).",
   "settings.integrityRecheck": "Check again",

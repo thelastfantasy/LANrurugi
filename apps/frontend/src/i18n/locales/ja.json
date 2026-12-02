@@ -3111,6 +3111,8 @@
   "reader.unreadable.archive_missing": "このアーカイブのファイルが見つかりません",
   "reader.unreadable.reason": "理由：{{reason}}",
   "reader.unreadable.hint": "再試行しても開けません。ファイルを置き換えて再スキャンするか、アーカイブをごみ箱に移動してください。",
+  "reader.unreadable.showDamagedList": "壊れたアーカイブをすべて表示",
+  "reader.unreadable.redownloadConfirm": "「{{title}}」をごみ箱に移動し、source タグから新しい版をダウンロードし直しますか？",
   "library.damaged": "破損：ファイルを読み込めません",
   "library.quickFilterHintIsDamaged": "ファイルが読めないと判明しているアーカイブ（破損スキャンまたは自動修復の失敗で検出）。",
   "settings.integrityRecheck": "再チェック",

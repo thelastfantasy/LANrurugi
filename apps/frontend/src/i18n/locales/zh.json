@@ -3453,6 +3453,8 @@
   "reader.unreadable.archive_missing": "找不到该档案的文件",
   "reader.unreadable.reason": "原因：{{reason}}",
   "reader.unreadable.hint": "重试也无法打开。可以替换文件后重新扫描，或者把档案移到回收站。",
+  "reader.unreadable.showDamagedList": "查看所有损坏档案",
+  "reader.unreadable.redownloadConfirm": "把「{{title}}」移到回收站，并按它的 source 标签重新下载新版本？",
   "library.damaged": "已损坏：文件无法读取",
   "library.quickFilterHintIsDamaged": "已知文件无法读取的档案（由损坏档案扫描或自动修复失败发现）。",
   "settings.integrityRecheck": "重新检测",
