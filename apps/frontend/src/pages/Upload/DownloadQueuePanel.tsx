@@ -48,9 +48,6 @@ export function tabByGroupFromUrl(params: URLSearchParams): Record<string, Queue
   return group && (tab === "manual" || tab === "subscription") ? { [group]: tab } : {}
 }
 
-/** Rows a group shows before its list starts scrolling instead of growing the page. */
-const QUEUE_SCROLL_AFTER = 25
-
 /** Right-column panel: the persistent queue, grouped by `plugin_namespace`, with bulk
  * Select All / Invert Selection / Start / Clear Completed / Delete actions. */
 export function DownloadQueuePanel({
@@ -497,19 +494,15 @@ export function DownloadQueuePanel({
                 caretStyle="right-down"
                 defaultOpen
               >
-                {/* 25 rows is where a group stops being scannable and starts pushing the rest of
-                    the page away; past that it scrolls instead of growing (a 310-URL paste used to
-                    make the panel thousands of pixels tall). `70vh` keeps it usable on a short
-                    window, where 25 rows would not fit anyway. */}
+                {/* Every group is capped: a cap chosen by row count let a 20-row group grow past
+                    the 70vh the 131-row group beside it scrolls inside. `min(70vh, 1000px)` keeps
+                    it usable on a short window, and `overflow-y: auto` means a group that fits
+                    gets no scrollbar at all. */}
                 <div
                   // `queue-items-scroll` is the thin scrollbar (index.css) — a full-width native
                   // one inside a grouped list is visually heavy next to the theme's own controls.
-                  className={shown.length > QUEUE_SCROLL_AFTER ? "queue-items-scroll" : undefined}
-                  style={
-                    shown.length > QUEUE_SCROLL_AFTER
-                      ? { maxHeight: "min(1000px, 70vh)", overflowY: "auto" }
-                      : undefined
-                  }
+                  className="queue-items-scroll"
+                  style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
                 >
                   {shown.map((item) =>
                   item.origin === "share_import" ? (
