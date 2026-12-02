@@ -1660,6 +1660,17 @@ async fn repair_zombie_archives(state: &AppState) {
         {
             tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive from search index");
         }
+        if !archive.summary.is_empty()
+            && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+                &state.redis.search,
+                &state.equivalence,
+                archive.id.as_str(),
+                &archive.summary,
+            )
+            .await
+        {
+            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive summary from search index");
+        }
         if let Err(e) = state.repos.archives.delete(&archive.id).await {
             tracing::warn!(id = %archive.id, error = %e, "failed to delete zombie archive record");
         }

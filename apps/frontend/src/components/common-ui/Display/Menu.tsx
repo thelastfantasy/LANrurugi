@@ -36,7 +36,6 @@ export function Menu({
    * `side` — which collision detection may have overridden. */
   onSideChange?: (side: MenuSide) => void
 } & Omit<ComponentProps<typeof BaseMenu.Root>, "children">) {
-  const palette = useMenuPalette()
   const positionerRef = useRef<HTMLDivElement>(null)
 
   const handleOpenChange = useCallback(
@@ -67,21 +66,29 @@ export function Menu({
           className="outline-none"
           style={{ zIndex: Z_OVERLAY_CONTENT }}
         >
-          <BaseMenu.Popup
-            className={`m-0 w-max list-none rounded-[.2em] py-[.25em] text-left ${FLOATING_POPUP_TRANSITION_CLASSES}`}
-            style={{
-              background: palette.bg,
-              border: `1px solid ${palette.border}`,
-              boxShadow: FLOATING_POPUP_SHADOW,
-              color: palette.text,
-              transformOrigin: "var(--transform-origin)",
-            }}
-          >
-            {children}
-          </BaseMenu.Popup>
+          <MenuSurface>{children}</MenuSurface>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
+  )
+}
+
+/** The popup chrome shared by a top-level {@link Menu} and a {@link MenuSubmenu}'s nested popup. */
+function MenuSurface({ children }: { children: ReactNode }) {
+  const palette = useMenuPalette()
+  return (
+    <BaseMenu.Popup
+      className={`m-0 w-max list-none rounded-[.2em] py-[.25em] text-left ${FLOATING_POPUP_TRANSITION_CLASSES}`}
+      style={{
+        background: palette.bg,
+        border: `1px solid ${palette.border}`,
+        boxShadow: FLOATING_POPUP_SHADOW,
+        color: palette.text,
+        transformOrigin: "var(--transform-origin)",
+      }}
+    >
+      {children}
+    </BaseMenu.Popup>
   )
 }
 
@@ -108,6 +115,41 @@ export function MenuItem({
     >
       {children}
     </BaseMenu.Item>
+  )
+}
+
+/** A {@link MenuItem}-styled row that opens a nested menu. Base UI requires the trigger to live
+ * *inside* `SubmenuRoot`, which is why this is one component rather than a `MenuItem` variant
+ * carrying a `submenu` prop. Opens on hover (Base UI's default) as well as click/keyboard. */
+export function MenuSubmenu({
+  label,
+  disabled,
+  children,
+}: {
+  label: ReactNode
+  disabled?: boolean
+  children: ReactNode
+}) {
+  return (
+    <BaseMenu.SubmenuRoot>
+      <BaseMenu.SubmenuTrigger
+        disabled={disabled}
+        className="menu-item-highlighted relative box-border flex w-full cursor-pointer items-center justify-between gap-4 select-none whitespace-nowrap px-4 py-[.3em] outline-none data-[disabled]:cursor-default data-[disabled]:opacity-60"
+      >
+        {label}
+        <i className="fa fa-caret-right" aria-hidden="true" style={{ opacity: 0.6 }} />
+      </BaseMenu.SubmenuTrigger>
+      <BaseMenu.Portal>
+        <BaseMenu.Positioner
+          sideOffset={2}
+          alignOffset={-4}
+          className="outline-none"
+          style={{ zIndex: Z_OVERLAY_CONTENT }}
+        >
+          <MenuSurface>{children}</MenuSurface>
+        </BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </BaseMenu.SubmenuRoot>
   )
 }
 

@@ -3919,5 +3919,14 @@
   "reader.splitStage.finished": "Done",
   "reader.splitCreatedVolumes": "{{count}} volume(s) created",
   "reader.splitPartialFailure": "Only {{done}} of {{total}} volumes were created — the source archive was kept.",
-  "reader.tocStart": "Start of this chapter in the table of contents"
+  "reader.tocStart": "Start of this chapter in the table of contents",
+  "upload.selectByGroup": "Select by group",
+  "upload.selectGroupAll": "All",
+  "upload.selectGroupNotStarted": "Not started",
+  "upload.selectGroupAllErrors": "All errors",
+  "upload.queueErrorPlugin": "Plugin error",
+  "upload.queueErrorNetwork": "Network error",
+  "upload.queueErrorDuplicate": "Duplicate or already present",
+  "upload.queueErrorStorage": "Write or verify failure",
+  "upload.queueErrorOther": "Other error"
 }

@@ -3919,5 +3919,14 @@
   "reader.splitStage.finished": "完成",
   "reader.splitCreatedVolumes": "已创建 {{count}} 卷",
   "reader.splitPartialFailure": "只成功创建了 {{done}} / {{total}} 卷，源档已保留。",
-  "reader.tocStart": "目录里本章的起点"
+  "reader.tocStart": "目录里本章的起点",
+  "upload.selectByGroup": "按分组选择",
+  "upload.selectGroupAll": "全部",
+  "upload.selectGroupNotStarted": "未开始",
+  "upload.selectGroupAllErrors": "全部错误",
+  "upload.queueErrorPlugin": "插件错误",
+  "upload.queueErrorNetwork": "网络错误",
+  "upload.queueErrorDuplicate": "重复或已存在",
+  "upload.queueErrorStorage": "写入或校验失败",
+  "upload.queueErrorOther": "其他错误"
 }

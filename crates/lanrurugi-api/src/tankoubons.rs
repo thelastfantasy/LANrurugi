@@ -172,6 +172,14 @@ pub(crate) async fn create_tankoubon_with(
             tags,
         )
         .await?;
+        lanrurugi_search::indexer::update_summary_index(
+            search,
+            &state.equivalence,
+            tankid.as_str(),
+            "",
+            summary,
+        )
+        .await?;
         lanrurugi_search::indexer::sync_tank_membership(search, &members, &[]).await
     };
     if let Err(e) = indexed.await {
@@ -1350,6 +1358,18 @@ async fn update_tankoubon(
             format!("{id} doesn't exist in the database!"),
         ),
         Ok(Some(grouping)) => {
+            if old_summary != grouping.summary
+                && let Err(e) = lanrurugi_search::indexer::update_summary_index(
+                    &state.redis.search,
+                    &state.equivalence,
+                    id.as_str(),
+                    &old_summary,
+                    &grouping.summary,
+                )
+                .await
+            {
+                tracing::warn!(%id, error = %e, "failed to update tankoubon summary search index");
+            }
             sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, old_first.as_ref())
                 .await;
 
@@ -1599,6 +1619,7 @@ async fn dissolve_tankoubon(
     let old = state.repos.groupings.get(id).await.ok().flatten();
     let old_archives = old.as_ref().map(|g| g.archives.clone()).unwrap_or_default();
     let old_name = old.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+    let old_summary = old.as_ref().map(|g| g.summary.clone()).unwrap_or_default();
     match state.repos.groupings.delete(id).await {
         Ok(()) => {
             // Push this Tankoubon's translation switch down onto each former member's own key
@@ -1625,6 +1646,17 @@ async fn dissolve_tankoubon(
                 lanrurugi_search::indexer::remove_tank_from_index(&state.redis.search, id).await
             {
                 tracing::warn!(%id, error = %e, "failed to remove tank from search index");
+            }
+            if !old_summary.is_empty()
+                && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+                    &state.redis.search,
+                    &state.equivalence,
+                    id,
+                    &old_summary,
+                )
+                .await
+            {
+                tracing::warn!(%id, error = %e, "failed to remove tankoubon summary search index");
             }
             if !old_name.is_empty()
                 && let Err(e) = lanrurugi_search::indexer::remove_title_index(

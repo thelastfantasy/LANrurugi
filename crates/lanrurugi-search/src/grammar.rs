@@ -54,6 +54,10 @@ pub enum Field {
     /// Title only (`title:` prefix) — the one thing legacy's syntax had no way to
     /// express at all, since a bare token always searched both.
     Title,
+    /// Summary only (`summary:` prefix) — the archive's or Tankoubon's own description text. A
+    /// bare token searches it too (see `Field::Any`), because a phrase a reader remembers is as
+    /// likely to be from the summary as from the title.
+    Summary,
     /// The archive as a *work*: its title plus the namespaces that say who made it
     /// (`artist`/`circle`/`group`/`cosplayer`). `work:` exists because "this artist's stuff" and
     /// "this title" are the same lookup to a reader, while `parody:`/`series:`/`language:` are the
@@ -307,7 +311,7 @@ fn lex(filter: &str) -> Vec<Piece> {
         // the field. The quotes are a boundary, not a phrase: a real title rarely spells the words
         // with the same spacing. One plain word keeps the exact-tag reading (`work:"zeta"`), so a
         // single creator name still goes through the literal key lookup.
-        if matches!(field, Field::Work | Field::Title) && isexact {
+        if matches!(field, Field::Work | Field::Title | Field::Summary) && isexact {
             let mut inner = lex(raw);
             let single_word = inner.len() == 1 && matches!(inner[0], Piece::Term(_));
             for piece in &mut inner {
@@ -457,13 +461,17 @@ pub fn expand_namespace_alias(term: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(term)
 }
 
-/// Recognizes the `title:` and `work:` field prefixes, returning the remaining text. Any other
-/// namespace is left alone, so a real tagged namespace can't be shadowed by accident. (`filename:`
-/// is not one of them: it is the archive's actual file name, an engine operator like `stamp:`.)
+/// Recognizes the `title:`, `summary:` and `work:` field prefixes, returning the remaining text.
+/// Any other namespace is left alone, so a real tagged namespace can't be shadowed by accident.
+/// (`filename:` is not one of them: it is the archive's actual file name, an engine operator like
+/// `stamp:`.)
 fn split_field_prefix(raw: &str) -> (Field, &str) {
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with("title:") {
         return (Field::Title, &raw["title:".len()..]);
+    }
+    if lower.starts_with("summary:") {
+        return (Field::Summary, &raw["summary:".len()..]);
     }
     if lower.starts_with("work:") {
         return (Field::Work, &raw["work:".len()..]);
@@ -555,6 +563,14 @@ mod tests {
             tag: tag.to_string(),
             isexact,
             field: Field::Title,
+        })
+    }
+
+    fn summary(tag: &str, isexact: bool) -> Expr {
+        Expr::Term(Token {
+            tag: tag.to_string(),
+            isexact,
+            field: Field::Summary,
         })
     }
 
@@ -953,6 +969,12 @@ mod tests {
 
     #[test]
     fn title_prefix_scopes_a_token_to_the_title_half() {
+        assert_eq!(parse_query("summary:tari"), summary("tari", false));
+        // A quoted summary value is lexed like a title's: every inner term takes the field.
+        assert_eq!(
+            parse_query("summary:\"passed away\""),
+            and(vec![summary("passed", false), summary("away", false)])
+        );
         assert_eq!(parse_query("title:tari"), title("tari", false));
         assert_eq!(parse_query("title:tari$"), title("tari", true));
         // `filename:` is the file's own name, left whole for the engine.

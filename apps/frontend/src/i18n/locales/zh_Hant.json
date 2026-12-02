@@ -1708,5 +1708,14 @@
   "reader.splitStage.finished": "完成",
   "reader.splitCreatedVolumes": "已建立 {{count}} 卷",
   "reader.splitPartialFailure": "只成功建立了 {{done}} / {{total}} 卷，來源檔已保留。",
-  "reader.tocStart": "目錄裡本章的起點"
+  "reader.tocStart": "目錄裡本章的起點",
+  "upload.selectByGroup": "按分組選擇",
+  "upload.selectGroupAll": "全部",
+  "upload.selectGroupNotStarted": "未開始",
+  "upload.selectGroupAllErrors": "全部錯誤",
+  "upload.queueErrorPlugin": "外掛錯誤",
+  "upload.queueErrorNetwork": "網路錯誤",
+  "upload.queueErrorDuplicate": "重複或已存在",
+  "upload.queueErrorStorage": "寫入或校驗失敗",
+  "upload.queueErrorOther": "其他錯誤"
 }

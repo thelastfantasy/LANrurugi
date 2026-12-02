@@ -573,6 +573,17 @@ async fn delete_existing_archive(
     )
     .await
     {
+        tracing::warn!(error = %e, "failed to remove replaced archive from search index");
+    }
+    if !existing.summary.is_empty()
+        && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+            search_pool,
+            equivalence,
+            existing.id.as_str(),
+            &existing.summary,
+        )
+        .await
+    {
         tracing::warn!(id = %existing.id, error = %e, "failed to remove overwritten archive from search index");
     }
     Ok(())
