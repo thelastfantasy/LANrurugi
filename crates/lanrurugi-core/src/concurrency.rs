@@ -99,16 +99,42 @@ pub fn scan_concurrency() -> usize {
     .max(2)
 }
 
+/// Hands back the memory the calling thread holds unused. Set once by the server, whose allocator
+/// keeps freed pages with the thread that used them; unset (tests, tools) means nothing runs.
+static THREAD_RELEASE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_thread_release_hook(hook: fn()) {
+    let _ = THREAD_RELEASE.set(hook);
+}
+
+/// Runs the release hook on the calling thread, if one is set — for a pool's `exit_handler`.
+pub fn release_this_thread() {
+    if let Some(hook) = THREAD_RELEASE.get() {
+        hook();
+    }
+}
+
+static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+
 /// The one capped pool every batch in this workspace runs on. Built once (spawning a thread pool
 /// per call, which is what this replaced, paid thread-create/teardown on every batch).
 fn pool() -> &'static rayon::ThreadPool {
-    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(worker_budget())
             .build()
             .expect("rayon pool build")
     })
+}
+
+/// Asks every thread of the shared pool to release what it holds, without waiting: a thread busy
+/// with another batch does it when that batch ends. A pool never built has nothing to release.
+pub fn release_pool_threads() {
+    if THREAD_RELEASE.get().is_some()
+        && let Some(pool) = POOL.get()
+    {
+        pool.spawn_broadcast(|_| release_this_thread());
+    }
 }
 
 /// Runs `work` inside that shared capped pool — for a caller that needs `rayon` over a slice it

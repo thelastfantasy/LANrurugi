@@ -161,6 +161,7 @@ where
     let threads = crate::recommend_precompute::precompute_worker_budget().min(2);
     let pool = std::sync::Arc::new(
         rayon::ThreadPoolBuilder::new()
+            .exit_handler(|_| lanrurugi_core::concurrency::release_this_thread())
             .num_threads(threads)
             .thread_name(|i| format!("blake3-backfill-{i}"))
             .build()

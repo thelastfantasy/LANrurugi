@@ -260,6 +260,10 @@ fn main() -> anyhow::Result<()> {
         // The default 2 MiB overflowed in a debug build while a finished download was catalogued
         // (start_download → ingest → catalogue_new_archive); unused stack is only reserved, not used.
         .thread_stack_size(8 * 1024 * 1024)
+        // Each runtime thread hands back its own unused memory when it goes idle and before it
+        // exits (a blocking-pool thread leaves after 10 s idle); no other thread can do it for it.
+        .on_thread_park(lanrurugi_api::resources::memory::release_thread_memory_throttled)
+        .on_thread_stop(|| lanrurugi_api::resources::memory::release_thread_memory(true))
         .build()?
         .block_on(run(from_install_prefix))
 }
@@ -1172,7 +1176,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // Jobs record the process's allocated bytes at start, peak and end; the peak needs a reading
     // while they run. Twice a second, and only a lock check when no job is active.
     lanrurugi_core::jobs::set_memory_gauge(lanrurugi_api::resources::memory::in_use_bytes);
-    lanrurugi_core::jobs::set_job_end_hook(lanrurugi_api::resources::memory::release_free_memory);
+    lanrurugi_core::concurrency::set_thread_release_hook(|| {
+        lanrurugi_api::resources::memory::release_thread_memory(true)
+    });
+    lanrurugi_core::jobs::set_job_end_hook(|| {
+        lanrurugi_api::resources::memory::release_free_memory();
+        lanrurugi_core::concurrency::release_pool_threads();
+    });
     // And now and then regardless: memory freed outside a job (a large request, a reader burst)
     // is otherwise held the same way.
     tokio::spawn(async {
