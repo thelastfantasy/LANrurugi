@@ -160,7 +160,7 @@ Everything from `DiagnosticsSettings`, plus usage and drops:
 ```json
 {
   "settings": { "enabled": true, "retention_days": 7, "max_events": 50000,
-                "max_bytes": 536870912, "sources": { "web": true, "server": true, "plugins": true },
+                "max_bytes": 67108864, "sources": { "web": true, "server": true, "plugins": true },
                 "breadcrumbs": true, "include_archive_names": false, "tracker_configured": false },
   "usage": { "events": 1203, "issues": 41, "bytes": 8123456 },
   "drops": { "retention": 10, "rate_limit": 0, "too_large": 0, "store_error": 0 }

@@ -48,7 +48,7 @@ evergreen browsers; the feature must behave identically with no outbound network
 **Project Type**: web service + SPA — one repository, one binary, one frontend bundle.
 
 **Performance Goals**: capture adds ≤ 5 ms p95 to a request and ≤ 0.6 MB of process memory at rest;
-storage stays within the configured limits (defaults 7 days / 50,000 events / 512 MB); a one-hour
+storage stays within the configured limits (defaults 7 days / 50,000 events / 64 MB); a one-hour
 bundle against a full store is generated in ≤ 30 s and capped at 20 MB; forwarding adds no latency to
 the request that produced the event (background flush).
 

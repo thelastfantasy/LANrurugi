@@ -74,6 +74,20 @@ fn memory_now() -> Option<u64> {
     MEMORY_GAUGE.get().and_then(|gauge| gauge())
 }
 
+/// Runs after any job ends, finished or failed. Set once by the server, which uses it to hand the
+/// memory a large job freed back to the system; unset (tests, tools) means nothing runs.
+static JOB_END_HOOK: OnceLock<fn()> = OnceLock::new();
+
+pub fn set_job_end_hook(hook: fn()) {
+    let _ = JOB_END_HOOK.set(hook);
+}
+
+fn job_ended() {
+    if let Some(hook) = JOB_END_HOOK.get() {
+        hook();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobPhase {
     pub name: String,
@@ -529,6 +543,7 @@ impl JobRegistry {
             job.result_truncated = result_truncated;
             self.settle_memory(job, now);
         }
+        job_ended();
     }
 
     pub async fn fail(&self, id: &str, error: impl Into<String>) {
@@ -540,6 +555,7 @@ impl JobRegistry {
             job.error = Some(error.into());
             self.settle_memory(job, now);
         }
+        job_ended();
     }
 
     pub async fn get(&self, id: &str) -> Option<JobStatus> {

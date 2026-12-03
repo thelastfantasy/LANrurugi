@@ -117,6 +117,16 @@ pub fn init_server_capture() {
     options.environment = Some(environment.clone().into());
     options.transport = Some(std::sync::Arc::new(LocalTransport));
     options.attach_stacktrace = true;
+    // A warning's attached stack trace was ~47 KB of a ~50 KB stored event and says little the
+    // message and its `tracing` location do not; errors and panics keep theirs.
+    options.before_send = Some(std::sync::Arc::new(
+        |mut event: sentry::protocol::Event<'static>| {
+            if event.level == sentry::Level::Warning {
+                event.threads.values.clear();
+            }
+            Some(event)
+        },
+    ));
     // Performance: 1% by default. Enough for a p95 on a self-hosted instance, nowhere near enough
     // to become the bulk of what is stored.
     let trace_rate = std::env::var("LANRURUGI_TRACES_SAMPLE_RATE")
@@ -210,6 +220,21 @@ pub fn start_writer(state: AppState) {
         return;
     }
     tokio::spawn(async move {
+        // Once: a store written before sizes counted the envelope and before the per-issue cap.
+        match state.repos.diagnostics.repair_once().await {
+            Ok(Some(removed)) => {
+                tracing::info!(
+                    removed,
+                    "diagnostics: store recounted and trimmed per issue"
+                );
+                let limits = crate::diagnostics_settings::load(&state).await.retention();
+                if let Err(e) = state.repos.diagnostics.evict(limits, now_ms()).await {
+                    tracing::warn!(error = %e, "diagnostics: eviction failed");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "diagnostics: store repair failed"),
+        }
         while let Some(event) = rx.recv().await {
             if let Err(e) = state.repos.diagnostics.save_event(&event).await {
                 tracing::warn!(error = %e, "diagnostics: could not store an event");

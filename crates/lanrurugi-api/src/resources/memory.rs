@@ -60,6 +60,31 @@ pub fn disable_huge_pages() {
     }
 }
 
+/// `mi_option_purge_delay` (index 15 in mimalloc 3's `mi_option_t`; the Rust bindings name only the
+/// v2 options, which number it the same).
+const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+
+/// Makes mimalloc return a freed page to the system as soon as it is free, instead of after a
+/// delay that is only acted on when a later free happens to look. Measured on the dev build: a
+/// thumbnail regeneration left ~300 MB resident but unused that neither the job's end nor a forced
+/// collect could reach, because the pages sat with the blocking-pool threads that did the work.
+pub fn return_memory_promptly() {
+    if mimalloc_active() {
+        // SAFETY: sets one of mimalloc's own runtime options; no pointers involved.
+        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+    }
+}
+
+/// Hands memory the allocator holds but nothing uses back to the system, now. mimalloc returns
+/// freed pages only after a delay, and only when a later page free happens to look; an idle server
+/// after a large job (2 GB at its peak, 404 MB still held an hour later) never gets that far.
+pub fn release_free_memory() {
+    if mimalloc_active() {
+        // SAFETY: takes no pointers; mimalloc is the global allocator when this runs.
+        unsafe { libmimalloc_sys::mi_collect(true) };
+    }
+}
+
 /// Bytes the program currently has allocated, when the server's counting allocator is installed.
 pub fn in_use_bytes() -> Option<u64> {
     mimalloc_active().then(|| IN_USE.load(Ordering::Relaxed))
