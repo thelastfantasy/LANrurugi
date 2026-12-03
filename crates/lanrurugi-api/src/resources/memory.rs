@@ -85,6 +85,37 @@ pub fn release_free_memory() {
     }
 }
 
+/// Hands back what *the calling thread* holds unused. mimalloc keeps freed pages with the thread
+/// that used them, and no other thread's collect reaches those; so each thread is asked to do it
+/// itself — when it goes idle, before it exits, and on the shared pool after a job.
+pub fn release_thread_memory(force: bool) {
+    if mimalloc_active() {
+        // SAFETY: takes no pointers; acts on the calling thread's own heap.
+        unsafe { libmimalloc_sys::mi_collect(force) };
+    }
+}
+
+/// [`release_thread_memory`] at most once a second per thread, for hooks that fire on every idle
+/// moment (a busy runtime worker parks many times a second).
+pub fn release_thread_memory_throttled() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    thread_local!(static LAST: Cell<Option<Instant>> = const { Cell::new(None) });
+    let now = Instant::now();
+    let due = LAST.with(|last| {
+        let due = last
+            .get()
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1));
+        if due {
+            last.set(Some(now));
+        }
+        due
+    });
+    if due {
+        release_thread_memory(false);
+    }
+}
+
 /// Bytes the program currently has allocated, when the server's counting allocator is installed.
 pub fn in_use_bytes() -> Option<u64> {
     mimalloc_active().then(|| IN_USE.load(Ordering::Relaxed))
