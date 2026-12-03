@@ -1,0 +1,441 @@
+# LANrurugi 架构
+
+> **这是一份随代码维护的文档。** 改动了本文描述的东西（进程、存储、键、文件布局、流程），就在同一个
+> 提交里改这里。规则见 [`docs/dev/architecture.md`](dev/architecture.md)。
+>
+> 本文写"是什么、怎么连起来"，细节以代码为准：每节都给了入口文件，查实现去那里。
+> 各功能的来龙去脉在 `specs/NNN-*/`。`docs/uml/` 是 2026-11 为 #49 画的一组静态 UMLet 图，不随代码更新，
+> 只作历史参考。
+
+## 目录
+
+1. [总览](#1-总览)
+2. [代码结构](#2-代码结构)
+3. [存储](#3-存储)
+4. [核心数据结构](#4-核心数据结构)
+5. [流程](#5-流程)
+6. [并发与资源约束](#6-并发与资源约束)
+
+---
+
+## 1. 总览
+
+LANrurugi 是 LANraragi 的 Rust 重写：**一个服务进程**（`lanrurugi-server serve`）+ **沿用的 Redis** + 一个
+React 前端，外加几类按需启动的子进程。它必须能直接接手 LANraragi 的现有库（宪法 Principle I），
+所以 Redis 的分库、档案记录的字段名、`LRR_*` 键都沿用旧版。
+
+```mermaid
+flowchart LR
+    browser["浏览器<br/>React 前端 apps/frontend"]
+    third["第三方客户端<br/>（旧版 API 兼容）"]
+    subgraph server["lanrurugi-server serve（一个进程）"]
+        axum["HTTP：Axum 路由<br/>lanrurugi-api"]
+        jobs["后台任务<br/>JobRegistry（内存）"]
+        scan["扫描/监视<br/>lanrurugi-scanner"]
+        sched["定时器<br/>订阅、清理、心跳"]
+    end
+    redis[("Redis<br/>db0 / db2 / db3")]
+    fs[("文件系统<br/>书库 / thumb / temp / models / log")]
+    deno["Deno 子进程<br/>插件"]
+    book["lanrurugi-book-worker<br/>电子书渲染"]
+    gpu["lanrurugi-gpu-worker<br/>OCR / 去字"]
+    embed["lanrurugi-embed-worker<br/>推荐向量"]
+    remote["外部站点 / LLM / 分享节点"]
+
+    browser -- "/api/*、页面" --> axum
+    third -- "/api/*" --> axum
+    axum --> redis
+    axum --> fs
+    jobs --> redis
+    scan --> fs
+    scan --> redis
+    axum <--> deno
+    axum <--> book
+    axum <--> gpu
+    axum <--> embed
+    deno -- "经宿主中继" --> remote
+    axum --> remote
+```
+
+- **同一个进程**里有 HTTP 服务、后台任务、文件监视、定时器。没有消息队列，也没有独立的 worker 服务。
+- **子进程按需启动**：插件（Deno）、电子书渲染、GPU（OCR/去字）、推荐向量。每类都有自己的进程池和上限，
+  崩溃只影响那一次调用。
+- **部署形态**：Docker 镜像（含 Redis）和原生包（Linux / macOS / FreeBSD，015）。安装位置由
+  `crates/lanrurugi-server/src/install_layout.rs` 在启动最早期填好。
+
+服务端子命令（`crates/lanrurugi-server/src/main.rs` 的 `enum Command`）：`serve`、`rebuild-index`、
+`migrate-tags`、`bench`、`formats`、`eval-grouping`、`share-node`、`snapshots`、`reset-safety-password`、
+`telemetry-ingest`。
+
+---
+
+## 2. 代码结构
+
+### 2.1 Rust crate（`crates/`）
+
+| crate | 职责 |
+|---|---|
+| `lanrurugi-server` | 可执行文件：命令行、启动顺序、定时器、全局内存分配器（mimalloc） |
+| `lanrurugi-api` | 全部 HTTP 路由与业务逻辑（最大，约 10 万行）；`AppState` 在 `state.rs` |
+| `lanrurugi-core` | 共用类型：实体（`entities.rs`）、ID 新类型、标签、后台任务登记表（`jobs.rs`）、并发工具 |
+| `lanrurugi-storage` | Redis 仓储：档案/分类/单行本/图章（`repository.rs`）、书签、活动记录、诊断、回收站、订阅、分享… |
+| `lanrurugi-search` | 搜索：语法（`grammar.rs`）、执行（`engine.rs`）、索引维护（`indexer.rs`） |
+| `lanrurugi-scanner` | 读档案（`archive_format.rs`）、入库流水线（`pipeline.rs`）、文件监视、缩略图、补丁、页面指纹（`fingerprints.rs`） |
+| `lanrurugi-plugin` | Deno 插件进程池（`pool.rs`）、权限、插件 SDK 分发器 |
+| `lanrurugi-plugin-converter` | 把 LANraragi 的 Perl 插件转成 TS 插件的工具 |
+| `lanrurugi-book` / `-book-worker` | 电子书（PDF/EPUB/MOBI/DjVu/FB2/TXT）：客户端与渲染子进程 |
+| `lanrurugi-imgcompare` | 页面感知哈希、两档案逐页对齐（重复档案比较） |
+| `lanrurugi-recommend` / `-embed-ipc` / `-embed-worker` | 阅读推荐：本地向量 + LLM 精排 |
+| `lanrurugi-ocr` / `-inpaint` / `-translate` / `-fontcache` / `-gpu-ipc` / `-gpu-worker` | 漫画翻译（004/012） |
+| `lanrurugi-llm` | 所有模型调用的统一入口（`CallSpec`：超时、重试、用量记录） |
+| `lanrurugi-share` / `-share-proto` | 档案分享：协议、iroh 传输、导入流水线（017/022/023） |
+| `lanrurugi-backup` | 备份 / 恢复 / 旧版导入 |
+| `lanrurugi-equivalence` | 标签等价（折叠、别名） |
+| `lanrurugi-egress` | `LD_PRELOAD` 小工具：把出站连接绑到指定网卡 |
+| `lanrurugi-bench` | 与旧版的性能对比 |
+| `lanrurugi-api-docgen` | 从路由源码生成 OpenAPI 文档（011） |
+
+### 2.2 其它目录
+
+| 目录 | 内容 |
+|---|---|
+| `apps/frontend/` | React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query。页面在 `src/pages/`，所有请求钩子在 `src/api/hooks.ts`，类型在 `src/api/types.ts`，文案在 `src/i18n/locales/` |
+| `apps/docs-site/` | 对外文档站（Starlight），含生成的 API 文档 |
+| `plugins/` | 内置插件（`metadata/`、`download/`、`login/`、`discovery/`、`script/`），以及插件 SDK |
+| `specs/NNN-*/` | 每个功能的规格、计划、任务与实现记录 |
+| `docs/dev/` | 开发规范（写记录、提交、发版、标签、本文的更新规则） |
+| `scripts/` | 构建、打包、容器内 cargo（`cargo-container-run.sh`）等 |
+
+---
+
+## 3. 存储
+
+### 3.1 Redis 分库
+
+沿用 LANraragi 的分库编号（`crates/lanrurugi-storage/src/redis.rs`）：
+
+| 库 | 用途 | 主要内容 |
+|---|---|---|
+| **db0** archive | 主数据 | 档案记录（键 = 档案 ID）、分类 `SET_*`、单行本 `TANK_*`、图章 `STAMPS_*`、版本链、回收站、删除台账 |
+| db1 minion | 旧版任务队列 | LANrurugi 不用（任务在内存里） |
+| **db2** config | 配置与各功能状态 | `LRR_CONFIG`、`LRR_FILEMAP`，以及几乎所有 `LANRURUGI_*` 键 |
+| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_TANKGROUPED`、`LRR_SUMMARIES_FOLDED`… |
+| db4 metrics | 旧版指标 | LANrurugi 不用 |
+
+**db3 可以整个重建**（`rebuild-index` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
+需要长期保存的标记放在档案记录或 db2。
+
+### 3.2 主要键族
+
+只列有代表性的；完整清单在 `crates/lanrurugi-storage/src/keys.rs` 与各仓储模块的常量里。
+
+| 键 | 库 | 类型 | 内容 | 所属模块 |
+|---|---|---|---|---|
+| `<档案ID>`（40 位十六进制） | 0 | Hash | 档案记录，见 4.1 | `storage::repository` |
+| `SET_<id>` | 0 | Hash | 分类（静态成员列表或动态搜索） | `storage::repository` |
+| `TANK_<时间戳>` | 0 | Zset | 单行本：分数 0/-1/-2/-3 存标题、简介、标签、进度，成员档案按 1…N 排顺序（沿用旧版格式） | `storage::repository` |
+| `STAMPS_<页>_<毫秒>` | 0 | Hash | 一个图章（内容、位置、选框、页身份） | `storage::repository` |
+| `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>` | 0 | String | 该档案的版本链（E-Hentai 父子修订） | `storage::repository` |
+| `LANRURUGI_RECYCLE_BIN` / `LANRURUGI_DELETION_JOURNAL` | 0 | Hash | 回收站、删除台账（028） | `storage::recycle`、`api::deletions` |
+| `LANRURUGI_PENDING_VISIBILITY` | 0 | Set | 入库中、暂不可见的档案（025） | `api::visibility` |
+| `LRR_CONFIG` | 2 | Hash | 设置 | `api::settings` |
+| `LRR_FILEMAP` | 2 | Hash | 文件路径 → 档案 ID | 扫描 / 入库 |
+| `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
+| `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
+| `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
+| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引 | `storage::activity` |
+| `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
+| `LANRURUGI_RECOMMEND_*` | 2 | String | 推荐向量与 Top-N 缓存 | `api::recommend*` |
+| `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
+| `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
+| `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
+
+**一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_031`、
+`LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`。格式变更的做法见 5.11。
+
+### 3.3 文件系统布局
+
+```mermaid
+flowchart TB
+    subgraph lib["书库 LANRURUGI_LIBRARY_PATH"]
+        b["&lt;ab&gt;/&lt;id&gt;.&lt;ext&gt;<br/>按内容哈希命名的档案（020）"]
+        s["&lt;ab&gt;/&lt;id&gt;.json<br/>sidecar：原文件名、大小、BLAKE3…"]
+        p["&lt;stem&gt;.patch.zip<br/>补丁（替换/新增页）"]
+        n["_byname/…<br/>按原名保存的档案"]
+        r["回收站目录（019）"]
+    end
+    subgraph thumb["缩略图目录 LANRURUGI_THUMB_DIR"]
+        t1["&lt;ab&gt;/&lt;id&gt;.&lt;fmt&gt; 封面"]
+        t2["&lt;ab&gt;/&lt;id&gt;/ 每页缩略图"]
+        t3["fingerprints/&lt;ab&gt;/&lt;id&gt;.json<br/>页面指纹（031）"]
+    end
+    temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染"]
+    models["模型目录<br/>OCR / 去字 / 推荐向量"]
+    log["日志目录"]
+```
+
+- **书库**：新档案一律写成 `<ab>/<id>.<ext>`（`ab` 是 ID 前两位）。写入、移动都要经过 `fsutil::in_dir`
+  （见 `docs/dev/data-writes.md`）。
+- **缩略图目录**放的是**可再生缓存**：封面、每页缩略图、页面指纹。丢了会按需重算。
+- **临时目录**有容量上限（`tempmaxsize`），会被清理，不要放需要保留的东西。
+
+---
+
+## 4. 核心数据结构
+
+```mermaid
+erDiagram
+    ARCHIVE ||--o{ STAMP : "stamp_ids"
+    ARCHIVE ||--o{ BOOKMARK : "按 档案ID:页"
+    ARCHIVE }o--o{ CATEGORY : "成员"
+    ARCHIVE }o--o{ TANKOUBON : "成员，有序"
+    ARCHIVE ||--o| FINGERPRINTS : "thumb/fingerprints"
+    ARCHIVE ||--o| SIDECAR : "书库 <id>.json"
+    ARCHIVE ||--o{ VERSION_HISTORY : "版本链"
+    BOOKMARK ||--o| PAGE_IDENTITY : "anchor"
+    STAMP ||--o| PAGE_IDENTITY : "anchor"
+```
+
+### 4.1 档案记录（db0，键 = 档案 ID）
+
+Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository::ArchiveRepository`。
+字段名沿用旧版的 Redis Hash 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `title` / `file` | 原文件名 / 标题 / 文件路径 |
+| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`） |
+| `summary`、`toc` | 简介、目录 |
+| `arcsize`、`pagecount` | 文件大小、页数 |
+| `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
+| `stamps` | 本档案的图章键列表（JSON 数组） |
+| `thumbhash`、`has_patch`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、损坏页、修复失败标记（`is:damaged`） |
+| `blake3`、`primary_source` | 整文件指纹、主来源 |
+| `replaced_at` | 最近一次覆盖旧版本的时间（`is:updated`，031） |
+
+**改已有记录必须走 `update` / `update_then`**（按记录加锁、重读、只写改了的字段）；`create_or_replace`
+只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
+`progress_pages` / `replaced_at` 不会清掉已有值。详见 `docs/dev/data-writes.md`。
+
+### 4.2 书签与图章（031）
+
+- **书签**：`LANRURUGI_BOOKMARKS`（db2）的一个字段，`<档案ID>:<页>` →
+  `{"at":<秒>,"name"?:"…","anchor"?:{页身份}}`。只能经 `BookmarksRepository` 里那一个 Lua 脚本读改写，
+  跨进程原子。
+- **图章**：`STAMPS_<页>_<毫秒>` Hash（db0），字段 `content` / `position` / `icon` / `rect` /
+  `archive_id`，另有可缺的 `anchor`。页号在键名里，档案记录的 `stamps` 列出它拥有的图章。
+- **页身份**（`lanrurugi_core::entities::PageIdentity`）：`name`（条目名）、`size`（字节数）、
+  `sha1`、`phash`（图片特征：静图 16 位十六进制；动图 `a<帧数>:<4 个抽样帧哈希>`）。
+
+### 4.3 页面指纹（031）
+
+`<thumb>/fingerprints/<ab>/<id>.json`，`lanrurugi_scanner::fingerprints::FingerprintStore`：
+
+```json
+{"v":1,"file_len":…,"mtime_ns":…,"pages":[{"name":"0001.jpg","size":…,"crc32":…,"sha1":"…","phash":"…"}]}
+```
+
+文件长度或修改时间对不上就整份作废。第一层（名、大小、CRC32）读 zip 中央目录不解压；SHA-1 与图片特征
+按需算、算过即存。
+
+### 4.4 其它
+
+| 结构 | 位置 | 说明 |
+|---|---|---|
+| `Category` | `SET_<id>`（db0） | 静态（成员列表）或动态（`search` 查询）；`pinned`、`visible_to_guest` |
+| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度 |
+| `JobStatus` | **内存**（`lanrurugi_core::jobs::JobRegistry`） | 后台任务；重启即清空，Jobs 页读它 |
+| `DownloadQueueItem` | db2 | 下载队列行：状态、阶段耗时、插件、暂存文件 |
+| `DiagnosticEvent` / `DiagnosticIssue` | db2 | 诊断事件与按指纹归组的问题 |
+| `ActivityEntry` | db2 | 活动记录（谁、什么时候、对什么做了什么） |
+| Sidecar | 书库 `<ab>/<id>.json` | 原文件名、大小、mtime、BLAKE3、主来源、页尺寸；Redis 丢了也能靠它重建 |
+
+---
+
+## 5. 流程
+
+### 5.1 启动顺序
+
+`crates/lanrurugi-server/src/main.rs` 的 `serve()`。原则：**会改数据格式、或要修复崩溃残留的步骤，
+都在开始接请求之前做完**；要读大量文件的放到启动后的后台任务。
+
+```mermaid
+flowchart TB
+    a["main：关透明大页、mimalloc 立即归还、安装位置"] --> b["连 Redis（全部分库）、建仓储"]
+    b --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>书签格式转换（031）、活动记录类型"]
+    c --> d["建 AppState"]
+    d --> e["崩溃残留修复（同步）：<br/>卡住的队列项、半途改名、僵尸记录、<br/>隐藏中的入库一律公开"]
+    e --> f["后台任务（异步）：<br/>补页身份、补 is:updated、补主来源、<br/>推荐缓存重建、诊断库修复"]
+    f --> g["定时器：订阅调度、队列孤儿清理、<br/>内存归还（5 分钟）、心跳"]
+    g --> h["文件监视 + 启动扫描"]
+    h --> i["开始接 HTTP 请求"]
+```
+
+### 5.2 下载入库
+
+入口：`POST /api/download_url`（或下载队列"开始"），任务主体在 `crates/lanrurugi-api/src/plugins.rs`
+（`run_managed_downloads` 及其调用方）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 用户 / 订阅
+    participant Q as 下载队列（db2）
+    participant P as 下载插件（Deno）
+    participant D as DownloadManager
+    participant I as 入库 ingest.rs
+    participant V as 可见性闸门（025）
+    participant M as 元数据插件
+    participant C as 覆盖与搬运（031）
+
+    U->>Q: 入队（URL、插件、覆盖策略）
+    Q->>P: execDownload：解析出真实下载地址
+    P-->>D: downloads[]（URL、请求头、文件名）
+    D->>D: 按域名并发/限速，流式下载到暂存目录，记进度
+    D->>I: ingest_downloaded_file_held
+    I->>I: 校验是不是档案、BLAKE3、按内容定 ID
+    I->>V: mark_pending（先隐藏）
+    I->>I: 移入 <ab>/<id>.<ext>，写记录、sidecar、索引、缩略图、指纹第一层
+    I->>M: 跑启用的元数据插件（标签、标题、简介）
+    I-->>D: 档案 ID（仍隐藏）
+    D->>C: 是旧版本的新修订？（always_overwrite）
+    C->>C: 读旧档案书签/图章/进度的页身份
+    C->>C: 删除旧档案（进回收站、写台账）
+    C->>C: 四级重定位，把书签、图章、进度、分类写到新档案
+    C->>C: 记 replaced_at，替换记录带 carryover 报告
+    C->>V: publish（现在才可见）
+```
+
+要点：
+- **先隐藏后公开**：从字节进入书库到元数据插件跑完、旧版本的书签图章搬完，搜索和阅读接口都看不到它
+  （`api::visibility`）。任何提前退出都会经 `PendingGuard` 公开，重启时也会把残留的隐藏档案全部公开。
+- **同内容同 ID**：ID 是内容哈希，重复下载同一个文件不会多出一本。
+- 每个阶段的耗时记在队列行的 `phases` 里（029），队列页能看到排队、传输、入库各花了多久。
+
+### 5.3 上传入库
+
+`crates/lanrurugi-api/src/upload.rs` 的 `upload_archive`：和下载共用 `catalogue_staged_file`，区别是
+入库时**不跑**元数据插件（`Publication::AfterUploadPass`），等用户在上传表单里填的标题、标签保存后
+再跑一轮插件，然后才公开。
+
+### 5.4 文件监视与启动扫描
+
+`crates/lanrurugi-scanner/src/watcher.rs`（`notify` 监视书库）与 `full_scan.rs`：
+
+```mermaid
+flowchart LR
+    f["书库里出现新文件"] --> w["watcher：过滤扩展名，<br/>排除 thumb 与回收站目录"]
+    w --> s["等文件写完（wait_until_stable）"]
+    s --> l["按内容加锁（content_lock）"]
+    l --> p["pipeline::ingest_file_with_policy<br/>算 ID、写记录、索引、缩略图"]
+    p --> m["自动运行的元数据插件"]
+```
+
+### 5.5 阅读取页
+
+`GET /api/archives/{id}/page?path=…` → `archives.rs` 的 `serve_page`：同一页的并发请求合并成一次
+（`page_flight_key`），从档案里读出条目（zip 走中央目录随机读；电子书交给 book-worker 渲染；补丁页从
+`.patch.zip` 读），按客户端需要缩放或转码（动图有单独的保帧路径，`scanner::animation`），然后预热相邻页
+（`warm_neighbours`）。单行本由前端按成员拼成连续页，取页时换算成成员的本地页号。
+
+### 5.6 搜索
+
+`GET /api/search` → `api::search` → `lanrurugi_search::engine::search`：
+
+```mermaid
+flowchart LR
+    q["查询字符串"] --> g["grammar：分词、引号、括号、<br/>命名空间、$ 精确、- 排除"]
+    g --> e["engine：每个词求候选集"]
+    e --> t["标签 → INDEX_*"]
+    e --> ti["裸词 → 标题 / 摘要索引"]
+    e --> a["is: / has: / in: / size: …<br/>读档案记录或索引集合"]
+    t & ti & a --> c["求交 / 并 / 差"]
+    c --> v["去掉隐藏中的档案（025）<br/>访客限制到可见分类（007）"]
+    v --> o["排序、分页"]
+```
+
+`is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
+`replaced_at`。
+
+### 5.7 书签与图章
+
+```mermaid
+flowchart TB
+    subgraph create["新建"]
+        c1["POST 书签 / 图章"] --> c2["写记录（书签走 Lua upsert）"]
+        c2 --> c3["后台：从指纹库取该页身份<br/>（名、大小、SHA-1、图片特征）"]
+        c3 --> c4["set_anchor 写回"]
+    end
+    subgraph replace["档案被新版本覆盖（5.2）"]
+        r1["capture：读旧档案书签、图章、进度<br/>及其页身份（过期则按旧文件重抓）"] --> r2["relocate 四级判定"]
+        r2 --> r3["① 内容：大小分组 → SHA-1"]
+        r3 -- 没找到 --> r4["② 图片特征：原页号 ± 页数差+5 内，<br/>距离 ≤6 且明显最像"]
+        r4 -- 没找到 --> r5["③ 文件名：两边都唯一"]
+        r5 -- 没找到 --> r6["④ 页号：仅页数不变时"]
+        r6 -- 没找到 --> r7["丢弃并计数"]
+        r3 & r4 & r5 & r6 --> r8["写到新档案，带新页身份"]
+    end
+    subgraph patch["补丁使某页不可读"]
+        p1["patch_provenance：按页号平移"] --> p2["书签 put（身份随页走）、图章改键"]
+    end
+```
+
+实现：`api::page_relocate`（判定）、`api::revision_carryover`（搬运）、`api::page_identity_jobs`
+（启动后补身份）、`storage::bookmarks`。
+
+### 5.8 删除与回收站
+
+所有删除走 `archives.rs` 的 `purge_one_archive`，用 `PurgeOptions`（`SINGLE` / `CLEAN` / `SUPERSEDED` /
+`AFTER_RECYCLE`）决定细节：
+
+```mermaid
+flowchart LR
+    d["删除请求 / 清理 / 被新版本取代"] --> j["写删除台账（028）"]
+    j --> r["删记录、索引、书签、图章、<br/>filemap、下载来源"]
+    r --> f["文件进回收站或删除，<br/>补丁、sidecar、缩略图、指纹"]
+    f --> a["活动记录"]
+```
+
+回收站保留期内可以恢复（标签、简介、进度、`replaced_at` 随快照回来）；一次删除超过四分之一会先拦下来
+要求确认（028）。规则详见 `docs/dev/deletion-safety-net.md`。
+
+### 5.9 订阅
+
+`api::subscriptions::runner::scheduler_loop` 是唯一的调度者：到期的订阅交给 `run_check`，用 discovery
+插件取候选，按规则判定（`matcher.rs`），通过的入下载队列，之后走 5.2。被规则拒绝的是"暂定"，7 天内
+每轮会重新判定。
+
+### 5.10 后台任务与内存归还
+
+- 任务登记在内存里的 `JobRegistry`（`lanrurugi_core::jobs`），Jobs 页读它；重启即清空，持久化的状态
+  （下载队列、扫描结果）各自存在 Redis。
+- CPU 重活用自己的 rayon 线程池，最多占约 30% 核心（`recommend_precompute::precompute_worker_budget`），
+  后台任务再用 `LoadThrottle` 在主机繁忙时退让。
+- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。启动时把"延迟归还"设为 0，
+  内存页一空闲就还给系统；任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟各再强制回收一次。
+  `/resources` 页面能看到"正在使用"与"空闲但未归还"。
+
+### 5.11 存储格式变更（约定）
+
+改 Redis 里某类数据的格式时：
+1. 新版本**启动时、接请求前**一次性把旧数据全部转成新格式，先把原数据备份到带版本后缀的键；
+2. 运行时代码只认新格式，不保留"读时两种都认"的分支；
+3. 需要读大量文件的补算放到启动后的后台任务，自动跑一次，完成后写标记；
+4. 在 spec 里写明回退步骤。
+
+例：031 的书签转换（`BookmarksRepository::migrate_legacy`）、诊断库修复（`DiagnosticsRepo::repair_once`）。
+
+---
+
+## 6. 并发与资源约束
+
+| 约束 | 在哪 | 为什么 |
+|---|---|---|
+| 改记录用 `update`（按记录加锁、只写改动字段） | `storage::repository`、`record_lock.rs` | 避免用旧快照覆盖别人刚写的值（#302） |
+| 同内容入库串行（`content_lock`） | `scanner::pipeline` | 同一文件不会被两条路径同时入库 |
+| 入库期间隐藏（`PENDING_VISIBILITY`） | `api::visibility` | 没跑完插件、没搬完书签的档案不能被看到 |
+| 书签只经一个 Lua 脚本写 | `storage::bookmarks` | 改名和搬运并发时不互相覆盖，跨进程有效 |
+| rayon 并行 ≤ 约 30% 核心 + `LoadThrottle` | `recommend_precompute.rs` 等 | 不抢前台 |
+| 插件：每个命名空间一把锁、临时声明进程有上限 | `lanrurugi_plugin::pool` | 一个插件等站点时不拖住别的插件（029） |
+| 写入书库目录走 `fsutil::in_dir` | `storage::fsutil` | 并发清理可能删掉分桶目录 |
+| 子进程（book / gpu / embed / Deno）都有池和超时 | 各自 crate | 一次崩溃只影响一次调用 |
