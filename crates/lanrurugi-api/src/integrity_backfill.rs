@@ -257,6 +257,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

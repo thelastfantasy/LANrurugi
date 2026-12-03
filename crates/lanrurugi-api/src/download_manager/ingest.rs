@@ -253,7 +253,7 @@ pub async fn adopt_pending_conflict(
         DuplicatePolicy::Reject,
         true,
         false,
-        false,
+        Publication::Now,
     )
     .await
     {
@@ -352,7 +352,48 @@ pub async fn ingest_downloaded_file(
     source_url: Option<&str>,
     queue_item_id: Option<&str>,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let ingested = ingest_staged_download(state, downloaded, overwrite, source_url, false).await?;
+    ingest_downloaded_file_as(
+        state,
+        downloaded,
+        overwrite,
+        source_url,
+        queue_item_id,
+        Publication::Now,
+    )
+    .await
+}
+
+/// [`ingest_downloaded_file`] that leaves the archive hidden after its metadata plugins have run:
+/// the caller still has work to finish before anyone may open it (moving the bookmarks and stamps
+/// of the revision it replaces, 031), and must [`crate::visibility::publish`] it on every path.
+pub async fn ingest_downloaded_file_held(
+    state: &AppState,
+    downloaded: &DownloadedFile,
+    overwrite: bool,
+    source_url: Option<&str>,
+    queue_item_id: Option<&str>,
+) -> Result<IngestedDownload, IngestDownloadError> {
+    ingest_downloaded_file_as(
+        state,
+        downloaded,
+        overwrite,
+        source_url,
+        queue_item_id,
+        Publication::ByCaller,
+    )
+    .await
+}
+
+async fn ingest_downloaded_file_as(
+    state: &AppState,
+    downloaded: &DownloadedFile,
+    overwrite: bool,
+    source_url: Option<&str>,
+    queue_item_id: Option<&str>,
+    publication: Publication,
+) -> Result<IngestedDownload, IngestDownloadError> {
+    let ingested =
+        ingest_staged_download(state, downloaded, overwrite, source_url, publication).await?;
     if let Some(item_id) = queue_item_id {
         let archive_id = lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone());
         crate::redownload_restore::apply(state, item_id, &archive_id).await;
@@ -368,7 +409,26 @@ pub async fn ingest_uploaded_file(
     downloaded: &DownloadedFile,
     overwrite: bool,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    ingest_staged_download(state, downloaded, overwrite, None, true).await
+    ingest_staged_download(
+        state,
+        downloaded,
+        overwrite,
+        None,
+        Publication::AfterUploadPass,
+    )
+    .await
+}
+
+/// When a newly catalogued archive becomes visible (spec 025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Publication {
+    /// Once its metadata plugins have run.
+    Now,
+    /// Plugins skipped and publication left to the caller: an upload runs its own pass after the
+    /// user's title and tags are saved.
+    AfterUploadPass,
+    /// Plugins run, publication left to the caller.
+    ByCaller,
 }
 
 async fn ingest_staged_download(
@@ -376,7 +436,7 @@ async fn ingest_staged_download(
     downloaded: &DownloadedFile,
     overwrite: bool,
     source_url: Option<&str>,
-    defer_publication: bool,
+    publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
     let staged = downloaded.path.clone();
     lanrurugi_core::concurrency::run_blocking(move || check_is_archive(&staged))
@@ -398,7 +458,7 @@ async fn ingest_staged_download(
         duplicate_policy,
         false,
         true,
-        defer_publication,
+        publication,
     )
     .await
 }
@@ -484,7 +544,7 @@ pub(crate) async fn catalogue_staged_file(
     duplicate_policy: DuplicatePolicy,
     keep_bytes_on_failure: bool,
     restore_staging_on_failure: bool,
-    defer_publication: bool,
+    publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
     if state.restore_gate.closed() {
         return Err(IngestDownloadError::RestoreInProgress(
@@ -789,14 +849,14 @@ pub(crate) async fn catalogue_staged_file(
     // before ever reaching here), so no extra `is_new` guard is needed. Runs *after* the source
     // tag above is saved, so a plugin like `mems.ts`/`ehentai.ts` that falls back to parsing
     // `existing_tags` for a `source:` tag actually finds the one just added.
-    // Skipped when the caller defers publication: that caller (the upload path) runs its own
-    // plugin pass *after* the user's own title/tags are saved — which is the pass whose results
-    // actually matter — so running one here as well made every upload pay for two full passes.
+    // Skipped for an upload (`AfterUploadPass`): it runs its own plugin pass *after* the user's own
+    // title/tags are saved — which is the pass whose results actually matter — so running one here
+    // as well made every upload pay for two full passes.
     // 029 US2/T014: the plugin chain is the publish step, marked on its own because it waits on
     // remote metadata APIs rather than on this host's disk. A no-op outside a download task (an
     // upload or share import has no job clock), and the phase is closed by the job's own finish.
     crate::ingest_clock::mark(lanrurugi_core::jobs::PHASE_PUBLISH).await;
-    if !defer_publication {
+    if publication != Publication::AfterUploadPass {
         // 029 US3: the download's start-time metadata fetch already asked one plugin; asking it
         // again here is a second round trip for an answer this row has been carrying all along.
         let preview = download_metadata_preview(state).await;
@@ -818,8 +878,9 @@ pub(crate) async fn catalogue_staged_file(
     }
 
     // Published: the archive now carries whatever the plugins found (a failure inside the run is
-    // already non-fatal and logged there). An upload publishes after its own second plugin pass.
-    if defer_publication {
+    // already non-fatal and logged there). An upload publishes after its own second plugin pass, a
+    // download replacing an older revision once that revision's marks have moved over.
+    if publication != Publication::Now {
         pending.hand_over();
     } else {
         pending.publish().await;
@@ -1157,7 +1218,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");
@@ -1186,7 +1247,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await;
         assert!(
@@ -1205,7 +1266,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            true,
+            Publication::AfterUploadPass,
         )
         .await
         .expect("catalogued");
@@ -1282,7 +1343,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             true,
-            false,
+            Publication::Now,
         )
         .await;
 
@@ -1370,7 +1431,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await;
 
@@ -1417,7 +1478,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .unwrap();
@@ -1464,7 +1525,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .unwrap();
@@ -1504,7 +1565,7 @@ mod tests {
                 DuplicatePolicy::Reject,
                 false,
                 false,
-                false,
+                Publication::Now,
             ),
             catalogue_staged_file(
                 &state,
@@ -1515,7 +1576,7 @@ mod tests {
                 DuplicatePolicy::Reject,
                 false,
                 false,
-                false,
+                Publication::Now,
             ),
         );
 
@@ -1562,7 +1623,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("the download is catalogued");
@@ -1616,7 +1677,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("the title length is not the filename length");
@@ -1700,7 +1761,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");
@@ -1738,7 +1799,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");

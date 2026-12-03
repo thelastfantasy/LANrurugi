@@ -375,6 +375,7 @@ impl ArchiveRepository {
                 "heal_failed_at",
                 archive.heal_failed_at.map(|ts| ts.to_string()),
             ),
+            ("replaced_at", archive.replaced_at.map(|ts| ts.to_string())),
         ])
     }
 
@@ -399,7 +400,11 @@ impl ArchiveRepository {
                 (_, Some(value)) => {
                     pipe.hset(key, field, value).ignore();
                 }
-                ("blake3" | "thumbhash" | "primary_source" | "progress_pages", None) => {}
+                // `replaced_at` survives a whole-record rewrite (rekey, restore): it is history.
+                (
+                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at",
+                    None,
+                ) => {}
                 // `heal_failed_at`: a fresh catalogue must not inherit an old failure marker.
                 (_, None) => {
                     pipe.hdel(key, field).ignore();
@@ -837,6 +842,7 @@ fn archive_from_fields(
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
+        replaced_at: fields.remove("replaced_at").and_then(|s| s.parse().ok()),
         corrupted_pages,
         has_patch,
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
@@ -1515,7 +1521,34 @@ impl StampRepository {
             archive_id: ArchiveId(fields.get("archive_id").cloned().unwrap_or_default()),
             icon: fields.get("icon").cloned().unwrap_or_default(),
             rect: fields.get("rect").cloned().unwrap_or_default(),
+            // An unreadable value is treated as never recorded: relocation re-reads the page.
+            anchor: fields
+                .get("anchor")
+                .and_then(|raw| serde_json::from_str(raw).ok()),
         }))
+    }
+
+    /// Records which page a stamp sits on (031). Only a stamp that still exists: one deleted
+    /// meanwhile must not come back as a hash holding nothing but this field.
+    pub async fn set_anchor(
+        &self,
+        stamp_id: &StampId,
+        anchor: &lanrurugi_core::entities::PageIdentity,
+    ) -> Result<bool> {
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'anchor', ARGV[1]) return 1 end return 0";
+        let json = serde_json::to_string(anchor).map_err(|e| RepositoryError::Json {
+            key: stamp_id.to_string(),
+            field: "anchor",
+            source: e,
+        })?;
+        let mut conn = self.pool.get().await?;
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(stamp_id.as_str())
+            .arg(json)
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(written == 1)
     }
 
     /// Writes a stamp hash verbatim under its own (already-known) key, without touching the
@@ -1524,13 +1557,20 @@ impl StampRepository {
     /// `create`'s incremental read-modify-write per stamp.
     pub async fn restore_raw(&self, stamp: &Stamp) -> Result<()> {
         let mut conn = self.pool.get().await?;
-        let fields: Vec<(&str, &str)> = vec![
+        let anchor = stamp
+            .anchor
+            .as_ref()
+            .and_then(|a| serde_json::to_string(a).ok());
+        let mut fields: Vec<(&str, &str)> = vec![
             ("content", &stamp.content),
             ("position", &stamp.position),
             ("archive_id", stamp.archive_id.as_str()),
             ("icon", &stamp.icon),
             ("rect", &stamp.rect),
         ];
+        if let Some(anchor) = &anchor {
+            fields.push(("anchor", anchor));
+        }
         let _: () = conn.hset_multiple(stamp.stamp_id.as_str(), &fields).await?;
         Ok(())
     }
@@ -1726,6 +1766,7 @@ mod tests {
             }],
             stamp_ids: vec![],
             heal_failed_at: Some(1_700_000_500),
+            replaced_at: None,
             corrupted_pages: vec!["page03.jpg".to_string(), "page07.jpg".to_string()],
             has_patch: true,
             blake3: None,
@@ -1805,6 +1846,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -1864,6 +1906,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: Some(5),
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -1980,6 +2023,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2198,6 +2242,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2281,6 +2326,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2338,6 +2384,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

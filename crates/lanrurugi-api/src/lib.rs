@@ -44,6 +44,8 @@ pub mod mojibake;
 pub mod opds;
 pub mod opensearch;
 pub(crate) mod page_dimensions;
+pub mod page_identity_jobs;
+pub(crate) mod page_relocate;
 pub mod patch_provenance;
 pub mod plugin_wizard;
 pub mod plugins;
@@ -56,7 +58,7 @@ pub mod recycle;
 pub mod redownload_restore;
 pub mod repair;
 pub mod resources;
-pub(crate) mod revision_carryover;
+pub mod revision_carryover;
 pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
@@ -115,6 +117,7 @@ pub fn router() -> Router<AppState> {
         .merge(archive_split::router())
         .merge(archives::router())
         .merge(integrity_backfill::router())
+        .merge(page_identity_jobs::router())
         .merge(integrity_scan::router())
         .merge(direct_download::router())
         .merge(bench::router())

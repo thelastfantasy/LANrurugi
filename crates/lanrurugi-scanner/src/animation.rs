@@ -17,6 +17,7 @@
 //! AVIF and APNG are the remaining gaps: `avif-decode` (pure Rust) decodes *still* AVIF only, and
 //! this workspace has no APNG frame decoder, so both fall through to the original bytes.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 
 use image::codecs::gif::GifDecoder;
@@ -109,6 +110,90 @@ pub fn is_animated(content_type: &str, bytes: &[u8]) -> bool {
         "image/tiff" => tiff_page_count(bytes).is_some_and(|pages| pages > 1),
         _ => false,
     }
+}
+
+/// [`is_animated`] for bytes whose content type is unknown: sniffed from the leading magic.
+pub fn is_animated_bytes(bytes: &[u8]) -> bool {
+    let content_type = if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        "image/avif"
+    } else if bytes.starts_with(&[0xFF, 0x0A]) || bytes.starts_with(b"\0\0\0\x0cJXL ") {
+        "image/jxl"
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        "image/tiff"
+    } else {
+        return false;
+    };
+    is_animated(content_type, bytes)
+}
+
+/// For an animated GIF or WebP: its total frame count and the frames at the given fractions of it
+/// (`0.0` = first). Fractions of the count, not frame indexes, so the same moment is sampled from a
+/// re-encode at another size. Frames up to the last sample are decoded in order (neither format
+/// can seek), so `max_frames` bounds the work. `None` for a still image, another format, more than
+/// `max_frames` frames, or an animation past this module's memory cap.
+pub fn sample_frames(
+    bytes: &[u8],
+    fractions: &[f32],
+    max_frames: usize,
+) -> Option<(usize, Vec<RgbaImage>)> {
+    let is_gif = bytes.starts_with(b"GIF8");
+    let info = if is_gif {
+        gif_animation_info(bytes)?
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        webp_animation_info(bytes)?
+    } else {
+        return None;
+    };
+    if info.frames < 2
+        || info.frames > max_frames.min(MAX_ANIMATION_FRAMES)
+        || estimated_frame_bytes((info.width, info.height), (info.width, info.height))
+            > MAX_ANIMATION_FRAME_BYTES
+    {
+        return None;
+    }
+    let wanted: Vec<usize> = fractions
+        .iter()
+        .map(|f| ((info.frames as f32 * f.clamp(0.0, 1.0)) as usize).min(info.frames - 1))
+        .collect();
+    let last = *wanted.iter().max()?;
+    let mut found: HashMap<usize, RgbaImage> = HashMap::new();
+    if is_gif {
+        let decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
+        for (index, frame) in decoder.into_frames().enumerate().take(last + 1) {
+            let frame = frame.ok()?.into_buffer();
+            if wanted.contains(&index) {
+                found.insert(index, frame);
+            }
+        }
+    } else {
+        let mut decoder = AnimationDecoder::with_options_limits(
+            bytes,
+            ColorMode::Rgba,
+            false,
+            &Limits::default(),
+        )
+        .ok()?;
+        for index in 0..=last {
+            let frame = decoder.next_frame().ok()??;
+            if wanted.contains(&index) {
+                found.insert(
+                    index,
+                    RgbaImage::from_raw(frame.width, frame.height, frame.data)?,
+                );
+            }
+        }
+    }
+    let frames = wanted
+        .iter()
+        .map(|index| found.get(index).cloned())
+        .collect::<Option<Vec<_>>>()?;
+    Some((info.frames, frames))
 }
 
 /// Whether this module can convert `content_type` at all — the animated formats it has a

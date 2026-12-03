@@ -17,6 +17,9 @@ fn map_bookmarks_error(e: lanrurugi_storage::bookmarks::BookmarksError) -> Repos
     match e {
         lanrurugi_storage::bookmarks::BookmarksError::Redis(e) => RepositoryError::Redis(e),
         lanrurugi_storage::bookmarks::BookmarksError::Pool(e) => RepositoryError::Pool(e),
+        lanrurugi_storage::bookmarks::BookmarksError::Corrupt(field) => {
+            RepositoryError::NotFound("readable bookmark", field)
+        }
     }
 }
 
@@ -162,6 +165,7 @@ pub async fn restore_with_progress(
                 archive_id: ArchiveId(backup_stamp.archive_id.clone()),
                 icon: backup_stamp.icon.clone(),
                 rect: backup_stamp.rect.clone(),
+                anchor: None,
             })
             .await?;
         summary.stamps_restored += 1;
@@ -176,28 +180,15 @@ pub async fn restore_with_progress(
         // `archive_id:page` hash, not a foreign key), so restoring it is harmless even if that
         // archive never gets re-ingested; it simply never surfaces anywhere until it does.
         bookmarks
-            .add(
+            .put(
                 &backup_bookmark.archive_id,
                 backup_bookmark.page,
                 backup_bookmark.bookmarked_at,
+                backup_bookmark.name.as_deref(),
+                None,
             )
             .await
             .map_err(map_bookmarks_error)?;
-        // Only written when the backup actually carries a name — `set_name(None)` would be a
-        // harmless no-op either way (`BookmarksRepository::set_name`'s own docs), but skipping the
-        // call entirely for an un-named backup entry avoids a wasted Redis round trip on the
-        // overwhelmingly common case (backups exported before this feature existed, or a bookmark
-        // that was simply never named).
-        if backup_bookmark.name.is_some() {
-            bookmarks
-                .set_name(
-                    &backup_bookmark.archive_id,
-                    backup_bookmark.page,
-                    backup_bookmark.name.as_deref(),
-                )
-                .await
-                .map_err(map_bookmarks_error)?;
-        }
         summary.bookmarks_restored += 1;
     }
 
@@ -272,6 +263,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,

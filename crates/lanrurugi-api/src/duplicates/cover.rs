@@ -59,7 +59,7 @@ async fn hash_one(state: &AppState, id: &str) -> Option<[u8; 8]> {
     Some(hash_image(&image))
 }
 
-fn hash_image(image: &DynamicImage) -> [u8; 8] {
+pub(crate) fn hash_image(image: &DynamicImage) -> [u8; 8] {
     let hash = lanrurugi_imgcompare::alignment::hash_page(image);
     let mut out = [0u8; 8];
     for (slot, byte) in out.iter_mut().zip(hash.as_bytes()) {

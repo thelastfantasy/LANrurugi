@@ -491,6 +491,16 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let bookmarks = Arc::new(lanrurugi_storage::bookmarks::BookmarksRepository::new(
         redis.config.clone(),
     ));
+    // 031: pre-031 bookmarks become records in one step, before anything reads them. A failure is
+    // fatal: every later read and write assumes the new shape.
+    let migrated = bookmarks.migrate_legacy().await?;
+    if migrated.converted > 0 || migrated.unreadable > 0 {
+        tracing::info!(
+            converted = migrated.converted,
+            unreadable = migrated.unreadable,
+            "bookmarks converted to the 031 record format"
+        );
+    }
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -627,6 +637,22 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         activity_dedup,
         import_snapshots,
     };
+
+    // 031: every bookmark and stamp records which page it is on, once; reads archive files, so it
+    // runs in the background and shows on the Jobs page.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::page_identity_jobs::anchor_marks_once(&state).await;
+        });
+    }
+    // 031: `is:updated` for replacements made before archives recorded them.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::revision_carryover::backfill_replaced_at(&state).await;
+        });
+    }
 
     // #302: archives downloaded before `primary_source` existed get it from the download registry.
     {

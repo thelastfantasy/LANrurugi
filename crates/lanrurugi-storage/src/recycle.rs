@@ -82,6 +82,8 @@ pub struct RecycleSnapshot {
     pub corrupted_pages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_failed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_at: Option<u64>,
     #[serde(default)]
     pub version_history: Vec<(String, String)>,
     #[serde(default)]
@@ -468,6 +470,7 @@ mod tests {
                 progress_pages: None,
                 corrupted_pages: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 version_history: vec![],
                 categories: vec![CategoryId("SET_1".into())],
                 bookmarks: vec![BookmarkSnapshot {

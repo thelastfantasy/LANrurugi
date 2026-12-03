@@ -49,6 +49,7 @@ fn test_archive(id: &str, title: &str) -> lanrurugi_core::entities::Archive {
         toc: vec![],
         stamp_ids: vec![],
         heal_failed_at: None,
+        replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
         blake3: None,

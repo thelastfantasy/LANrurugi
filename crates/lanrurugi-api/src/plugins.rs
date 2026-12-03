@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use crate::common::error;
 use crate::download_manager::domain_rules::DomainRule;
-use crate::download_manager::ingest::ingest_downloaded_file;
+use crate::download_manager::ingest::ingest_downloaded_file_held;
 use crate::download_manager::settings::{merge, resolve_bundle_as_archive, resolve_domain_rules};
 use crate::download_manager::stream::{download_one, DownloadRequest as StreamDownloadRequest};
 use crate::download_manager::DownloadManager;
@@ -3082,6 +3082,14 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                 };
                 match outcome {
                     Ok(ids) => {
+                        // Still hidden (`ingest_downloaded_file_held`). Published after the
+                        // superseded revisions below have handed over their bookmarks, stamps and
+                        // reading position, so nobody opens the new revision without them (031);
+                        // on any early exit, as these guards drop.
+                        let hidden: Vec<crate::visibility::PendingGuard> = ids
+                            .iter()
+                            .map(|id| crate::visibility::PendingGuard::new(&state_for_task, id))
+                            .collect();
                         // The revision chain this download came with, onto the archives it became —
                         // before the sweep below, which reads it from there. Every later "is this
                         // candidate an older revision of something we hold?" is then answerable
@@ -3236,18 +3244,46 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         )
                                         .await;
                                     }
-                                    replaced.extend(retired);
+                                    let mut retired = retired;
                                     if let (Some(carryover), Some(new_id)) = (carryover, ids.first())
-                                    {
-                                        crate::revision_carryover::apply(
+                                        && let Some(report) = crate::revision_carryover::apply(
                                             &state_for_task,
                                             carryover,
                                             &lanrurugi_core::ids::ArchiveId(new_id.clone()),
                                         )
-                                        .await;
+                                        .await
+                                        && let Some(Value::Object(entry)) = retired.as_mut()
+                                    {
+                                        // What moved and what was dropped, readable from the
+                                        // replacement's activity record (#435).
+                                        entry.insert("carryover".into(), json!(report));
                                     }
+                                    replaced.extend(retired);
                                 }
                             }
+                        }
+                        // Marked for `is:updated` before it becomes visible, so the search agrees
+                        // with the replacement from the first moment the archive can be found.
+                        if !replaced.is_empty()
+                            && let Some(new_id) = ids.first()
+                        {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            if let Err(e) = state_for_task
+                                .repos
+                                .archives
+                                .update(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
+                                    a.replaced_at = Some(now)
+                                })
+                                .await
+                            {
+                                tracing::warn!(archive_id = %new_id, error = %e, "could not mark an archive as an update of an older revision");
+                            }
+                        }
+                        for guard in hidden {
+                            guard.publish().await;
                         }
                         // One "replaced" record rather than an ingest and an unrelated-looking
                         // delete: the retired revisions go onto the new revision's ingest entry.
@@ -4540,7 +4576,10 @@ async fn run_managed_downloads(
         .await;
     crate::diagnostics::download_trace::phase(&job_id, lanrurugi_core::jobs::PHASE_INGEST);
 
+    // Held hidden: the caller publishes once the revisions they replace have handed over their
+    // bookmarks and stamps (031). A failure before that publishes them as these guards drop.
     let mut archive_ids = Vec::new();
+    let mut held: Vec<crate::visibility::PendingGuard> = Vec::new();
     if should_bundle {
         let bundle_filename =
             crate::download_manager::bundle::bundle_archive_filename(&plugin_namespace);
@@ -4551,9 +4590,14 @@ async fn run_managed_downloads(
         )
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
-        let ingest_result =
-            ingest_downloaded_file(&state, &bundled, overwrite, Some(source_url), queue_item_id)
-                .await;
+        let ingest_result = ingest_downloaded_file_held(
+            &state,
+            &bundled,
+            overwrite,
+            Some(source_url),
+            queue_item_id,
+        )
+        .await;
         crate::download_queue::keep_failed_download(
             &state,
             queue_item_id,
@@ -4579,10 +4623,14 @@ async fn run_managed_downloads(
             let _ = crate::categories::add_archive_to_category(&state, catid, &ingested.archive_id)
                 .await;
         }
+        held.push(crate::visibility::PendingGuard::new(
+            &state,
+            &ingested.archive_id,
+        ));
         archive_ids.push(ingested.archive_id);
     } else {
         for downloaded_result in downloaded_files {
-            let ingest_result = ingest_downloaded_file(
+            let ingest_result = ingest_downloaded_file_held(
                 &state,
                 &downloaded_result,
                 overwrite,
@@ -4616,8 +4664,16 @@ async fn run_managed_downloads(
                     crate::categories::add_archive_to_category(&state, catid, &ingested.archive_id)
                         .await;
             }
+            held.push(crate::visibility::PendingGuard::new(
+                &state,
+                &ingested.archive_id,
+            ));
             archive_ids.push(ingested.archive_id);
         }
+    }
+    // Success: publication passes to the caller, which guards these ids again itself.
+    for guard in held {
+        guard.hand_over();
     }
     // Remember which archive this source URL produced, so re-adding the same URL is refused
     // before another whole download rather than discovered after hashing it (020 makes the bytes

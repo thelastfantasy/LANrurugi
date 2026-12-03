@@ -888,6 +888,83 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
     Ok(out)
 }
 
+/// One page's entry as the archive's own directory describes it, read without decompressing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub name: String,
+    /// Uncompressed bytes; `None` when the format doesn't say (and always for a book's pages).
+    pub size: Option<u64>,
+    /// Only the ZIP family records one.
+    pub crc32: Option<u32>,
+}
+
+/// Every page entry, in [`list_pages`] order, with whatever size/CRC the directory records. ZIP
+/// reads only the central directory; other formats walk entry headers; a book's synthetic pages
+/// and a ugoira's one page carry names only.
+pub fn page_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
+    if is_book(path) || crate::ugoira::is_ugoira_path(path) {
+        return Ok(list_pages(path)?
+            .into_iter()
+            .map(|name| DirectoryEntry {
+                name,
+                size: None,
+                crc32: None,
+            })
+            .collect());
+    }
+    if !is_supported_archive(path) {
+        return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
+    }
+    let mut entries = match zip_random_access_eligible(path)
+        .then(|| page_directory_via_zip(path))
+        .flatten()
+    {
+        Some(entries) => entries,
+        None => {
+            let mut archive = RawArchiveReader::open(path)?;
+            let mut entries = Vec::new();
+            while let Some(entry) = archive.next_entry()? {
+                if entry.is_regular_file {
+                    let name = decode_archive_name(&entry.name_bytes);
+                    if is_image_name(&name) {
+                        entries.push(DirectoryEntry {
+                            name,
+                            size: (archive.entry_size > 0).then_some(archive.entry_size),
+                            crc32: None,
+                        });
+                    }
+                }
+                archive.skip_data()?;
+            }
+            entries
+        }
+    };
+    entries.sort_by_key(|e| natural_key(&e.name));
+    Ok(entries)
+}
+
+/// `None` when `zip` can't read this file's central directory; the caller walks headers instead.
+fn page_directory_via_zip(path: &Path) -> Option<Vec<DirectoryEntry>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut out = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).ok()?;
+        if entry.is_dir() || entry.is_symlink() {
+            continue;
+        }
+        let name = decode_archive_name(entry.name_raw());
+        if is_image_name(&name) {
+            out.push(DirectoryEntry {
+                name,
+                size: Some(entry.size()),
+                crc32: Some(entry.crc32()),
+            });
+        }
+    }
+    Some(out)
+}
+
 /// Finds the first entry whose basename ends with `wanted_suffix` — matches legacy
 /// `is_file_in_archive`'s own matching rule exactly (`Utils/Archive.pm`: `"$name$suffix" =~
 /// /$wantedname$/`, i.e. a basename-suffix match, not a full-name equality check — so e.g.
@@ -1121,6 +1198,32 @@ mod tests {
         assert_eq!(
             hashes,
             vec![Some(expected("b.jpg")), None, Some(expected("a.jpg"))]
+        );
+    }
+
+    #[test]
+    fn page_directory_reads_sizes_and_crcs_in_page_order() {
+        let f = make_test_zip_with_ext("zip", &["page10.jpg", "page2.jpg", "readme.txt"]);
+        let entries = page_directory(f.path()).unwrap();
+        let content = "content of page2.jpg";
+        assert_eq!(
+            entries,
+            vec![
+                DirectoryEntry {
+                    name: "page2.jpg".into(),
+                    size: Some(content.len() as u64),
+                    crc32: Some(crc32fast::hash(content.as_bytes())),
+                },
+                DirectoryEntry {
+                    name: "page10.jpg".into(),
+                    size: Some("content of page10.jpg".len() as u64),
+                    crc32: Some(crc32fast::hash(b"content of page10.jpg")),
+                },
+            ]
+        );
+        assert_eq!(
+            entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+            list_pages(f.path()).unwrap()
         );
     }
 

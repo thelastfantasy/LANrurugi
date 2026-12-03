@@ -188,7 +188,7 @@ impl ImportHost for AppState {
                 policy,
                 false,
                 false,
-                false,
+                crate::download_manager::ingest::Publication::Now,
             )
             .await
             {

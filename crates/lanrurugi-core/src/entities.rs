@@ -58,6 +58,11 @@ pub struct Archive {
     /// archive ID (e.g. re-downloading and overwriting it), never by another heal attempt itself.
     #[serde(default)]
     pub heal_failed_at: Option<u64>,
+    /// Unix seconds of the last time this archive replaced an older revision of itself
+    /// (`always_overwrite`), with that revision's bookmarks, stamps and progress carried over.
+    /// Read by the `is:updated` search; kept across whole-record rewrites.
+    #[serde(default)]
+    pub replaced_at: Option<u64>,
     /// Entry names (matching `archive_format::list_pages`'s own output, and `GET .../page`'s own
     /// `path` query param — e.g. `"page03.jpg"`) whose image bytes were found to be undecodable —
     /// the reader serves a placeholder image for these instead of retrying decode on every request
@@ -471,6 +476,27 @@ pub struct Stamp {
     /// no rectangle, which is how every stamp existed before this field was added.
     #[serde(default)]
     pub rect: String,
+    /// Which page this stamp sits on, for following it to a later revision of the archive (031).
+    /// `None` until recorded; relocation then reads the page from the old file instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<PageIdentity>,
+}
+
+/// What a bookmark or stamp records about the page it is on, so a later revision of the archive
+/// can find that page again (031 / #435): the entry name, and for a page stored in the archive
+/// itself its uncompressed size, SHA-1 and perceptual hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageIdentity {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    /// Lower-case hex of the page's 64-bit perceptual hash, for finding it again after a re-encode
+    /// at another resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phash: Option<String>,
 }
 
 impl Stamp {
