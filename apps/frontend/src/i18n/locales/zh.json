@@ -3254,6 +3254,7 @@
   "duplicates.lastScan_other": "{{count}} 组（{{chained}} 组链式）",
   "duplicates.neverScanned": "还没有扫描过。",
   "duplicates.scanning": "正在扫描…",
+  "duplicates.stopScan": "停止",
   "duplicates.scanningWarning": "下面的分组是目前已找到的，扫描结束前还可能变化：现在删除或合并文件、或对分组做的选择，之后可能不再适用，后果自负。",
   "duplicates.interrupted": "上次扫描被中断（例如服务重启），下面的结果不完整；服务启动约 1 分钟后会自动继续扫描。",
   "duplicates.noCover": "有 {{count}} 个档案没有封面缩略图，这次未参与比对。生成缩略图后再扫描即可包含它们。",

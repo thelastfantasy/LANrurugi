@@ -203,6 +203,7 @@ p, token_guest, /api/database/drop, POST, deny
 p, token_guest, /api/database/duplicates, GET, deny
 p, token_guest, /api/database/duplicates, DELETE, deny
 p, token_guest, /api/database/duplicates/scan, POST, deny
+p, token_guest, /api/database/duplicates/scan, DELETE, deny
 p, token_guest, /api/database/duplicates/events, GET, deny
 p, token_guest, /api/database/duplicates/groups, GET, deny
 p, token_guest, /api/database/duplicates/groups/:key, GET, deny

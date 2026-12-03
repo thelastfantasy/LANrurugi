@@ -1097,6 +1097,7 @@
   "duplicates.lastScan_other": "{{count}} 組（{{chained}} 組鏈式）",
   "duplicates.neverScanned": "還沒有掃描過。",
   "duplicates.scanning": "正在掃描…",
+  "duplicates.stopScan": "停止",
   "duplicates.scanningWarning": "下面的分組是目前已找到的，掃描結束前還可能變化：現在刪除或合併檔案、或對分組做的選擇，之後可能不再適用，後果自負。",
   "duplicates.interrupted": "上次掃描被中斷（例如服務重啟），下面的結果不完整；服務啟動約 1 分鐘後會自動繼續掃描。",
   "duplicates.noCover": "有 {{count}} 個檔案沒有封面縮圖，這次未參與比對。產生縮圖後再掃描即可包含它們。",

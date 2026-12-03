@@ -139,10 +139,12 @@ pub(crate) fn check_file(path: &std::path::Path) -> Option<Finding> {
 
 /// Brings the archive record in line with a check: a finding sets `heal_failed_at` (if not set
 /// already), a file that opens clears it and restores the page count and size.
-async fn apply_to_record(state: &AppState, id: &ArchiveId, inspection: &Inspection) {
-    let updated = state
-        .repos
-        .archives
+async fn apply_to_record(
+    archives: &lanrurugi_storage::repository::ArchiveRepository,
+    id: &ArchiveId,
+    inspection: &Inspection,
+) {
+    let updated = archives
         .update(id, |archive| match inspection {
             Inspection::Damaged(_) if archive.heal_failed_at.is_none() => {
                 archive.heal_failed_at = Some(now_secs().max(0) as u64);
@@ -205,7 +207,12 @@ pub(crate) async fn note_damage(
             )
             .await;
     }
-    apply_to_record(state, &archive.id, &Inspection::Damaged(finding)).await;
+    apply_to_record(
+        &state.repos.archives,
+        &archive.id,
+        &Inspection::Damaged(finding),
+    )
+    .await;
 }
 
 /// The container opened, so an earlier verdict against it no longer holds: drop the finding and
@@ -228,7 +235,7 @@ pub(crate) async fn note_readable(
         .map(|metadata| metadata.len())
         .unwrap_or(archive.arcsize);
     apply_to_record(
-        state,
+        &state.repos.archives,
         &archive.id,
         &Inspection::Readable {
             pages: pages.max(1) as usize,
@@ -289,7 +296,7 @@ async fn recheck(State(state): State<AppState>, Path(id): Path<ArchiveId>) -> Re
     {
         tracing::warn!(%id, error = %e, "could not store an integrity finding");
     }
-    apply_to_record(&state, &id, &inspection).await;
+    apply_to_record(&state.repos.archives, &id, &inspection).await;
     let (damaged, finding) = match &inspection {
         Inspection::Damaged(f) => (true, Some(f)),
         Inspection::Unknown => (true, None),
@@ -482,7 +489,7 @@ async fn status(State(state): State<AppState>) -> Response {
     .into_response()
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ScanSummary {
     pub checked: usize,
     pub damaged: usize,
@@ -491,18 +498,36 @@ pub(crate) struct ScanSummary {
 
 async fn run(state: &AppState, job: &str, cancel: &CancellationToken) {
     state.jobs.mark_active(job).await;
-    match scan(state, cancel, |done, total| {
-        DONE.store(done, Ordering::Relaxed);
-        TOTAL.store(total, Ordering::Relaxed);
+    // Runs in a `job-worker` child (032); `report` turns its progress into this process's counters.
+    let report = {
         let jobs = state.jobs.clone();
         let job = job.to_string();
-        async move {
-            jobs.set_progress(&job, done as f32 / total.max(1) as f32)
-                .await
+        move |done: usize, total: usize| {
+            DONE.store(done, Ordering::Relaxed);
+            TOTAL.store(total, Ordering::Relaxed);
+            let jobs = jobs.clone();
+            let job = job.clone();
+            tokio::spawn(async move {
+                jobs.set_progress(&job, done as f32 / total.max(1) as f32)
+                    .await
+            });
         }
-    })
-    .await
-    {
+    };
+    let in_process_report = report.clone();
+    let outcome =
+        crate::job_worker::run_job(
+            state,
+            crate::job_worker::JobKind::IntegrityScan,
+            serde_json::Value::Null,
+            cancel,
+            crate::job_worker::on_progress(report),
+            |ctx| async move {
+                scan_job(&ctx, cancel, in_process_report, serde_json::Value::Null).await
+            },
+        )
+        .await
+        .and_then(|value| serde_json::from_value::<ScanSummary>(value).map_err(|e| e.to_string()));
+    match outcome {
         Ok(summary) => {
             tracing::info!(?summary, "integrity scan finished");
             if let Ok(mut conn) = state.redis.config.get().await {
@@ -525,10 +550,25 @@ async fn run(state: &AppState, job: &str, cancel: &CancellationToken) {
     TOTAL.store(0, Ordering::Relaxed);
 }
 
+/// [`scan`] as a `job-worker` job: the summary as JSON.
+pub(crate) async fn scan_job(
+    ctx: &crate::job_worker::JobContext,
+    cancel: &CancellationToken,
+    progress: impl Fn(usize, usize),
+    _params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let summary = scan(ctx, cancel, |done, total| {
+        progress(done, total);
+        async {}
+    })
+    .await?;
+    serde_json::to_value(summary).map_err(|e| e.to_string())
+}
+
 /// Checks every catalogued archive and records the damaged ones, clearing earlier findings for
 /// archives that now open (a replaced file) or no longer exist.
 pub(crate) async fn scan<F, Fut>(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     cancel: &CancellationToken,
     progress: F,
 ) -> Result<ScanSummary, String>
@@ -536,7 +576,7 @@ where
     F: Fn(usize, usize) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let archives = state
+    let archives = ctx
         .repos
         .archives
         .list_all()
@@ -567,7 +607,7 @@ where
     let total = pending.len();
     progress(0, total).await;
 
-    let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
+    let mut conn = ctx.redis.config.get().await.map_err(|e| e.to_string())?;
     let stale: Vec<String> = conn.hkeys(FINDINGS_KEY).await.unwrap_or_default();
     let stale: Vec<String> = stale.into_iter().filter(|id| !known.contains(id)).collect();
     if !stale.is_empty() {
@@ -617,7 +657,7 @@ where
                 tracing::warn!(%id, error = %e, "could not store an integrity finding");
             }
             if needs_record(marked, pagecount, &inspection) {
-                apply_to_record(state, &id, &inspection).await;
+                apply_to_record(&ctx.repos.archives, &id, &inspection).await;
             }
         }
         progress(summary.checked, total).await;

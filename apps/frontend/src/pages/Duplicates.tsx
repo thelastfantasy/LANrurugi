@@ -9,6 +9,7 @@ import {
   useDuplicateGroups,
   useSaveDuplicateDecisions,
   useScanDuplicates,
+  useStopDuplicateScan,
 } from "@/api/hooks"
 import type { DuplicateGroupView, DuplicateMember, DuplicateScanStatus } from "@/api/types"
 import { Button, NumberInput } from "@/components/common-ui/Form"
@@ -81,6 +82,7 @@ export function Duplicates() {
   const navigate = useNavigate()
   const groups = useDuplicateGroups()
   const scanDuplicates = useScanDuplicates()
+  const stopScan = useStopDuplicateScan()
   const clearDuplicates = useClearDuplicates()
   useApplyTheme()
   useDocumentTitle(t("app.duplicateDetection") ?? undefined)
@@ -177,6 +179,11 @@ export function Duplicates() {
             {busy && <i className="fa fa-spinner fa-spin mr-2" />}
             {t("duplicates.scan")}
           </button>
+          {scan?.scanning && (
+            <button className="stdbtn" onClick={() => stopScan.mutate()} disabled={stopScan.isPending}>
+              {t("duplicates.stopScan")}
+            </button>
+          )}
           {list.length > 0 && (
             <button
               className="stdbtn"

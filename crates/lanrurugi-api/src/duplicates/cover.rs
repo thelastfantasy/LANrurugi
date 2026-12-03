@@ -10,16 +10,17 @@ use std::collections::HashMap;
 use deadpool_redis::redis::AsyncCommands;
 use image::DynamicImage;
 
-use crate::AppState;
-
 /// Redis hash (config DB): archive id → `v1:<16 hex chars>`.
 pub const COVER_HASH_KEY: &str = "LANRURUGI_DUP_COVER_HASH";
 const PREFIX: &str = "v1:";
 
 /// The cached hashes of those `ids` that have one. Every archive's cover is hashed once; a scan
 /// reads these first so a rescan has nearly everything before it hashes a single cover.
-pub async fn cached(state: &AppState, ids: &[String]) -> HashMap<String, [u8; 8]> {
-    let Ok(mut conn) = state.redis.config.get().await else {
+pub async fn cached(
+    ctx: &crate::job_worker::JobContext,
+    ids: &[String],
+) -> HashMap<String, [u8; 8]> {
+    let Ok(mut conn) = ctx.redis.config.get().await else {
         return HashMap::new();
     };
     let all: HashMap<String, String> = conn.hgetall(COVER_HASH_KEY).await.unwrap_or_default();
@@ -32,9 +33,9 @@ pub async fn cached(state: &AppState, ids: &[String]) -> HashMap<String, [u8; 8]
 }
 
 /// Hashes one archive's stored cover thumbnail and caches the result. `None` when it has none.
-pub async fn hash_and_store(state: &AppState, id: &str) -> Option<[u8; 8]> {
-    let bytes = hash_one(state, id).await?;
-    if let Ok(mut conn) = state.redis.config.get().await {
+pub async fn hash_and_store(ctx: &crate::job_worker::JobContext, id: &str) -> Option<[u8; 8]> {
+    let bytes = hash_one(ctx, id).await?;
+    if let Ok(mut conn) = ctx.redis.config.get().await {
         let _: Result<(), _> = conn
             .hset(COVER_HASH_KEY, id, format!("{PREFIX}{}", hex8(&bytes)))
             .await;
@@ -45,8 +46,8 @@ pub async fn hash_and_store(state: &AppState, id: &str) -> Option<[u8; 8]> {
 /// Hashes the cover thumbnail already on disk. An archive without one is skipped rather than given
 /// a thumbnail here: generating covers for a whole library decodes a page per archive, which is
 /// what made a scan slow and memory-hungry. Such archives are counted and reported instead.
-async fn hash_one(state: &AppState, id: &str) -> Option<[u8; 8]> {
-    let bytes = crate::archives::stored_cover_thumbnail(state, id).await?;
+async fn hash_one(ctx: &crate::job_worker::JobContext, id: &str) -> Option<[u8; 8]> {
+    let bytes = crate::archives::stored_cover_thumbnail_in(&ctx.library.thumb_dir, id).await?;
     if crate::archives::is_placeholder_thumbnail(&bytes) {
         return None;
     }

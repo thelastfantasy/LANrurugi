@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::model::{ArchiveMeta, GroupRecord};
-use super::{cover, decisions, group_key, notify_changed, review, run_scan};
+use super::{cover, decisions, group_key, notify_changed, review};
 use crate::AppState;
 
 /// Present while a scan runs: `{threshold, attempts}`. Left behind by a restart mid-scan, which is
@@ -25,7 +25,7 @@ const MAX_RESUME_ATTEMPTS: u32 = 2;
 /// A leftover patch temp file is only removed once it is this old, so a write in flight is safe.
 const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPhase {
     Preparing,
@@ -91,18 +91,96 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
     .await;
     let state = state.clone();
     let job = job_id.clone();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
     tokio::spawn(async move {
         state.jobs.mark_active(&job).await;
         set_progress(ScanPhase::Preparing, 0, 0);
         notify_changed();
-        let result = run_scan(&state, threshold, &job).await;
-        // Cleared on failure too: a scan that fails is reported, not retried on the next start.
-        clear_marker(&state).await;
+        // A restore replaces the keyspace: stop the scan before it hashes covers into records that
+        // may not exist afterwards. The scan may be in a child, so this process watches the gate.
+        let restore_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            state.restore_gate.closed(),
+        ));
+        if restore_stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            cancel.cancel();
+        }
+        let watcher = {
+            let state = state.clone();
+            let cancel = cancel.clone();
+            let restore_stopped = restore_stopped.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if state.restore_gate.closed() {
+                        restore_stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            })
+        };
+        let jobs = state.jobs.clone();
+        let progress_job = job.clone();
+        let on_event = move |message: crate::job_worker::Message| match message {
+            crate::job_worker::Message::Fraction(fraction) => {
+                let jobs = jobs.clone();
+                let job = progress_job.clone();
+                tokio::spawn(async move { jobs.set_progress(&job, fraction).await });
+            }
+            other => super::scan_event(other),
+        };
+        let in_process_event = on_event.clone();
+        let cancel_for_run = cancel.clone();
+        let result = crate::job_worker::run_job(
+            &state,
+            crate::job_worker::JobKind::DuplicateScan,
+            json!({ "threshold": threshold }),
+            &cancel,
+            on_event,
+            |ctx| async move {
+                let report = |message: crate::job_worker::Message| in_process_event(message);
+                super::scan_job(
+                    &ctx,
+                    &cancel_for_run,
+                    &report,
+                    json!({ "threshold": threshold }),
+                )
+                .await
+            },
+        )
+        .await;
+        watcher.abort();
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let stopped = matches!(&result, Err(m) if m == super::SCAN_CANCELLED)
+            && !restore_stopped.load(std::sync::atomic::Ordering::Relaxed);
+        if stopped {
+            // Stopped by the user: the stored groups are partial, so the page keeps saying the
+            // scan was interrupted, but it is not restarted on the next start.
+            write_marker(
+                &state,
+                &ScanMarker {
+                    threshold,
+                    attempts: MAX_RESUME_ATTEMPTS,
+                },
+            )
+            .await;
+        } else {
+            // Cleared on failure too: a scan that fails is reported, not retried on the next start.
+            clear_marker(&state).await;
+        }
         match result {
-            Ok(found) => {
+            Ok(found) => state.jobs.finish(&job, found).await,
+            Err(_) if restore_stopped.load(std::sync::atomic::Ordering::Relaxed) => {
                 state
                     .jobs
-                    .finish(&job, json!({ "groups_found": found }))
+                    .fail(&job, lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE)
+                    .await
+            }
+            Err(message) if message == super::SCAN_CANCELLED => {
+                state
+                    .jobs
+                    .finish(&job, json!({ "groups_found": null, "cancelled": true }))
                     .await
             }
             Err(message) => state.jobs.fail(&job, message).await,
@@ -111,6 +189,21 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
         notify_changed();
     });
     Some(job_id)
+}
+
+/// The running scan's stop signal, if one runs.
+static RUNNING: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>> =
+    std::sync::Mutex::new(None);
+
+/// Asks the running scan to stop; `false` when none runs. It stops between covers.
+pub fn stop_scan() -> bool {
+    match RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(cancel) => {
+            cancel.cancel();
+            true
+        }
+        None => false,
+    }
 }
 
 /// On startup: starts again a scan the last run of the server did not finish. The cover hashes it
@@ -122,7 +215,7 @@ pub async fn resume_interrupted(state: &AppState) {
     if marker.attempts >= MAX_RESUME_ATTEMPTS {
         tracing::warn!(
             attempts = marker.attempts,
-            "an interrupted duplicate scan kept failing to finish; not restarting it"
+            "an interrupted duplicate scan was stopped or kept failing to finish; not restarting it"
         );
         clear_marker(state).await;
         return;
@@ -158,8 +251,8 @@ async fn clear_marker(state: &AppState) {
     }
 }
 
-pub async fn store_no_cover(state: &AppState, count: usize) {
-    if let Ok(mut conn) = state.redis.config.get().await {
+pub async fn store_no_cover(ctx: &crate::job_worker::JobContext, count: usize) {
+    if let Ok(mut conn) = ctx.redis.config.get().await {
         let _: Result<(), _> = conn.set(NO_COVER_KEY, count).await;
     }
 }
@@ -179,12 +272,12 @@ pub async fn no_cover(state: &AppState) -> usize {
 /// reviews and keep/discard choices of groups that no longer exist. "Not a duplicate" marks are
 /// per pair and stay.
 pub async fn prune(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     library_ids: &HashSet<String>,
     groups: &[GroupRecord],
     metas: &[ArchiveMeta],
 ) {
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(mut conn) = ctx.redis.config.get().await else {
         return;
     };
     let group_keys: HashSet<String> = groups.iter().map(|g| group_key(&g.members)).collect();

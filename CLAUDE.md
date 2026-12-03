@@ -108,6 +108,14 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   anchors every bookmark and stamp in the background, once (`LANRURUGI_PAGE_ANCHORS_031`). No manual
   upgrade step exists, by the user's choice. Rollback steps are in its
 `spec.md`). See its `tasks.md` Implementation Record for what was and was not verified.
+- **Code implemented, NAS verification outstanding**: `032-job-worker-process`. The five library-wide
+  batch jobs (integrity scan, duplicate scan, BLAKE3 backfill, page-fingerprint backfill, full
+  thumbnail regeneration) run in a `lanrurugi-server job-worker` child
+  (`crates/lanrurugi-api/src/job_worker.rs`): the child gets a JSON `Task` on stdin, connects to Redis
+  itself and builds only a `JobContext` (Redis, repositories, library paths — no `AppState`); stdout
+  carries JSON-line progress/phase/notice/result messages, a `cancel` line or a closed stdin stops it,
+  60 s of silence kills it. `LANRURUGI_JOB_WORKER=0` or a failed spawn runs the same code in-process.
+  The duplicate scan can now be stopped (`DELETE /database/duplicates/scan`). See its `tasks.md`.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging

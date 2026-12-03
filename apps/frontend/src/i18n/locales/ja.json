@@ -2912,6 +2912,7 @@
   "duplicates.lastScan_other": "{{count}} 組（連鎖 {{chained}} 組）",
   "duplicates.neverScanned": "まだスキャンしていません。",
   "duplicates.scanning": "スキャン中…",
+  "duplicates.stopScan": "停止",
   "duplicates.scanningWarning": "以下のグループはこれまでに見つかったもので、スキャン終了までに変わる可能性があります。今ファイルを削除・統合したり、グループに対して選択したりしても、後で当てはまらなくなることがあります（自己責任）。",
   "duplicates.interrupted": "前回のスキャンは中断されたため（サーバー再起動など）、結果は不完全です。サーバー起動の約 1 分後に自動で再開します。",
   "duplicates.noCover": "{{count}} 件のアーカイブにカバーのサムネイルがなく、今回は比較されていません。サムネイル生成後に再スキャンすると含まれます。",

@@ -3254,6 +3254,7 @@
   "duplicates.lastScan_other": "{{count}} groups ({{chained}} chained)",
   "duplicates.neverScanned": "No scan yet.",
   "duplicates.scanning": "Scanning…",
+  "duplicates.stopScan": "Stop",
   "duplicates.scanningWarning": "The groups below are what has been found so far and may still change: deleting or merging files now, or choices made on a group, may no longer apply afterwards — at your own risk.",
   "duplicates.interrupted": "The last scan was cut short (for example by a restart), so these results are incomplete; it starts again about a minute after the server starts.",
   "duplicates.noCover": "{{count}} archives have no cover thumbnail and were not compared this time. Scan again once their thumbnails exist to include them.",
