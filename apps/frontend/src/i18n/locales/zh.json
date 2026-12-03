@@ -3453,6 +3453,8 @@
   "reader.unreadable.archive_missing": "找不到该档案的文件",
   "reader.unreadable.reason": "原因：{{reason}}",
   "reader.unreadable.hint": "重试也无法打开。可以替换文件后重新扫描，或者把档案移到回收站。",
+  "reader.unreadable.showDamagedList": "查看所有损坏档案",
+  "reader.unreadable.redownloadConfirm": "把「{{title}}」移到回收站，并按它的 source 标签重新下载新版本？",
   "library.damaged": "已损坏：文件无法读取",
   "library.quickFilterHintIsDamaged": "已知文件无法读取的档案（由损坏档案扫描或自动修复失败发现）。",
   "settings.integrityRecheck": "重新检测",
@@ -3919,5 +3921,14 @@
   "reader.splitStage.finished": "完成",
   "reader.splitCreatedVolumes": "已创建 {{count}} 卷",
   "reader.splitPartialFailure": "只成功创建了 {{done}} / {{total}} 卷，源档已保留。",
-  "reader.tocStart": "目录里本章的起点"
+  "reader.tocStart": "目录里本章的起点",
+  "upload.selectByGroup": "按分组选择",
+  "upload.selectGroupAll": "全部",
+  "upload.selectGroupNotStarted": "未开始",
+  "upload.selectGroupAllErrors": "全部错误",
+  "upload.queueErrorPlugin": "插件错误",
+  "upload.queueErrorNetwork": "网络错误",
+  "upload.queueErrorDuplicate": "重复或已存在",
+  "upload.queueErrorStorage": "写入或校验失败",
+  "upload.queueErrorOther": "其他错误"
 }

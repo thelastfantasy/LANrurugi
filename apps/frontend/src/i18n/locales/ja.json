@@ -3111,6 +3111,8 @@
   "reader.unreadable.archive_missing": "このアーカイブのファイルが見つかりません",
   "reader.unreadable.reason": "理由：{{reason}}",
   "reader.unreadable.hint": "再試行しても開けません。ファイルを置き換えて再スキャンするか、アーカイブをごみ箱に移動してください。",
+  "reader.unreadable.showDamagedList": "壊れたアーカイブをすべて表示",
+  "reader.unreadable.redownloadConfirm": "「{{title}}」をごみ箱に移動し、source タグから新しい版をダウンロードし直しますか？",
   "library.damaged": "破損：ファイルを読み込めません",
   "library.quickFilterHintIsDamaged": "ファイルが読めないと判明しているアーカイブ（破損スキャンまたは自動修復の失敗で検出）。",
   "settings.integrityRecheck": "再チェック",
@@ -3919,5 +3921,14 @@
   "reader.splitStage.finished": "完了",
   "reader.splitCreatedVolumes": "{{count}} 巻を作成しました",
   "reader.splitPartialFailure": "{{total}} 巻のうち {{done}} 巻しか作成できませんでした。元のアーカイブは残しています。",
-  "reader.tocStart": "目次でこの章の最初のページ"
+  "reader.tocStart": "目次でこの章の最初のページ",
+  "upload.selectByGroup": "グループ単位で選択",
+  "upload.selectGroupAll": "すべて",
+  "upload.selectGroupNotStarted": "未開始",
+  "upload.selectGroupAllErrors": "すべてのエラー",
+  "upload.queueErrorPlugin": "プラグインのエラー",
+  "upload.queueErrorNetwork": "ネットワークのエラー",
+  "upload.queueErrorDuplicate": "重複・登録済み",
+  "upload.queueErrorStorage": "書き込み・検証の失敗",
+  "upload.queueErrorOther": "その他のエラー"
 }

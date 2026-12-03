@@ -4911,6 +4911,10 @@ export function Reader() {
               <a
                 id="imgLink"
                 href={leftUrl}
+                // An anchor with an href is a native drag source, and the stamp layer lives inside
+                // this one: dragging a stamp started a link drag instead, so Chrome fired
+                // `pointercancel` on the marker and the stamp never moved.
+                draggable={false}
                 onClick={(e) => {
                   if (!isPlainLinkClick(e)) return
                   const x = e.clientX;

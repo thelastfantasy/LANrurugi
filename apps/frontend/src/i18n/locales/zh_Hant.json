@@ -1294,6 +1294,8 @@
   "reader.unreadable.archive_missing": "找不到此檔案的檔案",
   "reader.unreadable.reason": "原因：{{reason}}",
   "reader.unreadable.hint": "重試也無法開啟。可以替換檔案後重新掃描，或者把檔案移到回收站。",
+  "reader.unreadable.showDamagedList": "檢視所有損壞檔案",
+  "reader.unreadable.redownloadConfirm": "將「{{title}}」移至回收桶，並依它的 source 標籤重新下載新版本？",
   "library.damaged": "已損壞：檔案無法讀取",
   "library.quickFilterHintIsDamaged": "已知檔案無法讀取的檔案（由損壞檔案掃描或自動修復失敗發現）。",
   "settings.integrityRecheck": "重新檢測",
@@ -1708,5 +1710,14 @@
   "reader.splitStage.finished": "完成",
   "reader.splitCreatedVolumes": "已建立 {{count}} 卷",
   "reader.splitPartialFailure": "只成功建立了 {{done}} / {{total}} 卷，來源檔已保留。",
-  "reader.tocStart": "目錄裡本章的起點"
+  "reader.tocStart": "目錄裡本章的起點",
+  "upload.selectByGroup": "按分組選擇",
+  "upload.selectGroupAll": "全部",
+  "upload.selectGroupNotStarted": "未開始",
+  "upload.selectGroupAllErrors": "全部錯誤",
+  "upload.queueErrorPlugin": "外掛錯誤",
+  "upload.queueErrorNetwork": "網路錯誤",
+  "upload.queueErrorDuplicate": "重複或已存在",
+  "upload.queueErrorStorage": "寫入或校驗失敗",
+  "upload.queueErrorOther": "其他錯誤"
 }

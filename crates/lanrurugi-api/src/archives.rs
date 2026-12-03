@@ -615,6 +615,17 @@ pub(crate) async fn purge_one_archive(
             {
                 tracing::warn!(%id, error = %e, "failed to remove deleted archive from search index");
             }
+            if !archive.summary.is_empty()
+                && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+                    &state.redis.search,
+                    &state.equivalence,
+                    id,
+                    &archive.summary,
+                )
+                .await
+            {
+                tracing::warn!(%id, error = %e, "failed to remove deleted archive summary search index");
+            }
             if let Err(e) = state.recommend_cache.delete_for(id.as_str()).await {
                 tracing::warn!(%id, error = %e, "failed to remove deleted archive from recommendation cache");
             }
@@ -3059,6 +3070,18 @@ pub(crate) async fn reindex_title_and_tags(
         .await
     {
         tracing::warn!(%id, error = %e, "failed to update title search index");
+    }
+    if old.summary != new.summary
+        && let Err(e) = lanrurugi_search::indexer::update_summary_index(
+            &state.redis.search,
+            &state.equivalence,
+            id,
+            &old.summary,
+            &new.summary,
+        )
+        .await
+    {
+        tracing::warn!(%id, error = %e, "failed to update summary search index");
     }
     if old.tags != new.tags
         && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(

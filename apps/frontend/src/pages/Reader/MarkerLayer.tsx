@@ -233,6 +233,10 @@ export function MarkerLayer({
     const pointerId = e.pointerId
     e.currentTarget.setPointerCapture(pointerId)
 
+    // Latest position, kept outside React state: committing from inside a `setDrag` updater
+    // fired the mutation twice (dev StrictMode runs updaters twice) with the same body.
+    let dropped: { x: number; y: number } | null = null
+
     function onMove(moveEvent: PointerEvent) {
       if (moveEvent.pointerId !== pointerId) return
       const img = imageRef.current
@@ -243,6 +247,7 @@ export function MarkerLayer({
       const deltaYPercent = ((moveEvent.clientY - startClientY) / rect.height) * 100
       const nx = clampPercent(x + deltaXPercent)
       const ny = clampPercent(y + deltaYPercent)
+      dropped = { x: nx, y: ny }
       setDrag({ stampId, x: nx, y: ny })
     }
 
@@ -252,16 +257,10 @@ export function MarkerLayer({
       window.removeEventListener("pointerup", onUp)
       window.removeEventListener("pointercancel", onUp)
       setActiveDragStampId(null)
-      if (draggedRef.current) {
-        setDrag((current) => {
-          if (current) {
-            updateStamp.mutate({
-              stampId: current.stampId,
-              position: `${current.x.toFixed(2)},${current.y.toFixed(2)}`,
-            })
-          }
-          // Deliberately kept, not nulled — see `drag`'s own docs above.
-          return current
+      if (draggedRef.current && dropped) {
+        updateStamp.mutate({
+          stampId,
+          position: `${dropped.x.toFixed(2)},${dropped.y.toFixed(2)}`,
         })
       }
     }

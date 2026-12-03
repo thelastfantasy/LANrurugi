@@ -20,7 +20,8 @@ use thiserror::Error;
 
 use crate::grammar::{parse_query, Expr, Field, Token};
 use crate::keys::{
-    NEW_KEY, SOURCE_TAGGED_KEY, TANKGROUPED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TANKGROUPED_KEY, TITLES_FOLDED_KEY,
+    TITLES_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -2140,7 +2141,16 @@ async fn token_matches(
     // `[circle] Title [DL版]`, so whole-title equality made quoting useless for exactly the
     // title-phrase lookup it looks like it should serve; see `grammar.rs`'s own docs. Strictly
     // additive: every title the old form matched still contains that same text.
-    collect_title_matches(search_conn, TITLES_FOLDED_KEY, &folded, &mut ids).await?;
+    if token.field != Field::Summary {
+        collect_title_matches(search_conn, TITLES_FOLDED_KEY, &folded, &mut ids).await?;
+    }
+
+    // Summary match: same `"<folded text>\0id"` shape, so the same scan serves it. A bare token
+    // searches it too — a phrase someone remembers is as likely from the summary as from the title
+    // — while `title:`/`work:` keep their narrower scopes.
+    if matches!(token.field, Field::Any | Field::Summary) {
+        collect_title_matches(search_conn, SUMMARIES_FOLDED_KEY, &folded, &mut ids).await?;
+    }
 
     // Migration bridge: when the stored fingerprint doesn't match this config, the pre-folded
     // `INDEX_*`/`LRR_TITLES` indexes from before this change are still the only trustworthy copy
@@ -3362,6 +3372,73 @@ mod tests {
             tag_index_variants("artist:someone", &groups),
             vec!["artist:someone".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn a_bare_term_and_the_summary_field_both_match_the_summary() {
+        let Some((archive_pool, search_pool, bookmarks)) = test_pools().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let eq = test_eq();
+        let id = "c".repeat(40);
+        let summary = "A long farewell in the rain";
+        let mut aconn = archive_pool.get().await.unwrap();
+        let _: () = aconn
+            .hset_multiple(
+                &id,
+                &[
+                    ("title", "Quiet Shelf"),
+                    ("tags", "artist:bob"),
+                    ("summary", summary),
+                    ("pagecount", "10"),
+                    ("progress", "0"),
+                ],
+            )
+            .await
+            .unwrap();
+        crate::indexer::index_new_archive(&search_pool, &eq, &id, "Quiet Shelf")
+            .await
+            .unwrap();
+        crate::indexer::update_summary_index(&search_pool, &eq, &id, "", summary)
+            .await
+            .unwrap();
+
+        for (filter, expected) in [
+            // A word only the summary carries is found by a bare term — the whole point of
+            // indexing it.
+            ("farewell", true),
+            // ... and `summary:` reaches the same text without the tag/title halves.
+            ("summary:farewell", true),
+            // Scoping still works the other way: the word is not in the title, so `title:` misses.
+            ("title:farewell", false),
+            // Negation reads the same index, so it excludes the archive.
+            ("-summary:farewell", false),
+        ] {
+            let params = SearchParams {
+                filter: filter.to_string(),
+                groupby_tanks: true,
+                ..Default::default()
+            };
+            let found = search(&archive_pool, &search_pool, &eq, &bookmarks, &params)
+                .await
+                .unwrap()
+                .ids
+                .contains(&id);
+            assert_eq!(found, expected, "filter {filter:?}");
+        }
+
+        let _: () = aconn.del(&id).await.unwrap();
+        // Full teardown through the indexer's own delete path: other tests share this Redis and
+        // assert on exact result sets, so a leftover title member or tag set would break them.
+        crate::indexer::remove_archive_index(&search_pool, &eq, &id, "Quiet Shelf", "artist:bob")
+            .await
+            .unwrap();
+        crate::indexer::remove_summary_index(&search_pool, &eq, &id, summary)
+            .await
+            .unwrap();
+        let mut sconn = search_pool.get().await.unwrap();
+        let _: () = sconn.del("INDEX_artist:bob").await.unwrap();
     }
 
     #[tokio::test]

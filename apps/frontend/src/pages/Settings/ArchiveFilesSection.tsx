@@ -1,5 +1,6 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { useSearchParams } from "react-router-dom"
 
 import {
   useCleanTempfolder,
@@ -34,7 +35,18 @@ export function ArchiveFilesSection({
   const integrity = useIntegrityScan()
   const startIntegrity = useStartIntegrityScan()
   const stopIntegrity = useStopIntegrityScan()
-  const [damagedOpen, setDamagedOpen] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  // The reader's "damaged file" screen links here with `?damaged=1`: start with the list open, then
+  // drop the parameter so closing it (or reloading) does not reopen it.
+  const [damagedOpen, setDamagedOpen] = useState(() => searchParams.get("damaged") === "1")
+  useEffect(() => {
+    if (searchParams.get("damaged") !== "1") return
+    const next = new URLSearchParams(searchParams)
+    next.delete("damaged")
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
   const running = integrity.data?.running
   const lastRun = integrity.data?.last_run
   const damagedCount = integrity.data?.archives.length ?? 0

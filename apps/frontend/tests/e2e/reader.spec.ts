@@ -79,4 +79,44 @@ test.describe("reader", { tag: "@reader" }, () => {
     const widthButton = page.locator('input[value="Width"]')
     await expect(widthButton).toHaveClass(/toggled/)
   })
+  // Covers the "stamps cannot be dragged in headless mode" regression: the stamp layer renders
+  // inside `#imgLink`, and an anchor with an href is a native drag source, so a drag that started
+  // on a stamp began a link drag instead — Chrome fired `pointercancel` on the marker and the
+  // stamp stayed put. `#imgLink` now carries `draggable={false}`. Revert that and this test hangs
+  // on the unchanged position instead of moving the stamp.
+  test("dragging a stamp moves it", async ({ page }) => {
+    const id = await uploadArchive(page, "sample.cbz")
+    await page.addInitScript(() => localStorage.setItem("readerHeadless", "true"))
+    await page.goto(`/reader/${id}`)
+    await page.locator("#i3 img.reader-image").first().waitFor({ state: "visible" })
+    await page.keyboard.press("Escape")
+
+    const created = await page.request.put(`/api/archives/${id}/stamps/1?content=DragMe&position=30,30`)
+    expect(created.ok()).toBeTruthy()
+    await page.reload()
+    await page.keyboard.press("Escape")
+
+    const marker = page.locator(".marker").first()
+    await marker.waitFor({ state: "visible" })
+    await marker.scrollIntoViewIfNeeded()
+    const box = await marker.boundingBox()
+    expect(box).not.toBeNull()
+
+    const startX = box!.x + box!.width / 2
+    const startY = box!.y + box!.height / 2
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    for (let step = 1; step <= 5; step += 1) {
+      await page.mouse.move(startX + step * 12, startY + step * 9)
+    }
+    await page.mouse.up()
+
+    await expect
+      .poll(async () => {
+        const res = await page.request.get(`/api/archives/${id}/stamps/1`)
+        const body = (await res.json()) as { result: { content: string; position: string }[] }
+        return body.result.find((stamp) => stamp.content === "DragMe")?.position
+      })
+      .not.toBe("30,30")
+  })
 })

@@ -132,7 +132,8 @@ export function DamagedArchivesModal({ onClose }: { onClose: () => void }) {
             <colgroup>
               <col style={{ width: 28 }} />
               <col />
-              <col style={{ width: 120 }} />
+              <col style={{ width: 96 }} />
+              <col style={{ width: 132 }} />
             </colgroup>
             <tbody>
               {shown.map((a) => (
@@ -167,25 +168,32 @@ export function DamagedArchivesModal({ onClose }: { onClose: () => void }) {
                         onClick={() => void checkAgain(a)}
                       />
                       <RowIcon
-                        icon="fa-cloud-download-alt"
-                        label={
-                          a.redownload
-                            ? t("settings.integrityRedownloadFrom", {
-                                plugin: a.redownload.plugin,
-                                url: a.redownload.url,
-                              })
-                            : t("settings.integrityRedownloadUnavailable")
-                        }
-                        disabled={!a.redownload || redownload.isPending}
-                        onClick={() => void downloadAgain(a)}
-                      />
-                      <RowIcon
                         icon="fa-trash"
                         label={t("settings.integrityDelete")}
                         disabled={del.isPending}
                         onClick={() => void moveToRecycleBin([a])}
                       />
                     </span>
+                  </td>
+                  <td style={{ whiteSpace: "nowrap", textAlign: "left", verticalAlign: "top", paddingTop: 6 }}>
+                    {/* Labelled rather than an icon: this is the action people come to this list for,
+                        and the cloud arrow read as "download" instead of "replace the broken file". */}
+                    <input
+                      type="button"
+                      className="stdbtn"
+                      style={{ width: "auto", padding: "0 8px" }}
+                      title={
+                        a.redownload
+                          ? t("settings.integrityRedownloadFrom", {
+                              plugin: a.redownload.plugin,
+                              url: a.redownload.url,
+                            })
+                          : t("settings.integrityRedownloadUnavailable")
+                      }
+                      value={t("settings.integrityRedownload") ?? undefined}
+                      disabled={!a.redownload || redownload.isPending}
+                      onClick={() => void downloadAgain(a)}
+                    />
                   </td>
                 </tr>
               ))}

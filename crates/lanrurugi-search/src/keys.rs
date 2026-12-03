@@ -22,6 +22,12 @@ pub const SOURCE_TAGGED_READY_KEY: &str = "LRR_SOURCE_TAGGED_READY";
 /// is what `token_matches` scans so 简繁/新旧字体/kana folding is symmetric on index and query.
 pub const TITLES_FOLDED_KEY: &str = "LRR_TITLES_FOLDED";
 
+/// Sorted set of `"<folded lowercased summary>\x00<archive id>"` members, score 0 — the summary
+/// index, scanned by `token_matches` exactly like `TITLES_FOLDED_KEY` so a bare term finds an
+/// archive whose summary mentions it. Archives and Tankoubons with no summary have no member at
+/// all (an empty one would only widen every scan without ever matching).
+pub const SUMMARIES_FOLDED_KEY: &str = "LRR_SUMMARIES_FOLDED";
+
 /// Fingerprint of the `FoldConfig`/rules used to build the folded indexes. If it doesn't match
 /// the running config, the index is stale and must be rebuilt before searching.
 pub const FOLD_FINGERPRINT_KEY: &str = "LRR_FOLD_FINGERPRINT";
