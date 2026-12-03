@@ -251,6 +251,7 @@ static GLOBAL: lanrurugi_api::resources::memory::TrackedMimalloc =
 
 fn main() -> anyhow::Result<()> {
     lanrurugi_api::resources::memory::disable_huge_pages();
+    lanrurugi_api::resources::memory::return_memory_promptly();
     // Before any thread exists (it sets environment variables): a native package finds its own
     // frontend, plugins, libraries and models next to the executable.
     let from_install_prefix = lanrurugi_server::install_layout::apply();
@@ -1171,6 +1172,17 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // Jobs record the process's allocated bytes at start, peak and end; the peak needs a reading
     // while they run. Twice a second, and only a lock check when no job is active.
     lanrurugi_core::jobs::set_memory_gauge(lanrurugi_api::resources::memory::in_use_bytes);
+    lanrurugi_core::jobs::set_job_end_hook(lanrurugi_api::resources::memory::release_free_memory);
+    // And now and then regardless: memory freed outside a job (a large request, a reader burst)
+    // is otherwise held the same way.
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            lanrurugi_api::resources::memory::release_free_memory();
+        }
+    });
     {
         let jobs = state.jobs.clone();
         tokio::spawn(async move {

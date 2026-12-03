@@ -39,7 +39,7 @@ const FIELDS: &[(&str, Kind, &str)] = &[
     // Retention: whichever limit is reached first evicts the oldest.
     ("diagnostics_retention_days", Kind::Int(1), "7"),
     ("diagnostics_max_events", Kind::Int(100), "50000"),
-    ("diagnostics_max_bytes", Kind::Int(1048576), "536870912"),
+    ("diagnostics_max_bytes", Kind::Int(1048576), "67108864"),
     // Optional forwarding target; empty means "never send".
     ("diagnostics_tracker_dsn", Kind::Text, ""),
     // JSON object `{"web": "<dsn>", "server": "<dsn>", "plugin": "<dsn>"}`: a per-source

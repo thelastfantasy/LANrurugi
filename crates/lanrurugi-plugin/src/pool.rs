@@ -58,6 +58,17 @@ pub enum PoolError {
 
 type Result<T> = std::result::Result<T, PoolError>;
 
+/// Whether this (install path, declared name) pair has not been reported yet in this process.
+fn first_mismatch(namespace: &str, declared: &str) -> bool {
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .map(|mut seen| seen.insert((namespace.to_string(), declared.to_string())))
+        .unwrap_or(false)
+}
+
 /// `namespace` ultimately gets `format!("{namespace}.ts")`-ed and joined onto `plugins_dir` to
 /// locate the plugin's `.ts` file — but `plugin_info`/`execute` take it straight from an
 /// unauthenticated-by-namespace HTTP query parameter (`POST /plugins/use`'s `plugin` param,
@@ -735,9 +746,12 @@ impl PluginPool {
             .call(namespace, "plugin_info", serde_json::json!({}))
             .await?;
         let info: PluginInfo = serde_json::from_value(response_to_result(response)?)?;
-        if info.namespace != namespace {
-            // P7/FR-012: a template leftover (`metadata/chaika` declaring `trabant`) must not be
-            // silently adopted under whichever name the caller happened to use.
+        // P7/FR-012: a template leftover (`metadata/chaika` declaring `trabant`) must not be
+        // silently adopted under whichever name the caller happened to use. Compared with the file
+        // name, not the `type/` path, which no declaration carries; said once per plugin per
+        // process, since it is re-checked on every reload of the declaration.
+        let file_name = namespace.rsplit('/').next().unwrap_or(namespace);
+        if info.namespace != file_name && first_mismatch(namespace, &info.namespace) {
             tracing::warn!(
                 requested = namespace,
                 declared = %info.namespace,
