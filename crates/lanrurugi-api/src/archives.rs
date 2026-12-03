@@ -2337,24 +2337,49 @@ pub(crate) async fn get_archive_thumbnail(
 /// would otherwise hash identically and look like a 100% visual match.
 /// The archive's cover thumbnail as already stored, in any format; never generates one. For work
 /// over the whole library (the duplicate scan) that must not decode thousands of archive pages.
-/// Takes the thumbnail directory alone, so a `job-worker` child can call it too.
-pub(crate) async fn stored_cover_thumbnail_in(
+/// Takes the thumbnail directory alone, so a `job-worker` child can call it too. Also returns the
+/// file's stamp ([`stored_cover_stamp_in`]), so a cache built from these bytes can tell later
+/// whether the cover changed.
+pub(crate) async fn stored_cover_with_stamp_in(
     thumb_dir: &std::path::Path,
     id: &str,
-) -> Option<bytes::Bytes> {
-    use lanrurugi_scanner::thumbnail::ThumbFormat;
-    if !is_valid_archive_id(id) {
-        return None;
-    }
-    for format in [ThumbFormat::Webp, ThumbFormat::Jpeg, ThumbFormat::Jxl] {
-        let Some(path) = thumbnail_path_in(thumb_dir, id, 0, format) else {
-            continue;
-        };
+) -> Option<(bytes::Bytes, String)> {
+    for path in cover_paths_in(thumb_dir, id) {
         if let Ok(contents) = tokio::fs::read(&path).await {
-            return Some(bytes::Bytes::from(contents));
+            let stamp = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .map(|m| file_stamp(&m))?;
+            return Some((bytes::Bytes::from(contents), stamp));
         }
     }
     None
+}
+
+/// The stored cover's length and mtime as one string, from the same file
+/// [`stored_cover_with_stamp_in`] would read; `None` without one. Blocking.
+pub(crate) fn stored_cover_stamp_in(thumb_dir: &std::path::Path, id: &str) -> Option<String> {
+    cover_paths_in(thumb_dir, id)
+        .into_iter()
+        .find_map(|path| std::fs::metadata(path).ok())
+        .map(|m| file_stamp(&m))
+}
+
+fn cover_paths_in(thumb_dir: &std::path::Path, id: &str) -> Vec<std::path::PathBuf> {
+    use lanrurugi_scanner::thumbnail::ThumbFormat;
+    [ThumbFormat::Webp, ThumbFormat::Jpeg, ThumbFormat::Jxl]
+        .into_iter()
+        .filter_map(|format| thumbnail_path_in(thumb_dir, id, 0, format))
+        .collect()
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{}-{mtime}", meta.len())
 }
 
 pub(crate) fn is_placeholder_thumbnail(bytes: &[u8]) -> bool {

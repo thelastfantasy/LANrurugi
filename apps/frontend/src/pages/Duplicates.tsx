@@ -174,7 +174,7 @@ export function Duplicates() {
           </datalist>
           <span className="w-8 text-right tabular-nums opacity-70">{coverPercent}%</span>
         </label>
-        <div className="flex items-center gap-2">
+        <div className="duplicates-actions flex flex-wrap items-center gap-2">
           <button className="stdbtn" onClick={handleScan} disabled={busy}>
             {busy && <i className="fa fa-spinner fa-spin mr-2" />}
             {t("duplicates.scan")}
