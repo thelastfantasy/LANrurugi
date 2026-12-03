@@ -302,6 +302,9 @@ actually been run and the values shown to agree — not assumed, not eyeballed f
 
 ## Development rules live in `docs/dev/` — read the relevant one before that kind of change
 
+- `docs/dev/architecture.md` — `docs/architecture.md` describes the processes, Redis databases and
+  keys, file layout, core records and the main flows (mermaid). A change to any of those updates it
+  in the same commit; read it first when orienting in an unfamiliar part of the code.
 - `docs/dev/data-writes.md` — changing a stored archive/category/tankoubon/subscription goes through
   the repository's `update` / `update_then` (per-record lock, re-read, write only what changed);
   `create_or_replace` is for new records and deliberate whole replacements only (constitution
