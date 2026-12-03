@@ -960,6 +960,28 @@ impl ActivityRepository {
         Ok(moved)
     }
 
+    /// Every recorded replacement still in the log: the archive that replaced an older revision,
+    /// and when.
+    pub async fn replacement_targets(&self) -> Result<Vec<(String, i64)>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn
+            .zrange(by_action_type_key(action_types::ARCHIVE_REPLACE), 0, -1)
+            .await?;
+        let mut out = Vec::new();
+        for chunk in ids.chunks(500) {
+            let keys: Vec<String> = chunk.iter().map(|id| entry_key(id)).collect();
+            let raws: Vec<Option<String>> = deadpool_redis::redis::cmd("MGET")
+                .arg(&keys)
+                .query_async(&mut conn)
+                .await?;
+            out.extend(raws.into_iter().filter_map(|raw| {
+                let entry = serde_json::from_str::<ActivityEntry>(&raw?).ok()?;
+                Some((entry.target.id?, entry.timestamp))
+            }));
+        }
+        Ok(out)
+    }
+
     /// Bulk delete — a plain loop over [`delete`](Self::delete). Not pipelined: activity-record
     /// deletion is a rare, Session-only, human-triggered action (see `require_session`'s own
     /// gating in the API layer), never a hot path, so the simplicity of reusing the single-delete

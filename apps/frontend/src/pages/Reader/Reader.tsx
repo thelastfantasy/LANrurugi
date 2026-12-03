@@ -670,6 +670,14 @@ export function Reader() {
     }
     return marks;
   }, [bookmarks.data, stampedPages, t]);
+  // Named bookmarks by page, for the scrubber's page preview.
+  const bookmarkNameByPage = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const bookmark of bookmarks.data ?? []) {
+      if (bookmark.name) names.set(bookmark.page, bookmark.name);
+    }
+    return names;
+  }, [bookmarks.data]);
   // The chapter a page belongs to: the last entry starting at or before it.
   const chapterOfPage = useCallback(
     (page: number) => {
@@ -5366,6 +5374,7 @@ export function Reader() {
                         ? { arcId: archiveId, localPage: page }
                         : null;
                     const chapter = chapterOfPage(page);
+                    const bookmarkName = bookmarkNameByPage.get(page);
                     return (
                       <span className="reader-goto-preview">
                         {target && (
@@ -5379,6 +5388,11 @@ export function Reader() {
                           {page} / {totalPages}
                         </span>
                         {chapter && <span className="reader-goto-preview-chapter">{chapter}</span>}
+                        {bookmarkName && (
+                          <span className="reader-goto-preview-bookmark">
+                            <i className="fas fa-bookmark" aria-hidden="true" /> {bookmarkName}
+                          </span>
+                        )}
                       </span>
                     );
                   }}

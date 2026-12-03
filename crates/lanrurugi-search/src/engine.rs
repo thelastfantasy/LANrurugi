@@ -948,7 +948,7 @@ async fn attribute_filter(
 }
 
 /// `is:` — reading/grouping state. `new` / `untagged` / `tank` / `read` / `unread` / `reading` /
-/// `completed` / `incomplete`.
+/// `completed` / `incomplete` / `damaged` / `updated`.
 async fn state_filter(
     archive_conn: &mut deadpool_redis::Connection,
     search_conn: &mut deadpool_redis::Connection,
@@ -968,6 +968,24 @@ async fn state_filter(
                 }
                 let marked: bool = archive_conn
                     .hexists(id, "heal_failed_at")
+                    .await
+                    .unwrap_or(false);
+                if marked {
+                    ids.insert(id.clone());
+                }
+            }
+            Ok(ids)
+        }
+        // Replaced an older revision of itself (`always_overwrite`), which handed over its
+        // bookmarks, stamps and progress (031).
+        "updated" => {
+            let mut ids = HashSet::new();
+            for id in scope {
+                if id.starts_with("TANK") {
+                    continue;
+                }
+                let marked: bool = archive_conn
+                    .hexists(id, "replaced_at")
                     .await
                     .unwrap_or(false);
                 if marked {

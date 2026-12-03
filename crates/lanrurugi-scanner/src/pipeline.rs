@@ -720,6 +720,7 @@ async fn catalogue_new_archive(
         toc,
         stamp_ids: Vec::new(),
         heal_failed_at: None,
+        replaced_at: None,
         corrupted_pages: Vec::new(),
         has_patch,
         blake3: Some(blake3.to_string()),
@@ -831,6 +832,17 @@ async fn catalogue_new_archive(
             }
         }
     }
+
+    // The directory-only layer of the page fingerprints (031). Detached: nothing in ingest waits
+    // on it, and a later reader computes it on demand anyway.
+    let store = crate::fingerprints::FingerprintStore::new(thumb_dir);
+    let fp_id = id.as_str().to_string();
+    let fp_path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = store.layer1(&fp_id, &fp_path) {
+            tracing::debug!(id = %fp_id, error = %e, "could not record page fingerprints for new archive");
+        }
+    });
 
     Ok(())
 }

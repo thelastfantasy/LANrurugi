@@ -84,6 +84,8 @@ export function Upload() {
     setUrls(next)
   }
   const [unmatchedUrls, setUnmatchedUrls] = useState<string[]>([])
+  // The plugin list could not be read, so nothing can be matched yet — not "no plugin matches".
+  const [pluginListFailed, setPluginListFailed] = useState(false)
   const [uploadingCount, setUploadingCount] = useState(0)
   const [uploadProgress, setUploadProgress] = useState<{ loaded: number; total: number } | null>(null)
   // Bytes the server already held when this upload started, when it was a resume of an
@@ -158,13 +160,21 @@ export function Upload() {
   async function handleAddToQueue() {
     const list = Array.from(new Set(urls.split("\n").map((u) => u.trim()).filter(Boolean)))
     if (list.length === 0) return
+    // Matching happens here against the plugin list, so a click before it has loaded (the server
+    // reads every plugin's declaration on a cold cache) waits for it instead of matching nothing.
+    const plugins = downloadPlugins.data ?? (await downloadPlugins.refetch()).data
+    setPluginListFailed(!plugins)
+    if (!plugins) {
+      setUnmatchedUrls([])
+      return
+    }
     // Same reasoning as the file picker: reveal the queue as soon as the URLs are being added.
     setFormOpen(false)
 
     const matched: { url: string; plugin: PluginInfo }[] = []
     const unmatched: string[] = []
     for (const url of list) {
-      const plugin = findMatchingPlugin(downloadPlugins.data, url)
+      const plugin = findMatchingPlugin(plugins, url)
       if (plugin) matched.push({ url, plugin })
       else unmatched.push(url)
     }
@@ -177,7 +187,7 @@ export function Upload() {
       reportWarning("upload: no installed download plugin matched the URL", {
         unmatched: unmatched.length,
         hosts: [...new Set(unmatched.map((u) => hostnameOfUrl(u)))],
-        installed: (downloadPlugins.data ?? []).map((p) => p.namespace),
+        installed: plugins.map((p) => p.namespace),
       })
     }
     if (matched.length === 0) return
@@ -381,6 +391,11 @@ export function Upload() {
         <span>{t("upload.addToQueue")}</span>
       </span>
 
+      {pluginListFailed && (
+        <div style={{ marginTop: 12, textAlign: "left", color: STATE_COLOR.failed }}>
+          <i className="fa fa-exclamation-circle"></i> {t("upload.pluginListUnavailable")}
+        </div>
+      )}
       {unmatchedUrls.length > 0 && (
         <div style={{ marginTop: 12, textAlign: "left", color: STATE_COLOR.failed }}>
           <i className="fa fa-exclamation-circle"></i>{" "}

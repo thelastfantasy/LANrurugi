@@ -2081,6 +2081,25 @@ export function useStopBlake3Backfill() {
   })
 }
 
+/**
+ * 031: start/stop the page fingerprint backfill. Same shape and same Jobs-page refresh as the
+ * BLAKE3 backfill above.
+ */
+export function useFingerprintBackfill() {
+  const path = "/database/fingerprint-backfill"
+  const queryClient = useQueryClient()
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["jobs"] })
+  const start = useMutation({
+    mutationFn: () => sendJson<{ job: string; already_running?: boolean }>("POST", path),
+    onSuccess: refresh,
+  })
+  const stop = useMutation({
+    mutationFn: () => sendJson<{ stopped: boolean }>("DELETE", path),
+    onSuccess: refresh,
+  })
+  return { start, stop }
+}
+
 /** #292: the damaged-archive scan and its findings. Polled while a scan runs. */
 export function useIntegrityScan(enabled = true) {
   return useQuery({

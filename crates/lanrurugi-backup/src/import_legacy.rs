@@ -968,6 +968,7 @@ async fn import_from_legacy_inner(
                 archive_id: archive_id.clone(),
                 icon,
                 rect,
+                anchor: None,
             })
             .await?;
         stamp_ids_by_archive
@@ -1205,6 +1206,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

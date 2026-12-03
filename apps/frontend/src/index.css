@@ -474,6 +474,20 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   white-space: nowrap;
 }
 
+/* A bookmark's own name, which can be a sentence: wraps to three lines rather than truncating. */
+.reader-goto-preview-bookmark {
+  display: -webkit-box;
+  max-width: 264px;
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
 .reader-goto-scrubber-end {
   flex: none;
   font-size: 0.75rem;

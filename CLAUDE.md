@@ -1,5 +1,5 @@
 <!-- SPECKIT START -->
-Twenty-nine feature specs exist. Status below is read from each spec's own `tasks.md` checkbox counts,
+Thirty-one feature specs exist. Status below is read from each spec's own `tasks.md` checkbox counts,
 not from memory — a spec's header status is worth re-checking against its task list whenever this
 block is regenerated, because it has gone stale before. Counts last re-read 2026-11-24 (029 added the same day); `docs`-only
 and bookkeeping churn moves them, so treat a specific figure as a hint, not a fact.
@@ -88,6 +88,26 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   sampler otherwise drops every other frame. GPU is opt-in (`LANRURUGI_RESOURCE_GPU=1`) because probing
   may spawn a process, and a
   debug build renders process names as `lanrurugi-server (debug)`.
+- **Code implemented, deployment verification outstanding**: `031-page-fingerprints-relocate`
+  (issue #435, m0). A shared per-page fingerprint store (`lanrurugi-scanner::fingerprints`, one JSON
+  file per archive under `<thumb_dir>/fingerprints/<ab>/<id>.json`, invalidated by file length + mtime;
+  name/size/CRC32 from the zip central directory without decompressing, SHA-1 and perceptual hash on
+  demand and kept) — #425/#433/#434 are meant to read it rather than build their own indexes. Revision
+  carry-over relocates through `crates/lanrurugi-api/src/page_relocate.rs`: content (size group, then
+  SHA-1) → picture (perceptual hash; animations by frame count + 4 sampled frames, computed only for
+  marks content did not place) → name unique on both sides → page number only when the count is
+  unchanged, else dropped and
+  counted (`carryover` on the replacement's activity record). A downloaded replacement stays behind the
+  025 visibility gate until that carry-over has run (`ingest_downloaded_file_held`, published by the
+  download task after its superseded loop). Bookmark values are now
+  `{"at","name"?,"anchor"?}` JSON written only through one Lua upsert script, and stamp hashes carry an
+  optional `anchor` field of the same shape (`lanrurugi_core::entities::PageIdentity`). Pre-031
+  bookmarks are converted once, synchronously, by `serve` before it takes requests
+  (`BookmarksRepository::migrate_legacy`: backs both Hashes up to `*_BACKUP_031`, folds names in,
+  deletes `LANRURUGI_BOOKMARK_NAMES`); the runtime reads only the new shape. `anchor_marks_once` then
+  anchors every bookmark and stamp in the background, once (`LANRURUGI_PAGE_ANCHORS_031`). No manual
+  upgrade step exists, by the user's choice. Rollback steps are in its
+`spec.md`). See its `tasks.md` Implementation Record for what was and was not verified.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging

@@ -45,6 +45,13 @@
     "description_en": "Backfill the whole-file BLAKE3 fingerprint for archives catalogued before it was recorded: start and stop the background job."
   },
   {
+    "key": "page_identity_jobs",
+    "zh": "页面身份任务 API",
+    "en": "Page Identity Jobs API",
+    "description_zh": "031：补算各档案的页面指纹（文件名、大小、校验值）：启动与停止后台任务。",
+    "description_en": "031: backfill every archive's page fingerprints (entry name, size, checksum): start and stop the background job."
+  },
+  {
     "key": "integrity_scan",
     "zh": "损坏档案扫描 API",
     "en": "Integrity Scan API",

@@ -160,6 +160,9 @@ pub async fn build(
     let bookmark_list = bookmarks.list_all().await.map_err(|e| match e {
         lanrurugi_storage::bookmarks::BookmarksError::Redis(e) => RepositoryError::Redis(e),
         lanrurugi_storage::bookmarks::BookmarksError::Pool(e) => RepositoryError::Pool(e),
+        lanrurugi_storage::bookmarks::BookmarksError::Corrupt(field) => {
+            RepositoryError::NotFound("readable bookmark", field)
+        }
     })?;
 
     let mut stamp_docs = Vec::new();
@@ -342,6 +345,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,

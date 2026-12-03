@@ -1746,6 +1746,7 @@ mod tests {
             toc: Vec::new(),
             stamp_ids: Vec::new(),
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: Vec::new(),
             has_patch: false,
             blake3: None,
