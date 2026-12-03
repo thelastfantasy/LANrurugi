@@ -97,7 +97,8 @@ mod tests {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
         };
-        let id = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        // An archive id is 40 hex digits: the migration only scans keys of that length.
+        let id = "fffffffffffffffffffffffffffffffffffff7a9";
         let mut conn = pool.get().await.unwrap();
         let object = r#"[{"tag":"artist:a","is_manual":true}]"#;
         let _: () = conn.hset(id, "tags", object).await.unwrap();
