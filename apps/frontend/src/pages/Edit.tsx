@@ -356,6 +356,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
                 suggestions={tagSuggestions}
                 formatTag={formatSourceTag}
                 manualTags={manualSet}
+                timezone={settings.data?.timezone ?? ""}
               />
               {/* The eraser acts on the box above it, so it sits under that box rather than in the
                   120px label column, where its label had to wrap onto two lines. */}

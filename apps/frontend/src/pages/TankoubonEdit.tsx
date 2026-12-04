@@ -11,6 +11,7 @@ import {
   useDeleteTankoubon,
   useLlmKeyStatus,
   useSearch,
+  useSettings,
   useStats,
   useTankoubonFull,
   useUpdateTankoubon,
@@ -273,6 +274,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const deleteTankoubon = useDeleteTankoubon()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const stats = useStats(2)
+  const timezone = useSettings().data?.timezone ?? ""
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
   const [name, setName] = useState(tankoubon.name)
@@ -381,7 +383,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
             <span>
               {t("common.tags")} <span style={{ fontSize: "8px" }}>{t("edit.separatedByHyphensIE")}</span> :
             </span>
-            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} />
+            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} timezone={timezone} />
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>

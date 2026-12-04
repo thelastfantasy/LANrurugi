@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { expandNamespaceAlias } from "@/lib/namespaceAliases"
-import { isProtectedTag, normalizeTag } from "@/lib/tagFormat"
+import { isProtectedTag, normalizeTag, tagValueTitle,TIMESTAMP_NAMESPACE } from "@/lib/tagFormat"
 
 /** Replicates legacy's `tagger` jQuery plugin markup (`<div class="tagger"><ul><li><a>`) so its
  * theme CSS applies unmodified. Controlled on the flat `"namespace:tag, namespace:tag"` string. */
@@ -35,6 +35,7 @@ export function TagInput({
   disabled,
   formatTag,
   manualTags,
+  timezone,
 }: {
   value: string
   onChange: (next: string) => void
@@ -45,8 +46,22 @@ export function TagInput({
   /** Rewrites a tag the user just added or edited (e.g. a `source:` URL into its stored form).
    * The tag goes in as typed and is swapped once this resolves; failures keep it as typed. */
   formatTag?: (tag: string) => Promise<string>
+  /** The settings' timezone; given, a time tag's hover shows the local time it stands for. */
+  timezone?: string
 }) {
   const { t } = useTranslation()
+  /** A time tag is stored as seconds; its hover adds the local time it stands for. */
+  const chipTitle = (tag: string): string | undefined => {
+    const hint = disabled ? undefined : (t("common.editTagHint") ?? undefined)
+    const colon = tag.indexOf(":")
+    if (timezone === undefined || colon <= 0) return hint
+    const namespace = tag.slice(0, colon).trim()
+    if (!TIMESTAMP_NAMESPACE.test(namespace)) return hint
+    const value = tag.slice(colon + 1).trim()
+    const time = tagValueTitle(namespace, value, timezone)
+    if (time === value) return hint
+    return hint ? `${time}\n${hint}` : time
+  }
   const [draft, setDraft] = useState("")
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -320,7 +335,7 @@ export function TagInput({
                 </a>
               ) : (
                 <a
-                  title={disabled ? undefined : (t("common.editTagHint") ?? undefined)}
+                  title={chipTitle(tag)}
                   onDoubleClick={(e) => {
                     if ((e.target as HTMLElement).closest("button")) return
                     startEdit(tag)
