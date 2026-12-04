@@ -1691,11 +1691,7 @@ async fn put_settings(
     let enablewebp_changed = new_enablewebp.is_some_and(|v| v != previous_enablewebp);
     let jxlthumbpages_changed = new_jxlthumbpages.is_some_and(|v| v != previous_jxlthumbpages);
     if enablewebp_changed || jxlthumbpages_changed {
-        let thumb_settings = lanrurugi_scanner::thumbnail::read_settings(&mut conn).await;
-        if let Ok(archives) = state.repos.archives.list_all().await {
-            crate::archives::spawn_regen_thumbnails_job(&state, archives, thumb_settings, true)
-                .await;
-        }
+        crate::archives::spawn_regen_thumbnails_job(&state, true).await;
     }
 
     if new_recommend_precision.is_some_and(|v| Some(&v) != previous_recommend_precision.as_ref()) {

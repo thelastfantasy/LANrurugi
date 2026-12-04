@@ -168,7 +168,18 @@ pub async fn note_failure(
     file: &Path,
     error: &ThumbnailError,
 ) {
-    let Ok(mut conn) = state.redis.config.get().await else {
+    note_failure_in(&state.redis.config, archive_id, page, file, error).await;
+}
+
+/// [`note_failure`] by the config pool alone, so a `job-worker` child can record failures too.
+pub async fn note_failure_in(
+    config: &deadpool_redis::Pool,
+    archive_id: &str,
+    page: u32,
+    file: &Path,
+    error: &ThumbnailError,
+) {
+    let Ok(mut conn) = config.get().await else {
         return;
     };
     if error.is_permanent() {
@@ -218,8 +229,8 @@ pub async fn clear_page(state: &AppState, archive_id: &str, page: u32) {
 
 /// Forgets every permanent entry in the library — what a library-wide regeneration job does before
 /// it starts, since it re-attempts every archive anyway.
-pub async fn clear_all(state: &AppState) {
-    let _ = forget_all(&state.redis.config).await;
+pub async fn clear_all(config: &deadpool_redis::Pool) {
+    let _ = forget_all(config).await;
 }
 
 #[cfg(test)]

@@ -44,7 +44,21 @@ async fn start_fingerprints(State(state): State<AppState>) -> Response {
         &state,
         &FINGERPRINTS,
         "fingerprint_backfill",
-        |state, job, cancel| async move { backfill_fingerprints(&state, &job, &cancel).await },
+        |state, job, cancel| async move {
+            // Runs in a `job-worker` child (032).
+            let report = crate::job_worker::job_progress(&state, &job);
+            let in_process_report = report.clone();
+            let cancel = &cancel;
+            crate::job_worker::run_job(
+                &state,
+                crate::job_worker::JobKind::FingerprintBackfill,
+                Value::Null,
+                cancel,
+                crate::job_worker::on_progress(report),
+                |ctx| async move { fingerprint_job(&ctx, cancel, in_process_report, Value::Null).await },
+            )
+            .await
+        },
     )
     .await
 }
@@ -112,12 +126,14 @@ async fn pause(
     }
 }
 
-pub(crate) async fn backfill_fingerprints(
-    state: &AppState,
-    job_id: &str,
+/// Records the directory layer of every archive's page fingerprints; a `job-worker` job.
+pub(crate) async fn fingerprint_job(
+    ctx: &crate::job_worker::JobContext,
     cancel: &CancellationToken,
+    progress: impl Fn(usize, usize),
+    _params: Value,
 ) -> Result<Value, String> {
-    let archives = state
+    let archives = ctx
         .repos
         .archives
         .list_all()
@@ -139,7 +155,7 @@ pub(crate) async fn backfill_fingerprints(
             .build()
             .map_err(|e| e.to_string())?,
     );
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&ctx.library.thumb_dir);
     let mut throttle = crate::recommend_precompute::LoadThrottle::new();
     let (mut done, mut filled, mut failed, mut cancelled) = (0usize, 0usize, 0usize, false);
     for batch in all.chunks(BATCH) {
@@ -177,10 +193,7 @@ pub(crate) async fn backfill_fingerprints(
             }
             done += 1;
         }
-        state
-            .jobs
-            .set_progress(job_id, done as f32 / total.max(1) as f32)
-            .await;
+        progress(done, total);
         pause(&mut throttle, started, cancel).await;
     }
     Ok(json!({

@@ -2240,6 +2240,12 @@ export function useScanDuplicates() {
   })
 }
 
+export function useStopDuplicateScan() {
+  return useMutation({
+    mutationFn: () => sendJson<{ stopped: boolean }>("DELETE", "/database/duplicates/scan"),
+  })
+}
+
 export function useClearDuplicates() {
   const queryClient = useQueryClient()
   return useMutation({

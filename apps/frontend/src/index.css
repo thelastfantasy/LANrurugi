@@ -2456,6 +2456,14 @@ body:has([data-overlay="modal"]) {
     box-sizing: border-box;
   }
 }
+/* Legacy's `.stdbtn` is at least 150px wide; three of those overflow a phone, so there each button
+   is only as wide as its text. */
+@media (max-width: 640px) {
+  .duplicates-actions .stdbtn {
+    min-width: 0;
+    padding: 0 10px 1px;
+  }
+}
 .library-thumb-grid div.id1 {
   width: auto;
   margin: 0;

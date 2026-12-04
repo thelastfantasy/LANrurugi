@@ -40,6 +40,7 @@ flowchart LR
     book["lanrurugi-book-worker<br/>电子书渲染"]
     gpu["lanrurugi-gpu-worker<br/>OCR / 去字"]
     embed["lanrurugi-embed-worker<br/>推荐向量"]
+    jw["lanrurugi-server job-worker<br/>批量重任务（032）"]
     remote["外部站点 / LLM / 分享节点"]
 
     browser -- "/api/*、页面" --> axum
@@ -53,19 +54,22 @@ flowchart LR
     axum <--> book
     axum <--> gpu
     axum <--> embed
+    jobs <--> jw
+    jw --> redis
+    jw --> fs
     deno -- "经宿主中继" --> remote
     axum --> remote
 ```
 
 - **同一个进程**里有 HTTP 服务、后台任务、文件监视、定时器。没有消息队列，也没有独立的 worker 服务。
-- **子进程按需启动**：插件（Deno）、电子书渲染、GPU（OCR/去字）、推荐向量。每类都有自己的进程池和上限，
-  崩溃只影响那一次调用。
+- **子进程按需启动**：插件（Deno）、电子书渲染、GPU（OCR/去字）、推荐向量、批量重任务（`job-worker`，
+  见 5.10）。每类都有自己的进程池和上限，崩溃只影响那一次调用。
 - **部署形态**：Docker 镜像（含 Redis）和原生包（Linux / macOS / FreeBSD，015）。安装位置由
   `crates/lanrurugi-server/src/install_layout.rs` 在启动最早期填好。
 
 服务端子命令（`crates/lanrurugi-server/src/main.rs` 的 `enum Command`）：`serve`、`rebuild-index`、
 `migrate-tags`、`bench`、`formats`、`eval-grouping`、`share-node`、`snapshots`、`reset-safety-password`、
-`telemetry-ingest`。
+`telemetry-ingest`，以及不对外的 `job-worker`（主进程自己启动，见 5.10）。
 
 ---
 
@@ -409,6 +413,13 @@ flowchart LR
 
 - 任务登记在内存里的 `JobRegistry`（`lanrurugi_core::jobs`），Jobs 页读它；重启即清空，持久化的状态
   （下载队列、扫描结果）各自存在 Redis。
+- 一次性的批量重任务在**子进程**里跑（032，`crates/lanrurugi-api/src/job_worker.rs`）：坏档扫描、重复档案
+  扫描、BLAKE3 补算、页面指纹补算、缩略图全量重生成。主进程照常在 `JobRegistry` 建任务，再启动
+  `lanrurugi-server job-worker`；子进程只连 Redis、建仓储和目录（`JobContext`），不建 `AppState`。
+  stdin 第一行是任务描述，之后的 `cancel` 行或 stdin 关闭（主进程没了）都让它停下；stdout 每行一条
+  JSON 消息（进度、阶段、通知、心跳、结果、错误），日志走 stderr 转记到主进程。60 秒没有任何输出就杀掉。
+  子进程启动失败或设了 `LANRURUGI_JOB_WORKER=0` 时，同一份逻辑改在主进程里跑。恢复闸门由主进程看守，
+  关上时向子进程发取消。
 - CPU 重活用自己的 rayon 线程池，最多占约 30% 核心（`recommend_precompute::precompute_worker_budget`），
   后台任务再用 `LoadThrottle` 在主机繁忙时退让。
 - 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。mimalloc 把释放的页留在
@@ -445,3 +456,4 @@ flowchart LR
 | 插件：每个命名空间一把锁、临时声明进程有上限 | `lanrurugi_plugin::pool` | 一个插件等站点时不拖住别的插件（029） |
 | 写入书库目录走 `fsutil::in_dir` | `storage::fsutil` | 并发清理可能删掉分桶目录 |
 | 子进程（book / gpu / embed / Deno）都有池和超时 | 各自 crate | 一次崩溃只影响一次调用 |
+| 批量重任务在 `job-worker` 子进程里跑 | `api::job_worker` | 峰值和碎片不留在主进程，崩溃不连累服务（032） |
