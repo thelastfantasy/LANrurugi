@@ -444,6 +444,18 @@ pub fn list_pages(path: &Path) -> Result<Vec<String>> {
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
     }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        let mut names: Vec<String> = zip
+            .entries
+            .into_iter()
+            .filter(|entry| entry.is_regular_file && is_image_name(&entry.name))
+            .map(|entry| entry.name)
+            .collect();
+        names.sort_by_key(|n| natural_key(n));
+        return Ok(names);
+    }
     let mut archive = RawArchiveReader::open(path)?;
     let mut names = Vec::new();
     while let Some(entry) = archive.next_entry()? {
@@ -501,6 +513,19 @@ pub fn list_all_entries(path: &Path) -> Result<Vec<ArchiveEntryInfo>> {
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
     }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        return Ok(zip
+            .entries
+            .into_iter()
+            .map(|entry| ArchiveEntryInfo {
+                is_page: entry.is_regular_file && is_image_name(&entry.name),
+                name: entry.name,
+                is_regular_file: entry.is_regular_file,
+            })
+            .collect());
+    }
     let mut archive = RawArchiveReader::open(path)?;
     let mut entries = Vec::new();
     while let Some(entry) = archive.next_entry()? {
@@ -537,35 +562,104 @@ const MAX_ZIP_ENTRY_PREALLOC: u64 = 256 * 1024 * 1024;
 /// header this crate rejects. The caller then falls back to the forward scan, so the bytes and the
 /// errors are unchanged wherever the fast path can't prove it agrees.
 fn read_entry_via_zip(path: &Path, entry_name: &str) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name(entry_name).ok()?;
-    let mut bytes = Vec::with_capacity(entry.size().min(MAX_ZIP_ENTRY_PREALLOC) as usize);
-    std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
-    Some(bytes)
+    ZipIndex::open(path)?.read(entry_name, None).ok().flatten()
 }
 
 /// [`read_entries`] via the central directory, in the caller's order. Same fallback contract as
 /// [`read_entry_via_zip`]: `None` means "use the forward scan instead".
 fn read_entries_via_zip(path: &Path, entry_names: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut zip = ZipIndex::open(path)?;
     let mut out = Vec::with_capacity(entry_names.len());
     for name in entry_names {
-        match archive.by_name(name) {
-            Ok(mut entry) => {
-                let mut bytes =
-                    Vec::with_capacity(entry.size().min(MAX_ZIP_ENTRY_PREALLOC) as usize);
-                std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
-                out.push(Some(bytes));
-            }
-            Err(zip::result::ZipError::FileNotFound) => out.push(None),
-            // Encrypted/unsupported/structurally odd: let the libarchive path decide, exactly as
-            // before, rather than inventing a new failure mode here.
-            Err(_) => return None,
-        }
+        // Encrypted/unsupported/structurally odd: let the libarchive path decide, exactly as
+        // before, rather than inventing a new failure mode here.
+        out.push(zip.read(name, None).ok()?);
     }
     Some(out)
+}
+
+/// A ZIP opened through its central directory, its entry names decoded by [`decode_archive_name`]
+/// like every name this module reports. Looking names up here rather than with `zip`'s own
+/// `by_name` matters for a non-UTF-8 (say Shift-JIS) zip: `zip` decodes those names differently,
+/// so `by_name` reported a page that exists as missing.
+struct ZipIndex {
+    archive: zip::ZipArchive<std::fs::File>,
+    /// Every entry in the order its data sits in the file, which is the order a forward scan meets
+    /// them.
+    entries: Vec<ZipIndexEntry>,
+    /// Position in `entries` of the first entry with each name.
+    positions: std::collections::HashMap<String, usize>,
+}
+
+struct ZipIndexEntry {
+    index: usize,
+    name: String,
+    is_regular_file: bool,
+    size: u64,
+    crc32: u32,
+}
+
+/// `zip` could not decompress an entry (encrypted, an unsupported method, a damaged stream): the
+/// caller falls back to libarchive for the whole call.
+struct ZipUnreadable;
+
+impl ZipIndex {
+    /// `None` when `zip` cannot read this file's central directory.
+    fn open(path: &Path) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let mut located = Vec::with_capacity(archive.len());
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index).ok()?;
+            located.push((
+                entry.header_start(),
+                ZipIndexEntry {
+                    index,
+                    name: decode_archive_name(entry.name_raw()),
+                    is_regular_file: !entry.is_dir() && !entry.is_symlink(),
+                    size: entry.size(),
+                    crc32: entry.crc32(),
+                },
+            ));
+        }
+        located.sort_by_key(|(start, _)| *start);
+        let entries: Vec<ZipIndexEntry> = located.into_iter().map(|(_, entry)| entry).collect();
+        let mut positions = std::collections::HashMap::with_capacity(entries.len());
+        for (position, entry) in entries.iter().enumerate() {
+            positions.entry(entry.name.clone()).or_insert(position);
+        }
+        Some(Self {
+            archive,
+            entries,
+            positions,
+        })
+    }
+
+    /// The named entry's bytes, at most `limit` of them; `Ok(None)` when there is no such entry.
+    fn read(
+        &mut self,
+        name: &str,
+        limit: Option<u64>,
+    ) -> std::result::Result<Option<Vec<u8>>, ZipUnreadable> {
+        use std::io::Read;
+        let Some(&position) = self.positions.get(name) else {
+            return Ok(None);
+        };
+        let entry = self
+            .archive
+            .by_index(self.entries[position].index)
+            .map_err(|_| ZipUnreadable)?;
+        let cap = limit
+            .unwrap_or(u64::MAX)
+            .min(entry.size())
+            .min(MAX_ZIP_ENTRY_PREALLOC);
+        let mut bytes = Vec::with_capacity(cap as usize);
+        entry
+            .take(limit.unwrap_or(u64::MAX))
+            .read_to_end(&mut bytes)
+            .map_err(|_| ZipUnreadable)?;
+        Ok(Some(bytes))
+    }
 }
 
 /// Reads the raw bytes of a single named entry (used for thumbnail extraction and every reader
@@ -814,31 +908,17 @@ fn dimensions_of(bytes: &[u8]) -> Option<(u32, u32)> {
 /// [`DIMENSION_PROBE_BYTES`] of its own decompression. `None` under the same conditions as
 /// [`read_entries_via_zip`], so the forward scan then decides.
 fn read_page_dimensions_via_zip(path: &Path, names: &[String]) -> Option<Vec<Option<(u32, u32)>>> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut zip = ZipIndex::open(path)?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let mut bytes = Vec::new();
-        match archive.by_name(name) {
-            Ok(entry) => {
-                entry
-                    .take(DIMENSION_PROBE_BYTES as u64)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-            }
-            Err(zip::result::ZipError::FileNotFound) => {
-                out.push(None);
-                continue;
-            }
-            Err(_) => return None,
-        }
+        let Some(bytes) = zip.read(name, Some(DIMENSION_PROBE_BYTES as u64)).ok()? else {
+            out.push(None);
+            continue;
+        };
         let size = match dimensions_of(&bytes) {
             Some(size) => Some(size),
             None if bytes.len() >= DIMENSION_PROBE_BYTES => {
-                bytes.clear();
-                archive.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
-                dimensions_of(&bytes)
+                dimensions_of(&zip.read(name, None).ok()??)
             }
             None => None,
         };
@@ -866,6 +946,11 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
     for (index, name) in names.iter().enumerate() {
         wanted.entry(name.as_str()).or_default().push(index);
     }
+    if zip_random_access_eligible(path)
+        && let Some(hashed) = hash_entries_via_zip(path, &wanted, names.len())
+    {
+        return Ok(hashed);
+    }
     let mut remaining = wanted.len();
     let mut archive = RawArchiveReader::open(path)?;
     while let Some(entry) = archive.next_entry()? {
@@ -886,6 +971,34 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
         archive.skip_data()?;
     }
     Ok(out)
+}
+
+/// [`hash_entries`] through the central directory, one entry in memory at a time; `None` sends the
+/// caller to the forward scan.
+fn hash_entries_via_zip(
+    path: &Path,
+    wanted: &std::collections::HashMap<&str, Vec<usize>>,
+    count: usize,
+) -> Option<Vec<Option<[u8; 20]>>> {
+    use sha1::{Digest, Sha1};
+    let mut zip = ZipIndex::open(path)?;
+    let mut out = vec![None; count];
+    for (name, indexes) in wanted {
+        let regular = zip
+            .positions
+            .get(*name)
+            .is_some_and(|&position| zip.entries[position].is_regular_file);
+        if !regular {
+            continue;
+        }
+        if let Some(bytes) = zip.read(name, None).ok()? {
+            let digest: [u8; 20] = Sha1::digest(bytes).into();
+            for &index in indexes {
+                out[index] = Some(digest);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// One page's entry as the archive's own directory describes it, read without decompressing it.
@@ -945,24 +1058,18 @@ pub fn page_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
 
 /// `None` when `zip` can't read this file's central directory; the caller walks headers instead.
 fn page_directory_via_zip(path: &Path) -> Option<Vec<DirectoryEntry>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut out = Vec::new();
-    for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index).ok()?;
-        if entry.is_dir() || entry.is_symlink() {
-            continue;
-        }
-        let name = decode_archive_name(entry.name_raw());
-        if is_image_name(&name) {
-            out.push(DirectoryEntry {
-                name,
-                size: Some(entry.size()),
-                crc32: Some(entry.crc32()),
-            });
-        }
-    }
-    Some(out)
+    Some(
+        ZipIndex::open(path)?
+            .entries
+            .into_iter()
+            .filter(|entry| entry.is_regular_file && is_image_name(&entry.name))
+            .map(|entry| DirectoryEntry {
+                name: entry.name,
+                size: Some(entry.size),
+                crc32: Some(entry.crc32),
+            })
+            .collect(),
+    )
 }
 
 /// Finds the first entry whose basename ends with `wanted_suffix` — matches legacy
@@ -979,6 +1086,23 @@ pub fn find_entry_by_suffix(path: &Path, wanted_suffix: &str) -> Result<Option<S
     }
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
+    }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        return Ok(zip
+            .entries
+            .into_iter()
+            .find(|entry| {
+                entry.is_regular_file
+                    && entry
+                        .name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&entry.name)
+                        .ends_with(wanted_suffix)
+            })
+            .map(|entry| entry.name));
     }
     let mut archive = RawArchiveReader::open(path)?;
     while let Some(entry) = archive.next_entry()? {
@@ -1607,6 +1731,31 @@ mod tests {
             read_entry(f.path(), "测试图片.jpg").unwrap(),
             b"fake jpeg content"
         );
+    }
+
+    /// Every ZIP path goes through the central directory now; a page whose name is not UTF-8 must
+    /// still be found under the name [`decode_archive_name`] gives it. `zip`'s own `by_name`
+    /// decoded it differently, so a batch read reported the page as missing.
+    #[test]
+    fn zip_paths_find_a_shift_jis_page_under_the_decoded_name() {
+        let (name_bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode("空白 テスト.jpg");
+        assert!(!had_errors);
+        let content = b"fake jpeg content";
+        let f = make_test_zip_with_raw_name_bytes(&name_bytes, content);
+        let name = "空白 テスト.jpg".to_string();
+        assert_eq!(
+            read_entries(f.path(), std::slice::from_ref(&name)).unwrap(),
+            vec![Some(content.to_vec())]
+        );
+        assert!(hash_entries(f.path(), std::slice::from_ref(&name)).unwrap()[0].is_some());
+        assert_eq!(
+            find_entry_by_suffix(f.path(), "テスト.jpg").unwrap(),
+            Some(name.clone())
+        );
+        let all = list_all_entries(f.path()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, name);
+        assert!(all[0].is_page);
     }
 
     // --- unsupported extension ---
