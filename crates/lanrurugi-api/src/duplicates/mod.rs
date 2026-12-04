@@ -22,7 +22,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use deadpool_redis::redis::AsyncCommands;
 use futures_util::StreamExt;
@@ -36,14 +36,10 @@ use crate::AppState;
 use model::{ArchiveMeta, DecisionRecord, GroupRecord};
 
 const GROUPS_KEY: &str = "LANRURUGI_DUP_GROUPS";
-const LEGACY_GROUPS_KEY: &str = "LRR_DUPLICATE_GROUPS";
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/database/duplicates",
-            get(get_duplicates).delete(clear_duplicates),
-        )
+        .route("/database/duplicates", delete(clear_duplicates))
         .route(
             "/database/duplicates/scan",
             post(scan_duplicates).delete(stop_duplicates),
@@ -397,17 +393,12 @@ async fn store_groups(
 ) -> Result<(), String> {
     let mut conn = ctx.redis.config.get().await.map_err(|e| e.to_string())?;
     let mut pipe = deadpool_redis::redis::pipe();
-    pipe.atomic().del(GROUPS_KEY).del(LEGACY_GROUPS_KEY);
+    pipe.atomic().del(GROUPS_KEY);
     for group in groups {
         pipe.hset(
             GROUPS_KEY,
             group_key(&group.members),
             serde_json::to_string(group).unwrap_or_default(),
-        );
-        pipe.hset(
-            LEGACY_GROUPS_KEY,
-            format!("dupgp_{}", legacy_composite(&group.members)),
-            serde_json::to_string(&group.members).unwrap_or_default(),
         );
     }
     pipe.query_async::<()>(&mut conn)
@@ -605,12 +596,6 @@ pub fn group_key(members: &[String]) -> String {
     let mut sorted = members.to_vec();
     sorted.sort();
     sorted.join(",")
-}
-
-fn legacy_composite(members: &[String]) -> String {
-    let mut sorted = members.to_vec();
-    sorted.sort();
-    sorted.iter().map(|id| &id[..10.min(id.len())]).collect()
 }
 
 async fn load_groups(state: &AppState) -> Vec<GroupRecord> {
@@ -877,61 +862,6 @@ async fn put_decisions(
     axum::Json(json!({"operation": "duplicate_decisions", "success": 1})).into_response()
 }
 
-/// Legacy read endpoint: unchanged shape, still fed by `LRR_DUPLICATE_GROUPS`.
-async fn get_duplicates(State(state): State<AppState>) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "get_duplicates",
-                e.to_string(),
-            )
-        }
-    };
-    let raw_groups: HashMap<String, String> =
-        conn.hgetall(LEGACY_GROUPS_KEY).await.unwrap_or_default();
-    let mut result = Vec::new();
-    for (key, json_ids) in raw_groups {
-        let Ok(ids) = serde_json::from_str::<Vec<String>>(&json_ids) else {
-            continue;
-        };
-        let mut surviving = Vec::new();
-        let mut archives = Vec::new();
-        for id in &ids {
-            match state
-                .repos
-                .archives
-                .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
-                .await
-            {
-                Ok(Some(archive)) => {
-                    surviving.push(id.clone());
-                    archives.push(json!({
-                        "arcid": archive.id,
-                        "title": archive.title,
-                        "tags": archive.tags,
-                        "size": archive.arcsize,
-                        "extension": archive.extension(),
-                        "group_key": key,
-                    }));
-                }
-                _ => continue,
-            }
-        }
-        if surviving.len() < 2 {
-            let _: Result<(), _> = conn.hdel(LEGACY_GROUPS_KEY, &key).await;
-            continue;
-        }
-        if surviving.len() != ids.len() {
-            let value = serde_json::to_string(&surviving).unwrap_or_default();
-            let _: Result<(), _> = conn.hset(LEGACY_GROUPS_KEY, &key, value).await;
-        }
-        result.push(archives);
-    }
-    axum::Json(result).into_response()
-}
-
 async fn clear_duplicates(State(state): State<AppState>) -> Response {
     let Ok(mut conn) = state.redis.config.get().await else {
         return error(
@@ -942,7 +872,6 @@ async fn clear_duplicates(State(state): State<AppState>) -> Response {
     };
     for key in [
         GROUPS_KEY,
-        LEGACY_GROUPS_KEY,
         cover::COVER_HASH_KEY,
         decisions::DECISIONS_KEY,
         review::REVIEW_KEY,
@@ -979,14 +908,5 @@ mod tests {
         let b = vec!["a".to_string(), "b".to_string()];
         assert_eq!(group_key(&a), "a,b");
         assert_eq!(group_key(&a), group_key(&b));
-    }
-
-    #[test]
-    fn legacy_composite_uses_first_ten_chars() {
-        let members = vec!["a".repeat(12), "b".repeat(12)];
-        assert_eq!(
-            legacy_composite(&members),
-            format!("{}{}", "a".repeat(10), "b".repeat(10))
-        );
     }
 }

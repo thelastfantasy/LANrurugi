@@ -71,8 +71,8 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     bootstrap(&redis, &args.library_dir).await?;
     let repos = Repositories::new(&redis);
     // No watcher started (Principle III's file-watching mode is irrelevant here): ingestion for
-    // both the "full scan" and "reindex" comparison operations is driven entirely through
-    // `POST /database/rebuild-index`, exactly like `measure_new_rebuild_index` expects.
+    // both comparison operations is driven entirely through `POST /api/shinobu/rescan`, exactly like
+    // `measure_rescan` expects.
     let scanner = ScannerHandle::new();
     let plugin_options = Arc::new(
         lanrurugi_storage::plugin_options::PluginOptionsRepository::new(redis.config.clone()),
@@ -111,8 +111,8 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     );
 
     // Same long-lived "自动运行" auto-plugin consumer `serve`'s own `main.rs` wires up — kept
-    // consistent here too (rather than a no-op sender) since `rebuild_index`'s handler (what this
-    // bench tool drives its own scans through, per the comment above) always hands it a clone of
+    // consistent here too (rather than a no-op sender) since the rescan handler (what this bench
+    // tool drives its own scans through, per the comment above) always hands it a clone of
     // `state.new_archive_tx`, and legacy's own real deployment also runs auto-plugins during
     // ingestion, so silently skipping that here would make this comparison less representative,
     // not more.

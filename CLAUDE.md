@@ -116,6 +116,19 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   carries JSON-line progress/phase/notice/result messages, a `cancel` line or a closed stdin stops it,
   60 s of silence kills it. `LANRURUGI_JOB_WORKER=0` or a failed spawn runs the same code in-process.
   The duplicate scan can now be stopped (`DELETE /database/duplicates/scan`). See its `tasks.md`.
+- **Code implemented, NAS verification outstanding**: `033-drop-lanraragi-compat` (issue #445; constitution
+  2.0.0). LANraragi comes in only through its exported backup; nothing is kept for LANraragi's sake.
+  `crates/lanrurugi-server/src/upgrade_033.rs` runs in `serve` before requests (where 031's bookmark
+  conversion used to): read-only detection → `pre-upgrade` full snapshot → comma-string `tags` to JSON,
+  pre-031 bookmarks, LANraragi-algorithm archive IDs re-keyed (`rebuild::rekey_one`, bookmarks too),
+  compatibility-only keys deleted (`LRR_DUPLICATE_GROUPS`, `*_BACKUP_031`, `LANRURUGI_AUTO_TAGS`) →
+  `LANRURUGI_UPGRADE_033`, after which a start is one `EXISTS`. The runtime reads only the new shapes:
+  `TagList::from_stored` is JSON-only, and a record whose stored `tags` is unreadable cannot have that
+  field overwritten (`RepositoryError::UnreadableTags`). Backup documents and the LANraragi import still
+  carry comma lists and parse them with `TagList::parse`. Gone: `migrate-tags`, `rebuild-index`,
+  `POST /database/rebuild-index`, `GET /database/duplicates`, `/api/minion/*` (job status is
+  `GET /api/jobs/{id}`), `docs/api/legacy-openapi.yaml` (its 66 operations now live in
+  `docs/api/sidecar/core.yaml`). See its `tasks.md`.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
@@ -276,8 +289,8 @@ constitution Principle II exception (research.md §5), not an oversight. Design 
 `specs/007-guest-restricted-access/{research.md,data-model.md,contracts/,quickstart.md,tasks.md}`.
 
 Stack: Rust (Tokio/Axum/Rayon) backend as a Cargo workspace under `crates/` producing one binary
-(`lanrurugi-server`, with `serve`/`rebuild-index`/`bench` subcommands), Redis reused as-is from
-the legacy deployment, React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query
+(`lanrurugi-server`, with `serve`/`bench`/`snapshots`/… subcommands), Redis (key names inherited from
+LANraragi, but this program's own data — constitution 2.0.0), React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query
 frontend under `apps/frontend/`, Deno-subprocess plugin runtime, `crates/lanrurugi-bench/` for the
 cross-system performance comparison harness. Phase 2 adds `crates/lanrurugi-ocr`,
 `crates/lanrurugi-fontcache`, `crates/lanrurugi-translate`, and

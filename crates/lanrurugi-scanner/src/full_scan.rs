@@ -814,11 +814,15 @@ mod tests {
         let jobs = lanrurugi_core::jobs::JobRegistry::new();
         let job_id = jobs.create("rebuild").await;
 
+        let bookmarks = lanrurugi_storage::bookmarks::BookmarksRepository::new(config_pool.clone());
         let rekey_summary = lanrurugi_storage::rebuild::rekey_all(
-            &archives,
-            &categories,
-            &groupings,
-            &stamps,
+            &lanrurugi_storage::rebuild::RekeyRefs {
+                archives: &archives,
+                categories: &categories,
+                groupings: &groupings,
+                stamps: &stamps,
+                bookmarks: &bookmarks,
+            },
             &jobs,
             &job_id,
         )

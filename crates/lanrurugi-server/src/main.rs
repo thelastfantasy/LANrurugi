@@ -37,12 +37,6 @@ struct Cli {
 enum Command {
     /// Run the Axum server (HTTP API + static frontend + in-process scanner/plugin pool).
     Serve(ServeArgs),
-    /// Recompute archive IDs with the size-aware algorithm, splitting any historically
-    /// false-merged pairs (User Story 6).
-    RebuildIndex(RebuildIndexArgs),
-    /// Rewrite every archive's stored `tags` from the legacy comma string to the object shape
-    /// that carries each tag's own "a person typed this" mark. One-shot; safe to re-run.
-    MigrateTags(MigrateTagsArgs),
     /// Run the concurrency/throughput benchmark against a synthetic library (User Story 8 — not
     /// yet implemented).
     Bench(BenchArgs),
@@ -182,22 +176,6 @@ struct ServeArgs {
 }
 
 #[derive(clap::Args)]
-struct RebuildIndexArgs {
-    #[arg(
-        long,
-        env = "LANRURUGI_REDIS_URL",
-        default_value = DEFAULT_REDIS_URL
-    )]
-    redis_url: String,
-
-    #[arg(long, env = "LANRURUGI_LIBRARY_PATH", default_value = "./library")]
-    library_path: PathBuf,
-
-    #[arg(long, env = "LANRURUGI_THUMB_DIR", default_value = "./thumb")]
-    thumb_dir: PathBuf,
-}
-
-#[derive(clap::Args)]
 struct ResetSafetyPasswordArgs {
     #[arg(
         long,
@@ -307,8 +285,6 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             lanrurugi_server::capabilities::log_summary(&args.deno_bin);
             serve(args).await
         }
-        Command::RebuildIndex(args) => rebuild_index(args).await,
-        Command::MigrateTags(args) => migrate_tags(args).await,
         Command::ResetSafetyPassword(args) => reset_safety_password(args).await,
         Command::EvalGrouping(args) => lanrurugi_server::cli::eval_grouping::run(args).await,
         Command::ShareNode(args) => lanrurugi_server::cli::share_node::run(args).await,
@@ -514,16 +490,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let bookmarks = Arc::new(lanrurugi_storage::bookmarks::BookmarksRepository::new(
         redis.config.clone(),
     ));
-    // 031: pre-031 bookmarks become records in one step, before anything reads them. A failure is
-    // fatal: every later read and write assumes the new shape.
-    let migrated = bookmarks.migrate_legacy().await?;
-    if migrated.converted > 0 || migrated.unreadable > 0 {
-        tracing::info!(
-            converted = migrated.converted,
-            unreadable = migrated.unreadable,
-            "bookmarks converted to the 031 record format"
-        );
-    }
+    // 033 (constitution 2.0.0): LANraragi-era shapes still in the library are converted once, after a
+    // snapshot, before anything reads them. A failure is fatal: the runtime reads only new shapes.
+    let upgrade = lanrurugi_server::upgrade_033::run(
+        &redis,
+        &args.library_path,
+        &lanrurugi_search::Equivalence::default(),
+    )
+    .await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -569,7 +543,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // watcher's own *rekey* path, `update_filemap_entry`, deliberately does not — see
     // `pipeline::run`'s own docs). This mechanism was entirely missing from this port until now.
     // The channel's sender lives on `AppState` itself (`new_archive_tx`) so every other call site
-    // that starts/restarts the watcher or a full scan (`shinobu.rs`, `database.rs::rebuild_index`)
+    // that starts/restarts the watcher or a full scan (`shinobu.rs`, the LANraragi import's rebuild)
     // can hand this same long-lived consumer a clone, instead of each spawning its own.
     let (new_archive_tx, mut new_archive_rx) =
         tokio::sync::mpsc::unbounded_channel::<lanrurugi_scanner::events::IngestEvent>();
@@ -660,6 +634,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         activity_dedup,
         import_snapshots,
     };
+
+    if let Some(report) = upgrade.filter(|r| r.snapshot.is_some()) {
+        lanrurugi_api::activity::record_manual(
+            &state,
+            None,
+            lanrurugi_storage::activity::action_types::DATABASE_UPGRADE,
+            lanrurugi_storage::activity::ActivityTarget {
+                id: None,
+                label: report.snapshot.clone(),
+                kind: Some("database".to_string()),
+            },
+            lanrurugi_storage::activity::Outcome::Success,
+            None,
+            serde_json::to_value(&report).ok(),
+        )
+        .await;
+    }
 
     // 031: every bookmark and stamp records which page it is on, once; reads archive files, so it
     // runs in the background and shows on the Jobs page.
@@ -1276,22 +1267,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
     }
 
-    // A cold start's `library_path` may already contain files the notify-based watcher above
-    // will never see on its own — it only reacts to filesystem events from this point forward,
-    // matching legacy's own reactive Shinobu. Legacy *also* does exactly this one-time
-    // `update_filemap` walk on boot (`~/LANraragi/lib/Shinobu.pm::initialize_from_new_process`),
-    // which this rewrite was missing entirely (previously only reachable via the explicit
-    // `rebuild-index` CLI subcommand or `POST /database/rebuild-index` — an admin had to remember
-    // to run one of those by hand after every restart with new files already in place, e.g. a
-    // freshly-mounted volume). Deliberately just `full_scan`, not `rebuild_index`'s full
-    // `rekey_all` + `full_scan` pair — `rekey_all` re-hashes *every already-tracked* archive to
-    // detect silent content changes, a Rust-rewrite-only consistency check (User Story 6) with no
-    // legacy equivalent at all; legacy's own startup scan never re-validates already-tracked
-    // paths, matching `full_scan`'s own cheap path-only pre-filter (see that module's docs) —
-    // running `rekey_all` unconditionally on every boot too would reintroduce the exact
-    // whole-library-rehash cost this is meant to avoid. Spawned as a background job rather than
-    // awaited here, so a large existing library doesn't delay this process from accepting
-    // connections.
+    // A cold start's `library_path` may already contain files the notify-based watcher above will
+    // never see on its own (it reacts to events from now on), so one `full_scan` walk runs on boot,
+    // as LANraragi's Shinobu does. Path-only: already-tracked archives are not re-hashed. A background
+    // job, so a large library does not delay accepting connections.
     {
         let job_id = jobs.create("startup_scan").await;
         let jobs = jobs.clone();
@@ -1814,113 +1793,5 @@ async fn reset_safety_password(args: ResetSafetyPasswordArgs) -> anyhow::Result<
     println!(
         "safety password cleared ({removed} lockout key(s) removed); set a new one in Settings"
     );
-    Ok(())
-}
-
-#[derive(clap::Args)]
-struct MigrateTagsArgs {
-    /// Bare `redis://host:port`, same shape as `serve`'s own (LANrurugi selects the logical
-    /// databases itself).
-    #[arg(
-        long,
-        env = "LANRURUGI_REDIS_URL",
-        default_value = DEFAULT_REDIS_URL
-    )]
-    redis_url: String,
-}
-
-/// `lanrurugi migrate-tags`: converts pre-object-shape `tags` fields in place. Every tag ends up
-/// unmarked ("plugin-added") because the old shape recorded no origin at all; nothing else about
-/// an archive changes.
-async fn migrate_tags(args: MigrateTagsArgs) -> anyhow::Result<()> {
-    let redis = RedisDbs::connect(&args.redis_url)?;
-    let report = lanrurugi_storage::tag_migration::migrate_legacy_tags(&redis.archive).await?;
-    tracing::info!(
-        scanned = report.scanned,
-        converted = report.converted,
-        marked_manual = report.marked_manual,
-        "Tag migration complete"
-    );
-    Ok(())
-}
-
-async fn rebuild_index(args: RebuildIndexArgs) -> anyhow::Result<()> {
-    let redis = RedisDbs::connect(&args.redis_url)?;
-    let repos = Repositories::new(&redis);
-    let jobs = JobRegistry::new();
-    let job_id = jobs.create("rebuild_index").await;
-
-    tracing::info!("Recomputing archive IDs...");
-    let rekey_summary = lanrurugi_storage::rebuild::rekey_all(
-        &repos.archives,
-        &repos.categories,
-        &repos.groupings,
-        &repos.stamps,
-        &jobs,
-        &job_id,
-    )
-    .await?;
-    tracing::info!(
-        rekeyed = rekey_summary.rekeyed.len(),
-        unchanged = rekey_summary.unchanged,
-        missing_file = rekey_summary.missing_file,
-        "Re-key pass complete"
-    );
-
-    tracing::info!("Scanning library for previously-invisible files...");
-    // `None`: this is the standalone `rebuild-index` CLI subcommand, a one-shot maintenance tool
-    // with no `AppState`/Deno plugin pool constructed at all (unlike `serve`'s own startup scan,
-    // which has a live one to thread through) — nothing here could run a metadata plugin even if
-    // asked to.
-    let equivalence = std::sync::Arc::new(lanrurugi_search::Equivalence::default());
-    let scan_summary = lanrurugi_scanner::full_scan::full_scan(
-        &args.library_path,
-        &redis.scanner,
-        equivalence.clone(),
-        &args.thumb_dir,
-        &jobs,
-        &job_id,
-        None,
-        None,
-    )
-    .await;
-    tracing::info!(
-        scanned = scan_summary.scanned,
-        newly_catalogued = scan_summary.catalogued,
-        errors = scan_summary.errors,
-        "Full scan complete"
-    );
-    lanrurugi_core::memory::release_free_heap_soon("full scan finished");
-
-    tracing::info!("Healing pagecount/arcsize for archives left corrupted by past ingest races...");
-    let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(&repos.archives).await;
-    tracing::info!(
-        checked = heal_summary.checked,
-        healed = heal_summary.healed,
-        failed = heal_summary.failed,
-        skipped_known_failed = heal_summary.skipped_known_failed,
-        "Pagecount heal complete"
-    );
-
-    // Issue #67: same unconditional backfill as `POST /database/rebuild-index` — see that
-    // handler's own comment on why this doesn't gate behind `rekey_summary.rekeyed` being
-    // non-empty.
-    tracing::info!("Backfilling archive-to-category/tankoubon reverse indexes...");
-    lanrurugi_storage::rebuild::backfill_reverse_indexes(&repos.categories, &repos.groupings)
-        .await?;
-    tracing::info!("Reverse-index backfill complete");
-
-    tracing::info!("Rebuilding canonical folded search indexes...");
-    lanrurugi_search::indexer::rebuild_folded_indexes(
-        &repos.archives,
-        &repos.groupings,
-        &redis.search,
-        &equivalence,
-    )
-    .await?;
-    lanrurugi_search::indexer::set_fold_fingerprint(&redis.search, &equivalence.fingerprint())
-        .await?;
-    tracing::info!("Canonical folded search indexes rebuilt");
-
     Ok(())
 }

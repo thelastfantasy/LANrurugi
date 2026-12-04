@@ -313,7 +313,7 @@ impl TagList {
         Self(keep_one_per_namespace(tags))
     }
 
-    /// Parse the legacy comma-separated shape. Every tag is automatic.
+    /// Parse a comma-separated list (API input, LANraragi's stored shape). Every tag is automatic.
     pub fn parse(tags: &str) -> Self {
         Self::new(
             tags.split(',')
@@ -325,34 +325,29 @@ impl TagList {
     }
 
     /// The tag names exactly as `raw` stores them, before the one-value rule: how the clean-up
-    /// tells a stored record that still carries two `date_added:` values.
+    /// tells a stored record that still carries two `date_added:` values. Empty when unreadable.
     pub fn stored_names(raw: &str) -> Vec<String> {
-        if raw.trim_start().starts_with('[')
-            && let Ok(tags) = serde_json::from_str::<Vec<Tag>>(raw)
-        {
-            return tags.into_iter().map(|t| t.tag).collect();
-        }
-        raw.split(',')
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .collect()
+        serde_json::from_str::<Vec<Tag>>(raw)
+            .map(|tags| tags.into_iter().map(|t| t.tag).collect())
+            .unwrap_or_default()
     }
 
-    /// Read the stored field: the JSON array this version writes, or the legacy comma string.
-    pub fn from_stored(raw: &str) -> Self {
-        let trimmed = raw.trim_start();
-        if trimmed.starts_with('[') {
-            match serde_json::from_str(raw) {
-                Ok(list) => list,
-                Err(e) => {
-                    tracing::warn!(error = %e, "unreadable stored tags, falling back to the legacy shape");
-                    Self::parse(raw)
-                }
-            }
-        } else {
-            Self::parse(raw)
+    /// The stored field, which is the JSON array this version writes; an empty field is an empty
+    /// list. The comma string LANraragi stored is converted once at start-up (033) and is an
+    /// error here.
+    pub fn try_from_stored(raw: &str) -> Result<Self, serde_json::Error> {
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
         }
+        serde_json::from_str(raw)
+    }
+
+    /// [`Self::try_from_stored`], an unreadable value logged and read as no tags.
+    pub fn from_stored(raw: &str) -> Self {
+        Self::try_from_stored(raw).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "unreadable stored tags; read as none");
+            Self::default()
+        })
     }
 
     /// The JSON array this version stores.

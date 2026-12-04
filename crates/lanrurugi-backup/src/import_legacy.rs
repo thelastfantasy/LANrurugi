@@ -735,7 +735,7 @@ async fn import_from_legacy_inner(
                 archive.title = title;
                 // Pass 1 strips the legacy `date_added:` from every mode; in overwrite mode that would
                 // otherwise leave the archive with none at all, so re-attach this instance's own.
-                archive.tags = lanrurugi_core::entities::TagList::from_stored(&if on_existing
+                archive.tags = lanrurugi_core::entities::TagList::parse(&if on_existing
                     == ImportConflictMode::Overwrite
                 {
                     attach_newest_date_added(&archive.tags.as_string(), tags)

@@ -1,0 +1,3595 @@
+# The endpoints LANrurugi inherited from LANraragi, documented here since 033 stopped
+# reading LANraragi's own OpenAPI file (constitution 2.0.0, Principle II). Taken from
+# LANraragi's tools/openapi.yaml (MIT licence, https://github.com/Difegue/LANraragi) on
+# 2026-12-04; maintained here from now on, and changed together with the endpoints.
+/api/archives:
+  get:
+    operationId: getAllArchives
+    summary: Get all Archives
+    description: 'Returns a list of all Archives in the database. This doesn''t include Tankoubons by
+      design.  You can use the IDs of this JSON with the other endpoints.
+
+      '
+    tags:
+    - archives
+    responses:
+      '200':
+        description: Array of archives
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/ArchiveMetadataJson'
+/api/archives/untagged:
+  get:
+    operationId: getUntaggedArchives
+    summary: Get all untagged archives
+    description: 'Get Archives that don''t have any tags recorded.  This follows the same rules as the
+      Batch Tagging filter and will include Archives that have parody:, date_added:, series: or artist:
+      tags.
+
+      '
+    tags:
+    - archives
+    responses:
+      '200':
+        description: Array of archive IDs
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/ArchiveId'
+            example:
+            - d1858d5dc36925aa66be072a97817650d39de166
+            - c3458d5dc36925da93be072a97817650d39de166
+            - 28697b96f0ac5858be2614ed10ca47742c9522fd
+/api/archives/{id}:
+  delete:
+    operationId: deleteArchive
+    summary: Delete archive
+    description: "Delete both the archive metadata and the file stored on the server.  \n\U0001F64F Please\
+      \ ask your user for confirmation before invoking this endpoint."
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Archive deleted response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  description: Name of the operation
+                  enum:
+                  - delete_archive
+                id:
+                  $ref: '#/components/schemas/ArchiveId'
+                  description: ID of the archive
+                filename:
+                  type: string
+                  description: Filename of the deleted archive
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if operation was successful, else 0
+              example:
+                operation: delete_archive
+                success: 1
+                id: 75d18ce470dc99f83dc355bdad66319d1f33c82b
+                filename: big_chungus.zip
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: Locked resource response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/categories:
+  get:
+    operationId: getArchiveCategories
+    summary: Get archive categories
+    description: Get all the Categories which currently refer to this Archive ID.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        type: string
+        oneOf:
+        - $ref: '#/components/schemas/ArchiveId'
+        - $ref: '#/components/schemas/TankoubonId'
+    responses:
+      '200':
+        description: Archive categories
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                categories:
+                  type: array
+                  description: Array of category metadata
+                  items:
+                    $ref: '#/components/schemas/CategoryMetadataJson'
+                operation:
+                  type: string
+                  description: Name of the operation
+                  enum:
+                  - find_arc_categories
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if operation was successful, else 0
+              example:
+                operation: find_arc_categories
+                success: 1
+                categories:
+                - id: SET_1613080290
+                  name: My great category
+                  pinned: 0
+                  search: null
+                  archives:
+                  - 0d50858d727723d856d2ab78564bb8e906e65f14
+                  - 7f03b8b1f337e1e42b2c2890533c0de7479d41ca
+                - id: SET_1613080294
+                  name: My other category
+                  pinned: 1
+                  search: null
+                  archives:
+                  - 0d50858d727723d856d2ab78564bb8e906e65f14
+                  - 75d18ce470dc99f83dc355bdad66319d1f33c82b
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/download:
+  get:
+    operationId: downloadArchive
+    summary: Download archive
+    description: Download an Archive from the server.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to download.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Archive file
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: download_archive
+              error: No archive ID specified.
+              success: 0
+/api/archives/{id}/files:
+  get:
+    operationId: getFiles
+    summary: Extract an Archive
+    description: Get a list of URLs pointing to the images contained in an archive.  If necessary, this
+      endpoint also launches a background Minion job to extract the archive so it is ready for reading.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: force
+      in: query
+      required: false
+      description: Force a full background re-extraction of the Archive. Existing cached files might still
+        be used in subsequent `/api/archives/:id/page` calls until the Archive is fully re-extracted.
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: You get page URLs, and the ID of the background extract job.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job:
+                  type: integer
+                  description: ID of the background extract job
+                pages:
+                  type: array
+                  items:
+                    type: string
+                    description: Page URLs
+            example:
+              job: 561
+              pages:
+              - .\/api\/archives\/28697b96f0ac5858be2614ed10ca47742c9522fd\/page&path=00.jpg
+              - .\/api\/archives\/28697b96f0ac5858be2614ed10ca47742c9522fd\/page&path=01.jpg
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: get_file_list
+              error: No archive ID specified.
+              success: 0
+/api/archives/{id}/files/thumbnails:
+  post:
+    operationId: queueArchivePageThumbnailExtraction
+    summary: Extract page thumbnails
+    description: "Create thumbnails for every page of a given Archive.   This endpoint will queue generation\
+      \ of the thumbnails in the background.  \n\nIf all thumbnails are detected as already existing,\
+      \ the call will return HTTP code 200.  \nThis endpoint can be called multiple times -- If a thumbnailing\
+      \ job is already in progress for the given ID, it'll just give you the ID for that ongoing job."
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: force
+      in: query
+      required: false
+      description: Whether to force regeneration of all thumbnails even if they already exist.
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: If thumbnails are already extracted and `force=0`
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                operation:
+                  type: string
+                  description: Name of operation
+                  enum:
+                  - generate_page_thumbnails
+                success:
+                  type: integer
+                  description: Returns 1 if operation was successful, else 0
+                  enum:
+                  - 0
+                  - 1
+              example:
+                message: No job queued, all thumbnails already exist.
+                operation: generate_page_thumbnails
+                success: 1
+      '202':
+        description: The thumbnails are queued for extraction. You can use `/api/jobs/{id}` to track
+          progress, by looking at `notes->progress` and `notes->pages`.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MinionJobResponse'
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/isnew:
+  delete:
+    operationId: clearNewArchiveFlag
+    summary: Clear Archive New flag
+    description: Clears the "New!" flag on an archive.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Successful response
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - operation
+              - success
+              properties:
+                id:
+                  $ref: '#/components/schemas/ArchiveId'
+                  description: ID of the archive
+                operation:
+                  type: string
+                  description: Name of the operation
+                  enum:
+                  - clear_new
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if successful, else 0
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: Locked resource response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: setNewArchiveFlag
+    summary: Set Archive New flag
+    description: Sets/Restores the "New!" flag on an archive.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Successful response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: Locked resource response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/metadata:
+  get:
+    operationId: getArchiveMetadata
+    summary: Get archive metadata
+    description: Get Metadata (title, tags) for a given Archive.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Archive metadata
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveMetadataJson'
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/page:
+  get:
+    operationId: getPage
+    summary: Get an archive page
+    description: Get an archive page. This call is mainly used alongside `/api/archives/files`.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to download.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: path
+      in: query
+      required: true
+      description: Path to the image.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Archive page
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/stamps:
+  get:
+    operationId: stampedPages
+    summary: Get pages that contain at least one stamp in the archive
+    description: Get pages that contain at least one stamp in the archive.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the archive.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StampsResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/stamps/{index}:
+  get:
+    operationId: stampsByPage
+    summary: Get the stamps linked to the page
+    description: Get the stamps linked to the page.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the archive.
+      schema:
+        type: string
+    - name: index
+      in: path
+      required: true
+      description: Page of the archive.
+      schema:
+        type: integer
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                result:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/StampsData'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: addStamp
+    summary: Add a stamp annotation
+    description: Add a new Stamp to the page at the given coordinates.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the archive.
+      schema:
+        type: string
+    - name: index
+      in: path
+      required: true
+      description: Page of the archive.
+      schema:
+        type: integer
+    - name: content
+      in: query
+      required: false
+      description: Text of the stamp.
+      schema:
+        type: string
+    - name: position
+      in: query
+      required: false
+      description: Position of the stamp in the page.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - add_stamp
+                stamp_id:
+                  type: string
+                  description: Stamp ID
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/tankoubons:
+  get:
+    operationId: getArchiveTankoubons
+    summary: Get archive tankoubons
+    description: Get all the Tankoubons which currently refer to this Archive ID.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Archive tankoubons
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tankoubons:
+                  type: array
+                  description: Array of tankoubon IDs
+                  items:
+                    $ref: '#/components/schemas/TankoubonId'
+                operation:
+                  type: string
+                  description: Name of the operation
+                  enum:
+                  - find_arc_tankoubons
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if operation was successful, else 0
+              example:
+                operation: find_arc_tankoubons
+                success: 1
+                tankoubons:
+                - TANK_1688616437
+                - TANK_1688693913
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/archives/{id}/thumbnail:
+  get:
+    operationId: getArchiveThumbnail
+    summary: Get archive thumbnail
+    description: Get a Thumbnail image for a given Archive. This endpoint will return a placeholder image
+      if it doesn't already exist. If you want to queue generation of the thumbnail in the background,
+      you can use the no_fallback query parameter. This will give you a background job ID instead of the
+      placeholder.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the archive to process
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: no_fallback
+      in: query
+      required: false
+      description: Disables the placeholder image, queues the thumbnail for extraction and returns a JSON
+        with code 202. This parameter does nothing if the image already exists. (You will get the image
+        with code 200 no matter what)
+      schema:
+        type: string
+        enum:
+        - 'true'
+        - 'false'
+    - name: page
+      in: query
+      required: false
+      description: Specify which page you want to get a thumbnail for. Defaults to the cover, aka page
+        1.
+      schema:
+        type: integer
+        minimum: 0
+    responses:
+      '200':
+        description: If the thumbnail was already extracted, you get it directly.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      '202':
+        description: The thumbnail is queued for extraction. Use `/api/jobs/{id}` to track when your
+          thumbnail is ready.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MinionJobResponse'
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: serve_thumbnail
+              error: No archive ID specified.
+              success: 0
+  put:
+    operationId: updateArchiveThumbnail
+    summary: Update archive thumbnail
+    description: Update the cover thumbnail for the given Archive. You can specify a page number to use
+      as the thumbnail, or you can use the default thumbnail.
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: page
+      in: query
+      required: false
+      description: Page you want to make the thumbnail out of. Defaults to 1.
+      schema:
+        type: integer
+    responses:
+      '200':
+        description: Archive thumbnail updated
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  description: Name of operation
+                  enum:
+                  - update_thumbnail
+                success:
+                  type: integer
+                  description: Returns 1 if operation was successful, else 0
+                  enum:
+                  - 0
+                  - 1
+                new_thumbnail:
+                  type: string
+                  description: New thumbnail URL
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: update_thumbnail
+              error: No archive ID specified.
+              success: 0
+/api/archives/{id}/toc:
+  delete:
+    operationId: deleteArchiveToc
+    summary: Remove entry from Archive Table of Contents
+    description: 'Delete an entry from the Table of Contents of a given Archive.  '
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: page
+      in: query
+      required: true
+      description: Page number of the chapter/section to delete.
+      schema:
+        type: integer
+    responses:
+      '200':
+        description: Archive TOC updated
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: remove_toc
+              success: 1
+              successMessage: Removed ToC entry for page 143.
+      '400':
+        description: No archive ID response or other error
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: Locked resource response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: addArchiveToc
+    summary: Add entry to Archive Table of Contents
+    description: 'Add an entry to the Table of Contents of a given Archive.   The ToC is stored as a JSON-encoded
+      key-value array mapping a page to a title for the chapter/section starting at that page.  '
+    tags:
+    - archives
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Archive to process.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: page
+      in: query
+      required: true
+      description: Page number where the chapter/section starts.
+      schema:
+        type: integer
+    - name: title
+      in: query
+      required: true
+      description: Title of the chapter/section.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Archive TOC updated
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: update_toc
+              success: 1
+              successMessage: Added ToC entry for page 143.
+      '400':
+        description: No archive ID response or other error
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: Locked resource response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/categories:
+  get:
+    operationId: getCategoryList
+    summary: Get all Categories
+    description: Get all the categories saved on the server.
+    tags:
+    - categories
+    responses:
+      '200':
+        description: Categories
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/CategoryMetadataJson'
+  put:
+    operationId: createCategory
+    summary: Create a Category
+    description: Create a new Category.
+    tags:
+    - categories
+    requestBody:
+      required: false
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required:
+            - name
+            properties:
+              name:
+                type: string
+                description: Name of the Category.
+              search:
+                type: string
+                description: Matching predicate, if creating a Dynamic Category.
+              pinned:
+                type: boolean
+                description: Add this parameter if you want the created category to be pinned.
+        multipart/form-data:
+          schema:
+            type: object
+            required:
+            - name
+            properties:
+              name:
+                type: string
+                description: Name of the Category.
+              search:
+                type: string
+                description: Matching predicate, if creating a Dynamic Category.
+              pinned:
+                type: boolean
+                description: Add this parameter if you want the created category to be pinned.
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - create_category
+                category_id:
+                  description: ID of the created Category
+                  $ref: '#/components/schemas/CategoryId'
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/categories/{id}:
+  delete:
+    operationId: deleteCategory
+    summary: Delete Category
+    tags:
+    - categories
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The category ID is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  get:
+    operationId: getCategory
+    summary: Get a single Category
+    description: Get the details of the specified category ID.
+    tags:
+    - categories
+    responses:
+      '200':
+        description: Category
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryMetadataJson'
+  put:
+    operationId: updateCategory
+    summary: Update Category
+    description: Modify a Category.
+    tags:
+    - categories
+    requestBody:
+      required: false
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            properties:
+              name:
+                type: string
+                description: New name of the Category
+              search:
+                type: string
+                description: Predicate. Trying to add a predicate to a category that already contains
+                  Archives will give you an error.
+              pinned:
+                type: boolean
+                description: Add this argument to pin the Category. If you don't, the category will be
+                  unpinned on update.
+        multipart/form-data:
+          schema:
+            type: object
+            properties:
+              name:
+                type: string
+              search:
+                type: string
+              pinned:
+                type: boolean
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - update_category
+                category_id:
+                  $ref: '#/components/schemas/CategoryId'
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Category is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/categories/{id}/{archive}:
+  delete:
+    operationId: removeFromCategory
+    summary: Remove an Archive from a Category
+    description: Remove an Archive ID from a Category.
+    tags:
+    - categories
+    parameters:
+    - name: id
+      in: path
+      description: Category ID to remove from.
+      required: true
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    - name: archive
+      description: Archive ID to remove.
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The category ID is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: addToCategory
+    summary: Add an Archive to a Category
+    description: Adds the specified Archive ID (see Archive API) to the given Category.
+    tags:
+    - categories
+    parameters:
+    - name: id
+      in: path
+      description: Category ID to add to.
+      required: true
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    - name: archive
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The category ID is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/database/backup:
+  get:
+    operationId: getBackupJson
+    summary: Get a backup JSON
+    description: "Scans the entire database and returns a backup in JSON form.   Consider using the POST\
+      \ variant if your database is large, as this basic GET endpoint might time out if it takes too long\
+      \ to generate the backup.  \nThis backup can be reimported manually through the Backup and Restore\
+      \ feature."
+    tags:
+    - database
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                archives:
+                  type: array
+                  description: Array of archive metadata
+                  items:
+                    $ref: '#/components/schemas/BackupArchiveMetadataJson'
+                categories:
+                  type: array
+                  description: Array of category metadata
+                  items:
+                    $ref: '#/components/schemas/BackupCategoryMetadataJson'
+                tankoubons:
+                  type: array
+                  description: Array of tankoubon metadata
+                  items:
+                    $ref: '#/components/schemas/TankoubonBackupJson'
+              example:
+                archives:
+                - arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
+                  title: Fate GO MEMO
+                  tags: parody:fate grand order, group:wadamemo, artist:wada rco, artbook, full color,
+                    super:test, date_added:1553537258
+                  summary: null
+                  thumbhash: ec2a0ca3a3da67a9390889f0910fe494241faa9a
+                  filename: FateGOMEMO
+                - arcid: d1858d5dc36925aa66be072a97817650d39de166
+                  title: test title
+                  tags: ''
+                  summary: null
+                  thumbhash: 9846bb6d62949b56545c42e88d8010446b65702e
+                  filename: (Memes)9B789D38B0784C5FBC9D59A9F24D20F2
+                categories:
+                - archives: []
+                  catid: SET_1749925633
+                  name: english
+                  search: language:english
+                tankoubons:
+                - tankid: TANK_1749925516
+                  name: sailor moon
+                  archives:
+                  - 28697b96f0ac5858be2614ed10ca47742c9522fd
+                  - d1858d5dc36925aa66be072a97817650d39de166
+  post:
+    operationId: queueBackupJob
+    summary: Queue a backup job
+    description: "Queues a Minion job to generate a backup JSON file.  \nUse the returned job ID to check\
+      \ progress and download the file once complete."
+    tags:
+    - database
+    responses:
+      '200':
+        description: Enqueued job
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - queue_backup
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                job:
+                  type: integer
+              example:
+                job: 42
+                operation: queue_backup
+                success: 1
+/api/database/backup/{jobid}:
+  get:
+    operationId: downloadBackup
+    summary: Download backup JSON from completed job
+    description: Downloads the backup JSON file generated by a completed backup job.
+    tags:
+    - database
+    parameters:
+    - name: jobid
+      in: path
+      required: true
+      description: ID of the completed backup job.
+      schema:
+        type: integer
+    - name: format
+      in: query
+      required: false
+      description: Format of the returned backup. Defaults to `file`. `json` will return the backup as
+        a JSON response.
+      schema:
+        type: string
+        enum:
+        - json
+        - file
+    responses:
+      '200':
+        description: Backup JSON file
+        content:
+          application/json:
+            schema:
+              type: object
+      '400':
+        description: Job not found or not completed
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/database/clean:
+  post:
+    operationId: cleanDatabase
+    summary: Clean the Database
+    description: "Cleans the Database, hiding then removing entries for files that are no longer on the\
+      \ filesystem.  \nEntries that are no longer on the filesystem are only unlinked at first so they\
+      \ don't appear in the UI -- A subsequent run of this cleanup will **delete** unlinked entries."
+    tags:
+    - database
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  description: Name of the operation
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if operation successful, else 0.
+                deleted:
+                  type: integer
+                  description: Amount of unlinked DB entries that were deleted
+                unlinked:
+                  type: integer
+                  description: Amount of live DB entries that got unlinked - Run Clean again to delete
+                    them.
+/api/database/drop:
+  post:
+    operationId: dropDatabase
+    summary: Drop the Database
+    description: 'Delete the entire database, including user preferences.
+
+      This is a rather dangerous endpoint, invoking it might lock you out of the server as a client!'
+    tags:
+    - database
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/database/isnew:
+  delete:
+    operationId: clearNewAll
+    summary: Clear All "New" flags
+    description: Clears the "New!" flag on all archives.
+    tags:
+    - database
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/database/restore:
+  post:
+    operationId: queueRestoreJob
+    summary: Queue a restore job
+    description: "Queues a Minion job to restore from a backup JSON file.  \nUse the returned job ID to\
+      \ check progress."
+    tags:
+    - database
+    requestBody:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            properties:
+              file:
+                type: string
+                format: binary
+                description: Backup JSON file to restore
+            required:
+            - file
+    responses:
+      '200':
+        description: Enqueued job
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - queue_restore
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                job:
+                  type: integer
+              example:
+                job: 43
+                operation: queue_restore
+                success: 1
+      '400':
+        description: Invalid request
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/database/stats:
+  get:
+    operationId: getStatistics
+    summary: Get Statistics
+    description: Get tags from the database, with a value symbolizing their prevalence.
+    tags:
+    - database
+    parameters:
+    - name: minweight
+      in: query
+      required: false
+      description: "Add this parameter if you want to only get tags whose weight is at least the given\
+        \ minimum.  \nDefault is 1 if not specified, to get all tags."
+      schema:
+        type: integer
+    - name: hide_excluded_namespaces
+      in: query
+      required: false
+      description: Set to true to exclude namespaces configured in server settings from the results. Default
+        behavior returns all tags.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                required:
+                - text
+                properties:
+                  namespace:
+                    type:
+                    - string
+                    - 'null'
+                    description: Namespace of the tag
+                  text:
+                    type: string
+                    description: The tag itself
+                  weight:
+                    type: integer
+                    description: Weight of the tag in the database
+            example:
+            - namespace: character
+              text: jeanne alter
+              weight: 2
+            - namespace: character
+              text: xuanzang
+              weight: 2
+            - namespace: parody
+              text: fate grand order
+              weight: 3
+            - namespace: null
+              text: artbook
+              weight: 3
+/api/download_url:
+  post:
+    operationId: downloadUrl
+    summary: Queue a URL download
+    description: Add a URL to be downloaded by the server and added to its library.
+    tags:
+    - misc
+    parameters:
+    - name: url
+      in: query
+      description: URL to download
+      required: false
+      schema:
+        type: string
+        format: uri
+    - name: catid
+      in: query
+      required: false
+      description: Category ID to add the downloaded URL to.
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    requestBody:
+      required: false
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required:
+            - url
+            properties:
+              url:
+                description: URL to download
+                type: string
+                format: uri
+              catid:
+                $ref: '#/components/schemas/CategoryId'
+                description: Category ID to add the downloaded URL to.
+    responses:
+      '200':
+        description: Enqueued job
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - download_url
+                url:
+                  type: string
+                  description: URL queued for download
+                category:
+                  type:
+                  - string
+                  - 'null'
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                job:
+                  type: integer
+              example:
+                job: 86
+                operation: download_url
+                success: 1
+                url: https://example.com
+      '400':
+        description: Bad request
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/info:
+  get:
+    operationId: getServerInfo
+    summary: Get server info
+    description: Returns some basic information about the LRR instance this server is running.
+    tags:
+    - misc
+    responses:
+      '200':
+        description: Server info
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerInfo'
+/api/opds:
+  get:
+    operationId: getOpdsCatalog
+    summary: Get the OPDS Catalog
+    description: Get the Archive Index as an OPDS 1.2 Catalog with PSE 1.1 compatibility.
+    tags:
+    - opds
+    parameters:
+    - name: category
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Category ID. If passed, the OPDS catalog will be filtered to only show archives from
+        this category.
+    responses:
+      '200':
+        description: OPDS catalog XML
+        content:
+          application/xml:
+            schema:
+              type: string
+            examples:
+              xml:
+                summary: A sample XML response
+                value: "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <feed xmlns=\"http://www.w3.org/2005/Atom\"\
+                  \ \n    xmlns:dcterms=\"http://purl.org/dc/terms/\"\n    xmlns:opds=\"http://opds-spec.org/2010/catalog\"\
+                  \ \n    xmlns:pse=\"http://vaemendis.net/opds-pse/ns\">\n\n    <id>urn:lrr:0</id>\n\n\
+                  \    <link rel=\"self\" href=\"/api/opds\" type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"\
+                  \ />\n    <link rel=\"start\" href=\"/api/opds\" type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"\
+                  \ />\n\n    <title>LANraragi</title>\n    <updated>2010-01-10T10:03:10Z</updated>\n\
+                  \    <subtitle>Welcome to this Library running LANraragi!</subtitle>\n    <icon>/favicon.ico</icon>\n\
+                  \    <author>\n        <name>9.9.9</name>\n        <uri>http://github.org/Difegue/LANraragi</uri>\n\
+                  \    </author>\n\n    <link rel=\"http://opds-spec.org/facet\" \n        href=\"/api/opds\"\
+                  \ \n        title=\"All Archives\" \n        opds:facetGroup=\"Categories\" \n     \
+                  \   opds:activeFacet=\"true\" />\n\n    \n    <link rel=\"http://opds-spec.org/facet\"\
+                  \ \n        href=\"/api/opds?category=SET_1589138380\" \n        title=\"AMERICA ONRY\"\
+                  \  \n        opds:facetGroup=\"Categories\" \n        />\n    \n    <link rel=\"http://opds-spec.org/facet\"\
+                  \ \n        href=\"/api/opds?category=SET_1589141306\" \n        title=\"Segata Sanshiro\"\
+                  \  \n        opds:facetGroup=\"Categories\" \n        thr:count=\"2\" />\n    \n\n \
+                  \   \n    <entry>\n        <title>Fate GO MEMO</title>\n        <id>urn:lrr:28697b96f0ac5858be2614ed10ca47742c9522fd</id>\n\
+                  \        <updated>2010-01-10T10:01:11Z</updated>\n        <published>2010-01-10T10:01:11Z</published>\n\
+                  \        <author>\n            <name>wada rco</name>\n        </author>\n        <rights></rights>\n\
+                  \        <dcterms:language></dcterms:language>\n        <dcterms:publisher>wadamemo</dcterms:publisher>\n\
+                  \        <dcterms:issued></dcterms:issued>\n        \n        <category term=\"Archive\"\
+                  \ />\n        \n        <summary>parody:fate grand order,  group:wadamemo,  artist:wada\
+                  \ rco,  artbook,  full color, male:very cool too</summary>\n\n        <link rel=\"alternate\"\
+                  \ href=\"/api/opds/28697b96f0ac5858be2614ed10ca47742c9522fd\"\n            type=\"application/atom+xml;type=entry;profile=opds-catalog\"\
+                  \ />\n\n        <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/28697b96f0ac5858be2614ed10ca47742c9522fd/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/28697b96f0ac5858be2614ed10ca47742c9522fd/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/28697b96f0ac5858be2614ed10ca47742c9522fd/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/28697b96f0ac5858be2614ed10ca47742c9522fd/pse?page={pageNumber}\"\
+                  \ pse:count=\"1\" />\n        <link type=\"text/html\" rel=\"alternate\" title=\"Open\
+                  \ in LANraragi\" href=\"/reader?id=28697b96f0ac5858be2614ed10ca47742c9522fd\" />\n \
+                  \   </entry>\n    \n    <entry>\n        <title>Fate GO MEMO 2</title>\n        <id>urn:lrr:2810d5e0a8d027ecefebca6237031a0fa7b91eb3</id>\n\
+                  \        <updated>2010-01-10T10:01:11Z</updated>\n        <published>2010-01-10T10:01:11Z</published>\n\
+                  \        <author>\n            <name>wada rco</name>\n        </author>\n        <rights></rights>\n\
+                  \        <dcterms:language></dcterms:language>\n        <dcterms:publisher>wadamemo</dcterms:publisher>\n\
+                  \        <dcterms:issued></dcterms:issued>\n        \n        <category term=\"Archive\"\
+                  \ />\n        \n        <summary>parody:fate grand order,  character:abigail williams,\
+                  \  character:artoria pendragon alter,  character:asterios,  character:ereshkigal,  character:gilgamesh,\
+                  \  character:hans christian andersen,  character:hassan of serenity,  character:hector,\
+                  \  character:helena blavatsky,  character:irisviel von einzbern,  character:jeanne alter,\
+                  \  character:jeanne darc,  character:kiara sessyoin,  character:kiyohime,  character:lancer,\
+                  \  character:martha,  character:minamoto no raikou,  character:mochizuki chiyome,  character:mordred\
+                  \ pendragon,  character:nitocris,  character:oda nobunaga,  character:osakabehime, \
+                  \ character:penthesilea,  character:queen of sheba,  character:rin tosaka,  character:saber,\
+                  \  character:sakata kintoki,  character:scheherazade,  character:sherlock holmes,  character:suzuka\
+                  \ gozen,  character:tamamo no mae,  character:ushiwakamaru,  character:waver velvet,\
+                  \  character:xuanzang,  character:zhuge liang,  group:wadamemo,  artist:wada rco,  artbook,\
+                  \  full color</summary>\n\n        <link rel=\"alternate\" href=\"/api/opds/2810d5e0a8d027ecefebca6237031a0fa7b91eb3\"\
+                  \n            type=\"application/atom+xml;type=entry;profile=opds-catalog\" />\n\n \
+                  \       <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/2810d5e0a8d027ecefebca6237031a0fa7b91eb3/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/2810d5e0a8d027ecefebca6237031a0fa7b91eb3/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/2810d5e0a8d027ecefebca6237031a0fa7b91eb3/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/2810d5e0a8d027ecefebca6237031a0fa7b91eb3/pse?page={pageNumber}\"\
+                  \ pse:count=\"34\"  pse:lastRead=\"34\" />\n        <link type=\"text/html\" rel=\"\
+                  alternate\" title=\"Open in LANraragi\" href=\"/reader?id=2810d5e0a8d027ecefebca6237031a0fa7b91eb3\"\
+                  \ />\n    </entry>\n    \n    <entry>\n        <title>Ghost in the Shell 1.5 - Human-Error\
+                  \ Processor vol01ch01</title>\n        <id>urn:lrr:4857fd2e7c00db8b0af0337b94055d8445118630</id>\n\
+                  \        <updated>2010-01-10T10:01:11Z</updated>\n        <published>2010-01-10T10:01:11Z</published>\n\
+                  \        <author>\n            <name>shirow masamune</name>\n        </author>\n   \
+                  \     <rights></rights>\n        <dcterms:language></dcterms:language>\n        <dcterms:publisher></dcterms:publisher>\n\
+                  \        <dcterms:issued></dcterms:issued>\n        \n        <category term=\"Archive\"\
+                  \ />\n        \n        <summary>artist:shirow masamune</summary>\n\n        <link rel=\"\
+                  alternate\" href=\"/api/opds/4857fd2e7c00db8b0af0337b94055d8445118630\"\n          \
+                  \  type=\"application/atom+xml;type=entry;profile=opds-catalog\" />\n\n        <link\
+                  \ rel=\"http://opds-spec.org/image\" href=\"/api/archives/4857fd2e7c00db8b0af0337b94055d8445118630/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/4857fd2e7c00db8b0af0337b94055d8445118630/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/4857fd2e7c00db8b0af0337b94055d8445118630/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/4857fd2e7c00db8b0af0337b94055d8445118630/pse?page={pageNumber}\"\
+                  \ pse:count=\"34\"  pse:lastRead=\"34\" />\n        <link type=\"text/html\" rel=\"\
+                  alternate\" title=\"Open in LANraragi\" href=\"/reader?id=4857fd2e7c00db8b0af0337b94055d8445118630\"\
+                  \ />\n    </entry>\n    \n    <entry>\n        <title>Rohan Kishibe goes to Gucci</title>\n\
+                  \        <id>urn:lrr:e4c422fd10943dc169e3489a38cdbf57101a5f7e</id>\n        <updated>2010-01-10T10:01:11Z</updated>\n\
+                  \        <published>2010-01-10T10:01:11Z</published>\n        <author>\n           \
+                  \ <name></name>\n        </author>\n        <rights></rights>\n        <dcterms:language></dcterms:language>\n\
+                  \        <dcterms:publisher></dcterms:publisher>\n        <dcterms:issued></dcterms:issued>\n\
+                  \        \n        <category term=\"New Archive\" />\n        \n        <summary>parody:\
+                  \ jojo&#39;s bizarre adventure</summary>\n\n        <link rel=\"alternate\" href=\"\
+                  /api/opds/e4c422fd10943dc169e3489a38cdbf57101a5f7e\"\n            type=\"application/atom+xml;type=entry;profile=opds-catalog\"\
+                  \ />\n\n        <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/e4c422fd10943dc169e3489a38cdbf57101a5f7e/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/e4c422fd10943dc169e3489a38cdbf57101a5f7e/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/e4c422fd10943dc169e3489a38cdbf57101a5f7e/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/e4c422fd10943dc169e3489a38cdbf57101a5f7e/pse?page={pageNumber}\"\
+                  \ pse:count=\"10\" />\n        <link type=\"text/html\" rel=\"alternate\" title=\"Open\
+                  \ in LANraragi\" href=\"/reader?id=e4c422fd10943dc169e3489a38cdbf57101a5f7e\" />\n \
+                  \   </entry>\n    \n    <entry>\n        <title>Saturn Backup Cartridge - American Manual</title>\n\
+                  \        <id>urn:lrr:e69e43e1355267f7d32a4f9b7f2fe108d2401ebg</id>\n        <updated>2010-01-10T10:01:11Z</updated>\n\
+                  \        <published>2010-01-10T10:01:11Z</published>\n        <author>\n           \
+                  \ <name></name>\n        </author>\n        <rights></rights>\n        <dcterms:language></dcterms:language>\n\
+                  \        <dcterms:publisher></dcterms:publisher>\n        <dcterms:issued></dcterms:issued>\n\
+                  \        \n        <category term=\"Archive\" />\n        \n        <summary>character:segata,\
+                  \ female:very cool too</summary>\n\n        <link rel=\"alternate\" href=\"/api/opds/e69e43e1355267f7d32a4f9b7f2fe108d2401ebg\"\
+                  \n            type=\"application/atom+xml;type=entry;profile=opds-catalog\" />\n\n \
+                  \       <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebg/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebg/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebg/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/e69e43e1355267f7d32a4f9b7f2fe108d2401ebg/pse?page={pageNumber}\"\
+                  \ pse:count=\"200\"  pse:lastRead=\"34\" />\n        <link type=\"text/html\" rel=\"\
+                  alternate\" title=\"Open in LANraragi\" href=\"/reader?id=e69e43e1355267f7d32a4f9b7f2fe108d2401ebg\"\
+                  \ />\n    </entry>\n    \n    <entry>\n        <title>Saturn Backup Cartridge - Japanese\
+                  \ Manual</title>\n        <id>urn:lrr:e69e43e1355267f7d32a4f9b7f2fe108d2401ebf</id>\n\
+                  \        <updated>2010-01-10T10:01:11Z</updated>\n        <published>2010-01-10T10:01:11Z</published>\n\
+                  \        <author>\n            <name></name>\n        </author>\n        <rights></rights>\n\
+                  \        <dcterms:language></dcterms:language>\n        <dcterms:publisher></dcterms:publisher>\n\
+                  \        <dcterms:issued></dcterms:issued>\n        \n        <category term=\"Archive\"\
+                  \ />\n        \n        <summary>character:segata sanshiro, male:very cool</summary>\n\
+                  \n        <link rel=\"alternate\" href=\"/api/opds/e69e43e1355267f7d32a4f9b7f2fe108d2401ebf\"\
+                  \n            type=\"application/atom+xml;type=entry;profile=opds-catalog\" />\n\n \
+                  \       <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebf/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/image/thumbnail\"\
+                  \ href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebf/thumbnail\"\n      \
+                  \      type=\"image/jpeg\" />\n        <link rel=\"http://opds-spec.org/acquisition\"\
+                  \ href=\"/api/archives/e69e43e1355267f7d32a4f9b7f2fe108d2401ebf/download\" title=\"\
+                  Download/Read\"\n            type=\"application/x-cbz\" />\n        <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n            href=\"/api/opds/e69e43e1355267f7d32a4f9b7f2fe108d2401ebf/pse?page={pageNumber}\"\
+                  \ pse:count=\"2\"  pse:lastRead=\"10\" />\n        <link type=\"text/html\" rel=\"alternate\"\
+                  \ title=\"Open in LANraragi\" href=\"/reader?id=e69e43e1355267f7d32a4f9b7f2fe108d2401ebf\"\
+                  \ />\n    </entry>\n    \n\n</feed>\n"
+/api/opds/{id}:
+  get:
+    operationId: getOpdsItem
+    summary: Get a specific archive through OPDS
+    description: Returns a specific OPDS item as XML. This will show only one <entry\> for the given ID
+      in the result, instead of all the archives.
+    tags:
+    - opds
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OPDS entry XML
+        content:
+          application/xml:
+            schema:
+              type: string
+            examples:
+              xml:
+                summary: A sample XML response
+                value: "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <entry xmlns=\"http://www.w3.org/2005/Atom\"\
+                  \ \n    xmlns:thr=\"http://purl.org/syndication/thread/1.0\"\n    xmlns:dcterms=\"http://purl.org/dc/terms/\"\
+                  \ \n    xmlns:opds=\"http://opds-spec.org/2010/catalog\"\n    xmlns:pse=\"http://vaemendis.net/opds-pse/ns\"\
+                  \ \n    xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n    xmlns:schema=\"\
+                  http://schema.org/\">\n\n    <link rel=\"start\" href=\"/api/opds\" type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"\
+                  \ />\n    <link rel=\"self\" href=\"/api/opds/0a053b3a3960e85c331da2905513a18fa1375d99\"\
+                  \ type=\"application/atom+xml;type=entry;profile=opds-catalog\" />\n\n    <title>Aya\
+                  \ Sugimoto - [1989.05.15] 杉本彩写真集 Seductive</title>\n    <id>urn:lrr:0a053b3a3960e85c331da2905513a18fa1375d99</id>\n\
+                  \    <updated>2024-07-02T20:40:58Z</updated>\n    <published>2024-07-02T20:40:58Z</published>\n\
+                  \    <author>\n        <name></name>\n    </author>\n    <rights></rights>\n    <dcterms:language></dcterms:language>\n\
+                  \    <dcterms:publisher></dcterms:publisher>\n    <dcterms:issued></dcterms:issued>\n\
+                  \    \n    <category term=\"Archive\" />\n    \n    <summary>date_added:1719952858</summary>\n\
+                  \n    <link rel=\"http://opds-spec.org/image\" href=\"/api/archives/0a053b3a3960e85c331da2905513a18fa1375d99/thumbnail\"\
+                  \ type=\"image/jpeg\" />\n    <link rel=\"http://opds-spec.org/image/thumbnail\" href=\"\
+                  /api/archives/0a053b3a3960e85c331da2905513a18fa1375d99/thumbnail\" type=\"image/jpeg\"\
+                  \ />\n    <link rel=\"http://opds-spec.org/acquisition\" href=\"/api/archives/0a053b3a3960e85c331da2905513a18fa1375d99/download\"\
+                  \ title=\"Download/Read\"\n        type=\"application/x-cbr\" />\n    <link rel=\"http://vaemendis.net/opds-pse/stream\"\
+                  \ type=\"image/jpeg\"\n        href=\"/api/opds/0a053b3a3960e85c331da2905513a18fa1375d99/pse?page=%7BpageNumber%7D\"\
+                  \ pse:count=\"33\" \n        \n        />\n    <link type=\"text/html\" rel=\"alternate\"\
+                  \ title=\"Open in LANraragi\" href=\"/reader?id=0a053b3a3960e85c331da2905513a18fa1375d99\"\
+                  \ />\n\n</entry>\n"
+/api/opds/{id}/pse:
+  get:
+    operationId: getOpdsPage
+    summary: OPDS-PSE
+    description: Returns a specific image page for OPDS-PSE as XML.
+    tags:
+    - opds
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+    responses:
+      '200':
+        description: Image file for the requested page
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+/api/plugins/queue:
+  post:
+    operationId: usePluginAsync
+    summary: Use a Plugin Asynchronously
+    description: 'Uses a Plugin and returns a Minion Job ID matching the Plugin run. This endpoint is
+      useful if you want to run longer-lived plugins which might timeout if ran with the standard endpoint.
+
+      '
+    tags:
+    - plugins
+    parameters:
+    - name: id
+      in: query
+      description: ID of the archive to use the Plugin on. This is only mandatory for metadata plugins.
+      required: false
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: priority
+      in: query
+      required: false
+      description: Priority of the Minion job. The higher the number, the more important the job is.
+      schema:
+        type: integer
+        default: 0
+    - name: plugin
+      in: query
+      description: Namespace of the plugin to use.
+      required: false
+      schema:
+        type: string
+    - name: arg
+      in: query
+      description: Optional One-Shot argument to use when executing this Plugin.
+      required: false
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Enqueued job
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - queue_plugin_exec
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                job:
+                  type: integer
+                  description: ID of the created Minion job
+              example:
+                job: 86
+                operation: queue_plugin_exec
+                success: 1
+/api/plugins/use:
+  post:
+    operationId: usePluginSync
+    summary: Use a Plugin
+    description: 'Uses a Plugin and returns the result.  If using a metadata plugin, the matching archive
+      will not be modified in the database. See more info on Plugins in the matching section of the Docs.
+
+      '
+    tags:
+    - plugins
+    parameters:
+    - name: id
+      in: query
+      description: ID of the archive to use the Plugin on. This is only mandatory for metadata plugins.
+      required: false
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    - name: plugin
+      in: query
+      description: Namespace of the plugin to use.
+      required: false
+      schema:
+        type: string
+    - name: arg
+      in: query
+      description: Optional One-Shot argument to use when executing this Plugin.
+      required: false
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Plugin result
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - use_plugin
+                type:
+                  type: string
+                  description: Plugin type. Omitted when the plugin is not found.
+                  enum:
+                  - download
+                  - login
+                  - metadata
+                  - script
+                success:
+                  type: integer
+                  description: Whether the Plugin run succeeded or not.
+                  enum:
+                  - 0
+                  - 1
+                error:
+                  type:
+                  - string
+                  - 'null'
+                data:
+                  type: object
+                  description: Arbitrary data returned by the Plugin.
+              example:
+                operation: use_plugin
+                success: 1
+                type: metadata
+                data:
+                  new_tags: pages:45
+/api/plugins/{type}:
+  get:
+    operationId: listPlugins
+    summary: List available plugins
+    description: List all plugins of the given type.
+    tags:
+    - plugins
+    parameters:
+    - name: type
+      in: path
+      required: true
+      description: Type of plugins you want to list. You can use "all" to get all types at once.
+      schema:
+        type: string
+        enum:
+        - download
+        - login
+        - metadata
+        - script
+        - all
+    responses:
+      '200':
+        description: Array of plugins
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/PluginInfo'
+/api/regen_thumbs:
+  post:
+    operationId: regenThumbnails
+    summary: Regenerate Thumbnails
+    description: Queue a Minion job to regenerate missing/all thumbnails on the server.
+    tags:
+    - misc
+    parameters:
+    - name: force
+      in: query
+      description: Whether to generate all thumbnails, or only the missing ones.
+      required: false
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: Enqueued job
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - regen_thumbnails
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                job:
+                  type: integer
+              example:
+                job: 3
+                operation: regen_thumbnails
+                success: 1
+/api/search:
+  get:
+    operationId: searchArchives
+    summary: Search Archives
+    description: Search for Archives. You can use the IDs of this JSON with the other endpoints.
+    tags:
+    - search
+    parameters:
+    - name: category
+      in: query
+      required: false
+      description: ID of the category you want to restrict this search to.
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    - name: filter
+      in: query
+      required: false
+      description: 'Search query. You can use the following special characters in it:
+
+
+        **Quotation Marks ("...")**
+
+        Exact string search. Allows a search term to include spaces. Everything placed inside a pair of
+        quotation marks is treated as a singular term. Wildcard characters are still interpreted as wildcards.
+
+
+        **Question Mark (?), Underscore (_)**
+
+        Wildcard. Can match any single character.
+
+
+        **Asterisk (*), Percentage Sign (%)**
+
+        Wildcard. Can match any sequence of characters (including none).
+
+
+        **Subtraction Sign (-)**
+
+        Exclusion. When placed before a term, prevents search results from including that term.
+
+
+        **Dollar Sign ($)**
+
+        Add at the end of a tag to perform an exact tag search rather than displaying all elements that
+        start with the term. Only matches tags regardless of search parameters and can be used as an exclusion
+        to ignore misc tags in the search query.
+
+
+        **Additions in this server**
+
+        `|` is OR, `(…)`/`{…}` group, and `-` still negates. `title:` (or `filename:`) searches the title
+        only; `work:` searches the title plus the `artist`/`circle`/`group`/`cosplayer` tags; with either
+        prefix a space-separated word keeps that scope until the next comma, and quotes there do not make
+        a phrase (their spaces still separate words — quote without a prefix for a phrase). `date_added:`,
+        `timestamp:` and `time:` take a `YYYY-MM-DD` day, `YYYY-MM-DDTHH:MM` (one minute) or `YYYY-MM-DDTHH:MM:SS`
+        (one second), plus a `>=`/`<=`/`>`/`<` bound; `time:` matches either date. A bare number never
+        matches those date tags. `pages:`, `read:`/`progress:` and `rating:` take comparisons; `is:`,
+        `has:`, `in:`, `size:`, `category:`, `bookmark:`, `phrase:` and the `sortby=relevance` ordering
+        are documented under "Search syntax" in the guide.'
+      schema:
+        type: string
+    - name: start
+      in: query
+      required: false
+      description: "From which archive in the total result count this enumeration should start. The total\
+        \ number of archives displayed depends on the server-side page size preference.  \n\nFrom 0.8.2\
+        \ onwards, you can use \"-1\" here to get the full, unpaged data."
+      schema:
+        type: integer
+    - name: sortby
+      in: query
+      required: false
+      description: "Namespace by which you want to sort the results. There are specific sort keys you\
+        \ can use:\n- *title* if you want to sort by title\n- *lastread* if you want to sort by last read\
+        \ time. (If **Server-side Progress Tracking** is enabled)  \n\n(Default value is title. If you\
+        \ sort by lastread, IDs that have never been read will be removed from the search.)"
+      schema:
+        type: string
+    - name: order
+      in: query
+      required: false
+      description: Order of the sort, either `asc` or `desc`.
+      schema:
+        type: string
+    - name: newonly
+      in: query
+      required: false
+      description: Limit search to new archives only.
+      schema:
+        type: boolean
+    - name: untaggedonly
+      in: query
+      required: false
+      description: Limit search to untagged archives only.
+      schema:
+        type: boolean
+    - name: hidecompleted
+      in: query
+      required: false
+      description: Hide archives where reading progress has reached the end.
+      schema:
+        type: boolean
+    - name: groupby_tanks
+      in: query
+      required: false
+      description: 'Enable or disable Tankoubon grouping. Defaults to true.
+
+        When enabled, Tankoubons will show in search results, replacing all the archive IDs they contain.'
+      schema:
+        type: boolean
+        default: true
+    responses:
+      '200':
+        description: Search results
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data:
+                  type: array
+                  description: Archive metadata objects for each search result
+                  items:
+                    $ref: '#/components/schemas/ArchiveMetadataJson'
+                recordsFiltered:
+                  type: integer
+                  description: Amount of archives in the search result
+                recordsTotal:
+                  type: integer
+                  description: Total number of archives available. This result will change depending on
+                    the `groupby_tanks` parameter.
+              example:
+                data:
+                - arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
+                  isnew: false
+                  extension: rar
+                  pagecount: 34
+                  progress: 3
+                  tags: parody:fate grand order,  group:wadamemo,  artist:wada rco,  artbook,  full color
+                  lastreadtime: 1337038281
+                  title: Fate GO MEMO
+                  filename: Fate GO MEMO
+                  summary: null
+                  size: 0
+                - arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
+                  isnew: false
+                  extension: rar
+                  pagecount: 34
+                  progress: 3
+                  tags: parody:jojo's bizarre adventure
+                  lastreadtime: 1337038281
+                  title: Rohan Kishibe goes to Gucci
+                  filename: Gucc
+                  summary: cool summary
+                  size: 0
+                recordsFiltered: 2
+                recordsTotal: 2
+      '204':
+        description: Search engine is not initialized yet. Please wait a few seconds.
+/api/search/cache:
+  delete:
+    operationId: discardSearchCache
+    summary: Discard Search Cache
+    description: Discard the cache containing previous user searches.
+    tags:
+    - search
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: No archive ID response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/search/ids:
+  get:
+    operationId: searchArchiveIds
+    summary: Search Archive IDs
+    description: Search for Archives like `/api/search`, but returns only the ordered list of matching
+      Archive IDs without the accompanying metadata.
+    tags:
+    - search
+    parameters:
+    - name: category
+      in: query
+      required: false
+      description: ID of the category you want to restrict this search to.
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    - name: filter
+      in: query
+      required: false
+      description: Search query. This follows the same rules as the queries in `/api/search`.
+      schema:
+        type: string
+    - name: start
+      in: query
+      required: false
+      description: 'From which archive in the total result count this enumeration should start. The total
+        number of archives displayed depends on the server-side page size preference.
+
+
+        From 0.8.2 onwards, you can use "-1" here to get the full, unpaged list of IDs.'
+      schema:
+        type: integer
+    - name: sortby
+      in: query
+      required: false
+      description: 'Namespace by which you want to sort the results. There are specific sort keys you
+        can use:
+
+        - *title* if you want to sort by title
+
+        - *lastread* if you want to sort by last read time. (If **Server-side Progress Tracking** is enabled)
+
+
+        (Default value is title. If you sort by lastread, IDs that have never been read will be removed
+        from the search.)'
+      schema:
+        type: string
+    - name: order
+      in: query
+      required: false
+      description: Order of the sort, either `asc` or `desc`.
+      schema:
+        type: string
+    - name: newonly
+      in: query
+      required: false
+      description: Limit search to new archives only.
+      schema:
+        type: boolean
+    - name: untaggedonly
+      in: query
+      required: false
+      description: Limit search to untagged archives only.
+      schema:
+        type: boolean
+    - name: hidecompleted
+      in: query
+      required: false
+      description: Hide archives where reading progress has reached the end.
+      schema:
+        type: boolean
+    - name: groupby_tanks
+      in: query
+      required: false
+      description: 'Enable or disable Tankoubon grouping. Defaults to true.
+
+        When enabled, Tankoubons will show in search results, replacing all the archive IDs they contain.'
+      schema:
+        type: boolean
+        default: true
+    responses:
+      '200':
+        description: Search results
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data:
+                  type: array
+                  description: Archive IDs for each search result
+                  items:
+                    $ref: '#/components/schemas/ArchiveId'
+                recordsFiltered:
+                  type: integer
+                  description: Amount of archives in the search result
+                recordsTotal:
+                  type: integer
+                  description: Total number of archives available. This result will change depending on
+                    the `groupby_tanks` parameter.
+              example:
+                data:
+                - 28697b96f0ac5858be2614ed10ca47742c9522fd
+                - 5cf64ec2f3c2c627fb8a64df198af2a8527c4fdb
+                recordsFiltered: 2
+                recordsTotal: 2
+      '204':
+        description: Search engine is not initialized yet. Please wait a few seconds.
+/api/search/random:
+  get:
+    operationId: searchRandomArchives
+    summary: Search random Archives
+    description: Get randomly selected Archives from the given filter and/or category.
+    tags:
+    - search
+    parameters:
+    - name: category
+      in: query
+      required: false
+      description: ID of the category you want to restrict this search to.
+      schema:
+        $ref: '#/components/schemas/CategoryId'
+    - name: filter
+      in: query
+      required: false
+      description: Search query. This follows the same rules as the queries in `/api/search`.
+      schema:
+        type: string
+    - name: count
+      in: query
+      required: false
+      description: "How many archives you want to pull randomly. Defaults to 5.  \n\nIf the search doesn't\
+        \ return enough data to match your count, you will get the full search shuffled randomly."
+      schema:
+        type: integer
+        default: 5
+    - name: newonly
+      in: query
+      required: false
+      description: Limit search to new archives only.
+      schema:
+        type: boolean
+    - name: untaggedonly
+      in: query
+      required: false
+      description: Limit search to untagged archives only.
+      schema:
+        type: boolean
+    - name: hidecompleted
+      in: query
+      required: false
+      description: Hide archives where reading progress has reached the end.
+      schema:
+        type: boolean
+    - name: groupby_tanks
+      in: query
+      required: false
+      description: 'Enable or disable Tankoubon grouping. Defaults to true.
+
+        When enabled, Tankoubons will show in search results, replacing all the archive IDs they contain.'
+      schema:
+        type: boolean
+        default: true
+    responses:
+      '200':
+        description: Search results
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data:
+                  type: array
+                  description: Archive metadata objects for each search result
+                  items:
+                    $ref: '#/components/schemas/ArchiveMetadataJson'
+                recordsTotal:
+                  type: integer
+            example:
+              data:
+              - arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
+                isnew: false
+                extension: rar
+                pagecount: 34
+                progress: 3
+                tags: parody:jojo's bizarre adventure
+                lastreadtime: 1337038281
+                title: Rohan Kishibe goes to Gucci
+                filename: Gucc
+                summary: cool summary
+                size: 0
+              recordsTotal: 2
+/api/shinobu:
+  get:
+    operationId: shinobuStatus
+    summary: Get Shinobu status
+    description: Get the current status of the FileWatcher.
+    tags:
+    - shinobu
+    responses:
+      '200':
+        description: Status
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - shinobu_status
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                is_alive:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                pid:
+                  type: integer
+                  description: Current PID of the Watcher process
+              example:
+                success: 1
+                is_alive: 1
+                operation: shinobu_status
+                pid: 1608
+/api/shinobu/rescan:
+  post:
+    operationId: shinobuRescan
+    summary: Rescan filemap and restart Shinobu
+    description: This deletes the internal map of scanned files on your system (the "filemap") and restarts
+      Shinobu, effectively prompting a full rescan of your FS.
+    tags:
+    - shinobu
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - shinobu_rescan
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                new_pid:
+                  type: integer
+                  description: PID of the new Watcher process.
+              example:
+                operation: shinobu_rescan
+                success: 1
+                new_pid: 1727
+/api/shinobu/restart:
+  post:
+    operationId: shinobuRestart
+    summary: Restart Shinobu
+    description: Restart the Shinobu filewatcher
+    tags:
+    - shinobu
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - shinobu_restart
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                new_pid:
+                  type: integer
+                  description: PID of the new Watcher process.
+              example:
+                operation: shinobu_restart
+                success: 1
+                new_pid: 1727
+/api/shinobu/stop:
+  post:
+    operationId: shinobuStop
+    summary: Stop Shinobu
+    description: Stops the Filewatcher. Use `/api/shinobu/restart` to start it again.
+    tags:
+    - shinobu
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/stamps/{id}:
+  delete:
+    operationId: deleteStamp
+    summary: Delete Stamp
+    description: Remove a stamp from an Archive.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the stamp.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Stamp is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  get:
+    operationId: getStamp
+    summary: Get Stamp
+    description: Get a stamp from an Archive.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the stamp.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StampsData'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Stamp is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: updateStamp
+    summary: Update Stamp
+    description: Update a stamp from an Archive.
+    tags:
+    - stamps
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the stamp.
+      schema:
+        type: string
+    - name: content
+      in: query
+      required: false
+      description: Text of the stamp.
+      schema:
+        type: string
+    - name: position
+      in: query
+      required: false
+      description: Position of the stamp in the page.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Stamp is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons:
+  get:
+    operationId: getTankoubonList
+    summary: Get all Tankoubons
+    description: Get list of Tankoubons paginated.
+    tags:
+    - tankoubons
+    parameters:
+    - name: page
+      in: query
+      required: false
+      description: "Page of the list of Tankoubons.  \nThe amount of tanks per page depends on the server\
+        \ `archives_per_page` setting."
+      schema:
+        type: integer
+    responses:
+      '200':
+        description: Tankoubons
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                result:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/TankoubonMetadataJson'
+                total:
+                  type: integer
+                  description: Total count of Tankoubons on the server
+                filtered:
+                  type: integer
+                  description: Number of Tankoubons on the current page
+  put:
+    operationId: createTankoubon
+    summary: Create a Tankoubon
+    description: Create a new Tankoubon or update the name of an existing one.
+    tags:
+    - tankoubons
+    requestBody:
+      required: false
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required:
+            - name
+            properties:
+              name:
+                type: string
+                description: Name of the Tankoubon
+              tankid:
+                type: string
+                description: ID of an existing Tankoubon, if you want to change its name.
+        multipart/form-data:
+          schema:
+            type: object
+            required:
+            - name
+            properties:
+              name:
+                type: string
+                description: Name of the Tankoubon
+              tankid:
+                type: string
+                description: ID of an existing Tankoubon, if you want to change its name.
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - create_tankoubon
+                tankoubon_id:
+                  type: string
+                  description: ID of the created/modified Tankoubon
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons/{id}:
+  delete:
+    operationId: deleteTankoubon
+    summary: Delete Tankoubon
+    description: Remove a Tankoubon from the server. This doesn't delete underlying Archives.
+    tags:
+    - tankoubons
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Tankoubon is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  get:
+    operationId: getTankoubon
+    summary: Get a single Tankoubon
+    description: Get the details of the specified tankoubon ID.
+    tags:
+    - tankoubons
+    responses:
+      '200':
+        description: Tankoubon
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  description: ID of this Tankoubon.
+                name:
+                  type: string
+                  description: Name of this Tankoubon.
+                summary:
+                  type: string
+                tags:
+                  type: string
+                archives:
+                  type: array
+                  description: Full list of archive IDs contained in this Tankoubon.
+                  items:
+                    type: string
+                    oneOf:
+                    - $ref: '#/components/schemas/ArchiveId'
+                    - $ref: '#/components/schemas/TankoubonId'
+                  uniqueItems: true
+                progress:
+                  type: integer
+                  description: Reading progress (page number) for this Tankoubon.
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: updateTankoubon
+    summary: Update Tankoubon metadata/contents
+    description: "Modify the full metadata (name, summary, additional tags) or the contents of a Tankoubon.\
+      \  \nIf you only need to change the name of Tank, consider just using PUT `/api/tankoubons`.  \n\
+      \nNote: If there is no need to update something in one of the `data` keys, do not send the key --\
+      \ This otherwise can result in unwanted results."
+    tags:
+    - tankoubons
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Tankoubon to update.
+      schema:
+        $ref: '#/components/schemas/TankoubonId'
+    requestBody:
+      required: true
+      description: Json with 2 optional keys "archives" and "metadata"
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              archives:
+                description: Ordered array with the IDs of the archives.
+                type: array
+                items:
+                  $ref: '#/components/schemas/ArchiveId'
+              metadata:
+                description: Metadata parameters -- All are optional.
+                type: object
+                properties:
+                  name:
+                    type: string
+                    description: Name of the Tankoubon
+                  summary:
+                    type: string
+                    description: Summary of the Tankoubon
+                  tags:
+                    type: string
+                    description: Additional tags for the Tankoubon, in LRR comma-separated format. This
+                      will replace whatever additional tags the Tank already has, unless append=true.
+                  append:
+                    type: boolean
+                    description: If true, tags are appended to the Tank's existing own tags instead of
+                      replacing them. Defaults to false.
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Tankoubon is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons/{id}/full:
+  get:
+    operationId: getTankoubonFull
+    summary: Get a single Tankoubon with full detail
+    description: 'Get the details of the specified tankoubon ID with paginated archive metadata.
+
+      The amount of archives per page depends on the server `archives_per_page` setting.'
+    tags:
+    - tankoubons
+    parameters:
+    - name: page
+      in: query
+      required: false
+      description: Page of the Archives list. Defaults to -1, which returns all archives.
+      schema:
+        type: integer
+        default: -1
+    responses:
+      '200':
+        description: Tankoubon
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                result:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      description: ID of this Tankoubon.
+                    name:
+                      type: string
+                      description: Name of this Tankoubon.
+                    summary:
+                      type: string
+                    tags:
+                      type: string
+                    progress:
+                      type: integer
+                      description: Reading progress (page number) for this Tankoubon.
+                    archives:
+                      type: array
+                      description: Paginated list of archive IDs contained in this Tankoubon.
+                      items:
+                        type: string
+                        oneOf:
+                        - $ref: '#/components/schemas/ArchiveId'
+                        - $ref: '#/components/schemas/TankoubonId'
+                      uniqueItems: true
+                    full_data:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/ArchiveMetadataJson'
+                total:
+                  type: integer
+                  description: The total amount of archives in this Tankoubon.
+                filtered:
+                  type: integer
+                  description: The amount of archives in the current page.
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons/{id}/progress/{page}:
+  put:
+    operationId: updateTankoubonProgress
+    summary: Update Tankoubon reading progression
+    description: 'Tell the server which page of this Tankoubon you''re currently reading, so that it updates
+      its internal reading progression accordingly.
+
+      The page number is global across all Archives in the tank  (If a tank has two Archives with 20 and
+      25 pages, page 26 will be page 6 in Archive #2).
+
+      ⚠ If the server is configured to use clientside progress tracking, this API call will return an
+      error!
+
+      Make sure to check using `/api/info` whether the server tracks reading progression or not before
+      calling this endpoint.'
+    tags:
+    - tankoubons
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Tankoubon to update.
+      schema:
+        $ref: '#/components/schemas/TankoubonId'
+    - name: page
+      in: path
+      required: true
+      description: Global 1-indexed page number to update the reading progress to. Must be a positive
+        integer.
+      schema:
+        type: integer
+        minimum: 1
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  $ref: '#/components/schemas/TankoubonId'
+                  description: ID of the tankoubon updated
+                operation:
+                  type: string
+                  description: Name of the operation
+                  enum:
+                  - update_tank_progress
+                page:
+                  type: integer
+                  description: Updated reading progress
+                lastreadtime:
+                  type: integer
+                  description: Last read time in epoch seconds
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                  description: Returns 1 if successful, else 0
+            example:
+              id: TANK_1589141306
+              operation: update_tank_progress
+              page: 5
+              lastreadtime: 123943543
+              success: 1
+      '400':
+        description: Generic error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: update_tank_progress
+              error: Server-side Progress Tracking is disabled on this instance.
+              success: 0
+      '401':
+        description: Authentication required when authprogress is enabled
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+            example:
+              operation: update_tank_progress
+              error: This operation requires authentication.
+              success: 0
+/api/tankoubons/{id}/thumbnail:
+  get:
+    operationId: getTankoubonThumbnail
+    summary: Get Tankoubon thumbnail
+    description: 'Get the cover thumbnail for a given Tankoubon.  By default, the thumbnail is sourced
+      from the first page of the first archive.  This endpoint will return a placeholder image if it doesn''t
+      already exist.  If you want to queue generation of the thumbnail in the background,  you can use
+      the no_fallback query parameter. '
+    tags:
+    - tankoubons
+    parameters:
+    - name: no_fallback
+      in: query
+      required: false
+      description: Disables the placeholder image, queues the thumbnail for extraction and returns a JSON
+        with code 202. This parameter does nothing if the image already exists. (You will get the image
+        with code 200 no matter what)
+      schema:
+        type: string
+        enum:
+        - 'true'
+        - 'false'
+    responses:
+      '200':
+        description: If the thumbnail was already extracted, you get it directly.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      '202':
+        description: The thumbnail is queued for extraction. Use `/api/jobs/{id}` to track when your
+          thumbnail is ready.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MinionJobResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: updateTankoubonThumbnail
+    summary: Update Tankoubon thumbnail
+    description: Set the cover thumbnail for the given Tankoubon using a global page number that spans
+      all archives in the tank (in order). The global page is translated to the correct archive and local
+      page automatically.
+    tags:
+    - tankoubons
+    parameters:
+    - name: page
+      in: query
+      required: true
+      description: Global 1-indexed page number across all archives in the tankoubon. Page 1 is the first
+        page of the first archive, and so on.
+      schema:
+        type: integer
+        minimum: 1
+    responses:
+      '200':
+        description: Tankoubon thumbnail updated
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - update_tankoubon_thumbnail
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                new_thumbnail:
+                  type: string
+                  description: Path to the new thumbnail file
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons/{id}/{archive}:
+  delete:
+    operationId: removeFromTankoubon
+    summary: Remove an Archive from a Tankoubon
+    tags:
+    - tankoubons
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Tankoubon to update.
+      schema:
+        $ref: '#/components/schemas/TankoubonId'
+    - name: archive
+      in: path
+      required: true
+      description: ID of the Archive to remove.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Result
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Tankoubon is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+  put:
+    operationId: addToTankoubon
+    summary: Add an Archive to a Tankoubon
+    description: Append an archive at the final position of a Tankoubon.
+    tags:
+    - tankoubons
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: ID of the Tankoubon to update.
+      schema:
+        $ref: '#/components/schemas/TankoubonId'
+    - name: archive
+      in: path
+      required: true
+      description: ID of the Archive to append.
+      schema:
+        $ref: '#/components/schemas/ArchiveId'
+    responses:
+      '200':
+        description: Success response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '400':
+        description: Error response
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+      '423':
+        description: The Tankoubon is currently locked for modification
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationResponse'
+/api/tempfolder:
+  delete:
+    operationId: cleanTempfolder
+    summary: Clean the Temporary Folder
+    description: Cleans the server's temporary folder.
+    tags:
+    - misc
+    responses:
+      '200':
+        description: Cleanup result
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation:
+                  type: string
+                  enum:
+                  - cleantemp
+                success:
+                  type: integer
+                  enum:
+                  - 0
+                  - 1
+                error:
+                  type:
+                  - string
+                  - 'null'
+                  description: Error message if something went wrong during cleanup. (The call will still
+                    return 200)
+                newsize:
+                  type: integer
+                  description: Current size of the temporary folder post-cleanup.
+              example:
+                operation: cleantemp
+                error: null
+                newsize: 0
+                success: 1
+tags:
+- name: search
+  description: Perform searches.
+- name: archives
+  description: Everything dealing with Archives.
+- name: database
+  description: Database management APIs.
+- name: categories
+  description: Endpoints related to Categories.
+- name: tankoubons
+  description: Endpoints related to Tankoubons.
+- name: plugins
+  description: APIs to list and execute Plugins.
+- name: shinobu
+  description: Shinobu Filewatcher APIs.
+- name: opds
+  description: Endpoints related to OPDS catalog generation and serving.
+- name: misc
+  description: Other APIs that don't fit a dedicated theme.
+- name: stamps
+  description: Stamps.
+components:
+  schemas:
+    ArchiveId:
+      type: string
+      minLength: 40
+      maxLength: 40
+      pattern: ^[0-9a-f]{40}$
+      description: Unique identifier for an archive (40-char SHA1)
+      example: d07ff399dddb25a0408385bc75b9ba52709fe2c1
+    ArchiveMetadataJson:
+      type: object
+      description: JSON object for archive metadata for most API responses
+      required:
+      - arcid
+      - title
+      - filename
+      - tags
+      - isnew
+      - extension
+      - progress
+      - pagecount
+      - lastreadtime
+      - size
+      properties:
+        arcid:
+          type: string
+          description: Unique identifier for the archive (40-char SHA1) or tankoubon (15-char TANK_* ID)
+          oneOf:
+          - $ref: '#/components/schemas/ArchiveId'
+          - $ref: '#/components/schemas/TankoubonId'
+        title:
+          type: string
+          description: Title of the archive
+        filename:
+          type: string
+          description: Filename of the archive
+        tags:
+          type: string
+          description: Comma-separated list of tags associated with the archive
+        summary:
+          type:
+          - string
+          - 'null'
+          description: Summary description of the archive
+        isnew:
+          oneOf:
+          - type: boolean
+          - type: string
+          - type: 'null'
+          description: Whether the archive is newly added.
+        extension:
+          type: string
+          description: File extension of the archive
+        progress:
+          type: integer
+          description: Reading progress (page number)
+        pagecount:
+          type: integer
+          description: Total number of pages in the archive
+        lastreadtime:
+          type: integer
+          description: Unix timestamp of when the archive was last read
+        size:
+          type: integer
+          description: Size of the archive in bytes
+        toc:
+          type: array
+          description: Table of contents for the archive
+      example:
+        arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
+        isnew: false
+        extension: rar
+        pagecount: 34
+        progress: 3
+        tags: parody:fate grand order,  group:wadamemo,  artist:wada rco,  artbook,  full color
+        lastreadtime: 1337038281
+        title: Fate GO MEMO
+        filename: Fate GO MEMO
+        summary: null
+        size: 1234567
+        toc:
+        - name: Chapter 1
+          page: 1
+        - name: Chapter 2
+          page: 13
+        - name: Chapter 3
+          page: 25
+    BackupArchiveMetadataJson:
+      type: object
+      description: JSON object for archive metadata in as returned in a backup
+      required:
+      - arcid
+      - title
+      - tags
+      - summary
+      - filename
+      properties:
+        arcid:
+          $ref: '#/components/schemas/ArchiveId'
+          description: Unique identifier for the archive
+        title:
+          type: string
+          description: Title of the archive
+        tags:
+          type: string
+          description: Comma-separated list of tags associated with the archive
+        summary:
+          type:
+          - string
+          - 'null'
+          description: Summary description of the archive
+        thumbhash:
+          type:
+          - string
+          - 'null'
+          minLength: 40
+          maxLength: 40
+          description: Thumbnail hash, or null if not set
+        filename:
+          type: string
+          description: Filename of the archive
+    BackupCategoryMetadataJson:
+      type: object
+      description: JSON object for category metadata in as returned in a backup
+      required:
+      - catid
+      properties:
+        archives:
+          type: array
+          description: Array of archive IDs
+          items:
+            $ref: '#/components/schemas/ArchiveId'
+        catid:
+          description: ID of the category
+          $ref: '#/components/schemas/CategoryId'
+        name:
+          type: string
+          description: Name of the category
+        search:
+          type: string
+          description: Category search filter
+    CategoryId:
+      type: string
+      minLength: 14
+      maxLength: 14
+      pattern: ^SET_[0-9]{10}$
+      description: Unique identifier for a category (14-char SET_* ID)
+      example: SET_1613080290
+    CategoryMetadataJson:
+      type: object
+      description: Category metadata.
+      required:
+      - id
+      properties:
+        archives:
+          type: array
+          description: Array of archive IDs (if this is a static category, empty otherwise)
+          items:
+            type: string
+            oneOf:
+            - $ref: '#/components/schemas/ArchiveId'
+            - $ref: '#/components/schemas/TankoubonId'
+        id:
+          description: ID of the category
+          $ref: '#/components/schemas/CategoryId'
+        name:
+          type: string
+          description: Name of the category
+        pinned:
+          type:
+          - integer
+          - string
+          description: Whether this category should be pinned in the UI
+          enum:
+          - 0
+          - 1
+        search:
+          type:
+          - string
+          - 'null'
+          description: Category search filter (if this is a dynamic category, empty otherwise)
+      example:
+        id: SET_1613080290
+        name: My great category
+        pinned: 0
+        search: null
+        archives:
+        - 0d50858d727723d856d2ab78564bb8e906e65f14
+        - 7f03b8b1f337e1e42b2c2890533c0de7479d41ca
+    MinionJobResponse:
+      type: object
+      description: JSON object for a queued Minion job.
+      required:
+      - job
+      - operation
+      - success
+      properties:
+        job:
+          type: integer
+          description: Minion job ID
+        operation:
+          type: string
+          description: Name of operation
+        success:
+          type: integer
+          description: Returns 1 if operation was successful, else 0
+          enum:
+          - 1
+          - 0
+    OperationResponse:
+      type: object
+      required:
+      - operation
+      - success
+      properties:
+        operation:
+          type: string
+          description: Name of operation
+        error:
+          type: string
+          description: Error message if any
+        successMessage:
+          type: string
+          description: Success message if any
+        success:
+          type: integer
+          description: Returns 1 if operation was successful, else 0
+          enum:
+          - 0
+          - 1
+    PluginInfo:
+      type: object
+      description: Metadata payload for a LRR Plugin.
+      properties:
+        author:
+          type: string
+          description: Author of the plugin
+        description:
+          type: string
+          description: Description of the plugin
+        name:
+          type: string
+          description: Name of the plugin
+        icon:
+          type: string
+          description: Base64 image of the plugin icon
+        type:
+          type: string
+          description: Type of the plugin
+          enum:
+          - download
+          - login
+          - metadata
+          - script
+        namespace:
+          type: string
+          description: Unique namespace for the plugin
+        parameters:
+          type: array
+          items:
+            $ref: '#/components/schemas/PluginParameter'
+        version:
+          type: string
+          description: Version of the plugin
+        oneshot_arg:
+          type:
+          - string
+          - 'null'
+          description: Description of the manual one-shot argument users can fill in for manual plugin
+            calls
+        url_regex:
+          type:
+          - string
+          - 'null'
+          description: For downloader plugins, regex where it should be used
+        login_from:
+          type:
+          - string
+          - 'null'
+          description: Namespace of the login plugin this plugin depends on
+        registry:
+          type: string
+          nullable: true
+          description: Registry ID the plugin was installed from, or null if not registry-managed
+        sha256:
+          type: string
+          nullable: true
+          description: SHA-256 recorded for the installed artifact, or null if not registry-managed
+        origin:
+          type: string
+          description: Where the installed plugin came from.
+          enum:
+          - builtin
+          - sideloaded
+          - managed
+      example:
+        author: Difegue
+        description: Searches chaika.moe for tags matching your archive.
+        icon: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAAsTAAALEwEAmpwYAAAA\nB3RJTUUH4wYCFQocjU4r+QAAAB1pVFh0Q29tbWVudAAAAAAAQ3JlYXRlZCB3aXRoIEdJTVBkLmUH\nAAAEZElEQVQ4y42T3WtTdxzGn/M7J+fk5SRpTk7TxMZkXU84tTbVNrUT3YxO7HA4pdtQZDe7cgx2\ns8vBRvEPsOwFYTDYGJUpbDI2wV04cGXCGFLonIu1L2ptmtrmxeb1JDkvv121ZKVze66f74eH7/f5\nMmjRwMCAwrt4/9KDpflMJpPHvyiR2DPcJklJ3TRDDa0xk36cvrm8vDwHAAwAqKrqjjwXecPG205w\nHBuqa9rk77/d/qJYLD7cCht5deQIIczbgiAEKLVAKXWUiqVV06Tf35q8dYVJJBJem2A7Kwi2nQzD\nZig1CG93+PO5/KN6tf5NKpVqbsBUVVVFUUxwHJc1TXNBoxojS7IbhrnLMMx9pVJlBqFQKBKPxwcB\nkJYgjKIo3QCE1nSKoghbfJuKRqN2RVXexMaQzWaLezyeEUEQDjscjk78PxFFUYRkMsltJgGA3t7e\nyMLCwie6rr8iCILVbDbvMgwzYRjGxe0o4XC4s1AoHPP5fMP5/NNOyzLKAO6Ew+HrDADBbre/Ryk9\nnzx81FXJNlEpVpF+OqtpWu2MpmnXWmH9/f2umZmZi4cOHXnLbILLzOchhz1YerJAs9m1GwRAg2GY\nh7GYah488BJYzYW+2BD61AFBlmX/1nSNRqN9//792ujoaIPVRMjOKHoie3DytVGmp2fXCAEAjuMm\nu7u7Umosho6gjL/u/QHeEgvJZHJ2K/D+/fuL4+PjXyvPd5ldkShy1UXcmb4DnjgQj/fd5gDA6/XS\nYCAwTwh9oT3QzrS1+VDVi+vd3Tsy26yQVoFF3dAXJVmK96p9EJ0iLNOwKKU3CQCk0+lSOpP5WLDz\nF9Q9kZqyO0SloOs6gMfbHSU5NLRiUOuax2/HyZPHEOsLw2SbP83eu/fLxrkNp9P554XxCzVa16MC\n7+BPnTk9cfmH74KJE8nmga7Xy5JkZ8VKifGIHpoBb1VX8hNTd3/t/7lQ3OeXfFPvf/jBRw8ezD/a\n7M/aWq91cGgnJaZ2VcgSdnV1XRNNd3vAoBVVYusmnEQS65hfgSG6c+zy3Kre7nF/KrukcMW0Zg8O\nD08DoJutDxxOEb5IPUymwrq8ft1gLKfkFojkkRxemERCAQUACPFWRazYLJcrFGwQhyufbQQ7rFpy\nLMkCwGZC34qPIuwp+XPOjBFwazQ/txrdFS2GGS/Xuj+pUKLGk1Kjvlded3s72lyGW+PLbGVcmrAA\ngN0wTk1NWYODg9XOKltGtpazi5GigzroUnHN5nUHG1ylRsG7rDXHmnEpu4CeEtEKkqNc6QqlLc/M\n8uT5lLH5eq0aGxsju1O7GQB498a5s/0x9dRALPaQEDZnYwnhWJtMCCNrjeb0UP34Z6e/PW22zjPP\n+vwXBwfPvbw38XnXjk7GsiwKAIQQhjAMMrlsam45d+zLH6/8o6vkWcBcrXbVKQhf6bpucCwLjmUB\nSmmhXC419eblrbD/TAgAkUjE987xE0c7ZDmk66ajUCnq+cL63fErl25s5/8baQPaWLhx6goAAAAA\nSUVORK5CYII=
+        name: Chaika.moe
+        namespace: trabant
+        oneshot_arg: Chaika Gallery or Archive URL (Will attach matching tags to your archive)
+        type: metadata
+        origin: builtin
+        version: '2.1'
+        parameters:
+        - desc: ipb_pass_hash cookie
+          type: string
+        - default_value: 0
+          desc: Force resampled archive download
+          name: forceresampled
+          type: bool
+    PluginParameter:
+      type: object
+      description: Parameter for a LRR Plugin.
+      properties:
+        name:
+          type:
+          - string
+          - 'null'
+          description: Name of the parameter
+        desc:
+          type: string
+          description: Description of the parameter
+        type:
+          type: string
+          description: Type of the parameter. This isn't really checked server-side and is used to inform
+            the config page for the plugin.
+          enum:
+          - bool
+          - int
+          - string
+        default_value:
+          type:
+          - boolean
+          - integer
+          - string
+          - 'null'
+          description: Default value of the parameter
+      example:
+        default_value: 0
+        desc: Force resampled archive download
+        name: forceresampled
+        type: bool
+    ServerInfo:
+      type: object
+      description: Server info payload emitted by /api/info. Older server versions used integers instead
+        of booleans here.
+      properties:
+        name:
+          type: string
+          description: Name of the instance
+        motd:
+          type: string
+          description: MOTD of the instance
+        version:
+          type: string
+          description: Version of the server
+        version_name:
+          type: string
+          description: Version name
+        version_desc:
+          type: string
+          description: Version description
+        has_password:
+          type: boolean
+          description: Whether the instance is password-protected
+        debug_mode:
+          type: boolean
+          description: Whether the instance has debug mode enabled
+        nofun_mode:
+          type: boolean
+          description: Whether the instance has no-fun mode enabled
+        archives_per_page:
+          type: integer
+          description: How many archives per page the server lists
+        server_resizes_images:
+          type: boolean
+          description: Whether the instance auto-downsizes images before serving them
+        server_tracks_progress:
+          type: boolean
+          description: Whether the instance tracks reading progression server-side
+        authenticated_progress:
+          type: boolean
+          description: Whether the instance requires authentication for server-side progress updates
+        total_pages_read:
+          type: integer
+          description: Total amount of pages read
+        total_archives:
+          type: integer
+          description: Total amount of archives stored on instance
+        cache_last_cleared:
+          type: integer
+          description: Timestamp for last time the search cache was wiped
+        restart_required:
+          type: boolean
+          description: Whether LRR needs a restart
+        excluded_namespaces:
+          type: array
+          items:
+            type: string
+          description: List of tag namespaces excluded from search suggestions and tag statistics
+      example:
+        archives_per_page: 100
+        cache_last_cleared: 1728852701
+        debug_mode: true
+        has_password: false
+        name: LANraragi
+        motd: aye lads time to read some manga
+        nofun_mode: false
+        server_resizes_images: false
+        server_tracks_progress: true
+        authenticated_progress: false
+        restart_required: false
+        total_archives: 104
+        total_pages_read: 252
+        version: 0.9.30
+        excluded_namespaces:
+        - source
+        - date_added
+        version_desc: I'm under Japanese influence and my honor's at stake!
+        version_name: Law (Earthlings On Fire)
+    StampsData:
+      type: object
+      description: JSON object for the Stamp model
+      required:
+      - position
+      - content
+      properties:
+        id:
+          type: string
+          description: ID of the stamp
+        position:
+          type: string
+          description: Position of the stamp in the page in normalized coordinates (0-100)
+        content:
+          type: string
+          description: Text of the stamp
+      example:
+        position: 12,34
+        content: Lorem ipsum dolore
+    StampsResponse:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            type: string
+    TankoubonBackupJson:
+      type: object
+      description: Tankoubon metadata as returned in a backup
+      required:
+      - tankid
+      properties:
+        tankid:
+          $ref: '#/components/schemas/TankoubonId'
+          description: ID of the tankoubon
+        name:
+          type: string
+          description: Name of the tankoubon
+        summary:
+          type: string
+          description: Summary of the tankoubon
+        tags:
+          type: string
+          description: Tags associated with the tankoubon
+        archives:
+          type: array
+          description: Array of archive IDs
+          items:
+            $ref: '#/components/schemas/ArchiveId'
+      example:
+        tankid: TANK_1749925516
+        name: sailor moon
+        archives:
+        - e69e43e1355267f7d32a4f9b7f2fe108d2401ebf
+        - e69e43e1355267f7d32a4f9b7f2fe108d2401eba
+    TankoubonId:
+      type: string
+      minLength: 15
+      maxLength: 15
+      pattern: ^TANK_[0-9]{10}$
+      description: Unique identifier for a tankoubon (15-char TANK_* ID)
+      example: TANK_1749925516
+    TankoubonMetadataJson:
+      type: object
+      description: Tankoubon metadata as returned by the list endpoint
+      required:
+      - id
+      properties:
+        id:
+          $ref: '#/components/schemas/TankoubonId'
+          description: ID of the tankoubon
+        name:
+          type: string
+          description: Name of the tankoubon
+        summary:
+          type: string
+          description: Summary of the tankoubon
+        tags:
+          type: string
+          description: Tags associated with the tankoubon
+        archives:
+          type: array
+          description: Array of archive IDs
+          items:
+            $ref: '#/components/schemas/ArchiveId'
+        progress:
+          type: integer
+          description: Reading progress (page number) for this Tankoubon
+      example:
+        id: TANK_1749925516
+        name: sailor moon
+        summary: ''
+        tags: ''
+        archives:
+        - e69e43e1355267f7d32a4f9b7f2fe108d2401ebf
+        - e69e43e1355267f7d32a4f9b7f2fe108d2401eba
+        progress: 0

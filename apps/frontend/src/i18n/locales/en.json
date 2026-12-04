@@ -1570,6 +1570,7 @@
   "activity.actionType.database.clear_new_flags": "Clear New Flags",
   "activity.actionType.database.drop": "Drop Database",
   "activity.actionType.database.import_legacy": "Import Legacy Data",
+  "activity.actionType.database.upgrade": "Upgrade library data",
   "activity.actionType.database.rebuild_index": "Rebuild Index",
   "activity.actionType.database.restore": "Restore Database",
   "activity.actionType.download_queue.add": "Add to Download Queue",

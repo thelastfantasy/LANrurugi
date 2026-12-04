@@ -32,7 +32,7 @@
 
 ## R4. 旧算法档案 ID
 
-**Decision**: 升级时一次性用 `parallel_map`（共用的受限线程池）对每个档案计算 `size_aware_id`（读前 512 KB + 文件大小）；与记录 ID 不同的才进入改键。改键复用 `lanrurugi_storage::rebuild::rekey_all` 的逐条逻辑（`rename_id` + 分类、单行本、图章引用），并补上书签（`LANRURUGI_BOOKMARKS` 里 `"{id}:{page}"` 字段）、缩略图文件、页面指纹文件的改名；改键后重建折叠索引（`rebuild_folded_indexes`）。新 ID 已被另一条记录占用时：保留已有记录，把旧记录的手动标签、进度、书签并入后删除旧记录，写进报告。文件读不到的档案保持原样，写进报告。
+**Decision**: 升级时一次性用 `parallel_map`（共用的受限线程池）对每个档案计算 `size_aware_id`（读前 512 KB + 文件大小）；与记录 ID 不同的才进入改键。改键复用 `lanrurugi_storage::rebuild::rekey_all` 的逐条逻辑（`rename_id` + 分类、单行本、图章引用），并补上书签（`LANRURUGI_BOOKMARKS` 里 `"{id}:{page}"` 字段，`BookmarksRepository::rename_archive`）；改键后重建折叠索引（`rebuild_folded_indexes`）。缩略图与页面指纹文件按 ID 存放，不改名，改键后按需重新生成。新 ID 已被另一条记录占用时：与 `rekey_all` 现有做法一致，两条都保留、写进报告（`ids_taken`），不自动合并——合并要替用户在两份标签、进度之间取舍，不该在启动时静默发生。文件读不到的档案保持原样，写进报告。
 
 运行时删除：`scanner/verify.rs`（全仓库无调用者，死代码）、`POST /database/rebuild-index`、`rebuild-index` 子命令。`rekey_all` 与 `run_rebuild_sequence` **保留**：从 LANraragi 导出文件导入后，正是它们把 LANraragi 的旧 ID 换成新 ID——这是导入时的格式转换，不是运行时兼容。`legacy_id` 只剩测试与导入用途时一并评估删除（导入后的改键只需要 `size_aware_id`）。
 

@@ -10,8 +10,8 @@
 //! record `{"at","name"?,"anchor"?}` (031 / #435): the anchor says which page this was, so a later
 //! revision of the archive can find it again by content. Every write goes through
 //! [`UPSERT_SCRIPT`], so a rename can never overwrite a concurrent move, across processes as well
-//! as within one. Pre-031 data (a bare timestamp, the name in a separate Hash) is converted once at
-//! startup by [`BookmarksRepository::migrate_legacy`], before anything else reads it.
+//! as within one. Pre-031 data (a bare timestamp, the name in a separate Hash) is converted by the 033
+//! start-up upgrade ([`BookmarksRepository::convert_pre031`]) before anything reads it.
 
 use std::collections::HashMap;
 
@@ -35,12 +35,8 @@ type Result<T> = std::result::Result<T, BookmarksError>;
 
 const HASH_KEY: &str = "LANRURUGI_BOOKMARKS";
 /// Pre-031 names, `"{archive_id}:{page}" → name`; folded into the records and deleted by
-/// [`BookmarksRepository::migrate_legacy`].
+/// [`BookmarksRepository::convert_pre031`].
 const NAMES_HASH_KEY: &str = "LANRURUGI_BOOKMARK_NAMES";
-/// Verbatim copies taken by the conversion, for rolling back to a pre-031 build (spec 031
-/// "回退步骤"). Written once, never overwritten.
-pub const BACKUP_HASH_KEY: &str = "LANRURUGI_BOOKMARKS_BACKUP_031";
-pub const NAMES_BACKUP_HASH_KEY: &str = "LANRURUGI_BOOKMARK_NAMES_BACKUP_031";
 /// Single Redis String — the user's saved preference for how `BookmarkHoverGrid` orders pages
 /// within its own popup (one of the four `HoverGridPageOrder` variants the frontend defines, e.g.
 /// `"bookmarkedAtDesc"`). Stored verbatim as whatever string the frontend sends — this crate
@@ -122,6 +118,8 @@ fn parse_field(raw: &str) -> Option<(String, u32)> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LegacyMigration {
     pub converted: usize,
+    /// Names folded in from the pre-031 names Hash.
+    pub names_folded: usize,
     /// Neither a timestamp nor a record; left as they are (only manual tampering makes these).
     pub unreadable: usize,
 }
@@ -209,6 +207,34 @@ impl BookmarksRepository {
     /// Returns the number of bookmarks removed. Scans the Hash's own fields rather than probing
     /// page-by-page: page numbers aren't contiguous and the archive's page count isn't knowable
     /// here (its record is typically already gone by this point).
+    /// Moves every bookmark of `old` to `new` (an archive re-keyed by the 033 upgrade or after a
+    /// LANraragi import). Returns how many moved.
+    pub async fn rename_archive(&self, old: &str, new: &str) -> Result<u32> {
+        let mut conn = self.pool.get().await?;
+        let prefix = format!("{old}:");
+        let all: HashMap<String, String> = conn.hgetall(HASH_KEY).await?;
+        let moved: Vec<(String, String, String)> = all
+            .into_iter()
+            .filter_map(|(field, value)| {
+                let page = field.strip_prefix(&prefix)?.to_string();
+                Some((field, format!("{new}:{page}"), value))
+            })
+            .collect();
+        let updated: Option<String> = conn.hget(UPDATED_AT_HASH_KEY, old).await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.atomic();
+        for (old_field, new_field, value) in &moved {
+            pipe.hset(HASH_KEY, new_field, value).ignore();
+            pipe.hdel(HASH_KEY, old_field).ignore();
+        }
+        if let Some(updated) = updated {
+            pipe.hset(UPDATED_AT_HASH_KEY, new, updated).ignore();
+            pipe.hdel(UPDATED_AT_HASH_KEY, old).ignore();
+        }
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(moved.len() as u32)
+    }
+
     pub async fn remove_all_for_archive(&self, archive_id: &str) -> Result<u32> {
         let mut conn = self.pool.get().await?;
         let prefix = format!("{archive_id}:");
@@ -338,11 +364,21 @@ impl BookmarksRepository {
             .await
     }
 
-    /// Converts pre-031 data in one step, before the server serves anything: every bare-timestamp
-    /// value becomes a record carrying its name from [`NAMES_HASH_KEY`], which is then deleted. Both
-    /// Hashes are first copied verbatim to their backup keys (never overwritten). A no-op once
+    /// Whether any pre-031 data is left: a bare-timestamp value or the names Hash.
+    pub async fn has_pre031(&self) -> Result<bool> {
+        let mut conn = self.pool.get().await?;
+        let names: bool = conn.exists(NAMES_HASH_KEY).await?;
+        if names {
+            return Ok(true);
+        }
+        let values: Vec<String> = conn.hvals(HASH_KEY).await?;
+        Ok(values.iter().any(|v| v.parse::<u64>().is_ok()))
+    }
+
+    /// 033 upgrade: pre-031 bare-timestamp values become records carrying their name from
+    /// [`NAMES_HASH_KEY`], which is then deleted. The upgrade's snapshot is the backup. A no-op once
     /// nothing is left to convert. Anchors are not added here; that needs the archive files.
-    pub async fn migrate_legacy(&self) -> Result<LegacyMigration> {
+    pub async fn convert_pre031(&self) -> Result<LegacyMigration> {
         let mut conn = self.pool.get().await?;
         let raw: HashMap<String, String> = conn.hgetall(HASH_KEY).await?;
         let names: HashMap<String, String> = conn.hgetall(NAMES_HASH_KEY).await?;
@@ -364,13 +400,6 @@ impl BookmarksRepository {
         if converted.is_empty() && names.is_empty() {
             return Ok(out);
         }
-        for (backup, all) in [(BACKUP_HASH_KEY, &raw), (NAMES_BACKUP_HASH_KEY, &names)] {
-            let exists: bool = conn.exists(backup).await?;
-            if !exists && !all.is_empty() {
-                let pairs: Vec<(&String, &String)> = all.iter().collect();
-                let _: () = conn.hset_multiple(backup, &pairs).await?;
-            }
-        }
         let mut pipe = deadpool_redis::redis::pipe();
         pipe.atomic();
         if !converted.is_empty() {
@@ -379,6 +408,7 @@ impl BookmarksRepository {
         pipe.del(NAMES_HASH_KEY).ignore();
         let _: () = pipe.query_async(&mut conn).await?;
         out.converted = converted.len();
+        out.names_folded = names.len();
         Ok(out)
     }
 
@@ -811,10 +841,10 @@ mod tests {
         repo.remove("rec-a", 2, 1_700_000_600).await.unwrap();
     }
 
-    /// #435 acceptance 12 and the rollback copy: one conversion turns every timestamp into a record
-    /// with its name, deletes the names Hash, backs both up once, and then has nothing left to do.
+    /// #435 acceptance 12: one conversion turns every timestamp into a record with its name,
+    /// deletes the names Hash, and then has nothing left to do.
     #[tokio::test]
-    async fn migrate_legacy_converts_everything_once() {
+    async fn convert_pre031_converts_everything_once() {
         let Some(pool) = test_pool().await else {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
@@ -825,10 +855,10 @@ mod tests {
         write_legacy(&pool, "up-a", 1, 1_700_000_001, Some("有名")).await;
         write_legacy(&pool, "up-a", 2, 1_700_000_002, None).await;
         let mut conn = pool.get().await.unwrap();
-        let had_backup: bool = conn.exists(BACKUP_HASH_KEY).await.unwrap();
 
-        let report = repo.migrate_legacy().await.unwrap();
+        let report = repo.convert_pre031().await.unwrap();
         assert!(report.converted >= 2, "{report:?}");
+        assert!(report.names_folded >= 1, "{report:?}");
 
         let named = raw_record(&pool, "up-a", 1).await.unwrap();
         assert_eq!(named["at"], 1_700_000_001u64);
@@ -837,20 +867,9 @@ mod tests {
         assert!(unnamed.get("name").is_none(), "{unnamed}");
         let names_left: bool = conn.exists(NAMES_HASH_KEY).await.unwrap();
         assert!(!names_left);
-        if !had_backup {
-            let copied: Option<String> =
-                conn.hget(BACKUP_HASH_KEY, field("up-a", 1)).await.unwrap();
-            assert_eq!(copied.as_deref(), Some("1700000001"));
-        }
-
-        // A later conversion never overwrites the first backup.
-        write_legacy(&pool, "up-a", 2, 1_700_000_099, None).await;
-        repo.migrate_legacy().await.unwrap();
-        let backed: Option<String> = conn.hget(BACKUP_HASH_KEY, field("up-a", 2)).await.unwrap();
-        assert_ne!(backed.as_deref(), Some("1700000099"));
 
         let before = raw_record(&pool, "up-a", 1).await;
-        assert_eq!(repo.migrate_legacy().await.unwrap().converted, 0);
+        assert_eq!(repo.convert_pre031().await.unwrap().converted, 0);
         assert_eq!(raw_record(&pool, "up-a", 1).await, before, "idempotent");
 
         repo.remove_all_for_archive("up-a").await.unwrap();

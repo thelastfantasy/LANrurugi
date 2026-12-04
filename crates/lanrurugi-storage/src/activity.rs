@@ -161,6 +161,8 @@ pub mod action_types {
     pub const DATABASE_REBUILD_INDEX: &str = "database.rebuild_index";
     pub const DATABASE_BLAKE3_BACKFILL: &str = "database.blake3_backfill";
     pub const DATABASE_IMPORT_LEGACY: &str = "database.import_legacy";
+    /// The 033 start-up upgrade converted LANraragi-era data (after its own snapshot).
+    pub const DATABASE_UPGRADE: &str = "database.upgrade";
     /// specs/028: restoring/purging deletion-journal entries and managing automatic snapshots.
     /// Distinct from `DATABASE_RESTORE`/`ARCHIVE_RESTORE` because "one record came back from the
     /// journal" and "the whole library was rewritten from a snapshot" are very different events.

@@ -178,7 +178,6 @@ p, token_admin, /api/database/restore, POST, deny
 p, token_admin, /api/database/clean, POST, deny
 p, token_admin, /api/database/isnew, DELETE, deny
 p, token_admin, /api/database/tidy-tags, POST, deny
-p, token_admin, /api/database/rebuild-index, POST, deny
 p, token_admin, /api/database/scripts/:name, POST, deny
 p, token_admin, /api/safety-password/reset, POST, deny
 p, token_admin, /api/tokens, GET, deny
@@ -200,7 +199,6 @@ p, token_guest, /api/archives, DELETE, deny
 p, token_guest, /api/database/drop, POST, deny
 # Duplicate review groups archives across the whole library, so it is not a guest surface even
 # though every call is a GET.
-p, token_guest, /api/database/duplicates, GET, deny
 p, token_guest, /api/database/duplicates, DELETE, deny
 p, token_guest, /api/database/duplicates/scan, POST, deny
 p, token_guest, /api/database/duplicates/scan, DELETE, deny
@@ -266,7 +264,6 @@ p, token_guest, /api/database/restore, POST, deny
 p, token_guest, /api/database/clean, POST, deny
 p, token_guest, /api/database/isnew, DELETE, deny
 p, token_guest, /api/database/tidy-tags, POST, deny
-p, token_guest, /api/database/rebuild-index, POST, deny
 p, token_guest, /api/database/scripts/:name, POST, deny
 p, token_guest, /api/tokens, GET, deny
 p, token_guest, /api/tokens, POST, deny

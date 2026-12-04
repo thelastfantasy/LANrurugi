@@ -243,6 +243,12 @@ mod tests {
         let archives = ArchiveRepository::new(redis.archive.clone());
         let dirty_id = "9".repeat(40);
         let clean_id = "8".repeat(40);
+        // A failed earlier run may have left either record behind.
+        let mut conn = redis.archive.get().await.unwrap();
+        let _: () = deadpool_redis::redis::AsyncCommands::del(&mut conn, &[&dirty_id, &clean_id])
+            .await
+            .unwrap();
+        drop(conn);
         archives
             .create_or_replace(&archive(&dirty_id, "artist:a"))
             .await
@@ -254,7 +260,7 @@ mod tests {
             &mut conn,
             &dirty_id,
             "tags",
-            "artist:a,date_added:1742054739,date_added:1793928516",
+            r#"[{"tag":"artist:a"},{"tag":"date_added:1742054739"},{"tag":"date_added:1793928516"}]"#,
         )
         .await
         .unwrap();

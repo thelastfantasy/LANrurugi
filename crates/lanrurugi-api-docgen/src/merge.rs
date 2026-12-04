@@ -1,6 +1,6 @@
-//! Merging the three description sources into one document.
+//! Merging the description sources into one document.
 //!
-//! Precedence is sidecar → upstream → auto-derived, and the route scan is applied *last* as the
+//! Precedence is sidecar → auto-derived, and the route scan is applied *last* as the
 //! completeness authority. That ordering is the design: a layer that can only add or enrich an
 //! entry can never remove a route from the output, so "the reference lists something the server
 //! does not serve" and "the server serves something the reference does not list" are both
@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 
-use crate::legacy::LegacyLayer;
 use crate::scan::handlers::{self, FnLookup};
 use crate::scan::{HttpMethod, RouteRecord};
 use crate::sidecar::SidecarLayer;
@@ -24,7 +23,6 @@ use crate::sidecar::SidecarLayer;
 /// can tell a fully described endpoint from a listed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaSource {
-    Legacy,
     Sidecar,
     None,
 }
@@ -32,7 +30,6 @@ pub enum SchemaSource {
 impl SchemaSource {
     pub fn as_str(self) -> &'static str {
         match self {
-            SchemaSource::Legacy => "legacy",
             SchemaSource::Sidecar => "sidecar",
             SchemaSource::None => "none",
         }
@@ -59,7 +56,7 @@ pub struct Merged {
     /// Only the tags an operation actually carries. Upstream declares tags for paths this server
     /// does not serve, and emitting those would render empty groups in the reference.
     pub tags: BTreeSet<String>,
-    /// Upstream's prose for a tag, where it has any.
+    /// The sidecar's prose for a tag, where it has any.
     pub tag_descriptions: BTreeMap<String, String>,
     pub coverage: Coverage,
 }
@@ -72,42 +69,16 @@ pub struct Coverage {
     /// endpoints, whose callers are in this repository rather than in the API's audience.
     pub routes_hidden: usize,
     pub by_source: BTreeMap<&'static str, usize>,
-    /// Upstream paths this server does not register at all.
-    pub upstream_only_paths: Vec<String>,
-    /// Upstream operations on a path this server *does* register, but under a method it does not.
-    pub upstream_only_operations: Vec<String>,
     /// Router factories nothing merges — dead code, or a mount the scanner cannot see.
     pub unreferenced_factories: Vec<String>,
 }
 
-pub fn merge(
-    routes: &[RouteRecord],
-    legacy: LegacyLayer,
-    sidecar: SidecarLayer,
-    fns: &FnLookup<'_>,
-) -> Result<Merged> {
+pub fn merge(routes: &[RouteRecord], sidecar: SidecarLayer, fns: &FnLookup<'_>) -> Result<Merged> {
     let mut merged = Merged {
-        schemas: legacy.schemas.clone(),
+        schemas: sidecar.schemas.clone(),
+        tag_descriptions: sidecar.tag_descriptions.clone(),
         ..Default::default()
     };
-    merged.tag_descriptions.extend(
-        legacy
-            .tag_descriptions
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    for (name, schema) in &sidecar.schemas {
-        if merged.schemas.contains_key(name) {
-            bail!(
-                "sidecar defines schema `{name}`, which the vendored upstream document already \
-                 defines. Use a distinct name and reference it explicitly, so the override is \
-                 visible in review."
-            );
-        }
-        merged.schemas.insert(name.clone(), schema.clone());
-    }
-
-    let legacy_ops = legacy.operations;
     let sidecar_ops = sidecar.operations;
 
     let mut taken_operation_ids: BTreeSet<String> = BTreeSet::new();
@@ -117,13 +88,10 @@ pub fn merge(
 
         let (mut operation, source) = if let Some(value) = sidecar_ops.get(&key) {
             (value.clone(), SchemaSource::Sidecar)
-        } else if let Some(value) = legacy_ops.get(&key) {
-            (value.clone(), SchemaSource::Legacy)
         } else {
             (derive_operation(route, fns), SchemaSource::None)
         };
 
-        strip_upstream_key_marker(&mut operation);
         if take_internal_marker(&mut operation)? {
             merged.hidden.insert(key.clone());
         }
@@ -150,8 +118,6 @@ pub fn merge(
             }
             counts
         },
-        upstream_only_paths: legacy.upstream_only_paths,
-        upstream_only_operations: legacy.upstream_only_operations,
         unreferenced_factories: Vec::new(),
     };
     merged.coverage = coverage;
@@ -195,36 +161,6 @@ fn take_internal_marker(operation: &mut Value) -> Result<bool> {
         // A typo here would silently publish an endpoint the author meant to keep internal, so it
         // fails instead of guessing.
         Some(other) => bail!("`{MARKER}` must be `true` or `false`, found `{other}`."),
-    }
-}
-
-/// Remove the upstream document's `🔑` marker from an operation's summary.
-///
-/// The vendored LANraragi document prefixes "requires an API key" with a key emoji, because it had
-/// no usable per-operation `security` to say so. This document does — derived from the server's own
-/// route policy — which makes the marker redundant where it is right and false where it is not:
-/// `POST /api/database/drop` carries it upstream, and the policy denies *both* token roles on that
-/// route outright, so a key cannot call it at all. A machine-readable artefact should not keep a
-/// decoration that contradicts its own machine-readable statement.
-///
-/// Applied to every operation rather than only the upstream-sourced ones: the sidecar has none
-/// today, and a rule with an exception for "the layer that happens not to use it yet" is how the
-/// exception gets forgotten.
-fn strip_upstream_key_marker(operation: &mut Value) {
-    const MARKER: &str = "\u{1f511}";
-    let Some(summary) = operation.get("summary").and_then(Value::as_str) else {
-        return;
-    };
-    if !summary.contains(MARKER) {
-        return;
-    }
-    let cleaned = summary
-        .replace(MARKER, "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if let Some(object) = operation.as_object_mut() {
-        object.insert("summary".to_string(), Value::String(cleaned));
     }
 }
 

@@ -1,12 +1,12 @@
-//! Archive-identity hashing. Constitution Principle I requires the legacy algorithm to remain
-//! read-compatible forever, and the new default to be additive, not a silent in-place swap.
+//! Archive-identity hashing. Archive IDs are [`size_aware_id`]; [`legacy_id`] is LANraragi's, kept
+//! for the tests that build records keyed the old way.
 //!
 //! **Verified against source** (`~/LANraragi/lib/LANraragi/Utils/Database.pm::compute_id`): the
 //! legacy sample size is exactly **512000 bytes**, not `512 * 1024` (524288) despite the "512 KBs"
 //! comment in the Perl source — `read $handle, $data, 512000`. Both algorithms below use the same
 //! literal 512000-byte sample for this reason; using 524288 would silently produce different IDs
-//! for every file smaller than ~512.5KB... well, for every file between the two sizes, which is
-//! exactly the kind of discrepancy Principle I exists to prevent.
+//! for every file smaller than ~512.5KB... well, for every file between the two sizes, and an
+//! imported LANraragi record would never be recognised as the same file.
 
 use std::io::Read;
 use std::path::Path;
@@ -53,8 +53,9 @@ fn read_sample(path: &Path) -> Result<(Vec<u8>, u64), IdError> {
     Ok((buf, file_size))
 }
 
-/// The legacy archive ID: `SHA-1(first 512000 bytes of the file)`. Must remain computable
-/// indefinitely so data migrated from LANraragi stays readable (Principle I) — never remove this.
+/// LANraragi's archive ID: `SHA-1(first 512000 bytes of the file)`. Nothing at runtime computes it
+/// (records keyed this way are re-keyed on import and by the 033 upgrade); tests use it to build
+/// such records.
 pub fn legacy_id(path: &Path) -> Result<String, IdError> {
     let (sample, _size) = read_sample(path)?;
     if sample.is_empty() {

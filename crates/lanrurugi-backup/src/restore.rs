@@ -77,7 +77,8 @@ pub async fn restore_with_progress(
         let restored = archives
             .update(&ArchiveId(backup_archive.arcid.clone()), |archive| {
                 archive.title = backup_archive.title.clone();
-                archive.tags = lanrurugi_core::entities::TagList::from_stored(&backup_archive.tags);
+                // A backup document carries the comma-joined list, its manual marks alongside.
+                archive.tags = lanrurugi_core::entities::TagList::parse(&backup_archive.tags);
                 if !backup_archive.manual_tags.is_empty() {
                     let manual: std::collections::HashSet<String> = backup_archive
                         .manual_tags

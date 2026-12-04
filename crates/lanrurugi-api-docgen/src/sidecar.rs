@@ -23,6 +23,8 @@ const NON_OPERATION_KEYS: &[&str] = &["$ref", "summary", "description", "servers
 pub struct SidecarLayer {
     pub operations: BTreeMap<(String, HttpMethod), Value>,
     pub schemas: Map<String, Value>,
+    /// Prose for a tag, from a fragment's top-level `tags` list (`- name: …, description: …`).
+    pub tag_descriptions: BTreeMap<String, String>,
     pub files_read: usize,
 }
 
@@ -47,7 +49,7 @@ pub fn load(dir: &Path, routes: &[RouteRecord]) -> Result<SidecarLayer> {
         let value: Value =
             serde_saphyr::from_str(&text).with_context(|| format!("parsing {display}"))?;
         let Some(map) = value.as_object() else {
-            bail!("{display}: a sidecar fragment must be a mapping of paths (and optionally `components`)");
+            bail!("{display}: a sidecar fragment must be a mapping of paths (and optionally `components` and `tags`)");
         };
         layer.files_read += 1;
 
@@ -56,10 +58,32 @@ pub fn load(dir: &Path, routes: &[RouteRecord]) -> Result<SidecarLayer> {
                 merge_schemas(&mut layer.schemas, item, &display, &mut problems);
                 continue;
             }
+            if key == "tags" {
+                for tag in item.as_array().into_iter().flatten() {
+                    let name = tag.get("name").and_then(Value::as_str);
+                    let description = tag.get("description").and_then(Value::as_str);
+                    match (name, description) {
+                        (Some(name), Some(description)) => {
+                            if layer
+                                .tag_descriptions
+                                .insert(name.to_string(), description.to_string())
+                                .is_some()
+                            {
+                                problems
+                                    .push(format!("{display}: tag `{name}` is described twice."));
+                            }
+                        }
+                        _ => problems.push(format!(
+                            "{display}: every `tags` entry needs a `name` and a `description`."
+                        )),
+                    }
+                }
+                continue;
+            }
             if !key.starts_with('/') {
                 problems.push(format!(
                     "{display}: `{key}` is not a path key — fragments hold absolute paths (with the \
-                     `/api` prefix) plus an optional `components` key."
+                     `/api` prefix) plus optional `components` and `tags` keys."
                 ));
                 continue;
             }

@@ -1,7 +1,5 @@
-# The native background-job console (`specs/002-job-console/`).
-#
-# Deliberately separate from the legacy-mimicking `/minion/*` endpoints, which stay as they are
-# (constitution Principle II) and are documented by the vendored upstream layer.
+# The background-job console (`specs/002-job-console/`). Since 033 it also answers the single-job
+# status that `/minion/{id}` used to.
 "/api/jobs":
   get:
     summary: List tracked background jobs
@@ -59,6 +57,38 @@
             schema: { $ref: "#/components/schemas/OperationResponse" }
 
 "/api/jobs/{id}":
+  get:
+    summary: One job's state
+    description: |
+      The state of one tracked job, for a caller waiting on it: poll until `state` is `finished`
+      or `failed`. Replaces `/api/minion/{id}` (removed in 033) with the same body.
+    tags: [jobs]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    responses:
+      "200":
+        description: The job.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task, state]
+              properties:
+                task: { type: string, description: "The job's name." }
+                state:
+                  type: string
+                  enum: [inactive, active, finished, failed]
+                  description: "`inactive` is queued."
+                notes: { description: "The job's result once finished, else null." }
+                error: { type: [string, "null"], description: "The failure message when failed." }
+      "404":
+        description: No job with that ID is tracked.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OperationResponse" }
   delete:
     summary: Clear one job
     description: |
