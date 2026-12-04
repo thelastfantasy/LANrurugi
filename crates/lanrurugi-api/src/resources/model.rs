@@ -354,6 +354,7 @@ pub struct MemoryRegions {
     /// Thread stacks: read-write regions right after a one-page guard.
     #[serde(default)]
     pub thread_stack_bytes: u64,
+    /// Threads, not regions: each thread's small signal stack adds to the bytes only.
     #[serde(default)]
     pub thread_stacks: u64,
     /// Every other anonymous mapping.

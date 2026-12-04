@@ -125,6 +125,9 @@ fn mimalloc_active() -> bool {
     IN_USE.load(Ordering::Relaxed) > 0
 }
 
+/// Smallest reservation counted as a thread's stack rather than its signal stack.
+const THREAD_STACK_MIN_BYTES: u64 = 256 * 1024;
+
 /// glibc gives every arena but the main one a heap of this size, aligned to it (`HEAP_MAX_SIZE` on
 /// 64-bit), which is what makes those heaps recognisable in `smaps`.
 const ARENA_HEAP_BYTES: u64 = 64 * 1024 * 1024;
@@ -228,7 +231,11 @@ pub fn classify_smaps(text: &str, exe: &str, glibc_arenas: bool) -> MemoryRegion
             _ if path.starts_with("[anon:mimalloc") => regions.allocator_bytes += rss,
             "" if is_thread_stack => {
                 regions.thread_stack_bytes += rss;
-                regions.thread_stacks += 1;
+                // Every Rust thread also has a small signal stack behind its own guard page; only a
+                // real stack (megabytes reserved) counts as a thread.
+                if *size >= THREAD_STACK_MIN_BYTES {
+                    regions.thread_stacks += 1;
+                }
             }
             "" if glibc_arenas && start % ARENA_HEAP_BYTES == 0 && *size <= ARENA_HEAP_BYTES => {
                 regions.arena_bytes += rss;
@@ -448,12 +455,18 @@ Rss:              5000 kB
 Rss:                 0 kB
 7f1000001000-7f1000801000 rw-p 00000000 00:00 0
 Rss:               900 kB
+7f1100000000-7f1100001000 ---p 00000000 00:00 0
+Rss:                 0 kB
+7f1100001000-7f1100006000 rw-p 00000000 00:00 0
+Rss:                 8 kB
 7f2000000000-7f2000300000 rw-p 00000000 00:00 0
 Rss:               300 kB
 ";
         let regions = classify_smaps(text, "", false);
         assert_eq!(regions.allocator_bytes, 5000 * 1024);
-        assert_eq!(regions.thread_stack_bytes, 900 * 1024);
+        // The small region after the second guard is that thread's signal stack: its bytes count,
+        // it is not another thread.
+        assert_eq!(regions.thread_stack_bytes, (900 + 8) * 1024);
         assert_eq!(regions.thread_stacks, 1);
         assert_eq!(regions.other_anon_bytes, 300 * 1024);
     }
