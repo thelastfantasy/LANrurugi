@@ -20,7 +20,6 @@ export * from "./Display/TagTable"
 
 export * from "./common-ui/Display/PopupMenu"
 
-export * from "./common-ui/Display/SortableList"
 
 export * from "./common-ui/Display/Tooltip"
 

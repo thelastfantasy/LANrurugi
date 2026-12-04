@@ -6,20 +6,29 @@ import { initReactI18next } from "react-i18next"
 import { usePublicSettings, useSettings } from "@/api/hooks"
 import { useSession } from "@/session/SessionProvider"
 
-import asLocale from "./locales/as.json"
-import de from "./locales/de.json"
-import en from "./locales/en.json"
-import es from "./locales/es.json"
-import fr from "./locales/fr.json"
-import id from "./locales/id.json"
-import it from "./locales/it.json"
-import ja from "./locales/ja.json"
-import ko from "./locales/ko.json"
-import nbNO from "./locales/nb_NO.json"
-import pt from "./locales/pt.json"
-import vi from "./locales/vi.json"
-import zh from "./locales/zh.json"
-import zhHant from "./locales/zh_Hant.json"
+/** Each language is its own chunk, fetched when it is first used: bundling all fourteen put about
+ *  1.8 MB of text in front of every page load, of which a visitor reads one language. */
+const LOCALES = import.meta.glob<{ default: Record<string, string> }>("./locales/*.json")
+
+const localeBackend = {
+  type: "backend" as const,
+  init() {},
+  read(
+    language: string,
+    _namespace: string,
+    callback: (error: unknown, data?: Record<string, string> | boolean) => void,
+  ) {
+    const load = LOCALES[`./locales/${language}.json`]
+    if (!load) {
+      callback(null, {})
+      return
+    }
+    load().then(
+      (module) => callback(null, module.default),
+      (error: unknown) => callback(error, false),
+    )
+  },
+}
 
 // The 14 languages legacy LANraragi shipped translation templates for, each keyed by its
 // English source string.
@@ -40,26 +49,14 @@ export const SUPPORTED_LANGUAGES = [
   { code: "as", nativeName: "অসমীয়া" },
 ] as const
 
-void i18n
+/** Settles once the detected language (and the English fallback) has loaded; the app is mounted
+ *  after it, so no screen renders untranslated keys. A later `changeLanguage` loads before it
+ *  switches. */
+export const i18nReady = i18n
+  .use(localeBackend)
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
-    resources: {
-      en: { translation: en },
-      ja: { translation: ja },
-      zh: { translation: zh },
-      zh_Hant: { translation: zhHant },
-      ko: { translation: ko },
-      fr: { translation: fr },
-      de: { translation: de },
-      es: { translation: es },
-      it: { translation: it },
-      pt: { translation: pt },
-      vi: { translation: vi },
-      id: { translation: id },
-      nb_NO: { translation: nbNO },
-      as: { translation: asLocale },
-    },
     // Falls back to English rather than rendering blank — `as` ships with zero translated
     // strings, so this path is exercised for real.
     fallbackLng: "en",

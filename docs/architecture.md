@@ -361,6 +361,17 @@ flowchart LR
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
 `replaced_at`。
 
+**打开书库页时的第一次搜索嵌在页面里**（`lanrurugi-server/src/initial_search.rs`）。服务器返回 `/` 的
+`index.html` 时，先把页面主体发出去，同时在内部把 `/api/search` 跑一遍：带着原请求的 cookie 和客户端
+地址，经过同一套鉴权、路由策略和访客限制，等同于浏览器自己发的请求。结果作为
+`<script id="lrr-initial-search" data-path="…">` 追加在页面末尾。搜索参数由地址栏加上 `lrr_library`
+cookie 算出：前端把本地存储里的排序、隐藏已读、单行本归组同步到这个 cookie（`syncLibraryCookie`）；
+地址栏里的关键字用 `lanrurugi_search::clean_query` 清理，它是前端 `cleanSearchQuery` 的移植，两边共用
+`crates/lanrurugi-search/tests/fixtures/clean_query_cases.json` 这份测试样例。前端的 `useSearch` 只在
+自己要发的地址与 `data-path` 完全一致时才使用嵌入的结果（`takeInitialSearch`），否则照常请求，所以
+两边算法不一致只会让页面变慢，不会显示错误的结果。没有这个 cookie、搜索失败或超过 3 秒时，页面末尾
+不附带数据。页面标题同样由服务器直接写成"站点标题 - 关键字"。
+
 ### 5.7 书签与图章
 
 ```mermaid

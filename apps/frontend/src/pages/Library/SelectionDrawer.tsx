@@ -18,7 +18,8 @@ import {
 } from "react-icons/fa6"
 
 import { useArchiveMetadata } from "@/api/hooks"
-import { type DragHandleProps, Drawer, DrawerFooter, SortableList } from "@/components/common-ui/Display"
+import { Drawer, DrawerFooter } from "@/components/common-ui/Display"
+import { type DragHandleProps, SortableList } from "@/components/common-ui/Display/SortableList"
 import { IconButton } from "@/components/common-ui/Form"
 import { StatusIcon } from "@/components/Display"
 import { useNearViewport } from "@/hooks/useNearViewport"
