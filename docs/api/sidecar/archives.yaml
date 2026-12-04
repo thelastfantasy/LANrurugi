@@ -149,3 +149,165 @@
         description: Authentication is required.
       "403":
         description: A credential that may not read the library.
+
+# The upload form. Restated for its field names (#443): upstream documents `category_id`, older
+# clients send `catid`, and the server takes both; `tags` is appended and comma-separated, and
+# `tag_list` (LANrurugi only) carries the same tags as a JSON array.
+"/api/archives/upload":
+  put:
+    operationId: uploadArchive
+    summary: Upload Archive
+    description: |
+      Upload an archive to the server.
+
+      If a SHA-1 checksum of the archive is included, the server checks it after the transfer and
+      rejects the upload when it does not match.
+
+      The tags given here are added to the ones the server writes while cataloguing
+      (`date_added:`, `source:`), never in place of them, and count as typed by a person. A
+      `date_added:` or `timestamp:` given here replaces the server's: an archive carries one of
+      each.
+
+      LANrurugi only: `tag_list` sends the tags as a JSON array, one string per tag, so a tag may
+      contain a comma. When both `tag_list` and `tags` are sent, `tag_list` is used.
+    tags: [archives]
+    requestBody:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string, format: binary, description: Archive file to upload. }
+              file_checksum:
+                type: string
+                pattern: "^[a-fA-F0-9]{40}$"
+                description: SHA-1 of the archive, for in-transit validation.
+              category_id:
+                type: string
+                description: |
+                  Category (`SET_…`) to add the archive to. `catid`, the older name, is accepted
+                  too; when both are sent, `category_id` wins.
+              catid: { type: string, description: Older name of `category_id`. }
+              tags:
+                type: string
+                description: |
+                  Tags to add, **comma-separated** (`artist:x,language:chinese`). A space does not
+                  separate tags: `artist:x language:chinese` is stored as one tag, and a tag that
+                  contains a comma cannot be sent this way (use `tag_list`).
+              tag_list:
+                type: string
+                description: |
+                  LANrurugi only. The tags to add as a JSON array of strings, sent as the field's
+                  text: `["artist:x","parody:a, b"]`. Wins over `tags`.
+              title: { type: string, description: Title of the archive. }
+              summary: { type: string, description: Summary of the archive. }
+    responses:
+      "200":
+        description: Archive uploaded.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [upload] }
+                success: { type: integer, enum: [1] }
+                id: { type: string, description: The uploaded archive's id. }
+      "400":
+        description: Bad request (no file, an unreadable form, or a `tag_list` that is not a JSON array of strings).
+      "409":
+        description: The file is already in the library; `id` names the existing archive.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [upload] }
+                success: { type: integer, enum: [0] }
+                error: { type: string }
+                id: { type: string }
+      "415":
+        description: Unsupported file.
+      "417":
+        description: Checksum mismatch.
+      "422":
+        description: Unprocessable entity.
+      "423":
+        description: Locked resource.
+      "500":
+        description: Internal server error.
+
+# Metadata edit. Restated for the LANrurugi-only list parameters and the manual-tag marks.
+"/api/archives/{id}/metadata":
+  put:
+    operationId: updateArchiveMetadata
+    summary: Update archive metadata
+    description: |
+      Update the title, tags and summary of the given archive. A parameter that is sent
+      **overwrites** the previous value; one that is left out keeps it.
+
+      Tags keep their "typed by a person" mark while they stay on the archive. An archive carries
+      at most one `date_added:` and one `timestamp:`; when several are sent, the newest is kept.
+
+      LANrurugi only: `tag_list` and `manual_tag_list` send the same lists as JSON arrays, one
+      string per tag, so a tag may contain a comma. Each wins over its comma-separated counterpart.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: The archive id.
+      - name: title
+        in: query
+        required: false
+        schema: { type: string }
+        description: New title of the archive. An empty value is ignored.
+      - name: tags
+        in: query
+        required: false
+        schema: { type: string }
+        description: |
+          New tags of the archive, **comma-separated**. A space does not separate tags, and a tag
+          that contains a comma cannot be sent this way (use `tag_list`).
+      - name: tag_list
+        in: query
+        required: false
+        schema: { type: string }
+        description: |
+          LANrurugi only. The new tags as a JSON array of strings (URL-encoded):
+          `["artist:x","parody:a, b"]`. Wins over `tags`.
+      - name: summary
+        in: query
+        required: false
+        schema: { type: string }
+        description: New summary of the archive.
+      - name: manual_tags
+        in: query
+        required: false
+        schema: { type: string }
+        description: |
+          LANrurugi only. Which of the archive's tags were typed by a person, comma-separated; every
+          other tag counts as added automatically. Left out, the existing marks stay.
+      - name: manual_tag_list
+        in: query
+        required: false
+        schema: { type: string }
+        description: LANrurugi only. `manual_tags` as a JSON array of strings. Wins over `manual_tags`.
+    responses:
+      "200":
+        description: Metadata updated.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [update_metadata] }
+                success: { type: integer, enum: [1] }
+      "400":
+        description: A `tag_list` or `manual_tag_list` that is not a JSON array of strings.
+      "404":
+        description: No archive with this id.
+      "423":
+        description: Locked resource.

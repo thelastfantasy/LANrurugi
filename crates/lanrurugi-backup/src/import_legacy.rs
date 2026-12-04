@@ -276,7 +276,13 @@ fn attach_newest_date_added(existing: &str, incoming: String) -> String {
 /// survives the merge, instead of a plain set union silently keeping every distinct `rating:` tag
 /// side by side.
 fn extract_rating_tag(tags: &mut HashMap<String, String>) -> Option<String> {
-    let key = tags.keys().find(|k| k.starts_with("rating:")).cloned()?;
+    extract_namespace_tag(tags, "rating:")
+}
+
+/// Removes and returns the tag under `prefix` (`rating:`, `timestamp:`): a value an archive holds
+/// once, so a merge picks one side rather than taking the union.
+fn extract_namespace_tag(tags: &mut HashMap<String, String>, prefix: &str) -> Option<String> {
+    let key = tags.keys().find(|k| k.starts_with(prefix)).cloned()?;
     tags.remove(&key)
 }
 
@@ -665,9 +671,17 @@ async fn import_from_legacy_inner(
                     let mut legacy_tags = normalized_tags(&legacy_archive.tags_or_empty());
                     let current_rating = extract_rating_tag(&mut current_tags);
                     let legacy_rating = extract_rating_tag(&mut legacy_tags);
+                    // `timestamp:` (when metadata was last fetched) is one value too: this
+                    // library's own wins, like the title and summary in this mode. `date_added:`
+                    // never arrives from the export (stripped above) and the record keeps its own.
+                    let current_timestamp = extract_namespace_tag(&mut current_tags, "timestamp:");
+                    let legacy_timestamp = extract_namespace_tag(&mut legacy_tags, "timestamp:");
 
                     let mut merged = current_tags;
                     merged.extend(legacy_tags);
+                    if let Some(timestamp) = current_timestamp.or(legacy_timestamp) {
+                        merged.insert(timestamp.to_ascii_lowercase(), timestamp);
+                    }
                     if let Some(rating) = current_rating.or(legacy_rating) {
                         // Unlike an ordinary tag (where preserving the original casing is the
                         // whole point — see `normalized_tags`'s own docs), a `rating:` tag's own
@@ -1072,6 +1086,15 @@ fn unix_millis_monotonic(counter: &mut u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tags as the assertions compare them: every archive also carries a `date_added:` the
+    /// repository fills in, which these tests are not about.
+    fn without_date_added(tags: &str) -> String {
+        tags.split(',')
+            .filter(|t| !t.trim().starts_with("date_added:"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use lanrurugi_core::entities::Archive;
     use std::collections::HashSet;
 
@@ -1276,7 +1299,10 @@ mod tests {
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(updated.title, "Legacy Title");
-        assert_eq!(updated.tags.as_string(), "artist:legacy");
+        assert_eq!(
+            without_date_added(&updated.tags.as_string()),
+            "artist:legacy"
+        );
 
         archives.delete(&ArchiveId(id)).await.unwrap();
     }
@@ -1370,7 +1396,10 @@ mod tests {
         assert_eq!(snapshot.archives.len(), 1);
         assert_eq!(snapshot.archives[0].arcid, archive_id);
         assert_eq!(snapshot.archives[0].title, "Current Title");
-        assert_eq!(snapshot.archives[0].tags, "artist:current");
+        assert_eq!(
+            without_date_added(&snapshot.archives[0].tags),
+            "artist:current"
+        );
 
         // Only the category that already existed (matched by name) is snapshotted, with its
         // pre-write name preserved — the brand-new one has no prior state and correctly has
@@ -1451,7 +1480,7 @@ mod tests {
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(updated.title, "Current Title");
-        let tag_string = updated.tags.as_string();
+        let tag_string = without_date_added(&updated.tags.as_string());
         let mut tags: Vec<&str> = tag_string.split(',').collect();
         tags.sort();
         assert_eq!(tags, vec!["artist:current", "artist:legacy", "rating:5"]);
@@ -1508,7 +1537,7 @@ mod tests {
         .unwrap();
 
         let updated = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
-        let tag_string = updated.tags.as_string();
+        let tag_string = without_date_added(&updated.tags.as_string());
         let mut tags: Vec<&str> = tag_string.split(',').collect();
         tags.sort();
         assert_eq!(tags, vec!["artist:current", "artist:legacy", "rating:4"]);
@@ -1707,7 +1736,10 @@ mod tests {
 
         let untouched = archives.get(&ArchiveId(id.clone())).await.unwrap().unwrap();
         assert_eq!(untouched.title, "Current Title");
-        assert_eq!(untouched.tags.as_string(), "artist:current");
+        assert_eq!(
+            without_date_added(&untouched.tags.as_string()),
+            "artist:current"
+        );
 
         archives.delete(&ArchiveId(id)).await.unwrap();
     }

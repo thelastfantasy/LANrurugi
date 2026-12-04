@@ -204,7 +204,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 字段 | 含义 |
 |---|---|
 | `name` / `title` / `file` | 原文件名 / 标题 / 文件路径 |
-| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`） |
+| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
 | `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
@@ -243,7 +243,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 结构 | 位置 | 说明 |
 |---|---|---|
 | `Category` | `SET_<id>`（db0） | 静态（成员列表）或动态（`search` 查询）；`pinned`、`visible_to_guest` |
-| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度 |
+| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度。入库时间就是创建时间（`created_at`，没有就用 ID 里的时间戳），自己的标签里不存 `date_added:`/`timestamp:`（仓储层写入时去掉） |
 | `JobStatus` | **内存**（`lanrurugi_core::jobs::JobRegistry`） | 后台任务；重启即清空，Jobs 页读它 |
 | `DownloadQueueItem` | db2 | 下载队列行：状态、阶段耗时、插件、暂存文件 |
 | `DiagnosticEvent` / `DiagnosticIssue` | db2 | 诊断事件与按指纹归组的问题 |

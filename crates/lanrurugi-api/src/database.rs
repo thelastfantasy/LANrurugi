@@ -412,6 +412,18 @@ pub(crate) async fn start_restore_job(
                     tracing::warn!(error = %e, "failed to relink stamp ids after a restore");
                 }
                 restore_share_identity(&state_for_task, &doc).await;
+                // The restore rewrote titles, tags and summaries straight into the records; without
+                // this the search kept answering from what they were before.
+                if let Err(e) = lanrurugi_search::indexer::rebuild_folded_indexes(
+                    &repos.archives,
+                    &repos.groupings,
+                    &state_for_task.redis.search,
+                    &state_for_task.equivalence,
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "failed to rebuild the search indexes after a restore");
+                }
 
                 // Phase 2 translation state (FR-022). A backup taken before this feature existed
                 // simply carries none, restoring zero of each rather than failing.

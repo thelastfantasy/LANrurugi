@@ -278,6 +278,7 @@ export function ArchiveOverviewOverlay({
   headless = false,
   pinnedPages,
   onPinnedPagesChange,
+  showPageLabels = false,
 }: {
   archive: ArchiveMetadata
   categories: CategoryMetadata[] | undefined
@@ -308,6 +309,8 @@ export function ArchiveOverviewOverlay({
    *  reopening it brings them back where they were. */
   pinnedPages: PinnedPage[]
   onPinnedPagesChange: (update: (pins: PinnedPage[]) => PinnedPage[]) => void
+  /** Tab in the reader: every thumbnail shows its file name and the chapter it belongs to. */
+  showPageLabels?: boolean
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -373,6 +376,24 @@ export function ArchiveOverviewOverlay({
     else if (!names.includes(name)) names.push(name)
   }
   const chapterNameByPage = chapterNamesByPage
+
+  /** The chapter each page belongs to, for the Tab view: the last volume start (a Tankoubon's
+   * synthetic entry) and the last chapter start at or before it. */
+  const sortedChapters = [...(chapters ?? [])].sort((a, b) => a.page - b.page)
+  function owningChapterNames(page: number): string[] {
+    let volume: (typeof sortedChapters)[number] | undefined
+    let chapter: (typeof sortedChapters)[number] | undefined
+    for (const entry of sortedChapters) {
+      if (entry.page > page) break
+      if (entry.synthetic) {
+        volume = entry
+        chapter = undefined
+      } else {
+        chapter = entry
+      }
+    }
+    return [volume, chapter].filter((c) => c !== undefined).map((c) => displayTocName(c.name, t))
+  }
 
   const setThumbnail = useSetArchiveThumbnail(isTank ? "" : archive.arcid)
   const setTankoubonThumbnail = useSetTankoubonThumbnail(archive.arcid)
@@ -1394,6 +1415,9 @@ export function ArchiveOverviewOverlay({
                   isTank={isTank}
                   isPatch={patchPageSet?.has(page) ?? false}
                   chapterNames={chapterNameByPage.get(page)}
+                  pageLabels={
+                    showPageLabels ? { fileName: meta.name ?? undefined, chapters: owningChapterNames(page) } : undefined
+                  }
                   toc={archive.toc}
                   cornerButtons={supportsHover}
                 />

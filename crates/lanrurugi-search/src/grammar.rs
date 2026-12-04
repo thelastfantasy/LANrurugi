@@ -100,11 +100,33 @@ enum Piece {
 pub fn parse_query(filter: &str) -> Expr {
     let pieces = lex(filter);
     let mut parser = Parser { pieces, pos: 0 };
-    match parser.parse_or() {
-        Some(expr) => expr,
+    // A `)` with no `(` before it ends `parse_or` early. It is what a pasted slice of a title
+    // brings along (`フエタキシ)] ハイエルフ` from `[サークル (フエタキシ)] ハイエルフ`), so it is
+    // skipped and the rest still counts: stopping there dropped every later term and the query
+    // quietly widened.
+    let mut parts = Vec::new();
+    loop {
+        if let Some(expr) = parser.parse_or() {
+            parts.push(expr);
+        }
+        if parser.next().is_none() {
+            break;
+        }
+    }
+    match parts.len() {
         // Nothing parseable (`""`, `"  "`, `","`, a lone `-`) — a query with no conditions, which
         // matches everything, exactly as the empty filter did before.
-        None => Expr::And(Vec::new()),
+        0 => Expr::And(Vec::new()),
+        1 => parts.pop().expect("checked len above"),
+        _ => Expr::And(
+            parts
+                .into_iter()
+                .flat_map(|part| match part {
+                    Expr::And(children) => children,
+                    other => vec![other],
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -234,8 +256,13 @@ fn ascii_quotes(filter: &str) -> String {
 /// Whitespace (ASCII or not) and commas separate terms, and a *run* of them counts once: `a   b`
 /// and `a b` are the same query — what every search box does. A full-width space is included
 /// because a Japanese IME inserts one after a conversion, so it is a separator, never term text.
+///
+/// A decorative symbol (`★`, `♡`, `♪`, emoji — Unicode's "other symbol" class) separates terms too:
+/// it searches for nothing, and `恋★愛` as the two terms `恋` and `愛` still finds the title that
+/// spells it with the star. Inside quotes it stays text, so a tag that carries one is reachable.
 fn is_separator(c: char) -> bool {
-    c == ',' || c.is_whitespace()
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    c == ',' || c.is_whitespace() || c.general_category() == GeneralCategory::OtherSymbol
 }
 
 /// Splits the input into [`Piece`]s, mirroring the character scanning legacy's
@@ -516,16 +543,34 @@ fn read_delimited(chars: &mut std::iter::Peekable<std::str::Chars>, close: &[cha
     s
 }
 
-/// Brackets travel with a title when someone pastes one (`[circle] Title (DL版)`), and at the edges
+/// Brackets (full-width ones too) travel with a title when someone pastes one (`[circle] Title (DL版)`,
+/// `【DL版】`), and at the edges
 /// of a bare term they can only be noise: a tag value that genuinely starts or ends with one is
 /// quoteable, so nothing is lost by trimming. `(`/`)`/`{`/`}`/`|` never reach here — they are
 /// structural and split terms before this runs. A term left with nothing searchable is dropped by
 /// [`is_searchable`], which is what stops a stray `]` from silently narrowing the query to the
 /// titles that happen to contain one.
 fn normalize(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_matches(|c| matches!(c, '[' | ']' | '<' | '>'));
+    let trimmed = raw.trim().trim_matches(|c| {
+        matches!(
+            c,
+            '[' | ']'
+                | '<'
+                | '>'
+                | '【'
+                | '】'
+                | '（'
+                | '）'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+        )
+    });
     let mut out = String::with_capacity(trimmed.len());
     for c in trimmed.chars() {
         match c {
@@ -938,7 +983,30 @@ mod tests {
                 tok("母の日", false),
             ])
         );
+        // A slice of that title keeps only the closing half of its brackets. The stray `)` used to
+        // end the query there, so everything after it was silently dropped.
+        assert_eq!(
+            parse_query("フエタキシ)] ハイエルフ"),
+            and(vec![tok("フエタキシ", false), tok("ハイエルフ", false)])
+        );
+        assert_eq!(
+            parse_query("a | b) c"),
+            and(vec![
+                Expr::Or(vec![tok("a", false), tok("b", false)]),
+                tok("c", false)
+            ])
+        );
         assert_eq!(parse_query("[Xration"), tok("xration", false));
+        assert_eq!(
+            parse_query("【DL版】 「タイトル」"),
+            and(vec![tok("dl版", false), tok("タイトル", false)])
+        );
+        // A decorative symbol splits, so the halves still find the title written with it.
+        assert_eq!(
+            parse_query("恋★愛♡"),
+            and(vec![tok("恋", false), tok("愛", false)])
+        );
+        assert_eq!(parse_query("\"恋★愛\""), tok("恋★愛", true));
         assert_eq!(parse_query("]"), and(Vec::new()));
         assert_eq!(parse_query("!!!"), and(Vec::new()));
         // Internal punctuation is untouched: it is part of the value, not an edge.
@@ -957,6 +1025,8 @@ mod tests {
         assert_eq!(parse_query("(a"), tok("a", false));
         assert_eq!(parse_query("a -"), tok("a", false));
         assert_eq!(parse_query("-"), and(Vec::new()));
+        assert_eq!(parse_query("| a"), tok("a", false));
+        assert_eq!(parse_query("a)"), tok("a", false));
     }
 
     #[test]

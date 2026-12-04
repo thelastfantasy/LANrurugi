@@ -218,7 +218,6 @@ export interface Settings {
   thumbnail_format: "jxl" | "webp" | "jpeg"
   replacedupe: boolean
   tagruleson: boolean
-  usedateadded: boolean
   usedatemodified: boolean
   replacetitles: boolean
   /** The first-run wizard has been finished or skipped on this instance; see
@@ -725,7 +724,7 @@ export interface HistoryEntry {
   /** When the library's own archive for this source entered the library (its `date_added:`).
    *  Present for every row the library still holds — a row the queue also reports on included,
    *  since a finished download is not when the work was catalogued. Absent when the work is gone
-   *  from the library, or its archive was stamped without one (`usedateadded` off). */
+   *  from the library. */
   added_at?: number | null
   /** This subscription queued the work for download. The accepted tab's membership predicate, kept
    *  on the subscription's own record so a row only ever leaves that tab by expiring. */

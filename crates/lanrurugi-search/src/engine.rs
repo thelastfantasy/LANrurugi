@@ -2230,7 +2230,7 @@ async fn collect_index_keys(
         let (next, batch): (String, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
             .arg(&cursor)
             .arg("MATCH")
-            .arg(pattern)
+            .arg(redis_match_pattern(pattern))
             .arg("COUNT")
             .arg(500)
             .query_async(&mut *conn)
@@ -2298,13 +2298,14 @@ async fn collect_title_matches(
     ids: &mut HashSet<String>,
 ) -> Result<()> {
     let pattern = format!("*{needle}*");
+    let redis_pattern = redis_match_pattern(&pattern);
     let mut cursor = String::from("0");
     loop {
         let (next, members): (String, Vec<String>) = deadpool_redis::redis::cmd("ZSCAN")
             .arg(key)
             .arg(&cursor)
             .arg("MATCH")
-            .arg(&pattern)
+            .arg(&redis_pattern)
             .arg("COUNT")
             .arg(500)
             .query_async(&mut *search_conn)
@@ -2480,6 +2481,20 @@ fn parse_rating_filter(tag: &str) -> Option<(&'static str, f64)> {
         }
     }
     None
+}
+
+/// `pattern` for Redis's `MATCH`, where only `*` and `?` are wildcards as in [`glob_match`]: Redis
+/// also reads `[`…`]` as a character class and `\` as an escape, so a term with a bracket inside
+/// (`title[dl版`) matched nothing before the scan even reached [`glob_match`].
+fn redis_match_pattern(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    for c in pattern.chars() {
+        if matches!(c, '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Minimal glob matcher supporting `*` (any run) and `?` (single char) — the two wildcard forms
@@ -2692,7 +2707,12 @@ async fn sort_ids(
     let mut titles_by_id: HashMap<&str, String> = HashMap::with_capacity(ids.len());
     for (id, row) in ids.iter().zip(rows) {
         let mut fields = row.into_iter();
-        tags_by_id.insert(*id, fields.next().flatten().unwrap_or_default());
+        // Stored as a JSON array since tags carry their manual mark; read raw, no `date_added:` was
+        // ever found and every archive sorted after every tankoubon.
+        tags_by_id.insert(
+            *id,
+            tag_string(&fields.next().flatten().unwrap_or_default()),
+        );
         titles_by_id.insert(*id, fields.next().flatten().unwrap_or_default());
     }
     // Equal sort values fall back to the title, and to the id when there is no title at all — a
@@ -2806,7 +2826,8 @@ async fn tank_date_sort_value(
     tank_id: &str,
     sortkey_prefix: &str,
 ) -> Option<u64> {
-    // Priority: updated_at > created_at > Tank ID timestamp > member MAX (fallback).
+    // Priority: created_at (`date_added`) or updated_at > created_at (`timestamp`) > Tank ID
+    // timestamp > member MAX (fallback).
     // The `updated_at`/`created_at` zset members (scores -9/-8, `GroupingRepository`'s
     // `SCORE_UPDATED_AT`/`SCORE_CREATED_AT`) are stored as `updated_at_<u64>` /
     // `created_at_<u64>` — same prefix pattern as the other metadata members.
@@ -2825,7 +2846,14 @@ async fn tank_date_sort_value(
         }
     }
 
-    if let Some(ts) = found_updated.or(found_created) {
+    // When it arrived is when it was made: editing a tankoubon must not move it to the top of a
+    // `date_added` sort. `timestamp` (when it last changed) keeps the update first.
+    let own = if sortkey_prefix == "date_added:" {
+        found_created
+    } else {
+        found_updated.or(found_created)
+    };
+    if let Some(ts) = own {
         return Some(ts);
     }
 
@@ -2976,6 +3004,86 @@ mod tests {
         for id in [&id_old, &id_new, &id_no_date, &tank.to_string()] {
             let _: () = aconn.del(id).await.unwrap();
         }
+    }
+
+    /// Archive tags are stored as a JSON array; the date sort has to read `date_added:` out of that
+    /// shape, or every archive lands after every tankoubon. A tankoubon sorts by when it was made.
+    #[tokio::test]
+    async fn date_sort_reads_tags_stored_as_json() {
+        let Some((archive_pool, search_pool, _bookmarks)) = test_pools().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let mut aconn = archive_pool.get().await.unwrap();
+        let id_old = "b1".repeat(20);
+        let id_new = "b2".repeat(20);
+        for (id, stamp) in [(&id_old, 1000), (&id_new, 3000)] {
+            let tags = format!(r#"[{{"tag":"date_added:{stamp}","is_manual":false}}]"#);
+            let _: () = aconn.hset(id, "tags", tags).await.unwrap();
+        }
+        let tank = "TANK_test_json_date";
+        let _: () = aconn
+            // Edited after both archives arrived: a `date_added` sort still places it by creation.
+            .zadd_multiple(
+                tank,
+                &[
+                    (-9, "updated_at_9000"),
+                    (-8, "created_at_2000"),
+                    (1, id_old.as_str()),
+                ],
+            )
+            .await
+            .unwrap();
+        let filtered: HashSet<String> = [&id_old, &id_new, &tank.to_string()]
+            .into_iter()
+            .cloned()
+            .collect();
+        let ids = sort_ids(
+            &mut aconn,
+            &mut search_pool.get().await.unwrap(),
+            &test_eq(),
+            "date_added",
+            true,
+            &filtered,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids, vec![id_new.clone(), tank.to_string(), id_old.clone()]);
+        for id in [&id_old, &id_new, &tank.to_string()] {
+            let _: () = aconn.del(id).await.unwrap();
+        }
+    }
+
+    /// A bracket inside a term is text: Redis's `MATCH` reads `[` as a character class, so the
+    /// pattern has to be escaped before the scan or the title never comes back.
+    #[tokio::test]
+    async fn a_bracket_inside_a_term_matches_the_title_literally() {
+        let Some((_archive_pool, search_pool, _bookmarks)) = test_pools().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let key = "TEST_TITLES_BRACKET";
+        let id = "d".repeat(40);
+        let mut conn = search_pool.get().await.unwrap();
+        let _: () = conn.del(key).await.unwrap();
+        let _: () = conn
+            .zadd(key, format!("[circle] title[dl版]\0{id}"), 0)
+            .await
+            .unwrap();
+        for needle in ["title[dl版", "title[dl版]", "e]"] {
+            let mut ids = HashSet::new();
+            collect_title_matches(&mut conn, key, needle, &mut ids)
+                .await
+                .unwrap();
+            assert!(ids.contains(&id), "{needle} should match the title");
+        }
+        let mut ids = HashSet::new();
+        collect_title_matches(&mut conn, key, "title[x", &mut ids)
+            .await
+            .unwrap();
+        assert!(ids.is_empty(), "the bracket is a character, not a class");
+        let _: () = conn.del(key).await.unwrap();
     }
 
     /// `sortby=relevance` with nothing to score (an empty filter, or an attribute-only query whose

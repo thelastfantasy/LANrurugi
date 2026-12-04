@@ -21,8 +21,6 @@ export function TagsThumbnailsSection({
   setTagruleson,
   tagrules,
   setTagrules,
-  usedateadded,
-  setUsedateadded,
   usedatemodified,
   setUsedatemodified,
   onStatus,
@@ -39,8 +37,6 @@ export function TagsThumbnailsSection({
   setTagruleson: (v: boolean) => void
   tagrules: string
   setTagrules: (v: string) => void
-  usedateadded: boolean
-  setUsedateadded: (v: boolean) => void
   usedatemodified: boolean
   setUsedatemodified: (v: boolean) => void
   onStatus: (status: string) => void
@@ -133,24 +129,15 @@ export function TagsThumbnailsSection({
           >
             {t("settings.regenerateAllThumbnailsThisMight")}
           </ActionRow>
+          {/* Every archive carries a `date_added:` (when it arrived), so only its source is a choice. */}
           <CheckboxRow
-            id="usedateadded"
-            checked={usedateadded}
-            onChange={setUsedateadded}
-            label={t("settings.addTimestampTag")}
+            id="usedatemodified"
+            checked={usedatemodified}
+            onChange={setUsedatemodified}
+            label={t("settings.useLastModifiedTime")}
           >
-            {t("settings.ifEnabledLanrurugiWillAdd")}
+            {t("settings.enablingThisWillUseFile")}
           </CheckboxRow>
-          {usedateadded && (
-            <CheckboxRow
-              id="usedatemodified"
-              checked={usedatemodified}
-              onChange={setUsedatemodified}
-              label={t("settings.useLastModifiedTime")}
-            >
-              {t("settings.enablingThisWillUseFile")}
-            </CheckboxRow>
-          )}
           <Row label={t("settings.excludedNamespaces")}>
             <input
               className="stdinput"
