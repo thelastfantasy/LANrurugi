@@ -200,6 +200,171 @@ fn decode_archive_name(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).into_owned()
 }
 
+/// Decodes one archive's entry names with a single encoding guessed from all of its non-UTF-8 names
+/// together. Guessing name by name went wrong on short names: a Shift-JIS `表紙` (four bytes) read as
+/// Windows-1252, a GBK `封面` as Shift-JIS. One archive's names come from one tool, in one encoding,
+/// and together they give the detector enough text. A name the guess cannot decode cleanly falls back
+/// to [`decode_archive_name`].
+struct NameDecoder {
+    encoding: Option<&'static encoding_rs::Encoding>,
+}
+
+impl NameDecoder {
+    fn from_names<'a>(raws: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let legacy: Vec<&[u8]> = raws
+            .into_iter()
+            .filter(|raw| std::str::from_utf8(raw).is_err())
+            .collect();
+        if legacy.is_empty() {
+            return Self { encoding: None };
+        }
+        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+        for raw in &legacy {
+            detector.feed(raw, false);
+            detector.feed(b"\n", false);
+        }
+        detector.feed(&[], true);
+        let guessed = detector.guess(None, Utf8Detection::Deny);
+        let decodes_cleanly = |encoding: &'static encoding_rs::Encoding| {
+            legacy
+                .iter()
+                .all(|raw| !encoding.decode_without_bom_handling(raw).1)
+        };
+        // Two short ideographs in GBK are also two valid Hangul syllables in EUC-KR; Korean is only
+        // believed with enough text, since this library's old zips are Japanese or Chinese.
+        let non_ascii: usize = legacy
+            .iter()
+            .map(|raw| raw.iter().filter(|b| !b.is_ascii()).count())
+            .sum();
+        let trusted = LEGACY_ZIP_ENCODINGS.contains(&guessed)
+            && (guessed != encoding_rs::EUC_KR || non_ascii >= 32);
+        if trusted && decodes_cleanly(guessed) {
+            return Self {
+                encoding: Some(guessed),
+            };
+        }
+        // Too little text for the detector (`01.jpg`, `02.jpg`, `表紙.jpg`): pick the CJK Windows
+        // code page whose reading looks most like real names; on a tie the earlier one wins.
+        let mut best: Option<(i64, &'static encoding_rs::Encoding)> = None;
+        for &encoding in LEGACY_ZIP_ENCODINGS {
+            if !decodes_cleanly(encoding) {
+                continue;
+            }
+            let score: i64 = legacy
+                .iter()
+                .map(|raw| plausibility(&encoding.decode_without_bom_handling(raw).0))
+                .sum();
+            if best.is_none_or(|(top, _)| score > top) {
+                best = Some((score, encoding));
+            }
+        }
+        let encoding = match best {
+            Some((_, encoding)) => Some(encoding),
+            None => decodes_cleanly(guessed).then_some(guessed),
+        };
+        Self { encoding }
+    }
+
+    fn decode(&self, raw: &[u8]) -> String {
+        if let Ok(name) = std::str::from_utf8(raw) {
+            return name.to_string();
+        }
+        match self.encoding {
+            Some(encoding) => encoding.decode_without_bom_handling(raw).0.into_owned(),
+            None => decode_archive_name(raw),
+        }
+    }
+}
+
+/// The code pages old Japanese, Chinese and Korean Windows zip tools wrote names in, in tie-break
+/// order.
+const LEGACY_ZIP_ENCODINGS: &[&encoding_rs::Encoding] = &[
+    encoding_rs::SHIFT_JIS,
+    encoding_rs::GBK,
+    encoding_rs::BIG5,
+    encoding_rs::EUC_KR,
+];
+
+/// How much a decoded name looks like real text: kana counts most, ideographs, Hangul and
+/// half-width kana count, characters no real page name carries (private use, Cyrillic, Greek, box
+/// drawing) count against it.
+fn plausibility(name: &str) -> i64 {
+    name.chars()
+        .map(|c| match c as u32 {
+            0x3040..=0x30FF => 2,
+            0x4E00..=0x9FFF | 0xAC00..=0xD7A3 | 0xFF61..=0xFF9F => 1,
+            0xE000..=0xF8FF | 0x0370..=0x04FF | 0x2500..=0x257F => -2,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// [`NameDecoder`] for a libarchive walk: built from a separate pass over the headers the first time
+/// a non-UTF-8 name turns up, so an all-UTF-8 archive (nearly all of them) pays nothing for it.
+struct ArchiveNames<'a> {
+    path: &'a Path,
+    decoder: Option<NameDecoder>,
+}
+
+impl<'a> ArchiveNames<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            decoder: None,
+        }
+    }
+
+    fn decode(&mut self, raw: &[u8]) -> String {
+        if let Ok(name) = std::str::from_utf8(raw) {
+            return name.to_string();
+        }
+        let path = self.path;
+        self.decoder
+            .get_or_insert_with(|| libarchive_name_decoder(path))
+            .decode(raw)
+    }
+}
+
+/// Every entry name of the archive at `path`, through libarchive, as one [`NameDecoder`]. Cached by
+/// the file's identity: the archive is walked once however many calls read its names.
+fn libarchive_name_decoder(path: &Path) -> NameDecoder {
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: std::sync::Mutex<Vec<(Key, Option<&'static encoding_rs::Encoding>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let meta = std::fs::metadata(path).ok();
+    let key: Key = (
+        path.to_path_buf(),
+        meta.as_ref().map_or(0, |m| m.len()),
+        meta.and_then(|m| m.modified().ok()),
+    );
+    if let Some((_, encoding)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(cached, _)| *cached == key)
+    {
+        return NameDecoder {
+            encoding: *encoding,
+        };
+    }
+    let mut raws = Vec::new();
+    if let Ok(mut archive) = RawArchiveReader::open(path) {
+        while let Ok(Some(entry)) = archive.next_entry() {
+            raws.push(entry.name_bytes);
+            if archive.skip_data().is_err() {
+                break;
+            }
+        }
+    }
+    let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 64 {
+        cache.remove(0);
+    }
+    cache.push((key, decoder.encoding));
+    decoder
+}
+
 /// Minimal read-only libarchive wrapper that, unlike `libarchive2::ReadArchive`/`Entry`, exposes
 /// each entry's *raw* pathname bytes rather than an already-UTF-8-converted (and, on failure,
 /// already-lossy-mangled) `String` — needed so [`decode_archive_name`] gets a real shot at the
@@ -444,12 +609,25 @@ pub fn list_pages(path: &Path) -> Result<Vec<String>> {
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
     }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        let mut names: Vec<String> = zip
+            .entries
+            .into_iter()
+            .filter(|entry| entry.is_regular_file && is_image_name(&entry.name))
+            .map(|entry| entry.name)
+            .collect();
+        names.sort_by_key(|n| natural_key(n));
+        return Ok(names);
+    }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     let mut names = Vec::new();
     while let Some(entry) = archive.next_entry()? {
         // Only regular files with image extensions are pages; skip directories/macros.
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if is_image_name(&name) {
                 names.push(name);
             }
@@ -501,10 +679,24 @@ pub fn list_all_entries(path: &Path) -> Result<Vec<ArchiveEntryInfo>> {
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
     }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        return Ok(zip
+            .entries
+            .into_iter()
+            .map(|entry| ArchiveEntryInfo {
+                is_page: entry.is_regular_file && is_image_name(&entry.name),
+                name: entry.name,
+                is_regular_file: entry.is_regular_file,
+            })
+            .collect());
+    }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     let mut entries = Vec::new();
     while let Some(entry) = archive.next_entry()? {
-        let name = decode_archive_name(&entry.name_bytes);
+        let name = archive_names.decode(&entry.name_bytes);
         let is_page = entry.is_regular_file && is_image_name(&name);
         entries.push(ArchiveEntryInfo {
             name,
@@ -537,35 +729,112 @@ const MAX_ZIP_ENTRY_PREALLOC: u64 = 256 * 1024 * 1024;
 /// header this crate rejects. The caller then falls back to the forward scan, so the bytes and the
 /// errors are unchanged wherever the fast path can't prove it agrees.
 fn read_entry_via_zip(path: &Path, entry_name: &str) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name(entry_name).ok()?;
-    let mut bytes = Vec::with_capacity(entry.size().min(MAX_ZIP_ENTRY_PREALLOC) as usize);
-    std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
-    Some(bytes)
+    ZipIndex::open(path)?.read(entry_name, None).ok().flatten()
 }
 
 /// [`read_entries`] via the central directory, in the caller's order. Same fallback contract as
 /// [`read_entry_via_zip`]: `None` means "use the forward scan instead".
 fn read_entries_via_zip(path: &Path, entry_names: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut zip = ZipIndex::open(path)?;
     let mut out = Vec::with_capacity(entry_names.len());
     for name in entry_names {
-        match archive.by_name(name) {
-            Ok(mut entry) => {
-                let mut bytes =
-                    Vec::with_capacity(entry.size().min(MAX_ZIP_ENTRY_PREALLOC) as usize);
-                std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
-                out.push(Some(bytes));
-            }
-            Err(zip::result::ZipError::FileNotFound) => out.push(None),
-            // Encrypted/unsupported/structurally odd: let the libarchive path decide, exactly as
-            // before, rather than inventing a new failure mode here.
-            Err(_) => return None,
-        }
+        // Encrypted/unsupported/structurally odd: let the libarchive path decide, exactly as
+        // before, rather than inventing a new failure mode here.
+        out.push(zip.read(name, None).ok()?);
     }
     Some(out)
+}
+
+/// A ZIP opened through its central directory, its entry names decoded by one [`NameDecoder`] like
+/// every name this module reports. Looking names up here rather than with `zip`'s own
+/// `by_name` matters for a non-UTF-8 (say Shift-JIS) zip: `zip` decodes those names differently,
+/// so `by_name` reported a page that exists as missing.
+struct ZipIndex {
+    archive: zip::ZipArchive<std::fs::File>,
+    /// Every entry in the order its data sits in the file, which is the order a forward scan meets
+    /// them.
+    entries: Vec<ZipIndexEntry>,
+    /// Position in `entries` of the first entry with each name.
+    positions: std::collections::HashMap<String, usize>,
+}
+
+struct ZipIndexEntry {
+    index: usize,
+    name: String,
+    is_regular_file: bool,
+    size: u64,
+    crc32: u32,
+}
+
+/// `zip` could not decompress an entry (encrypted, an unsupported method, a damaged stream): the
+/// caller falls back to libarchive for the whole call.
+struct ZipUnreadable;
+
+impl ZipIndex {
+    /// `None` when `zip` cannot read this file's central directory.
+    fn open(path: &Path) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let mut located = Vec::with_capacity(archive.len());
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index).ok()?;
+            located.push((
+                entry.header_start(),
+                entry.name_raw().to_vec(),
+                ZipIndexEntry {
+                    index,
+                    name: String::new(),
+                    is_regular_file: !entry.is_dir() && !entry.is_symlink(),
+                    size: entry.size(),
+                    crc32: entry.crc32(),
+                },
+            ));
+        }
+        located.sort_by_key(|(start, _, _)| *start);
+        let decoder = NameDecoder::from_names(located.iter().map(|(_, raw, _)| raw.as_slice()));
+        let entries: Vec<ZipIndexEntry> = located
+            .into_iter()
+            .map(|(_, raw, mut entry)| {
+                entry.name = decoder.decode(&raw);
+                entry
+            })
+            .collect();
+        let mut positions = std::collections::HashMap::with_capacity(entries.len());
+        for (position, entry) in entries.iter().enumerate() {
+            positions.entry(entry.name.clone()).or_insert(position);
+        }
+        Some(Self {
+            archive,
+            entries,
+            positions,
+        })
+    }
+
+    /// The named entry's bytes, at most `limit` of them; `Ok(None)` when there is no such entry.
+    fn read(
+        &mut self,
+        name: &str,
+        limit: Option<u64>,
+    ) -> std::result::Result<Option<Vec<u8>>, ZipUnreadable> {
+        use std::io::Read;
+        let Some(&position) = self.positions.get(name) else {
+            return Ok(None);
+        };
+        let entry = self
+            .archive
+            .by_index(self.entries[position].index)
+            .map_err(|_| ZipUnreadable)?;
+        let cap = limit
+            .unwrap_or(u64::MAX)
+            .min(entry.size())
+            .min(MAX_ZIP_ENTRY_PREALLOC);
+        let mut bytes = Vec::with_capacity(cap as usize);
+        entry
+            .take(limit.unwrap_or(u64::MAX))
+            .read_to_end(&mut bytes)
+            .map_err(|_| ZipUnreadable)?;
+        Ok(Some(bytes))
+    }
 }
 
 /// Reads the raw bytes of a single named entry (used for thumbnail extraction and every reader
@@ -592,8 +861,9 @@ pub fn read_entry(path: &Path, entry_name: &str) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
-        let matches = decode_archive_name(&entry.name_bytes) == entry_name;
+        let matches = archive_names.decode(&entry.name_bytes) == entry_name;
         if matches {
             return archive.read_data_to_vec();
         }
@@ -646,6 +916,7 @@ pub fn read_entries(path: &Path, entry_names: &[String]) -> Result<Vec<Option<Ve
     let wanted: std::collections::HashSet<&str> = entry_names.iter().map(String::as_str).collect();
     let mut found: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     // Instrumentation for verifying the early-break actually fires in practice, not just in
     // theory (reported live: "你把比较耗时的操作都用日志记录下来...是否在应该break的时候准确
     // break") — `entries_walked` counts every `next_entry()` call (found or skipped), so
@@ -657,7 +928,7 @@ pub fn read_entries(path: &Path, entry_names: &[String]) -> Result<Vec<Option<Ve
     let start = std::time::Instant::now();
     while let Some(entry) = archive.next_entry()? {
         entries_walked += 1;
-        let name = decode_archive_name(&entry.name_bytes);
+        let name = archive_names.decode(&entry.name_bytes);
         if wanted.contains(name.as_str()) {
             found.insert(name, archive.read_data_to_vec()?);
             if found.len() == wanted.len() {
@@ -773,9 +1044,10 @@ pub fn read_page_dimensions(path: &Path, names: &[String]) -> Result<Vec<Option<
         .collect();
     let mut out = vec![None; names.len()];
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if let Some(index) = wanted.remove(name.as_str()) {
                 let mut bytes = Vec::new();
                 let ended = archive.read_data_into(&mut bytes, DIMENSION_PROBE_BYTES)?;
@@ -814,31 +1086,17 @@ fn dimensions_of(bytes: &[u8]) -> Option<(u32, u32)> {
 /// [`DIMENSION_PROBE_BYTES`] of its own decompression. `None` under the same conditions as
 /// [`read_entries_via_zip`], so the forward scan then decides.
 fn read_page_dimensions_via_zip(path: &Path, names: &[String]) -> Option<Vec<Option<(u32, u32)>>> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut zip = ZipIndex::open(path)?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let mut bytes = Vec::new();
-        match archive.by_name(name) {
-            Ok(entry) => {
-                entry
-                    .take(DIMENSION_PROBE_BYTES as u64)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-            }
-            Err(zip::result::ZipError::FileNotFound) => {
-                out.push(None);
-                continue;
-            }
-            Err(_) => return None,
-        }
+        let Some(bytes) = zip.read(name, Some(DIMENSION_PROBE_BYTES as u64)).ok()? else {
+            out.push(None);
+            continue;
+        };
         let size = match dimensions_of(&bytes) {
             Some(size) => Some(size),
             None if bytes.len() >= DIMENSION_PROBE_BYTES => {
-                bytes.clear();
-                archive.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
-                dimensions_of(&bytes)
+                dimensions_of(&zip.read(name, None).ok()??)
             }
             None => None,
         };
@@ -866,11 +1124,17 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
     for (index, name) in names.iter().enumerate() {
         wanted.entry(name.as_str()).or_default().push(index);
     }
+    if zip_random_access_eligible(path)
+        && let Some(hashed) = hash_entries_via_zip(path, &wanted, names.len())
+    {
+        return Ok(hashed);
+    }
     let mut remaining = wanted.len();
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if let Some(indexes) = wanted.remove(name.as_str()) {
                 let digest: [u8; 20] = Sha1::digest(archive.read_data_to_vec()?).into();
                 for index in indexes {
@@ -886,6 +1150,34 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
         archive.skip_data()?;
     }
     Ok(out)
+}
+
+/// [`hash_entries`] through the central directory, one entry in memory at a time; `None` sends the
+/// caller to the forward scan.
+fn hash_entries_via_zip(
+    path: &Path,
+    wanted: &std::collections::HashMap<&str, Vec<usize>>,
+    count: usize,
+) -> Option<Vec<Option<[u8; 20]>>> {
+    use sha1::{Digest, Sha1};
+    let mut zip = ZipIndex::open(path)?;
+    let mut out = vec![None; count];
+    for (name, indexes) in wanted {
+        let regular = zip
+            .positions
+            .get(*name)
+            .is_some_and(|&position| zip.entries[position].is_regular_file);
+        if !regular {
+            continue;
+        }
+        if let Some(bytes) = zip.read(name, None).ok()? {
+            let digest: [u8; 20] = Sha1::digest(bytes).into();
+            for &index in indexes {
+                out[index] = Some(digest);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// One page's entry as the archive's own directory describes it, read without decompressing it.
@@ -922,10 +1214,11 @@ pub fn page_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
         Some(entries) => entries,
         None => {
             let mut archive = RawArchiveReader::open(path)?;
+            let mut archive_names = ArchiveNames::new(path);
             let mut entries = Vec::new();
             while let Some(entry) = archive.next_entry()? {
                 if entry.is_regular_file {
-                    let name = decode_archive_name(&entry.name_bytes);
+                    let name = archive_names.decode(&entry.name_bytes);
                     if is_image_name(&name) {
                         entries.push(DirectoryEntry {
                             name,
@@ -945,24 +1238,18 @@ pub fn page_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
 
 /// `None` when `zip` can't read this file's central directory; the caller walks headers instead.
 fn page_directory_via_zip(path: &Path) -> Option<Vec<DirectoryEntry>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut out = Vec::new();
-    for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index).ok()?;
-        if entry.is_dir() || entry.is_symlink() {
-            continue;
-        }
-        let name = decode_archive_name(entry.name_raw());
-        if is_image_name(&name) {
-            out.push(DirectoryEntry {
-                name,
-                size: Some(entry.size()),
-                crc32: Some(entry.crc32()),
-            });
-        }
-    }
-    Some(out)
+    Some(
+        ZipIndex::open(path)?
+            .entries
+            .into_iter()
+            .filter(|entry| entry.is_regular_file && is_image_name(&entry.name))
+            .map(|entry| DirectoryEntry {
+                name: entry.name,
+                size: Some(entry.size),
+                crc32: Some(entry.crc32),
+            })
+            .collect(),
+    )
 }
 
 /// Finds the first entry whose basename ends with `wanted_suffix` — matches legacy
@@ -980,10 +1267,28 @@ pub fn find_entry_by_suffix(path: &Path, wanted_suffix: &str) -> Result<Option<S
     if !is_supported_archive(path) {
         return Err(ArchiveFormatError::UnsupportedExtension(extension_of(path)));
     }
+    if zip_random_access_eligible(path)
+        && let Some(zip) = ZipIndex::open(path)
+    {
+        return Ok(zip
+            .entries
+            .into_iter()
+            .find(|entry| {
+                entry.is_regular_file
+                    && entry
+                        .name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&entry.name)
+                        .ends_with(wanted_suffix)
+            })
+            .map(|entry| entry.name));
+    }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             let basename = name.rsplit('/').next().unwrap_or(&name).to_string();
             if basename.ends_with(wanted_suffix) {
                 return Ok(Some(name));
@@ -1607,6 +1912,221 @@ mod tests {
             read_entry(f.path(), "测试图片.jpg").unwrap(),
             b"fake jpeg content"
         );
+    }
+
+    /// Hand-builds a stored zip of several entries whose names are raw legacy bytes with the UTF-8
+    /// flag unset — what an old Shift-JIS/GBK Windows zip tool writes.
+    fn make_legacy_zip(entries: &[(Vec<u8>, &[u8])]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::with_suffix(".zip").unwrap();
+        let (mut local, mut central) = (Vec::new(), Vec::new());
+        for (name, content) in entries {
+            let crc = crc32fast_like(content);
+            let offset = local.len() as u32;
+            let header = |signature: u32| {
+                let mut h = signature.to_le_bytes().to_vec();
+                if signature == 0x02014b50 {
+                    h.extend_from_slice(&20u16.to_le_bytes()); // version made by
+                }
+                h.extend_from_slice(&20u16.to_le_bytes()); // version needed
+                h.extend_from_slice(&0u16.to_le_bytes()); // flags: no UTF-8 bit
+                h.extend_from_slice(&0u16.to_le_bytes()); // stored
+                h.extend_from_slice(&0u32.to_le_bytes()); // time + date
+                h.extend_from_slice(&crc.to_le_bytes());
+                h.extend_from_slice(&(content.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(content.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                h.extend_from_slice(&0u16.to_le_bytes()); // extra length
+                h
+            };
+            local.extend(header(0x04034b50));
+            local.extend_from_slice(name);
+            local.extend_from_slice(content);
+            central.extend(header(0x02014b50));
+            central.extend_from_slice(&[0u8; 8]); // comment len, disk, internal attrs, ...
+            central.extend_from_slice(&0u32.to_le_bytes()[..2]); // ... external attrs (4 bytes total)
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let mut eocd = 0x06054b50u32.to_le_bytes().to_vec();
+        eocd.extend_from_slice(&[0u8; 4]);
+        eocd.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        eocd.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        eocd.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        eocd.extend_from_slice(&(local.len() as u32).to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        let mut f = file.reopen().unwrap();
+        f.write_all(&local).unwrap();
+        f.write_all(&central).unwrap();
+        f.write_all(&eocd).unwrap();
+        file
+    }
+
+    fn crc32fast_like(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn encoded(encoding: &'static encoding_rs::Encoding, names: &[&str]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .map(|name| {
+                let (bytes, _, had_errors) = encoding.encode(name);
+                assert!(!had_errors, "{name} is not representable");
+                bytes.into_owned()
+            })
+            .collect()
+    }
+
+    /// The cases that actually go wrong: an archive whose only non-UTF-8 name is short
+    /// (`01.jpg`, `02.jpg`, `表紙.jpg`), names that are all half-width kana, full-width spaces and
+    /// `・`, NEC/IBM extension characters, and second bytes equal to `|` or `\\`. Korean is still
+    /// recognised given enough text, and a Western name is not read as CJK.
+    #[test]
+    fn legacy_names_hard_cases() {
+        use encoding_rs::{BIG5, EUC_KR, GBK, SHIFT_JIS, WINDOWS_1252};
+        let cases: Vec<(&'static encoding_rs::Encoding, Vec<&str>)> = vec![
+            (
+                SHIFT_JIS,
+                vec![
+                    "第1話　始まり.jpg",
+                    "ソード・オラトリア.jpg",
+                    "ﾊﾝｶｸｶﾅ・ﾃｽﾄ.jpg",
+                    "①②Ⅲ㈱№.jpg",
+                    "髙橋﨑.jpg",
+                    "ポスター｜表紙.jpg",
+                    "噂の十字架.jpg",
+                    "～―－∥￢.jpg",
+                    "　.jpg",
+                ],
+            ),
+            (SHIFT_JIS, vec!["01.jpg", "02.jpg", "表紙.jpg"]),
+            (SHIFT_JIS, vec!["01.jpg", "あ.jpg"]),
+            (SHIFT_JIS, vec!["ﾋｮｳｼ.jpg", "ﾎﾝﾍﾟﾝ.jpg"]),
+            (SHIFT_JIS, vec!["01・02.jpg", "a　b.jpg"]),
+            (SHIFT_JIS, vec!["目次.jpg"]),
+            (
+                GBK,
+                vec![
+                    "第01话　开始.jpg",
+                    "封面.jpg",
+                    "后记·感谢—完.jpg",
+                    "Ⅱ①※.jpg",
+                ],
+            ),
+            (GBK, vec!["01.jpg", "封面.jpg"]),
+            (
+                BIG5,
+                vec![
+                    "封面.jpg",
+                    "第01話「開始」.jpg",
+                    "後記　感謝.jpg",
+                    "彩頁【特典】！.jpg",
+                ],
+            ),
+            (BIG5, vec!["01.jpg", "封面.jpg"]),
+            (
+                EUC_KR,
+                vec![
+                    "표지.jpg",
+                    "제1화 시작하는 이야기.jpg",
+                    "후기 감사합니다 여러분.jpg",
+                ],
+            ),
+            (
+                WINDOWS_1252,
+                vec!["Café Crème.jpg", "Brûlée à la carte.jpg"],
+            ),
+        ];
+        for (encoding, names) in cases {
+            let raws = encoded(encoding, &names);
+            let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+            let decoded: Vec<String> = raws.iter().map(|raw| decoder.decode(raw)).collect();
+            assert_eq!(decoded, names, "{}", encoding.name());
+        }
+    }
+
+    /// Names guessed one by one went wrong on short ones (`表紙` read as Windows-1252, `封面` as
+    /// Shift-JIS); one guess over the whole archive gets every name back, Japanese punctuation,
+    /// full-width digits and characters whose second byte is `\` included.
+    #[test]
+    fn one_encoding_per_archive_decodes_every_legacy_name() {
+        let japanese = [
+            "表紙.jpg",
+            "第１話「始まり」.jpg",
+            "第２話『再会』～前編～.jpg",
+            "ソード・オラトリア【特典】.jpg",
+            "予告！？♪★.jpg",
+            "能力ー十.jpg",
+        ];
+        let chinese = [
+            "封面.jpg",
+            "第01话「开始」.jpg",
+            "后记·感谢.jpg",
+            "彩页【特典】！.jpg",
+        ];
+        for (encoding, names) in [
+            (encoding_rs::SHIFT_JIS, &japanese[..]),
+            (encoding_rs::GBK, &chinese[..]),
+        ] {
+            let raws = encoded(encoding, names);
+            let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+            let decoded: Vec<String> = raws.iter().map(|raw| decoder.decode(raw)).collect();
+            assert_eq!(decoded, names, "{}", encoding.name());
+
+            let zip = make_legacy_zip(
+                &raws
+                    .iter()
+                    .map(|raw| (raw.clone(), b"page bytes".as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            let mut sorted: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            sorted.sort_by_key(|n| natural_key(n));
+            assert_eq!(
+                list_pages(zip.path()).unwrap(),
+                sorted,
+                "{}",
+                encoding.name()
+            );
+            assert_eq!(
+                read_entries(zip.path(), &sorted).unwrap(),
+                vec![Some(b"page bytes".to_vec()); names.len()]
+            );
+        }
+    }
+
+    /// Every ZIP path goes through the central directory now; a page whose name is not UTF-8 must
+    /// still be found under the name [`decode_archive_name`] gives it. `zip`'s own `by_name`
+    /// decoded it differently, so a batch read reported the page as missing.
+    #[test]
+    fn zip_paths_find_a_shift_jis_page_under_the_decoded_name() {
+        let (name_bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode("空白 テスト.jpg");
+        assert!(!had_errors);
+        let content = b"fake jpeg content";
+        let f = make_test_zip_with_raw_name_bytes(&name_bytes, content);
+        let name = "空白 テスト.jpg".to_string();
+        assert_eq!(
+            read_entries(f.path(), std::slice::from_ref(&name)).unwrap(),
+            vec![Some(content.to_vec())]
+        );
+        assert!(hash_entries(f.path(), std::slice::from_ref(&name)).unwrap()[0].is_some());
+        assert_eq!(
+            find_entry_by_suffix(f.path(), "テスト.jpg").unwrap(),
+            Some(name.clone())
+        );
+        let all = list_all_entries(f.path()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, name);
+        assert!(all[0].is_page);
     }
 
     // --- unsupported extension ---

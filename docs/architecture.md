@@ -430,7 +430,12 @@ flowchart LR
     临时池在线程退出时回收（`exit_handler`）；
   - 任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟，再在当前线程强制回收一次。
 
-  `/resources` 页面能看到"正在使用"与"空闲但未归还"。
+  `/resources` 页面能看到程序自己"正在使用"的量、"C 库在用与空闲"、mimalloc 区域的常驻量和线程栈。
+- mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
+  也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。Deno 与 book/gpu/embed worker
+  是别的程序，不受影响；`job-worker` 与主服务是同一个程序，同样如此。
+- Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
+  一直占着用过的栈（约 1 MB）。
 
 ### 5.11 存储格式变更（约定）
 

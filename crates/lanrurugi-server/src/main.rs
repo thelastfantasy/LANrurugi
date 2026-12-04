@@ -248,7 +248,8 @@ struct BenchArgs {
 
 /// mimalloc rather than the platform allocator: glibc kept most of a long-running server's freed
 /// memory in per-thread arenas it could not return, and a compiled-in choice covers every
-/// packaging at once, unlike `MALLOC_ARENA_MAX`.
+/// packaging at once, unlike `MALLOC_ARENA_MAX`. Built with mimalloc's `override`, so the C
+/// libraries' own `malloc` calls land here as well.
 #[global_allocator]
 static GLOBAL: lanrurugi_api::resources::memory::TrackedMimalloc =
     lanrurugi_api::resources::memory::TrackedMimalloc;
@@ -259,7 +260,15 @@ fn main() -> anyhow::Result<()> {
     // Before any thread exists (it sets environment variables): a native package finds its own
     // frontend, plugins, libraries and models next to the executable.
     let from_install_prefix = lanrurugi_server::install_layout::apply();
+    // One runtime thread per core, at most 8: requests are I/O-bound and the CPU-heavy work runs on
+    // its own capped pools, while every runtime thread keeps the stack it touched (about 1 MB
+    // each), so 32 of them on a big machine held tens of MB for nothing.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
         .enable_all()
         // The default 2 MiB overflowed in a debug build while a finished download was catalogued
         // (start_download → ingest → catalogue_new_archive); unused stack is only reserved, not used.

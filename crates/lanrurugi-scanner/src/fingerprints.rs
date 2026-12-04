@@ -19,7 +19,9 @@ use crate::archive_format::{self, ArchiveFormatError};
 
 type Result<T> = std::result::Result<T, ArchiveFormatError>;
 
-const VERSION: u32 = 1;
+/// Bumped when the page names a file records would come out differently: 3 decodes an archive's
+/// non-UTF-8 names with one encoding for the whole archive, preferring the CJK code pages.
+const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageFingerprint {
