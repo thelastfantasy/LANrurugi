@@ -1,6 +1,7 @@
 import { useSettings } from "@/api/hooks"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
 import { isPlainLinkClick } from "@/components/common-ui/Link"
+import { useSupportsHover } from "@/hooks/useSupportsHover"
 import {
   BARE_TAG_NAMESPACE,
   displayNamespace,
@@ -9,6 +10,7 @@ import {
   isProtectedTag,
   splitTagsByNamespace,
   tagValueForSearch,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
 
@@ -36,6 +38,7 @@ export function TagTable({
 }) {
   const settings = useSettings({ enabled: loadSettings })
   const timezone = settings.data?.timezone ?? ""
+  const withTime = !useSupportsHover()
   const byNamespace = splitTagsByNamespace(tags)
   const namespaces = Object.keys(byNamespace).sort()
   if (namespaces.length === 0) return null
@@ -97,9 +100,9 @@ export function TagTable({
                     // span is visually identical to the anchor it replaces.
                     <span
                       style={{ wordBreak: "break-all" }}
-                      title={isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
+                      title={isUrlTag ? value : tagValueTitle(displayKey, value, timezone)}
                     >
-                      {isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
+                      {isUrlTag ? value : formatTagValue(displayKey, value, timezone, withTime)}
                     </span>
                   ) : isUrlTag ? (
                     <a
@@ -122,9 +125,9 @@ export function TagTable({
                         onSearchTag(displayKey, tagValueForSearch(displayKey, value, timezone))
                       }}
                       style={{ wordBreak: "break-all", cursor: onSearchTag ? "pointer" : undefined }}
-                      title={formatTagValue(displayKey, value, timezone)}
+                      title={tagValueTitle(displayKey, value, timezone)}
                     >
-                      {formatTagValue(displayKey, value, timezone)}
+                      {formatTagValue(displayKey, value, timezone, withTime)}
                     </a>
                   )}
                 </div>

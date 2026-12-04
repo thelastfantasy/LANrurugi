@@ -1415,7 +1415,8 @@ impl Repack {
             key.push('\u{1e}');
         }
         if let Self::Tankoubon { tank, .. } = self {
-            key.insert_str(0, &format!("{tank}\u{1e}"));
+            // The naming version: bump it when entry names change, so a cached zip is rebuilt.
+            key.insert_str(0, &format!("{tank}\u{1e}names-2\u{1e}"));
         }
         let digest = blake3::hash(key.as_bytes());
         digest.to_hex().to_string()
@@ -1788,9 +1789,13 @@ async fn inline_pdf(archive: &Archive) -> Response {
 /// `filename*` form when both are present, so a title like this nHentai archive's own Japanese
 /// name still round-trips correctly instead of being discarded down to the ASCII fallback.
 /// The `filename`/`filename*` pair both of this module's `Content-Disposition` builders need —
-/// ASCII fallback first, then the RFC 5987 extended form carrying the real name.
+/// ASCII fallback first, then the RFC 5987 extended form carrying the real name, after
+/// [`lanrurugi_core::filename::safe_filename`].
 pub(crate) fn disposition_filename(name: &str) -> String {
     use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+
+    let name = lanrurugi_core::filename::safe_filename(name);
+    let name = name.as_str();
 
     // RFC 5987's own `attr-char` grammar excludes everything not explicitly listed as safe —
     // simplest to encode via its complement (this set) rather than enumerate the safe list.
@@ -1841,15 +1846,14 @@ fn content_disposition_for(archive: &Archive) -> String {
 
 /// The stem a downloaded file gets. 020 keeps the original filename in `name` and the cleaned
 /// title in `title`, and the title is what the user sees — so the download is named after the
-/// title, with the filename as the fallback for a record that never got one. Path separators are
-/// folded to `_`: a metadata title like `Fate/stay night` must not create a directory on save.
+/// title, with the filename as the fallback for a record that never got one. `disposition_filename`
+/// makes it saveable.
 fn download_filename_stem(archive: &Archive) -> String {
-    let raw = if archive.title.trim().is_empty() {
-        &archive.name
+    if archive.title.trim().is_empty() {
+        archive.name.clone()
     } else {
-        &archive.title
-    };
-    raw.replace(['/', '\\'], "_")
+        archive.title.clone()
+    }
 }
 
 /// Canonical extension for a served image `Content-Type`, or `None` for anything this module can't

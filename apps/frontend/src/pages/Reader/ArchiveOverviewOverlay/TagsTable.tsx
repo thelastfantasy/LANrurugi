@@ -4,12 +4,14 @@ import { useTranslation } from "react-i18next"
 import { useSettings } from "@/api/hooks"
 import { PopupMenu } from "@/components/common-ui/Display"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
+import { useSupportsHover } from "@/hooks/useSupportsHover"
 import {
   displayNamespace,
   formatTagValue,
   getTagSearchURL,
   isProtectedTag,
   normalizeTag,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
 
@@ -33,6 +35,7 @@ export function TagsTable({
 }) {
   const settings = useSettings()
   const timezone = settings.data?.timezone ?? ""
+  const withTime = !useSupportsHover()
   if (!tags) return null
   const byNamespace = new Map<string, string[]>()
   for (const raw of tags.split(",")) {
@@ -102,9 +105,9 @@ export function TagsTable({
                       <a
                         href={getTagSearchURL(namespace, value, timezone)}
                         onClick={(e) => e.stopPropagation()}
-                        title={formatTagValue(namespace, value, timezone)}
+                        title={tagValueTitle(namespace, value, timezone)}
                       >
-                        {formatTagValue(namespace, value, timezone)}
+                        {formatTagValue(namespace, value, timezone, withTime)}
                       </a>
                     )}
                   </div>
