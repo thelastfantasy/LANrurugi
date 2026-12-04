@@ -200,6 +200,116 @@ fn decode_archive_name(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).into_owned()
 }
 
+/// Decodes one archive's entry names with a single encoding guessed from all of its non-UTF-8 names
+/// together. Guessing name by name went wrong on short names: a Shift-JIS `表紙` (four bytes) read as
+/// Windows-1252, a GBK `封面` as Shift-JIS. One archive's names come from one tool, in one encoding,
+/// and together they give the detector enough text. A name the guess cannot decode cleanly falls back
+/// to [`decode_archive_name`].
+struct NameDecoder {
+    encoding: Option<&'static encoding_rs::Encoding>,
+}
+
+impl NameDecoder {
+    fn from_names<'a>(raws: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let legacy: Vec<&[u8]> = raws
+            .into_iter()
+            .filter(|raw| std::str::from_utf8(raw).is_err())
+            .collect();
+        if legacy.is_empty() {
+            return Self { encoding: None };
+        }
+        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+        for raw in &legacy {
+            detector.feed(raw, false);
+            detector.feed(b"\n", false);
+        }
+        detector.feed(&[], true);
+        let guessed = detector.guess(None, Utf8Detection::Deny);
+        let clean = legacy
+            .iter()
+            .all(|raw| !guessed.decode_without_bom_handling(raw).1);
+        Self {
+            encoding: clean.then_some(guessed),
+        }
+    }
+
+    fn decode(&self, raw: &[u8]) -> String {
+        if let Ok(name) = std::str::from_utf8(raw) {
+            return name.to_string();
+        }
+        match self.encoding {
+            Some(encoding) => encoding.decode_without_bom_handling(raw).0.into_owned(),
+            None => decode_archive_name(raw),
+        }
+    }
+}
+
+/// [`NameDecoder`] for a libarchive walk: built from a separate pass over the headers the first time
+/// a non-UTF-8 name turns up, so an all-UTF-8 archive (nearly all of them) pays nothing for it.
+struct ArchiveNames<'a> {
+    path: &'a Path,
+    decoder: Option<NameDecoder>,
+}
+
+impl<'a> ArchiveNames<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            decoder: None,
+        }
+    }
+
+    fn decode(&mut self, raw: &[u8]) -> String {
+        if let Ok(name) = std::str::from_utf8(raw) {
+            return name.to_string();
+        }
+        let path = self.path;
+        self.decoder
+            .get_or_insert_with(|| libarchive_name_decoder(path))
+            .decode(raw)
+    }
+}
+
+/// Every entry name of the archive at `path`, through libarchive, as one [`NameDecoder`]. Cached by
+/// the file's identity: the archive is walked once however many calls read its names.
+fn libarchive_name_decoder(path: &Path) -> NameDecoder {
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: std::sync::Mutex<Vec<(Key, Option<&'static encoding_rs::Encoding>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let meta = std::fs::metadata(path).ok();
+    let key: Key = (
+        path.to_path_buf(),
+        meta.as_ref().map_or(0, |m| m.len()),
+        meta.and_then(|m| m.modified().ok()),
+    );
+    if let Some((_, encoding)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(cached, _)| *cached == key)
+    {
+        return NameDecoder {
+            encoding: *encoding,
+        };
+    }
+    let mut raws = Vec::new();
+    if let Ok(mut archive) = RawArchiveReader::open(path) {
+        while let Ok(Some(entry)) = archive.next_entry() {
+            raws.push(entry.name_bytes);
+            if archive.skip_data().is_err() {
+                break;
+            }
+        }
+    }
+    let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 64 {
+        cache.remove(0);
+    }
+    cache.push((key, decoder.encoding));
+    decoder
+}
+
 /// Minimal read-only libarchive wrapper that, unlike `libarchive2::ReadArchive`/`Entry`, exposes
 /// each entry's *raw* pathname bytes rather than an already-UTF-8-converted (and, on failure,
 /// already-lossy-mangled) `String` — needed so [`decode_archive_name`] gets a real shot at the
@@ -457,11 +567,12 @@ pub fn list_pages(path: &Path) -> Result<Vec<String>> {
         return Ok(names);
     }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     let mut names = Vec::new();
     while let Some(entry) = archive.next_entry()? {
         // Only regular files with image extensions are pages; skip directories/macros.
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if is_image_name(&name) {
                 names.push(name);
             }
@@ -527,9 +638,10 @@ pub fn list_all_entries(path: &Path) -> Result<Vec<ArchiveEntryInfo>> {
             .collect());
     }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     let mut entries = Vec::new();
     while let Some(entry) = archive.next_entry()? {
-        let name = decode_archive_name(&entry.name_bytes);
+        let name = archive_names.decode(&entry.name_bytes);
         let is_page = entry.is_regular_file && is_image_name(&name);
         entries.push(ArchiveEntryInfo {
             name,
@@ -578,8 +690,8 @@ fn read_entries_via_zip(path: &Path, entry_names: &[String]) -> Option<Vec<Optio
     Some(out)
 }
 
-/// A ZIP opened through its central directory, its entry names decoded by [`decode_archive_name`]
-/// like every name this module reports. Looking names up here rather than with `zip`'s own
+/// A ZIP opened through its central directory, its entry names decoded by one [`NameDecoder`] like
+/// every name this module reports. Looking names up here rather than with `zip`'s own
 /// `by_name` matters for a non-UTF-8 (say Shift-JIS) zip: `zip` decodes those names differently,
 /// so `by_name` reported a page that exists as missing.
 struct ZipIndex {
@@ -613,17 +725,25 @@ impl ZipIndex {
             let entry = archive.by_index_raw(index).ok()?;
             located.push((
                 entry.header_start(),
+                entry.name_raw().to_vec(),
                 ZipIndexEntry {
                     index,
-                    name: decode_archive_name(entry.name_raw()),
+                    name: String::new(),
                     is_regular_file: !entry.is_dir() && !entry.is_symlink(),
                     size: entry.size(),
                     crc32: entry.crc32(),
                 },
             ));
         }
-        located.sort_by_key(|(start, _)| *start);
-        let entries: Vec<ZipIndexEntry> = located.into_iter().map(|(_, entry)| entry).collect();
+        located.sort_by_key(|(start, _, _)| *start);
+        let decoder = NameDecoder::from_names(located.iter().map(|(_, raw, _)| raw.as_slice()));
+        let entries: Vec<ZipIndexEntry> = located
+            .into_iter()
+            .map(|(_, raw, mut entry)| {
+                entry.name = decoder.decode(&raw);
+                entry
+            })
+            .collect();
         let mut positions = std::collections::HashMap::with_capacity(entries.len());
         for (position, entry) in entries.iter().enumerate() {
             positions.entry(entry.name.clone()).or_insert(position);
@@ -686,8 +806,9 @@ pub fn read_entry(path: &Path, entry_name: &str) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
-        let matches = decode_archive_name(&entry.name_bytes) == entry_name;
+        let matches = archive_names.decode(&entry.name_bytes) == entry_name;
         if matches {
             return archive.read_data_to_vec();
         }
@@ -740,6 +861,7 @@ pub fn read_entries(path: &Path, entry_names: &[String]) -> Result<Vec<Option<Ve
     let wanted: std::collections::HashSet<&str> = entry_names.iter().map(String::as_str).collect();
     let mut found: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     // Instrumentation for verifying the early-break actually fires in practice, not just in
     // theory (reported live: "你把比较耗时的操作都用日志记录下来...是否在应该break的时候准确
     // break") — `entries_walked` counts every `next_entry()` call (found or skipped), so
@@ -751,7 +873,7 @@ pub fn read_entries(path: &Path, entry_names: &[String]) -> Result<Vec<Option<Ve
     let start = std::time::Instant::now();
     while let Some(entry) = archive.next_entry()? {
         entries_walked += 1;
-        let name = decode_archive_name(&entry.name_bytes);
+        let name = archive_names.decode(&entry.name_bytes);
         if wanted.contains(name.as_str()) {
             found.insert(name, archive.read_data_to_vec()?);
             if found.len() == wanted.len() {
@@ -867,9 +989,10 @@ pub fn read_page_dimensions(path: &Path, names: &[String]) -> Result<Vec<Option<
         .collect();
     let mut out = vec![None; names.len()];
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if let Some(index) = wanted.remove(name.as_str()) {
                 let mut bytes = Vec::new();
                 let ended = archive.read_data_into(&mut bytes, DIMENSION_PROBE_BYTES)?;
@@ -953,9 +1076,10 @@ pub fn hash_entries(path: &Path, names: &[String]) -> Result<Vec<Option<[u8; 20]
     }
     let mut remaining = wanted.len();
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             if let Some(indexes) = wanted.remove(name.as_str()) {
                 let digest: [u8; 20] = Sha1::digest(archive.read_data_to_vec()?).into();
                 for index in indexes {
@@ -1035,10 +1159,11 @@ pub fn page_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
         Some(entries) => entries,
         None => {
             let mut archive = RawArchiveReader::open(path)?;
+            let mut archive_names = ArchiveNames::new(path);
             let mut entries = Vec::new();
             while let Some(entry) = archive.next_entry()? {
                 if entry.is_regular_file {
-                    let name = decode_archive_name(&entry.name_bytes);
+                    let name = archive_names.decode(&entry.name_bytes);
                     if is_image_name(&name) {
                         entries.push(DirectoryEntry {
                             name,
@@ -1105,9 +1230,10 @@ pub fn find_entry_by_suffix(path: &Path, wanted_suffix: &str) -> Result<Option<S
             .map(|entry| entry.name));
     }
     let mut archive = RawArchiveReader::open(path)?;
+    let mut archive_names = ArchiveNames::new(path);
     while let Some(entry) = archive.next_entry()? {
         if entry.is_regular_file {
-            let name = decode_archive_name(&entry.name_bytes);
+            let name = archive_names.decode(&entry.name_bytes);
             let basename = name.rsplit('/').next().unwrap_or(&name).to_string();
             if basename.ends_with(wanted_suffix) {
                 return Ok(Some(name));
@@ -1731,6 +1857,128 @@ mod tests {
             read_entry(f.path(), "测试图片.jpg").unwrap(),
             b"fake jpeg content"
         );
+    }
+
+    /// Hand-builds a stored zip of several entries whose names are raw legacy bytes with the UTF-8
+    /// flag unset — what an old Shift-JIS/GBK Windows zip tool writes.
+    fn make_legacy_zip(entries: &[(Vec<u8>, &[u8])]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::with_suffix(".zip").unwrap();
+        let (mut local, mut central) = (Vec::new(), Vec::new());
+        for (name, content) in entries {
+            let crc = crc32fast_like(content);
+            let offset = local.len() as u32;
+            let header = |signature: u32| {
+                let mut h = signature.to_le_bytes().to_vec();
+                if signature == 0x02014b50 {
+                    h.extend_from_slice(&20u16.to_le_bytes()); // version made by
+                }
+                h.extend_from_slice(&20u16.to_le_bytes()); // version needed
+                h.extend_from_slice(&0u16.to_le_bytes()); // flags: no UTF-8 bit
+                h.extend_from_slice(&0u16.to_le_bytes()); // stored
+                h.extend_from_slice(&0u32.to_le_bytes()); // time + date
+                h.extend_from_slice(&crc.to_le_bytes());
+                h.extend_from_slice(&(content.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(content.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                h.extend_from_slice(&0u16.to_le_bytes()); // extra length
+                h
+            };
+            local.extend(header(0x04034b50));
+            local.extend_from_slice(name);
+            local.extend_from_slice(content);
+            central.extend(header(0x02014b50));
+            central.extend_from_slice(&[0u8; 8]); // comment len, disk, internal attrs, ...
+            central.extend_from_slice(&0u32.to_le_bytes()[..2]); // ... external attrs (4 bytes total)
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let mut eocd = 0x06054b50u32.to_le_bytes().to_vec();
+        eocd.extend_from_slice(&[0u8; 4]);
+        eocd.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        eocd.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        eocd.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        eocd.extend_from_slice(&(local.len() as u32).to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        let mut f = file.reopen().unwrap();
+        f.write_all(&local).unwrap();
+        f.write_all(&central).unwrap();
+        f.write_all(&eocd).unwrap();
+        file
+    }
+
+    fn crc32fast_like(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn encoded(encoding: &'static encoding_rs::Encoding, names: &[&str]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .map(|name| {
+                let (bytes, _, had_errors) = encoding.encode(name);
+                assert!(!had_errors, "{name} is not representable");
+                bytes.into_owned()
+            })
+            .collect()
+    }
+
+    /// Names guessed one by one went wrong on short ones (`表紙` read as Windows-1252, `封面` as
+    /// Shift-JIS); one guess over the whole archive gets every name back, Japanese punctuation,
+    /// full-width digits and characters whose second byte is `\` included.
+    #[test]
+    fn one_encoding_per_archive_decodes_every_legacy_name() {
+        let japanese = [
+            "表紙.jpg",
+            "第１話「始まり」.jpg",
+            "第２話『再会』～前編～.jpg",
+            "ソード・オラトリア【特典】.jpg",
+            "予告！？♪★.jpg",
+            "能力ー十.jpg",
+        ];
+        let chinese = [
+            "封面.jpg",
+            "第01话「开始」.jpg",
+            "后记·感谢.jpg",
+            "彩页【特典】！.jpg",
+        ];
+        for (encoding, names) in [
+            (encoding_rs::SHIFT_JIS, &japanese[..]),
+            (encoding_rs::GBK, &chinese[..]),
+        ] {
+            let raws = encoded(encoding, names);
+            let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+            let decoded: Vec<String> = raws.iter().map(|raw| decoder.decode(raw)).collect();
+            assert_eq!(decoded, names, "{}", encoding.name());
+
+            let zip = make_legacy_zip(
+                &raws
+                    .iter()
+                    .map(|raw| (raw.clone(), b"page bytes".as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            let mut sorted: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            sorted.sort_by_key(|n| natural_key(n));
+            assert_eq!(
+                list_pages(zip.path()).unwrap(),
+                sorted,
+                "{}",
+                encoding.name()
+            );
+            assert_eq!(
+                read_entries(zip.path(), &sorted).unwrap(),
+                vec![Some(b"page bytes".to_vec()); names.len()]
+            );
+        }
     }
 
     /// Every ZIP path goes through the central directory now; a page whose name is not UTF-8 must
