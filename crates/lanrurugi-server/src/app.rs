@@ -203,10 +203,16 @@ pub fn build_app(
                 } else {
                     "no-cache"
                 };
-                response.headers_mut().insert(
-                    axum::http::header::CACHE_CONTROL,
-                    axum::http::HeaderValue::from_static(cache),
-                );
+                // `serve_index` sets its own: its pages carry the caller's search results.
+                if !response
+                    .headers()
+                    .contains_key(axum::http::header::CACHE_CONTROL)
+                {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static(cache),
+                    );
+                }
                 // Static files get a weak ETag based on ServeDir's Last-Modified. This lets the
                 // browser revalidate with If-None-Match and receive 304 instead of re-downloading
                 // unchanged CSS/JS/theme assets.
@@ -392,6 +398,11 @@ async fn serve_index(
         body,
     )
         .into_response();
+    // The theme, title and embedded search depend on who is asking: no shared cache may keep it.
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-cache"),
+    );
     // 017 FR-013b: a share page's address carries its code, so it is never sent as a referrer.
     if request_path.starts_with("/s/") || request_path.starts_with("/embed/") {
         response.headers_mut().insert(
