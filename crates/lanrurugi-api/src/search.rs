@@ -60,7 +60,9 @@ pub(crate) async fn resolve_search_entry_with_mode(
         let mut aggregate_pagecount: u64 = 0;
         let mut aggregate_size: u64 = 0;
         let mut latest_readtime: u64 = 0;
-        let mut tags: Vec<String> = Vec::new();
+        // Shown when the tankoubon has no tags of its own: the members' tags once each, without
+        // their `date_added:`/`timestamp:` (one per member, and not the tankoubon's).
+        let mut member_tags = lanrurugi_core::entities::TagList::default();
         for a in members.into_iter().flatten().flatten() {
             aggregate_names.push(a.title.clone());
             // Per-member `effective_isnew` (not the raw flag) so a time-windowed or
@@ -70,10 +72,21 @@ pub(crate) async fn resolve_search_entry_with_mode(
             aggregate_pagecount += u64::from(a.pagecount);
             aggregate_size += a.arcsize;
             latest_readtime = latest_readtime.max(a.lastreadtime);
-            if !a.tags.is_empty() {
-                tags.push(a.tags.as_string());
-            }
+            member_tags.merge_from(&lanrurugi_core::entities::without_single_valued_tags(
+                &a.tags.as_string(),
+            ));
         }
+        let shown = if grouping.tags.trim().is_empty() {
+            member_tags.as_string()
+        } else {
+            grouping.tags.clone()
+        };
+        // Every tankoubon shows when it arrived, as an archive does.
+        let tags = match grouping.added_at() {
+            Some(added) if shown.trim().is_empty() => format!("date_added:{added}"),
+            Some(added) => format!("date_added:{added}, {shown}"),
+            None => shown,
+        };
         let cover_format = crate::archives::thumb_settings(state).await.format;
         let cover_version =
             crate::archives::cover_version(state, grouping.tankid.as_str(), cover_format).await;
@@ -82,7 +95,7 @@ pub(crate) async fn resolve_search_entry_with_mode(
             "arcid": grouping.tankid,
             "title": grouping.name,
             "filename": "",
-            "tags": if !grouping.tags.is_empty() { grouping.tags.clone() } else { tags.join(", ") },
+            "tags": tags,
             "summary": format!("Tankoubon containing: {}", aggregate_names.join(", ")),
             "isnew": aggregate_isnew,
             "extension": ".tank",

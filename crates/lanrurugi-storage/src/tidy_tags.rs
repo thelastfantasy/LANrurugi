@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use lanrurugi_core::entities::TagList;
 use lanrurugi_core::tags::collapse_duplicate_date_added;
 
 use crate::repository::{ArchiveRepository, RepositoryError};
@@ -33,7 +34,8 @@ pub struct TidyTagsReport {
 /// written back, so running this on an already-clean library always reports `repaired: 0`.
 ///
 /// The rules, all of them reachable only through the settings page's button:
-/// - duplicate `date_added:` values keep the newest (the one this instance's own scan wrote);
+/// - a record still storing two `date_added:`/`timestamp:` values (written by an older version;
+///   [`TagList`] now keeps one on every write) is written back with the newest;
 /// - any other tag appearing twice keeps its first occurrence, compared case-insensitively the way
 ///   the search index keys tags;
 /// - separators and surrounding blanks are normalised to a plain comma;
@@ -56,11 +58,32 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut report = TidyTagsReport::default();
+    let stored = archives.stored_tags().await?;
     for archive in archives.list_all().await? {
         report.scanned += 1;
+        // A second `date_added:` an older version wrote is dropped on every read but stays in the
+        // record until it is written back.
+        let stored_names = stored
+            .get(archive.id.as_str())
+            .map(|raw| TagList::stored_names(raw).join(","));
+        let mut rewritten = None;
+        if stored_names.is_some_and(|names| names != archive.tags.as_string())
+            && let Some((old, new)) = archives.rewrite_stored_tags(&archive.id).await?
+        {
+            reindex(archive.id.to_string(), old.clone(), new.clone()).await;
+            rewritten = Some(TidyTagsChange {
+                id: archive.id.to_string(),
+                old_tags: old,
+                new_tags: new,
+            });
+        }
         let before = archive.tags.as_string();
         let tidied = tidy_tag_string(&before);
         if tidied == before {
+            if let Some(change) = rewritten {
+                report.changes.push(change);
+                report.repaired += 1;
+            }
             continue;
         }
         let mut change = None;
@@ -82,9 +105,19 @@ where
                 },
             )
             .await?;
-        if let Some(change) = change {
-            report.changes.push(change);
-            report.repaired += 1;
+        match (rewritten, change) {
+            (Some(first), Some(second)) => {
+                report.changes.push(TidyTagsChange {
+                    new_tags: second.new_tags,
+                    ..first
+                });
+                report.repaired += 1;
+            }
+            (Some(change), None) | (None, Some(change)) => {
+                report.changes.push(change);
+                report.repaired += 1;
+            }
+            (None, None) => {}
         }
     }
     Ok(report)
@@ -211,12 +244,21 @@ mod tests {
         let dirty_id = "9".repeat(40);
         let clean_id = "8".repeat(40);
         archives
-            .create_or_replace(&archive(
-                &dirty_id,
-                "artist:a,date_added:1742054739,date_added:1793928516",
-            ))
+            .create_or_replace(&archive(&dirty_id, "artist:a"))
             .await
             .unwrap();
+        // What an older version left behind: the rule that keeps one value runs on every write
+        // now, so the duplicate has to be written underneath it.
+        let mut conn = redis.archive.get().await.unwrap();
+        let _: () = deadpool_redis::redis::AsyncCommands::hset(
+            &mut conn,
+            &dirty_id,
+            "tags",
+            "artist:a,date_added:1742054739,date_added:1793928516",
+        )
+        .await
+        .unwrap();
+        drop(conn);
         archives
             .create_or_replace(&archive(&clean_id, "artist:a,date_added:1793928516"))
             .await
@@ -232,6 +274,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(dirty.tags.as_string(), "artist:a,date_added:1793928516");
+        let stored = archives.stored_tags().await.unwrap();
+        assert_eq!(
+            TagList::stored_names(&stored[&dirty_id]).join(","),
+            "artist:a,date_added:1793928516",
+            "the duplicate is gone from the record itself, not only from what a read returns"
+        );
         let clean = archives
             .get(&ArchiveId(clean_id.clone()))
             .await

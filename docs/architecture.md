@@ -208,7 +208,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 字段 | 含义 |
 |---|---|
 | `name` / `title` / `file` | 原文件名 / 标题 / 文件路径 |
-| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`） |
+| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
 | `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
@@ -247,7 +247,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 结构 | 位置 | 说明 |
 |---|---|---|
 | `Category` | `SET_<id>`（db0） | 静态（成员列表）或动态（`search` 查询）；`pinned`、`visible_to_guest` |
-| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度 |
+| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度。入库时间就是创建时间（`created_at`，没有就用 ID 里的时间戳），自己的标签里不存 `date_added:`/`timestamp:`（仓储层写入时去掉） |
 | `JobStatus` | **内存**（`lanrurugi_core::jobs::JobRegistry`） | 后台任务；重启即清空，Jobs 页读它 |
 | `DownloadQueueItem` | db2 | 下载队列行：状态、阶段耗时、插件、暂存文件 |
 | `DiagnosticEvent` / `DiagnosticIssue` | db2 | 诊断事件与按指纹归组的问题 |
@@ -422,8 +422,14 @@ flowchart LR
   关上时向子进程发取消。
 - CPU 重活用自己的 rayon 线程池，最多占约 30% 核心（`recommend_precompute::precompute_worker_budget`），
   后台任务再用 `LoadThrottle` 在主机繁忙时退让。
-- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。启动时把"延迟归还"设为 0，
-  内存页一空闲就还给系统；任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟各再强制回收一次。
+- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。mimalloc 把释放的页留在
+  用过它的线程名下，别的线程碰不到，所以归还分几处做：
+  - 启动时把"延迟归还"设为 0：页一回到公共区域就立即还给系统（`return_memory_promptly`）；
+  - Tokio 线程空闲时回收自己的空页（每线程最多每秒一次），退出前再强制回收（`main.rs` 的运行时钩子）；
+  - 共用 rayon 池在任务结束时让每个线程各回收一次（`core::concurrency::release_pool_threads`），任务自建的
+    临时池在线程退出时回收（`exit_handler`）；
+  - 任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟，再在当前线程强制回收一次。
+
   `/resources` 页面能看到"正在使用"与"空闲但未归还"。
 
 ### 5.11 存储格式变更（约定）

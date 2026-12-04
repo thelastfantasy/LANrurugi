@@ -4,8 +4,8 @@
 //
 // Hand-fixed since regeneration:
 //   - `LANraragi::Model::Config->use_lastmodified` (the global "Use 'Last modified' Time"
-//     setting) has no JS equivalent in scope — the host now resolves this (and its sibling
-//     `usedateadded`) itself and passes both through as `hostArgs.settings`
+//     setting) has no JS equivalent in scope — the host now resolves it itself and passes it
+//     through as `hostArgs.settings`
 //     (`crates/lanrurugi-api/src/plugins.rs::get_plugin_relevant_settings`), rather than this
 //     plugin needing its own round trip back into the settings API.
 //   - `date_modified($file)` (a plain `stat` for the archive's on-disk mtime) similarly has no JS

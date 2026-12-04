@@ -333,14 +333,22 @@ pub(crate) struct StagedUpload {
 /// multipart field names, since they are the same feature reached two ways.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct UploadMetadata {
+    /// The category's legacy field name; [`Self::category_id`] wins when both are given.
     #[serde(default)]
     pub catid: Option<String>,
+    /// The name the API documentation uses (#443).
+    #[serde(default)]
+    pub category_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub summary: Option<String>,
+    /// Comma-separated, as legacy takes it.
     #[serde(default)]
     pub tags: Option<String>,
+    /// The tags as a list, one string per tag, so a tag may hold a comma; wins over `tags`.
+    #[serde(default)]
+    pub tag_list: Option<Vec<String>>,
 }
 
 /// Streams a whole file through SHA-1 without holding it in memory. Only used by the session path's
@@ -417,9 +425,28 @@ async fn upload_archive(
             }
             "file_checksum" => checksum = field.text().await.ok(),
             "catid" => metadata.catid = field.text().await.ok().filter(|s| !s.is_empty()),
+            "category_id" => {
+                metadata.category_id = field.text().await.ok().filter(|s| !s.is_empty())
+            }
             "title" => metadata.title = field.text().await.ok(),
             "summary" => metadata.summary = field.text().await.ok(),
             "tags" => metadata.tags = field.text().await.ok(),
+            "tag_list" => {
+                let raw = field.text().await.unwrap_or_default();
+                match serde_json::from_str::<Vec<String>>(&raw) {
+                    Ok(list) => metadata.tag_list = Some(list),
+                    Err(_) => {
+                        if let Some((previous, _, _, _)) = staged.take() {
+                            let _ = tokio::fs::remove_file(&previous).await;
+                        }
+                        return error(
+                            StatusCode::BAD_REQUEST,
+                            "upload",
+                            "tag_list must be a JSON array of strings",
+                        );
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -780,11 +807,30 @@ async fn finalize_staged_upload(
         blake3: fingerprint,
     } = staged;
     let UploadMetadata {
-        catid: category,
+        catid,
+        category_id,
         title,
         summary,
         tags,
+        tag_list,
     } = metadata;
+    let category = category_id.or(catid);
+    // One tag per entry: from `tag_list` as given (a comma inside a tag stays), else split `tags`.
+    let user_tags: Option<Vec<String>> = tag_list
+        .map(|list| {
+            list.into_iter()
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect()
+        })
+        .or_else(|| {
+            tags.map(|t| {
+                lanrurugi_core::entities::TagList::parse(&t)
+                    .names()
+                    .map(str::to_string)
+                    .collect()
+            })
+        });
 
     if let Some(expected) = expected_checksum.as_deref().filter(|s| !s.is_empty()) {
         // The one-shot path hashed while streaming, the session path hashed the finished file —
@@ -899,11 +945,13 @@ async fn finalize_staged_upload(
                         .await;
             }
 
-            if title.is_some() || summary.is_some() || tags.is_some() {
+            if title.is_some() || summary.is_some() || user_tags.is_some() {
+                // The ingest already indexed the record; what the uploader typed has to reach the
+                // search index too, or it is not searchable until a rebuild.
                 let _ = state
                     .repos
                     .archives
-                    .update(
+                    .update_then(
                         &lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone()),
                         |archive| {
                             if let Some(t) = title {
@@ -912,10 +960,24 @@ async fn finalize_staged_upload(
                             if let Some(s) = summary {
                                 archive.summary = s;
                             }
-                            if let Some(t) = tags {
-                                archive.tags.set_from(&t);
+                            if let Some(user_tags) = user_tags {
+                                // Appended like legacy's `set_tags(..., append=1)`: replacing
+                                // would drop the `date_added:`/`source:` the ingest just wrote
+                                // (#443). Typed by the uploader, so marked manual.
+                                archive.tags.merge(
+                                    user_tags
+                                        .iter()
+                                        .map(lanrurugi_core::entities::Tag::automatic)
+                                        .collect(),
+                                );
+                                for tag in &user_tags {
+                                    if !lanrurugi_core::entities::is_system_tag(tag) {
+                                        archive.tags.mark_manual(tag);
+                                    }
+                                }
                             }
                         },
+                        |old, new| crate::archives::reindex_title_and_tags(state, old, new),
                     )
                     .await;
             }

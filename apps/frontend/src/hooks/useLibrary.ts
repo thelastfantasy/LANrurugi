@@ -34,6 +34,7 @@ import {
 } from "@/lib/constants";
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive";
 import { routes } from "@/lib/routes";
+import { cleanSearchQuery } from "@/lib/searchQuery";
 import {
   appendToken,
   phraseSuggestions,
@@ -75,10 +76,10 @@ import { useDocumentTitle } from "./useDocumentTitle";
 let defaultPasswordToastShownThisPageLoad = false;
 let storageWarningToastShownThisPageLoad = false;
 
-/** A trailing `\` escapes nothing (usually a slip next to Enter), so it is dropped from the URL,
- *  the input and the history alike, as the server's lexer already ignores it. */
+/** What the URL, the input and the history keep of a query: without the symbols the server ignores
+ *  (see `cleanSearchQuery`). */
 function cleanFilter(filter: string): string {
-  return filter.replace(/[\s\\]+$/, "");
+  return cleanSearchQuery(filter);
 }
 
 export function useLibrary() {

@@ -143,7 +143,6 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
   const [sourceEquivalences, setSourceEquivalences] = useState(settings.source_equivalences)
   const [tagruleson, setTagruleson] = useState(settings.tagruleson)
   const [tagrules, setTagrules] = useState(settings.tagrules)
-  const [usedateadded, setUsedateadded] = useState(settings.usedateadded)
   const [usedatemodified, setUsedatemodified] = useState(settings.usedatemodified)
   const [timezone, setTimezone] = useState(settings.timezone)
 
@@ -220,7 +219,6 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
       sourceEquivalences !== settings.source_equivalences ||
       tagruleson !== settings.tagruleson ||
       tagrules !== settings.tagrules ||
-      usedateadded !== settings.usedateadded ||
       usedatemodified !== settings.usedatemodified ||
       timezone !== settings.timezone ||
       newbadgemode !== settings.newbadgemode ||
@@ -241,7 +239,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
       recycleRetentionDays, recycleMaxSizeGb,
       savedThumbnailFormat, thumbnailFormat, webpquality, excludednamespaces,
       sourceEquivalences, tagruleson,
-      tagrules, usedateadded, usedatemodified, timezone, newbadgemode, recommendprecision,
+      tagrules, usedatemodified, timezone, newbadgemode, recommendprecision,
       pluginBindInterface,
       directDownloadUrl,
       settings, translationIsDirty,
@@ -297,7 +295,6 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
         source_equivalences: sourceEquivalences,
         tagruleson,
         tagrules,
-        usedateadded,
         usedatemodified,
         timezone,
         newbadgemode,
@@ -649,8 +646,6 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
               setTagruleson={setTagruleson}
               tagrules={tagrules}
               setTagrules={setTagrules}
-              usedateadded={usedateadded}
-              setUsedateadded={setUsedateadded}
               usedatemodified={usedatemodified}
               setUsedatemodified={setUsedatemodified}
               onStatus={setStatus}

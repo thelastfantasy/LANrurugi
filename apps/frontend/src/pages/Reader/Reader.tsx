@@ -785,6 +785,9 @@ export function Reader() {
   // Headless only: the file line (name/size/format) normally lives in the toolbar, which headless
   // hides. Tab brings it back over the artwork's top-left corner, on demand.
   const [showHeadlessFileInfo, setShowHeadlessFileInfo] = useState(false);
+  // Tab while the overview is open: every thumbnail shows its file name and chapter. Kept across
+  // openings, so the overview comes back the way it was left.
+  const [overviewPageLabels, setOverviewPageLabels] = useState(false);
   // The chapter OSD's own scroll container, so opening it can centre the current chapter.
   const chapterOsdRef = useRef<HTMLDivElement | null>(null);
   // The go-to OSD's page field, and the page its scrubber is being dragged to (null when idle):
@@ -2890,6 +2893,16 @@ export function Reader() {
           setHelpOverOverview(true);
           return;
         }
+        // Shift+Tab still moves focus backwards; plain Tab is the file-name/chapter view.
+        if (
+          e.key === "Tab" &&
+          !e.shiftKey &&
+          !(e.target as HTMLElement)?.closest?.('textarea, [contenteditable="true"]')
+        ) {
+          e.preventDefault();
+          setOverviewPageLabels((prev) => !prev);
+          return;
+        }
       }
       if (overlay !== null) {
         const toggleKey = { archive: "q", settings: "o", help: "?", goto: "g" }[overlay];
@@ -3821,6 +3834,12 @@ export function Reader() {
                 <Key>Tab</Key>
               </span>
               <span>{t("reader.tabTogglesFileInfo")}</span>
+            </li>
+            <li>
+              <span className="reader-help-keys">
+                <Key>Tab</Key>
+              </span>
+              <span>{t("reader.tabOverviewPageLabels")}</span>
             </li>
             <li>
               <span className="reader-help-keys">
@@ -5230,6 +5249,7 @@ export function Reader() {
             tankPages={isTank ? pages.data.pages : undefined}
             hasTankSplitCandidates={tankSplitCandidates.length > 0}
             onOpenTankSplit={() => setShowTankSplit(true)}
+            showPageLabels={overviewPageLabels}
             headless={headless}
             pinnedPages={pinnedPages}
             onPinnedPagesChange={setPinnedPages}
