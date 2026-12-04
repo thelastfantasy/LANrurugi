@@ -1,9 +1,8 @@
-import { Suspense } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { NavLink, Outlet } from "react-router-dom"
 
 import { Footer, MobileNav, type NavItem } from "@/components/Layout"
-import { ReleaseNotesOverlay } from "@/components/Layout"
 import { UpdateBanner } from "@/components/Layout"
 import { useIsNarrowViewport } from "@/hooks"
 import { routes } from "@/lib/routes"
@@ -12,6 +11,11 @@ import { useSession } from "@/session/SessionProvider"
 import { useApplySettingsLanguage } from "./i18n"
 import { RouteFallback } from "./RouteFallback"
 import { useApplyTheme } from "./theme"
+
+// Loaded on its own: it pulls in a markdown renderer and sanitizer that only an upgrade needs.
+const ReleaseNotesOverlay = lazy(() =>
+  import("@/components/Layout/ReleaseNotesOverlay").then((m) => ({ default: m.ReleaseNotesOverlay })),
+)
 
 // Legacy's top nav (`<p id="nb">`) is a single centered link line; anonymous nav deliberately
 // shows just "Admin Login", not legacy's "Admin Login" + "Statistics". On a phone the signed-in
@@ -25,6 +29,19 @@ export function Layout() {
   // content. A brief guest-looking nav is safer than the reverse flash.
   const { isAuthenticated } = useSession()
   const narrow = useIsNarrowViewport("(max-width: 560px)")
+  // The release notes wait until the first screen is drawn: loading them pulls in a markdown
+  // renderer, and they are shown only after an upgrade.
+  const [idle, setIdle] = useState(false)
+  useEffect(() => {
+    const done = () => setIdle(true)
+    // Safari has no `requestIdleCallback`, whatever the DOM typings say.
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(done, { timeout: 3000 })
+      return () => window.cancelIdleCallback(handle)
+    }
+    const timer = window.setTimeout(done, 1000)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const links: NavItem[] = isAuthenticated
     ? [
@@ -65,7 +82,11 @@ export function Layout() {
         </p>
       )}
       <UpdateBanner />
-      <ReleaseNotesOverlay />
+      {idle && (
+        <Suspense fallback={null}>
+          <ReleaseNotesOverlay />
+        </Suspense>
+      )}
       {/* Its own boundary: a page chunk arriving must not blank the navigation bar above it. */}
       <Suspense fallback={<RouteFallback />}>
         <Outlet />

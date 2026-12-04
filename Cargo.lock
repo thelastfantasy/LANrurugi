@@ -4566,6 +4566,7 @@ dependencies = [
  "chrono",
  "clap",
  "deadpool-redis",
+ "futures",
  "iroh",
  "lanrurugi-api",
  "lanrurugi-backup",
@@ -4580,6 +4581,7 @@ dependencies = [
  "lanrurugi-search",
  "lanrurugi-share-proto",
  "lanrurugi-storage",
+ "percent-encoding",
  "pkarr",
  "rand 0.10.4",
  "reqwest",
@@ -4594,6 +4596,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

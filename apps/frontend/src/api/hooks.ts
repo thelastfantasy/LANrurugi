@@ -10,6 +10,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 
 import { clearDiagnosticsDevice } from "@/diagnostics/device"
 import { startDiagnostics } from "@/diagnostics/sdk"
+import { takeInitialSearch } from "@/lib/initialSearch"
+import { type SearchOptions, searchParams } from "@/lib/librarySearch"
 import { buildChanged, type BuildIdentity,readSeenBuild, sinceIdentity, writeSeenBuild } from "@/lib/seenBuild"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { clearSearchNavigationState } from "@/pages/Reader/crossArchiveNav"
@@ -364,21 +366,6 @@ export interface SearchHistoryResponse {
  *  exactly the filters the applied search would use — a candidate's own hit count has to mean "how
  *  many results would this give *here*", not a library-wide number that contradicts the page after
  *  clicking it. */
-function searchParams(options: SearchOptions): URLSearchParams {
-  const params = new URLSearchParams()
-  if (options.filter) params.set("filter", options.filter)
-  if (options.category) params.set("category", options.category)
-  if (options.sortby) params.set("sortby", options.sortby)
-  if (options.order) params.set("order", options.order)
-  if (options.start !== undefined) params.set("start", String(options.start))
-  if (options.newonly) params.set("newonly", "true")
-  if (options.untaggedonly) params.set("untaggedonly", "true")
-  if (options.tankonly) params.set("tankonly", "true")
-  if (options.hidecompleted) params.set("hidecompleted", "true")
-  if (options.groupbyTanks === false) params.set("groupby_tanks", "false")
-  return params
-}
-
 /** Title autocomplete for the Library search box. Deliberately not `useSearch`: it returns only
  * `arcid` + `title` for a handful of matches, because it fires on every debounced keystroke, where
  * a full `/search` page of 100 archive records would be a few hundred KB of JSON the suggestion
@@ -517,28 +504,16 @@ export function useSetArchiveProgress() {
   })
 }
 
-export interface SearchOptions {
-  filter?: string
-  category?: string
-  /** `"title"` (default), `"lastread"`, or any tag namespace (e.g. `"date_added"`). */
-  sortby?: string
-  order?: "asc" | "desc"
-  /** Pagination cursor — an index into the result set, not a page number. */
-  start?: number
-  newonly?: boolean
-  untaggedonly?: boolean
-  tankonly?: boolean
-  hidecompleted?: boolean
-  groupbyTanks?: boolean
-  /** Defaults to `true`; set `false` to skip firing the request entirely. */
-  enabled?: boolean
-}
+export type { SearchOptions }
 
 export function useSearch(options: SearchOptions) {
   const params = searchParams(options)
   return useQuery({
     queryKey: ["search", options],
-    queryFn: () => fetchJson<SearchResponse>(`/search?${params.toString()}`),
+    queryFn: () => {
+      const path = `/search?${params.toString()}`
+      return takeInitialSearch<SearchResponse>(path) ?? fetchJson<SearchResponse>(path)
+    },
     enabled: options.enabled ?? true,
   })
 }

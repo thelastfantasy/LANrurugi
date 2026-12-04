@@ -1,12 +1,14 @@
 // The waiting row's own wording — the split added after a live report (2026-10-09) that every
 // candidate of a subscription said "published too recently" when the real blocker was a field the
 // listing never carried.
-import "@/i18n"
 
 import { describe, expect, it } from "vitest"
 
-import i18n from "@/i18n"
+import i18n, { i18nReady } from "@/i18n"
 import { tooSoonText } from "@/pages/Settings/subscriptionVerdicts"
+
+// The interface language is fetched as its own chunk.
+await i18nReady
 
 const t = i18n.t.bind(i18n)
 

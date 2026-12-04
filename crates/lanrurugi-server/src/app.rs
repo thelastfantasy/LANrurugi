@@ -10,12 +10,16 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use futures::StreamExt;
 use lanrurugi_api::{settings::fetch_theme_for_html_injection, AppState};
 use tower::{service_fn, Service};
+
+use crate::initial_search;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
@@ -90,6 +94,9 @@ pub fn build_app(
             apply_cors,
         ));
 
+    // The same API under the same prefix, for the search `serve_index` answers inside the page —
+    // nested like the real one so route policy sees `/api/search`.
+    let index_api = Router::new().nest("/api", api.clone());
     let mut router = Router::new()
         .nest("/api", api)
         .merge(lanrurugi_api::health::router().with_state(health_state))
@@ -143,9 +150,20 @@ pub fn build_app(
         let fallback = service_fn(move |req: Request| {
             let state = index_state.clone();
             let dir = index_dir.clone();
+            let api = index_api.clone();
             let headers = req.headers().clone();
             let path = req.uri().path().to_string();
-            async move { Ok::<_, Infallible>(serve_index(state, dir, headers, path).await) }
+            let query = req.uri().query().map(str::to_string);
+            let extensions = req.extensions().clone();
+            async move {
+                let request = IndexRequest {
+                    path,
+                    query,
+                    headers,
+                    extensions,
+                };
+                Ok::<_, Infallible>(serve_index(state, dir, api, request).await)
+            }
         });
         // `append_index_html_on_directories(false)` — without this, `ServeDir`'s own default
         // behavior resolves a directory request (including `/` itself) straight to a literal
@@ -257,12 +275,26 @@ async fn note_activity(
     next.run(request).await
 }
 
+/// What `serve_index` needs of the page request.
+struct IndexRequest {
+    path: String,
+    query: Option<String>,
+    headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
+}
+
 async fn serve_index(
     state: AppState,
     dir: PathBuf,
-    headers: axum::http::HeaderMap,
-    request_path: String,
+    api: Router,
+    request: IndexRequest,
 ) -> Response {
+    let IndexRequest {
+        path: request_path,
+        query,
+        headers,
+        extensions,
+    } = request;
     // The embed card is its own page (`embed.html`), not the library app: a site framing many
     // cards must not start the whole app once per card.
     let page = if request_path.starts_with("/embed/") {
@@ -304,17 +336,60 @@ async fn serve_index(
         page,
         lanrurugi_api::settings::fetch_html_title_for_injection(&state).await,
     ) {
-        ("index.html", Some(title)) => html.replacen(
-            "<title>LANrurugi</title>",
-            &format!("<title>{title}</title>"),
-            1,
-        ),
+        ("index.html", Some(title)) => {
+            // The Library shows its search text in the title; writing it here keeps the tab title
+            // from changing a moment after the page opens.
+            let applied = if request_path == "/" {
+                initial_search::applied_filter(query.as_deref())
+            } else {
+                String::new()
+            };
+            let title = if applied.is_empty() {
+                title
+            } else {
+                format!(
+                    "{title} - {}",
+                    lanrurugi_api::settings::escape_html(&applied)
+                )
+            };
+            html.replacen(
+                "<title>LANrurugi</title>",
+                &format!("<title>{title}</title>"),
+                1,
+            )
+        }
         _ => html,
+    };
+    let initial_search = match (page, request_path.as_str()) {
+        ("index.html", "/") => initial_search::prefs_from_headers(&headers)
+            .map(|prefs| initial_search::library_search_path(query.as_deref(), &prefs)),
+        _ => None,
+    };
+    let body = match (initial_search, html.rfind("</body>")) {
+        (Some(search_path), Some(split)) => {
+            let tail = html[split..].to_string();
+            let mut head = html;
+            head.truncate(split);
+            let rest = async move {
+                let data = initial_search::run(api, &search_path, &headers, extensions)
+                    .await
+                    .map(|body| initial_search::data_script(&search_path, &body))
+                    .unwrap_or_default();
+                Ok::<_, Infallible>(bytes::Bytes::from(format!("{data}{tail}")))
+            };
+            Body::from_stream(
+                futures::stream::once(std::future::ready(Ok::<_, Infallible>(bytes::Bytes::from(
+                    head,
+                ))))
+                .chain(futures::stream::once(rest)),
+            )
+        }
+        _ => Body::from(html),
     };
     let mut response = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
+        body,
     )
         .into_response();
     // 017 FR-013b: a share page's address carries its code, so it is never sent as a referrer.

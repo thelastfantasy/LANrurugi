@@ -4,13 +4,15 @@
 // edge — reported live as the bar growing and shrinking. Both layouts are asserted here rather than
 // eyeballed, including the phone-width one, where a fixed-width label would instead have squeezed
 // the track to a sliver and started clipping the numbers.
-import "@/i18n"
-
 import { render } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { JobRecord } from "@/api/types"
 import { JobProgressBar } from "@/components/Display"
+import { i18nReady } from "@/i18n"
+
+// The interface language is fetched as its own chunk.
+await i18nReady
 
 function job(over: Partial<JobRecord> = {}): JobRecord {
   return {

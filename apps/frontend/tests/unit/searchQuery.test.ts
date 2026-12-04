@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+
 import { describe, expect, it } from "vitest"
 
 import { cleanSearchQuery } from "@/lib/searchQuery"
@@ -29,5 +32,19 @@ describe("cleanSearchQuery", () => {
   it("collapses spaces and drops a trailing backslash", () => {
     expect(cleanSearchQuery("  a   b \\")).toBe("a b")
     expect(cleanSearchQuery(")]")).toBe("")
+  })
+})
+
+// The server cleans the address bar's query the same way when it embeds the Library's first
+// search in the page (`lanrurugi_search::clean_query`); both sides read this table.
+describe("cleanSearchQuery shared cases", () => {
+  const cases = JSON.parse(
+    readFileSync(
+      resolve(__dirname, "../../../../crates/lanrurugi-search/tests/fixtures/clean_query_cases.json"),
+      "utf8",
+    ),
+  ) as [string, string][]
+  it.each(cases)("%j", (input, expected) => {
+    expect(cleanSearchQuery(input)).toBe(expected)
   })
 })

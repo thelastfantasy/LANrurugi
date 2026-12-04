@@ -293,6 +293,16 @@ function readCapabilitiesCookie(): ImageDecodeCapabilities | null {
   return value ? parseCapabilities(value) : null
 }
 
+let cookieCapabilities: ImageDecodeCapabilities | null | undefined
+
+/** The cookie as this page found it, parsed once: every cover URL asks while a background probe
+ *  is still running, and re-reading `document.cookie` per card was a measurable part of drawing a
+ *  result page. Only the probe writes the cookie, and it sets `cachedCapabilities` as it does. */
+function storedCapabilities(): ImageDecodeCapabilities | null {
+  if (cookieCapabilities === undefined) cookieCapabilities = readCapabilitiesCookie()
+  return cookieCapabilities
+}
+
 /** Wire form of the capability set: the comma list the backend's `ClientImageSupport` parses. */
 export function capabilitiesToWire(caps: ImageDecodeCapabilities): string {
   const parts: string[] = []
@@ -316,6 +326,11 @@ function supportToPreference(caps: ImageDecodeCapabilities): ImageFormatSupport 
  * writing that as `false` is what made the same browser flip between JXL and WebP on consecutive
  * loads, because the cookie outlives the tab and every load re-probed under different load.
  */
+/** Whether an earlier visit already left a capability cookie — startup need not wait for a probe. */
+export function hasImageFormatSupportCookie(): boolean {
+  return readCapabilitiesCookie() !== null
+}
+
 export async function installImageFormatSupportCookie(): Promise<ImageFormatSupport> {
   const stored = readCapabilitiesCookie()
   const [probedJxl, probedWebp, probedAvif] = await Promise.all([
@@ -350,7 +365,7 @@ export async function installImageFormatSupportCookie(): Promise<ImageFormatSupp
 export function getImageDecodeCapabilities(): ImageDecodeCapabilities {
   return (
     cachedCapabilities ??
-    readCapabilitiesCookie() ?? {
+    storedCapabilities() ?? {
       jxl: false,
       webp: true,
       avif: false,
@@ -399,7 +414,7 @@ export function withImageCapabilities(url: string): string {
  * cookie: the worst case is one tab preferring WebP until it is reloaded.
  */
 export function markJxlUndecodable(): void {
-  const caps = cachedCapabilities ?? readCapabilitiesCookie()
+  const caps = cachedCapabilities ?? storedCapabilities()
   if (!caps?.jxl) return
   cachedCapabilities = { ...caps, jxl: false, jxlAnim: false }
   cachedSupport = supportToPreference(cachedCapabilities)

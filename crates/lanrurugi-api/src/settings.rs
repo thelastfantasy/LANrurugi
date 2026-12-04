@@ -187,8 +187,13 @@ pub async fn fetch_html_title_for_injection(state: &AppState) -> Option<String> 
     if title.is_empty() {
         return None;
     }
-    let mut escaped = String::with_capacity(title.len());
-    for c in title.chars() {
+    Some(escape_html(title))
+}
+
+/// Text made safe to place in HTML content or a quoted attribute.
+pub fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
         match c {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
@@ -198,7 +203,7 @@ pub async fn fetch_html_title_for_injection(state: &AppState) -> Option<String> 
             c => escaped.push(c),
         }
     }
-    Some(escaped)
+    escaped
 }
 
 /// Raw `language` field lookup, same shape as [`fetch_theme`] — `None` only on an actual Redis
