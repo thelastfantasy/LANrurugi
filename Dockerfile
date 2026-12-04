@@ -152,6 +152,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY scripts/fetch-pdfium.sh /tmp/fetch-pdfium.sh
 RUN sh /tmp/fetch-pdfium.sh "${TARGETARCH:-amd64}" /opt/pdfium
 
+# ONNX Runtime CPU for the embedding, OCR and inpaint models (`ort`'s `load-dynamic`). Version and
+# checksums are pinned in scripts/fetch-onnxruntime.sh, which the native packages use too: upstream's
+# release URLs answer 404 since 2026-11, and a mirror is only safe with the checksum check.
+FROM debian:bookworm-slim AS onnxruntime
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-onnxruntime.sh /tmp/fetch-onnxruntime.sh
+RUN sh /tmp/fetch-onnxruntime.sh "${TARGETARCH:-amd64}" /opt/onnxruntime
+
 FROM debian:bookworm-slim AS ocr-model
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
@@ -328,29 +338,11 @@ RUN curl -fsSL -o /tmp/geoipupdate.deb \
     && dpkg -i /tmp/geoipupdate.deb \
     && rm -f /tmp/geoipupdate.deb
 
-# ONNX Runtime CPU (`libonnxruntime.so`) — `lanrurugi-recommend`'s embedding model loads it via
-# `ort`'s `load-dynamic` feature (dlopen at runtime). Pinned to the same 1.26.0 version
-# jellyfin-suite's frame-forge validates against; CPU flavor from the official GitHub release
-# tarball, with an npmmirror binary mirror as fallback (the upstream repository started answering
-# 404 in 2026-11, which would otherwise break every image build). Extracted as the real `.so.1.26.0` file (the tarball's `libonnxruntime.so` is a
-# symlink) with the two symlinks recreated, then `ldconfig` for the soname.
-ARG ORT_VERSION=1.27.0
-RUN case "${TARGETARCH:-amd64}" in \
-        amd64) ort_arch=x64 ;; \
-        arm64) ort_arch=aarch64 ;; \
-        *) echo "no ONNX Runtime build for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac \
-    && (curl -fsSL -o /tmp/ort.tgz https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ort_arch}-${ORT_VERSION}.tgz \
-        || curl -fsSL -o /tmp/ort.tgz https://registry.npmmirror.com/-/binary/onnxruntime/v${ORT_VERSION}/onnxruntime-linux-${ort_arch}-${ORT_VERSION}.tgz) \
-    && tar xzf /tmp/ort.tgz -C /tmp onnxruntime-linux-${ort_arch}-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} \
-        onnxruntime-linux-${ort_arch}-${ORT_VERSION}/LICENSE onnxruntime-linux-${ort_arch}-${ORT_VERSION}/ThirdPartyNotices.txt \
-    && cp /tmp/onnxruntime-linux-${ort_arch}-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} /usr/local/lib/ \
-    && mkdir -p /usr/local/share/doc/onnxruntime \
-    && cp /tmp/onnxruntime-linux-${ort_arch}-${ORT_VERSION}/LICENSE /tmp/onnxruntime-linux-${ort_arch}-${ORT_VERSION}/ThirdPartyNotices.txt /usr/local/share/doc/onnxruntime/ \
-    && ln -sf libonnxruntime.so.${ORT_VERSION} /usr/local/lib/libonnxruntime.so.1 \
-    && ln -sf libonnxruntime.so.1 /usr/local/lib/libonnxruntime.so \
-    && ldconfig \
-    && rm -rf /tmp/ort.tgz /tmp/onnxruntime-linux-${ort_arch}-${ORT_VERSION}
+# ONNX Runtime CPU (`libonnxruntime.so` and its soname links), loaded at run time via `ort`'s
+# `load-dynamic`; fetched and verified in the `onnxruntime` stage above.
+COPY --from=onnxruntime /opt/onnxruntime/lib/ /usr/local/lib/
+COPY --from=onnxruntime /opt/onnxruntime/LICENSE /opt/onnxruntime/ThirdPartyNotices.txt /usr/local/share/doc/onnxruntime/
+RUN ldconfig
 # `manga-ocr` recognition model — matches `lanrurugi-ocr::model_discovery`'s container candidate
 # path, so no env var is needed in the default image.
 COPY --from=ocr-model /models/manga-ocr /app/models/manga-ocr
