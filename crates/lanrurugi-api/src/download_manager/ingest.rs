@@ -1811,7 +1811,8 @@ mod tests {
                 &lanrurugi_core::ids::ArchiveId(done.archive_id.clone()),
                 |archive| {
                     archive.title = "from-the-filename".to_string();
-                    archive.tags = "language:japanese,artist:existing".into();
+                    // Every stored archive keeps a `date_added:` (the repository adds one if missing).
+                    archive.tags = "date_added:1000,language:japanese,artist:existing".into();
                 },
             )
             .await
@@ -1834,7 +1835,7 @@ mod tests {
         assert_eq!(record.title, "Plugin Title");
         assert_eq!(
             record.tags.as_string(),
-            "language:japanese,artist:existing,language:english"
+            "date_added:1000,language:japanese,artist:existing,language:english"
         );
     }
 }

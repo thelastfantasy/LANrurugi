@@ -10,7 +10,7 @@
 //! sibling file only gets (re)discovered by a fresh filesystem scan afterward — that's
 //! `lanrurugi-scanner`'s job (it can't live here: `lanrurugi-storage` doesn't depend on the
 //! scanner crate), orchestrated together by whichever caller drives the full rebuild
-//! (`lanrurugi-server`'s `rebuild-index` CLI subcommand and `POST /database/rebuild-index`).
+//! (the LANraragi import's rebuild sequence and `lanrurugi-server`'s 033 upgrade).
 
 use std::path::Path;
 
@@ -145,7 +145,7 @@ pub async fn rekey_one(
 /// happens. That's exactly the case this backfill exists to fix, so it can't route through `save`'s
 /// diff at all. Safe to run repeatedly (each `SADD` on an already-indexed archive is a harmless
 /// no-op) and cheap on an index that's already fully backfilled. Wired into
-/// `POST /database/rebuild-index`/`lanrurugi rebuild-index`, run unconditionally alongside the
+/// the LANraragi import's rebuild sequence, run unconditionally alongside the
 /// archive re-keying pass (not gated behind "did anything actually get rekeyed") so a fresh deploy
 /// of this feature is fully backfilled on the very next rebuild regardless of whether any archive
 /// ID happened to change.

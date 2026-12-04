@@ -452,7 +452,6 @@ mod tests {
             ("/api/database/clean", "POST"),
             ("/api/database/isnew", "DELETE"),
             ("/api/database/tidy-tags", "POST"),
-            ("/api/database/rebuild-index", "POST"),
             ("/api/database/scripts/repair-mojibake", "POST"),
         ];
         for (path, method) in paths {

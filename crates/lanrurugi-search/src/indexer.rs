@@ -144,7 +144,7 @@ async fn write_tag_indexes(
     Ok(())
 }
 
-/// One-shot migration for `rebuild-index`: clears the canonical title/tag indexes and rewrites
+/// Full index rebuild (the LANraragi import and the 033 upgrade): clears the canonical title/tag indexes and rewrites
 /// them for every existing archive **and** Tankoubon. Existing original `INDEX_*` keys are
 /// replaced by canonical ones; `LRR_TITLES` is rewritten too (idempotent) so display/sort data
 /// stays consistent.
