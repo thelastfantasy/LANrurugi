@@ -657,6 +657,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tokio::spawn(async move {
             lanrurugi_api::settings::drop_retired_fields(&state).await;
             lanrurugi_api::archives::fill_missing_date_added(&state).await;
+            lanrurugi_api::tankoubons::clean_tankoubon_date_tags(&state).await;
         });
     }
     // 031: `is:updated` for replacements made before archives recorded them.

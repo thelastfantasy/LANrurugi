@@ -1314,7 +1314,9 @@ impl GroupingRepository {
     /// approach as `CategoryRepository::create_or_replace`, see that method's own docs for the reasoning.
     pub async fn create_or_replace(&self, grouping: &Grouping) -> Result<()> {
         let _guard = crate::record_lock::lock(&format!("tankoubon:{}", grouping.tankid)).await;
-        self.write(grouping).await
+        let mut grouping = grouping.clone();
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
+        self.write(&grouping).await
     }
 
     /// Changes an existing tankoubon under its lock (#302): reads it as it is now, applies
@@ -1345,6 +1347,8 @@ impl GroupingRepository {
         };
         let before = grouping.clone();
         change(&mut grouping);
+        // Only on the copy being written, so one stored with them is cleaned by any update.
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
         if grouping != before {
             self.write(&grouping).await?;
             then(before, grouping.clone()).await;

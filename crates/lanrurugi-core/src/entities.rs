@@ -212,6 +212,36 @@ fn keep_one_per_namespace(tags: Vec<Tag>) -> Vec<Tag> {
         .collect()
 }
 
+impl Grouping {
+    /// When the tankoubon arrived: its creation time, else the timestamp its id was made from
+    /// (`TANK_<unix seconds>`). What a `date_added` sort orders it by and what it shows as its
+    /// `date_added:`.
+    pub fn added_at(&self) -> Option<u64> {
+        self.created_at.or_else(|| {
+            self.tankid
+                .as_str()
+                .strip_prefix("TANK_")
+                .and_then(|rest| rest.parse().ok())
+        })
+    }
+}
+
+/// `tags` (a comma string) without its [`SINGLE_VALUED_NAMESPACES`] tags. A tankoubon's own tags
+/// carry neither: when it arrived is its creation time, and a `date_added:` copied in from a member
+/// (an archive split into one, a shared one imported) only contradicted it.
+pub fn without_single_valued_tags(tags: &str) -> String {
+    if !tags
+        .split(',')
+        .any(|tag| single_valued_namespace(tag.trim()).is_some())
+    {
+        return tags.to_string();
+    }
+    tags.split(',')
+        .filter(|tag| single_valued_namespace(tag.trim()).is_none())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Whether `tag` sits in one of [`SYSTEM_TAG_NAMESPACES`].
 pub fn is_system_tag(tag: &str) -> bool {
     tag.split_once(':').is_some_and(|(namespace, _)| {
@@ -790,6 +820,40 @@ mod tag_list_tests {
         let before = archive.tags.clone();
         archive.ensure_date_added();
         assert_eq!(archive.tags, before, "an existing date is never touched");
+    }
+
+    #[test]
+    fn a_tankoubon_arrived_when_it_was_made() {
+        let grouping = Grouping {
+            tankid: TankId("TANK_1786092638".into()),
+            name: "x".into(),
+            summary: String::new(),
+            tags: String::new(),
+            progress: 0,
+            lastreadtime: None,
+            archives: vec![],
+            thumbnail_manual: false,
+            thumbnail_source_archive: None,
+            thumbnail_source_page: None,
+            chapter_names: vec![],
+            created_at: None,
+            updated_at: None,
+        };
+        assert_eq!(grouping.added_at(), Some(1786092638));
+        let made = Grouping {
+            created_at: Some(5),
+            ..grouping
+        };
+        assert_eq!(made.added_at(), Some(5));
+    }
+
+    #[test]
+    fn a_tankoubon_keeps_no_date_tags() {
+        assert_eq!(
+            without_single_valued_tags("artist:a,date_added:5,Timestamp:9,female:b"),
+            "artist:a,female:b"
+        );
+        assert_eq!(without_single_valued_tags("artist:a"), "artist:a");
     }
 
     #[test]
