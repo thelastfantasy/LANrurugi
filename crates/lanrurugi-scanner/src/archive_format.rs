@@ -225,12 +225,44 @@ impl NameDecoder {
         }
         detector.feed(&[], true);
         let guessed = detector.guess(None, Utf8Detection::Deny);
-        let clean = legacy
+        let decodes_cleanly = |encoding: &'static encoding_rs::Encoding| {
+            legacy
+                .iter()
+                .all(|raw| !encoding.decode_without_bom_handling(raw).1)
+        };
+        // Two short ideographs in GBK are also two valid Hangul syllables in EUC-KR; Korean is only
+        // believed with enough text, since this library's old zips are Japanese or Chinese.
+        let non_ascii: usize = legacy
             .iter()
-            .all(|raw| !guessed.decode_without_bom_handling(raw).1);
-        Self {
-            encoding: clean.then_some(guessed),
+            .map(|raw| raw.iter().filter(|b| !b.is_ascii()).count())
+            .sum();
+        let trusted = LEGACY_ZIP_ENCODINGS.contains(&guessed)
+            && (guessed != encoding_rs::EUC_KR || non_ascii >= 32);
+        if trusted && decodes_cleanly(guessed) {
+            return Self {
+                encoding: Some(guessed),
+            };
         }
+        // Too little text for the detector (`01.jpg`, `02.jpg`, `表紙.jpg`): pick the CJK Windows
+        // code page whose reading looks most like real names; on a tie the earlier one wins.
+        let mut best: Option<(i64, &'static encoding_rs::Encoding)> = None;
+        for &encoding in LEGACY_ZIP_ENCODINGS {
+            if !decodes_cleanly(encoding) {
+                continue;
+            }
+            let score: i64 = legacy
+                .iter()
+                .map(|raw| plausibility(&encoding.decode_without_bom_handling(raw).0))
+                .sum();
+            if best.is_none_or(|(top, _)| score > top) {
+                best = Some((score, encoding));
+            }
+        }
+        let encoding = match best {
+            Some((_, encoding)) => Some(encoding),
+            None => decodes_cleanly(guessed).then_some(guessed),
+        };
+        Self { encoding }
     }
 
     fn decode(&self, raw: &[u8]) -> String {
@@ -242,6 +274,29 @@ impl NameDecoder {
             None => decode_archive_name(raw),
         }
     }
+}
+
+/// The code pages old Japanese, Chinese and Korean Windows zip tools wrote names in, in tie-break
+/// order.
+const LEGACY_ZIP_ENCODINGS: &[&encoding_rs::Encoding] = &[
+    encoding_rs::SHIFT_JIS,
+    encoding_rs::GBK,
+    encoding_rs::BIG5,
+    encoding_rs::EUC_KR,
+];
+
+/// How much a decoded name looks like real text: kana counts most, ideographs, Hangul and
+/// half-width kana count, characters no real page name carries (private use, Cyrillic, Greek, box
+/// drawing) count against it.
+fn plausibility(name: &str) -> i64 {
+    name.chars()
+        .map(|c| match c as u32 {
+            0x3040..=0x30FF => 2,
+            0x4E00..=0x9FFF | 0xAC00..=0xD7A3 | 0xFF61..=0xFF9F => 1,
+            0xE000..=0xF8FF | 0x0370..=0x04FF | 0x2500..=0x257F => -2,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// [`NameDecoder`] for a libarchive walk: built from a separate pass over the headers the first time
@@ -1930,6 +1985,74 @@ mod tests {
                 bytes.into_owned()
             })
             .collect()
+    }
+
+    /// The cases that actually go wrong: an archive whose only non-UTF-8 name is short
+    /// (`01.jpg`, `02.jpg`, `表紙.jpg`), names that are all half-width kana, full-width spaces and
+    /// `・`, NEC/IBM extension characters, and second bytes equal to `|` or `\\`. Korean is still
+    /// recognised given enough text, and a Western name is not read as CJK.
+    #[test]
+    fn legacy_names_hard_cases() {
+        use encoding_rs::{BIG5, EUC_KR, GBK, SHIFT_JIS, WINDOWS_1252};
+        let cases: Vec<(&'static encoding_rs::Encoding, Vec<&str>)> = vec![
+            (
+                SHIFT_JIS,
+                vec![
+                    "第1話　始まり.jpg",
+                    "ソード・オラトリア.jpg",
+                    "ﾊﾝｶｸｶﾅ・ﾃｽﾄ.jpg",
+                    "①②Ⅲ㈱№.jpg",
+                    "髙橋﨑.jpg",
+                    "ポスター｜表紙.jpg",
+                    "噂の十字架.jpg",
+                    "～―－∥￢.jpg",
+                    "　.jpg",
+                ],
+            ),
+            (SHIFT_JIS, vec!["01.jpg", "02.jpg", "表紙.jpg"]),
+            (SHIFT_JIS, vec!["01.jpg", "あ.jpg"]),
+            (SHIFT_JIS, vec!["ﾋｮｳｼ.jpg", "ﾎﾝﾍﾟﾝ.jpg"]),
+            (SHIFT_JIS, vec!["01・02.jpg", "a　b.jpg"]),
+            (SHIFT_JIS, vec!["目次.jpg"]),
+            (
+                GBK,
+                vec![
+                    "第01话　开始.jpg",
+                    "封面.jpg",
+                    "后记·感谢—完.jpg",
+                    "Ⅱ①※.jpg",
+                ],
+            ),
+            (GBK, vec!["01.jpg", "封面.jpg"]),
+            (
+                BIG5,
+                vec![
+                    "封面.jpg",
+                    "第01話「開始」.jpg",
+                    "後記　感謝.jpg",
+                    "彩頁【特典】！.jpg",
+                ],
+            ),
+            (BIG5, vec!["01.jpg", "封面.jpg"]),
+            (
+                EUC_KR,
+                vec![
+                    "표지.jpg",
+                    "제1화 시작하는 이야기.jpg",
+                    "후기 감사합니다 여러분.jpg",
+                ],
+            ),
+            (
+                WINDOWS_1252,
+                vec!["Café Crème.jpg", "Brûlée à la carte.jpg"],
+            ),
+        ];
+        for (encoding, names) in cases {
+            let raws = encoded(encoding, &names);
+            let decoder = NameDecoder::from_names(raws.iter().map(Vec::as_slice));
+            let decoded: Vec<String> = raws.iter().map(|raw| decoder.decode(raw)).collect();
+            assert_eq!(decoded, names, "{}", encoding.name());
+        }
     }
 
     /// Names guessed one by one went wrong on short ones (`表紙` read as Windows-1252, `封面` as
