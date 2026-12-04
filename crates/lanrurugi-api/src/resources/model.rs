@@ -347,7 +347,16 @@ pub struct MemoryRegions {
     /// Anonymous regions shaped like glibc's per-thread arena heaps (64 MiB-aligned, at most 64 MiB).
     pub arena_bytes: u64,
     pub arena_regions: u64,
-    /// Every other anonymous mapping: large allocations, thread stacks.
+    /// mimalloc's own regions (`[anon:mimalloc]`). Built with `override`, these hold the C
+    /// libraries' allocations as well as the program's.
+    #[serde(default)]
+    pub allocator_bytes: u64,
+    /// Thread stacks: read-write regions right after a one-page guard.
+    #[serde(default)]
+    pub thread_stack_bytes: u64,
+    #[serde(default)]
+    pub thread_stacks: u64,
+    /// Every other anonymous mapping.
     pub other_anon_bytes: u64,
     pub stack_bytes: u64,
     /// The `lanrurugi-server` binary itself.

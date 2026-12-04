@@ -413,7 +413,12 @@ flowchart LR
   后台任务再用 `LoadThrottle` 在主机繁忙时退让。
 - 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。启动时把"延迟归还"设为 0，
   内存页一空闲就还给系统；任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟各再强制回收一次。
-  `/resources` 页面能看到"正在使用"与"空闲但未归还"。
+  `/resources` 页面能看到程序自己"正在使用"的量、mimalloc 区域的常驻量和线程栈。
+- mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
+  也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。子进程（Deno、book/gpu/embed
+  worker）是别的程序，不受影响。
+- Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
+  一直占着用过的栈（约 1 MB）。
 
 ### 5.11 存储格式变更（约定）
 

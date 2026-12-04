@@ -84,7 +84,10 @@ chardetng = "1.0"
 encoding_rs = "0.8"
 libc = "0.2"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-mimalloc = { version = "0.1.52", features = ["no_thp"] }
+# `override`: the C libraries linked into the server (libarchive, libwebp, OpenSSL, libxml2, ...)
+# allocate through mimalloc too, so its purge and collect also cover them. glibc kept their freed
+# memory in dozens of per-thread arenas nothing ever trimmed.
+mimalloc = { version = "0.1.52", features = ["no_thp", "override"] }
 # Per-record write locks (#302): one read-modify-write at a time per archive/subscription/category.
 lockable = { version = "0.2.0", default-features = false }
 # Frontend API types generated from the Rust structs the API returns (#284); test-time only.
