@@ -23,6 +23,7 @@ import { ResultInfoAndPager } from "./ResultInfoAndPager";
 import { SearchBar } from "./SearchBar";
 import { SettingsMenu } from "./SettingsMenu";
 import { SortBySelector } from "./SortBySelector";
+import { TagLineEnvironmentProvider } from "./TagLine";
 
 // Loaded only when someone shares, keeping the share dialog and QR code out of the entry chunk.
 const ShareDialog = lazy(() => import("@/share/ShareDialog").then((m) => ({ default: m.ShareDialog })));
@@ -43,6 +44,14 @@ function sourceOf(
 }
 
 export function Library() {
+  return (
+    <TagLineEnvironmentProvider>
+      <LibraryContent />
+    </TagLineEnvironmentProvider>
+  );
+}
+
+function LibraryContent() {
   const lib = useLibrary();
   const deleteTarget = lib.deleteTarget;
   // The cards a first screen needs, then the rest of the page (see `useProgressiveList`).

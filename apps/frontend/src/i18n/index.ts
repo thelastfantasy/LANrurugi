@@ -49,6 +49,10 @@ export const SUPPORTED_LANGUAGES = [
   { code: "as", nativeName: "অসমীয়া" },
 ] as const
 
+/** Translations that carry every English key (`tests/unit/localeCompleteness.test.ts` keeps them
+ *  so), loaded without the English fallback. */
+export const COMPLETE_LANGUAGES = ["zh", "ja"]
+
 /** Settles once the detected language (and the English fallback) has loaded; the app is mounted
  *  after it, so no screen renders untranslated keys. A later `changeLanguage` loads before it
  *  switches. */
@@ -58,8 +62,12 @@ export const i18nReady = i18n
   .use(initReactI18next)
   .init({
     // Falls back to English rather than rendering blank — `as` ships with zero translated
-    // strings, so this path is exercised for real.
-    fallbackLng: "en",
+    // strings, so this path is exercised for real. A complete translation needs no fallback, which
+    // spares its readers a second ~290 KB language file on every page load.
+    fallbackLng: {
+      ...Object.fromEntries(COMPLETE_LANGUAGES.map((code) => [code, []])),
+      default: ["en"],
+    },
     supportedLngs: SUPPORTED_LANGUAGES.map((l) => l.code),
     interpolation: { escapeValue: false },
     // Keys are literal English source sentences, not a namespace/key hierarchy — i18next's default

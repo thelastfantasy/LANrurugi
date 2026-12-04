@@ -1,3 +1,5 @@
+import { createContext, type ReactNode, useContext, useMemo } from "react"
+
 import { useSettings } from "@/api/hooks"
 import { Tooltip } from "@/components/common-ui/Display"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
@@ -5,6 +7,26 @@ import { ClickPopover, TagTable } from "@/components/Display"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import { buildSearchToken, colorCodeTags, TIMESTAMP_NAMESPACE } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
+
+interface TagLineEnvironment {
+  timezone: string
+  supportsHover: boolean
+}
+
+const TagLineEnvironmentContext = createContext<TagLineEnvironment>({
+  timezone: "",
+  supportsHover: typeof window !== "undefined" && window.matchMedia("(hover: hover)").matches,
+})
+
+/** Reads the timezone and the pointer kind once for every tag line below it: a result page has a
+ *  hundred cards, and a settings subscription plus a media query per card was a measurable part of
+ *  drawing one. */
+export function TagLineEnvironmentProvider({ children }: { children: ReactNode }) {
+  const timezone = useSettings().data?.timezone ?? ""
+  const supportsHover = useSupportsHover()
+  const value = useMemo(() => ({ timezone, supportsHover }), [timezone, supportsHover])
+  return <TagLineEnvironmentContext.Provider value={value}>{children}</TagLineEnvironmentContext.Provider>
+}
 
 /** Tag line + portaled hover tooltip (an unportaled one gets clipped by the grid card's ancestors).
  * `rating` gets star-icon treatment and sorts to the front — `.id4`'s fixed height can't fit a 2nd line.
@@ -21,8 +43,7 @@ export function TagLine({
   manualTags?: ReadonlySet<string>
   onSearchTag: (namespacedTag: string) => void
 }) {
-  const timezone = useSettings().data?.timezone ?? ""
-  const supportsHover = useSupportsHover()
+  const { timezone, supportsHover } = useContext(TagLineEnvironmentContext)
   const coded = colorCodeTags(tags, timezone)
   if (coded.length === 0) return null
 
