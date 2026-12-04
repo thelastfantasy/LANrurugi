@@ -16,8 +16,6 @@ use zip::{CompressionMethod, ZipWriter};
 /// Back-pressure window between the zip writer and the client.
 const PIPE_CAPACITY: usize = 256 * 1024;
 
-const TITLE_MAX_CHARS: usize = 150;
-
 /// One member of the tankoubon, in reading order.
 #[derive(Debug, Clone)]
 pub enum MemberSource {
@@ -146,40 +144,20 @@ pub fn write_tankoubon_zip<W: Write>(out: W, members: &[MemberSource]) -> io::Re
     out.flush()
 }
 
-/// `NN - <title>.<ext>`, with `NN` zero-padded to `width`.
+/// `NN - <title>.<ext>`, with `NN` zero-padded to `width`, made saveable by
+/// [`lanrurugi_core::filename::safe_filename`] — these names land on the reader's disk on unzip.
 fn member_entry_name(position: usize, width: usize, title: &str, extension: &str) -> String {
-    format!(
-        "{position:0width$} - {}.{extension}",
-        sanitize_title(title),
+    let title = title.trim().trim_matches('.').trim();
+    let title = if title.is_empty() { "untitled" } else { title };
+    lanrurugi_core::filename::safe_filename(&format!(
+        "{position:0width$} - {title}.{extension}",
         width = width
-    )
+    ))
 }
 
+/// A line of `MISSING.txt`: text, not a file name, so the title stays as it is.
 fn missing_line(position: usize, width: usize, title: &str) -> String {
-    format!(
-        "{position:0width$} - {}",
-        sanitize_title(title),
-        width = width
-    )
-}
-
-/// Keeps a title usable as a file name on every common file system.
-fn sanitize_title(title: &str) -> String {
-    let cleaned: String = title
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .take(TITLE_MAX_CHARS)
-        .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    if trimmed.is_empty() {
-        "untitled".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    format!("{position:0width$} - {}", title.trim(), width = width)
 }
 
 /// Position prefixes already make names unique; this only guards against a future naming change.
@@ -284,12 +262,21 @@ mod tests {
 
     #[test]
     fn titles_are_made_safe_for_file_names() {
-        assert_eq!(sanitize_title("a/b\\c:d*e?"), "a_b_c_d_e_");
-        assert_eq!(sanitize_title("  ...  "), "untitled");
-        assert_eq!(sanitize_title("name."), "name");
         assert_eq!(
-            sanitize_title(&"長".repeat(300)).chars().count(),
-            TITLE_MAX_CHARS
+            member_entry_name(1, 2, "a/b\\c:d*e?", "zip"),
+            "01 - a_b_c_d_e_.zip"
+        );
+        assert_eq!(
+            member_entry_name(1, 2, "  ...  ", "zip"),
+            "01 - untitled.zip"
+        );
+        assert_eq!(member_entry_name(1, 2, "name.", "zip"), "01 - name.zip");
+        // 900 bytes of title: cut to what a file system accepts, extension kept.
+        let long = member_entry_name(1, 2, &"長".repeat(300), "cbz");
+        assert!(long.len() <= lanrurugi_core::filename::MAX_FILENAME_BYTES);
+        assert!(
+            long.starts_with("01 - 長") && long.ends_with("長.cbz"),
+            "{long}"
         );
     }
 

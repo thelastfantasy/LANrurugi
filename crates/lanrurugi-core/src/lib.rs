@@ -2,6 +2,7 @@ pub mod activity;
 pub mod concurrency;
 pub mod crypto;
 pub mod entities;
+pub mod filename;
 pub mod filename_lock;
 pub mod http_client;
 pub mod ids;
