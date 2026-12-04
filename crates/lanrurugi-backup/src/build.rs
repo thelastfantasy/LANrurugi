@@ -307,6 +307,15 @@ pub(crate) fn to_backup_stamp(s: Stamp) -> BackupStamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tags as the assertions compare them: every archive also carries a `date_added:` the
+    /// repository fills in, which these tests are not about.
+    fn without_date_added(tags: &str) -> String {
+        tags.split(',')
+            .filter(|t| !t.trim().starts_with("date_added:"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use lanrurugi_core::entities::Archive;
 
     async fn test_pool() -> Option<deadpool_redis::Pool> {
@@ -369,7 +378,7 @@ mod tests {
             .find(|a| a.arcid == id.as_str())
             .unwrap();
         assert_eq!(entry.title, "My Title");
-        assert_eq!(entry.tags, "artist:jane");
+        assert_eq!(without_date_added(&entry.tags), "artist:jane");
         assert_eq!(entry.thumbhash.as_deref(), Some("abc123"));
         assert!(doc.stamps.iter().any(|s| s.stamp_id == stamp_id.as_str()));
         assert!(doc

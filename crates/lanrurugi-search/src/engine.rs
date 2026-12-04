@@ -2230,7 +2230,7 @@ async fn collect_index_keys(
         let (next, batch): (String, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
             .arg(&cursor)
             .arg("MATCH")
-            .arg(pattern)
+            .arg(redis_match_pattern(pattern))
             .arg("COUNT")
             .arg(500)
             .query_async(&mut *conn)
@@ -2298,13 +2298,14 @@ async fn collect_title_matches(
     ids: &mut HashSet<String>,
 ) -> Result<()> {
     let pattern = format!("*{needle}*");
+    let redis_pattern = redis_match_pattern(&pattern);
     let mut cursor = String::from("0");
     loop {
         let (next, members): (String, Vec<String>) = deadpool_redis::redis::cmd("ZSCAN")
             .arg(key)
             .arg(&cursor)
             .arg("MATCH")
-            .arg(&pattern)
+            .arg(&redis_pattern)
             .arg("COUNT")
             .arg(500)
             .query_async(&mut *search_conn)
@@ -2480,6 +2481,20 @@ fn parse_rating_filter(tag: &str) -> Option<(&'static str, f64)> {
         }
     }
     None
+}
+
+/// `pattern` for Redis's `MATCH`, where only `*` and `?` are wildcards as in [`glob_match`]: Redis
+/// also reads `[`…`]` as a character class and `\` as an escape, so a term with a bracket inside
+/// (`title[dl版`) matched nothing before the scan even reached [`glob_match`].
+fn redis_match_pattern(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    for c in pattern.chars() {
+        if matches!(c, '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Minimal glob matcher supporting `*` (any run) and `?` (single char) — the two wildcard forms
@@ -2976,6 +2991,37 @@ mod tests {
         for id in [&id_old, &id_new, &id_no_date, &tank.to_string()] {
             let _: () = aconn.del(id).await.unwrap();
         }
+    }
+
+    /// A bracket inside a term is text: Redis's `MATCH` reads `[` as a character class, so the
+    /// pattern has to be escaped before the scan or the title never comes back.
+    #[tokio::test]
+    async fn a_bracket_inside_a_term_matches_the_title_literally() {
+        let Some((_archive_pool, search_pool, _bookmarks)) = test_pools().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let key = "TEST_TITLES_BRACKET";
+        let id = "d".repeat(40);
+        let mut conn = search_pool.get().await.unwrap();
+        let _: () = conn.del(key).await.unwrap();
+        let _: () = conn
+            .zadd(key, format!("[circle] title[dl版]\0{id}"), 0)
+            .await
+            .unwrap();
+        for needle in ["title[dl版", "title[dl版]", "e]"] {
+            let mut ids = HashSet::new();
+            collect_title_matches(&mut conn, key, needle, &mut ids)
+                .await
+                .unwrap();
+            assert!(ids.contains(&id), "{needle} should match the title");
+        }
+        let mut ids = HashSet::new();
+        collect_title_matches(&mut conn, key, "title[x", &mut ids)
+            .await
+            .unwrap();
+        assert!(ids.is_empty(), "the bracket is a character, not a class");
+        let _: () = conn.del(key).await.unwrap();
     }
 
     /// `sortby=relevance` with nothing to score (an empty filter, or an attribute-only query whose

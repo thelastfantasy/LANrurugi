@@ -357,10 +357,10 @@ interface MetadataHostArgs {
    * this one call. Absent when `file_path` itself is absent, or the `stat` call failed. */
   file_modified_time?: number;
   /** A small, deliberately narrow subset of the server's global settings (`LRR_CONFIG`) a
-   * metadata plugin might need to consult — currently just `usedateadded`/`usedatemodified`
-   * (`plugins/metadata/dateadded.ts`'s own settings-driven defaults). Not the *entire* settings
+   * metadata plugin might need to consult — currently just `usedatemodified`
+   * (`plugins/metadata/dateadded.ts`'s own settings-driven default). Not the *entire* settings
    * hash (constitution Principle IV: no broader access than a plugin actually needs). */
-  settings?: { usedateadded: boolean; usedatemodified: boolean };
+  settings?: { usedatemodified: boolean };
   /** Another archive's stored `tags` string, resolved host-side by extracting a 40-character
    * archive ID out of this call's own {@linkcode arg} — computed only when this plugin names it in
    * its own `PluginInfoResult.host_arguments` (`plugins/metadata/copyarchivetags.ts` does), since

@@ -3047,6 +3047,19 @@ pub struct UpdateMetadataParams {
     /// omitted keeps the stored marks wherever their tag still exists. Every other tag is
     /// automatic.
     manual_tags: Option<String>,
+    /// `tags` as a JSON array of strings, so a tag may hold a comma; wins over `tags`.
+    tag_list: Option<String>,
+    /// `manual_tags` as a JSON array of strings; wins over `manual_tags`.
+    manual_tag_list: Option<String>,
+}
+
+/// One of the `*_list` parameters: a JSON array of strings, or an error message naming it.
+fn parse_tag_list(name: &str, raw: Option<String>) -> Result<Option<Vec<String>>, String> {
+    raw.map(|raw| {
+        serde_json::from_str::<Vec<String>>(&raw)
+            .map_err(|_| format!("{name} must be a JSON array of strings"))
+    })
+    .transpose()
 }
 
 /// `PUT /archives/{id}/metadata` (US3): overwrites title/tags/summary and keeps the search
@@ -3110,7 +3123,31 @@ async fn update_archive_metadata(
         tags,
         summary,
         manual_tags,
+        tag_list,
+        manual_tag_list,
     } = params;
+    // Both shapes become one list per field: a `*_list` as given, else the comma string split.
+    let split = |raw: Option<String>| {
+        raw.map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    let (tags, manual_tags) = match (
+        parse_tag_list("tag_list", tag_list),
+        parse_tag_list("manual_tag_list", manual_tag_list),
+    ) {
+        (Ok(list), Ok(manual_list)) => (
+            list.or_else(|| split(tags)),
+            manual_list.or_else(|| split(manual_tags)),
+        ),
+        (Err(message), _) | (_, Err(message)) => {
+            return error(StatusCode::BAD_REQUEST, "update_metadata", message);
+        }
+    };
     let tags_given = tags.is_some();
     let manual_given = manual_tags.is_some();
     // The values it replaced are read under the record's lock along with the change, so the tag
@@ -3134,9 +3171,9 @@ async fn update_archive_metadata(
                     archive.title = title;
                 }
                 if let Some(tags) = &tags {
-                    // `set_from` keeps the mark of every tag that survives the edit, so a plain
+                    // `set_names` keeps the mark of every tag that survives the edit, so a plain
                     // text edit cannot silently turn hand-typed tags back into plugin output.
-                    archive.tags.set_from(tags);
+                    archive.tags.set_names(tags.clone());
                     // A hand-typed (or plugin-supplied) `source:` tag is the archive's origin, and
                     // the record's `primary_source` plus its sidecar copy are where a rebuild reads
                     // that from. Removing the tag deliberately does *not* clear `primary_source`:
@@ -3159,10 +3196,9 @@ async fn update_archive_metadata(
                 if tags_given || manual_given {
                     let marked: std::collections::HashSet<String> = match &manual_tags {
                         Some(explicit) => explicit
-                            .split(',')
-                            .map(str::trim)
+                            .iter()
+                            .map(|t| t.trim().to_owned())
                             .filter(|t| !t.is_empty())
-                            .map(str::to_owned)
                             .collect(),
                         None => archive
                             .tags
@@ -5437,7 +5473,8 @@ async fn generate_page_thumbnails(
 /// Returns paginated page-metadata so the overview grid can load incrementally
 /// instead of rendering every cell at once (issue #71). Each entry carries the
 /// resolved `arcId` + `localPage` so the frontend can build the correct thumbnail
-/// URL even for a Tankoubon whose pages span multiple member archives.
+/// URL even for a Tankoubon whose pages span multiple member archives, and the page's entry `name`
+/// in its archive (patch pages included) for the overview's file-name view.
 #[derive(Debug, Deserialize)]
 struct PageThumbnailsQuery {
     from: Option<u32>,
@@ -5469,7 +5506,7 @@ async fn get_page_thumbnails(
         };
 
         let mut total = 0u32;
-        let mut member_page_counts: Vec<(ArchiveId, u32)> = Vec::new();
+        let mut member_page_counts: Vec<(ArchiveId, u32, Archive)> = Vec::new();
         for member_id in &tank.archives {
             // A Tankoubon can contain a mix of guest-visible and admin-only members; a guest must
             // not get thumbnails (or even a page-count contribution) for the hidden ones.
@@ -5478,7 +5515,7 @@ async fn get_page_thumbnails(
             }
             if let Ok(Some(archive)) = state.repos.archives.get(member_id).await {
                 let pc = archive.pagecount;
-                member_page_counts.push((member_id.clone(), pc));
+                member_page_counts.push((member_id.clone(), pc, archive));
                 total += pc;
             }
         }
@@ -5488,7 +5525,7 @@ async fn get_page_thumbnails(
         let mut pages: Vec<serde_json::Value> = Vec::new();
         let end = (from + count - 1).min(total);
         let mut global = 1u32;
-        for (arc_id, pc) in &member_page_counts {
+        for (arc_id, pc, archive) in &member_page_counts {
             let member_start = global;
             let member_end = global + pc - 1;
             global += pc;
@@ -5498,12 +5535,14 @@ async fn get_page_thumbnails(
             if overlap_start > overlap_end {
                 continue;
             }
+            let names = effective_page_names(archive).await.unwrap_or_default();
             for gp in overlap_start..=overlap_end {
                 let local_page = gp - member_start + 1;
                 pages.push(serde_json::json!({
                     "page": gp,
                     "arcId": arc_id,
                     "localPage": local_page,
+                    "name": names.get(local_page as usize - 1),
                 }));
                 if pages.len() >= count as usize {
                     break;
@@ -5548,20 +5587,10 @@ async fn get_page_thumbnails(
     // exists, leaving the overview grid unable to scroll to the patched-in pages at all. Real
     // disk I/O (`list_pages` + the patch-existence check), so run off the async reactor like every
     // other archive-format read in this file.
-    let archive_file = archive.file.clone();
-    let blake3 = archive.blake3.clone();
-    let total = match lanrurugi_core::concurrency::run_blocking(move || {
-        let path = std::path::Path::new(&archive_file);
-        let original = lanrurugi_scanner::archive_format::list_pages(path)?;
-        Ok::<usize, lanrurugi_scanner::archive_format::ArchiveFormatError>(
-            lanrurugi_scanner::patch::effective_pages(path, &original, blake3.as_deref()).len(),
-        )
-    })
-    .await
-    {
-        Ok(Ok(n)) => n as u32,
-        _ => archive.pagecount,
-    };
+    let names = effective_page_names(&archive).await;
+    let total = names
+        .as_ref()
+        .map_or(archive.pagecount, |names| names.len() as u32);
     let end = (from + count - 1).min(total);
     let pages: Vec<serde_json::Value> = (from..=end)
         .map(|p| {
@@ -5569,11 +5598,63 @@ async fn get_page_thumbnails(
                 "page": p,
                 "arcId": archive_id.0,
                 "localPage": p,
+                "name": names.as_ref().and_then(|names| names.get(p as usize - 1)),
             })
         })
         .collect();
 
     axum::Json(serde_json::json!({ "pages": pages, "total": total })).into_response()
+}
+
+/// Gives every archive stored without a `date_added:` one (its file's modification time), with the
+/// search index brought along. Runs on each start: every write fills it in by itself
+/// (`ArchiveRepository`), so this only meets records written by an older version or another client.
+pub async fn fill_missing_date_added(state: &AppState) {
+    let archives = match state.repos.archives.list_all().await {
+        Ok(archives) => archives,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list archives to fill in date_added");
+            return;
+        }
+    };
+    let mut filled = 0usize;
+    for archive in archives.iter().filter(|a| !a.tags.has_date_added()) {
+        let updated = state
+            .repos
+            .archives
+            .update_then(
+                &archive.id,
+                |_| {},
+                |old, new| reindex_title_and_tags(state, old, new),
+            )
+            .await;
+        if matches!(updated, Ok(Some(_))) {
+            filled += 1;
+        }
+    }
+    if filled > 0 {
+        tracing::info!(filled, "gave archives without a date_added one");
+    }
+}
+
+/// The archive's pages as the reader shows them — patch pages included — by entry name; `None`
+/// when the file cannot be listed.
+async fn effective_page_names(archive: &Archive) -> Option<Vec<String>> {
+    let archive_file = archive.file.clone();
+    let blake3 = archive.blake3.clone();
+    lanrurugi_core::concurrency::run_blocking(move || {
+        let path = std::path::Path::new(&archive_file);
+        let original = lanrurugi_scanner::archive_format::list_pages(path).ok()?;
+        Some(
+            lanrurugi_scanner::patch::effective_pages(path, &original, blake3.as_deref())
+                .iter()
+                .map(|page| page.entry_name().to_string())
+                .collect(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

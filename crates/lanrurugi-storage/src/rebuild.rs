@@ -307,7 +307,14 @@ mod tests {
         assert_eq!(summary.rekeyed, vec![(legacy_id.clone(), new_id.clone())]);
         assert!(archives.get(&legacy_id).await.unwrap().is_none());
         let rekeyed_archive = archives.get(&new_id).await.unwrap().unwrap();
-        assert_eq!(rekeyed_archive.tags.as_string(), "artist:jane");
+        assert_eq!(
+            rekeyed_archive
+                .tags
+                .names()
+                .filter(|t| !t.starts_with("date_added:"))
+                .collect::<Vec<_>>(),
+            vec!["artist:jane"]
+        );
         assert_eq!(rekeyed_archive.lastreadpage, 3);
 
         let updated_category = categories.get(&catid).await.unwrap().unwrap();

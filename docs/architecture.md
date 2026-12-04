@@ -204,7 +204,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 字段 | 含义 |
 |---|---|
 | `name` / `title` / `file` | 原文件名 / 标题 / 文件路径 |
-| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`） |
+| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
 | `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |

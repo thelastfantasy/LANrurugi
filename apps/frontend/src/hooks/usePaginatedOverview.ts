@@ -6,6 +6,8 @@ interface PageMeta {
   page: number
   arcId: string
   localPage: number
+  /** The page's entry name in its archive; absent when the file could not be listed. */
+  name?: string | null
 }
 
 interface ThumbnailBatch {

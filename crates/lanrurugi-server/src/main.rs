@@ -651,6 +651,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             lanrurugi_api::page_identity_jobs::anchor_marks_once(&state).await;
         });
     }
+    // Every archive has a `date_added:`; records from before that rule get theirs here.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::settings::drop_retired_fields(&state).await;
+            lanrurugi_api::archives::fill_missing_date_added(&state).await;
+        });
+    }
     // 031: `is:updated` for replacements made before archives recorded them.
     {
         let state = state.clone();
