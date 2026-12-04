@@ -4104,6 +4104,7 @@ name = "lanrurugi-api"
 version = "1.0.0-beta.14"
 dependencies = [
  "axum",
+ "backtrace",
  "bao-tree",
  "blake3",
  "bytes",

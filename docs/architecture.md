@@ -447,6 +447,18 @@ flowchart LR
   是别的程序，不受影响；`job-worker` 与主服务是同一个程序，同样如此。
 - Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
   一直占着用过的栈（约 1 MB）。
+- 服务端错误上报（Sentry）只给错误级别的事件附调用栈，警告不附；每个事件处理完就清掉 `backtrace` 的符号
+  缓存（`diagnostics::init_server_capture`）。解析调用栈会把程序的符号表（debug 构建是全部调试信息）读进
+  堆里，`backtrace` 原本永久保留：debug 构建里这份缓存约 500 MB，是"在用"里最大的一块。
+
+**查"在用"涨在哪里：抽样堆分析**（`resources::heap_profile`）。设 `LANRURUGI_HEAP_PROFILE=1`（或平均抽样
+间隔，单位 KiB）后，计数分配器从 `main` 第一行起大约每分配 512 KiB 抽样一次，记下调用栈，释放时移除；
+每 15 分钟（`LANRURUGI_HEAP_PROFILE_EVERY_SECS` 可改）把"仍占着的内存按调用栈汇总"写到
+`<日志目录>/heap-profile/heap-<时间>.json`，保留最近 48 份。函数名由服务进程自己启动的
+`lanrurugi-server heap-symbolize` 子进程解析，所以符号表不进主进程的堆；子进程失败时保留
+`.raw.json`（`文件+偏移` 形式），之后可以手动再解析。报告里的 `sampled_bytes` 与 `in_use_bytes` 应当接近
+（开发环境实测误差约 3%）；比较相隔一段时间的两份报告，涨出来的调用栈就是持有新增内存的代码。关闭时
+每次分配只多一次原子读取。
 
 ### 5.11 存储格式变更（约定）
 

@@ -5,6 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::resources::heap_profile;
 use crate::resources::model::{AllocatorStats, MemoryRegions, ServerMemory};
 
 /// Bytes the program holds through [`TrackedMimalloc`]. Zero means the binary uses another global
@@ -22,6 +23,7 @@ unsafe impl GlobalAlloc for TrackedMimalloc {
         let ptr = unsafe { mimalloc::MiMalloc.alloc(layout) };
         if !ptr.is_null() {
             IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(ptr, layout.size());
         }
         ptr
     }
@@ -30,20 +32,26 @@ unsafe impl GlobalAlloc for TrackedMimalloc {
         let ptr = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
         if !ptr.is_null() {
             IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(ptr, layout.size());
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the memory goes back: another thread could otherwise be handed the same address
+        // and have its own sample forgotten here.
+        heap_profile::on_free(ptr);
         unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) };
         IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        heap_profile::on_free(ptr);
         let new = unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             IN_USE.fetch_add(new_size as u64, Ordering::Relaxed);
             IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(new, new_size);
         }
         new
     }
