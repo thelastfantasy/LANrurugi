@@ -9,6 +9,7 @@ import {
   normalizeTag,
   PROTECTED_TAG_NAMESPACES,
   sourceTagValues,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 
 describe("buildSearchToken", () => {
@@ -148,5 +149,29 @@ describe("sourceTagValues", () => {
       "nhentai.net/g/1",
       "e-hentai.org/g/2/b",
     ])
+  })
+})
+
+describe("tagValueTitle", () => {
+  it("gives a time tag's full local time, to the second, in the configured zone", () => {
+    const title = tagValueTitle("date_added", "1733369425", "Asia/Tokyo")
+    const expected = new Date(1733369425 * 1000).toLocaleString(undefined, {
+      timeZone: "Asia/Tokyo",
+      timeZoneName: "short",
+    })
+    expect(title).toBe(expected)
+    // 12:30:25 in Tokyo: the seconds are there, which the date-only chip leaves out.
+    expect(title).toMatch(/25/)
+  })
+
+  it("leaves other tags and unreadable times as they are", () => {
+    expect(tagValueTitle("artist", "someone", "Asia/Tokyo")).toBe("someone")
+    expect(tagValueTitle("timestamp", "not a time", "Asia/Tokyo")).toBe("not a time")
+  })
+
+  it("falls back to the browser's zone for a zone name it does not know", () => {
+    expect(tagValueTitle("timestamp", "1733369425", "Not/AZone")).toBe(
+      new Date(1733369425 * 1000).toLocaleString(),
+    )
   })
 })

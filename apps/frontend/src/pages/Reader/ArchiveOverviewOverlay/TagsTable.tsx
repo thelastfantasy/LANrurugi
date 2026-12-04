@@ -10,6 +10,7 @@ import {
   getTagSearchURL,
   isProtectedTag,
   normalizeTag,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
 
@@ -102,7 +103,7 @@ export function TagsTable({
                       <a
                         href={getTagSearchURL(namespace, value, timezone)}
                         onClick={(e) => e.stopPropagation()}
-                        title={formatTagValue(namespace, value, timezone)}
+                        title={tagValueTitle(namespace, value, timezone)}
                       >
                         {formatTagValue(namespace, value, timezone)}
                       </a>

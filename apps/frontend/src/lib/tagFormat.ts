@@ -85,6 +85,23 @@ export function formatTimestampForDisplay(value: string, timezone: string): stri
   return `${get("year")}-${get("month")}-${get("day")}`
 }
 
+/** A tag value's hover text. A time tag shows only its date in the chip; the hover gives the full
+ *  local time to the second, in the same timezone as the chip, with the zone's name. */
+export function tagValueTitle(namespace: string, value: string, timezone: string): string {
+  if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds)) return value
+  try {
+    return new Date(seconds * 1000).toLocaleString(undefined, {
+      timeZone: timezone || undefined,
+      timeZoneName: "short",
+    })
+  } catch {
+    // An unknown zone name from the settings: the browser's own zone still gives the time.
+    return new Date(seconds * 1000).toLocaleString()
+  }
+}
+
 export function tagValueForSearch(namespace: string, value: string, timezone: string): string {
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
   return formatTimestampForDisplay(value, timezone)

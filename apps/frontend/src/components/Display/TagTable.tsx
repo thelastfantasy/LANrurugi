@@ -9,6 +9,7 @@ import {
   isProtectedTag,
   splitTagsByNamespace,
   tagValueForSearch,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
 
@@ -97,7 +98,7 @@ export function TagTable({
                     // span is visually identical to the anchor it replaces.
                     <span
                       style={{ wordBreak: "break-all" }}
-                      title={isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
+                      title={isUrlTag ? value : tagValueTitle(displayKey, value, timezone)}
                     >
                       {isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
                     </span>
@@ -122,7 +123,7 @@ export function TagTable({
                         onSearchTag(displayKey, tagValueForSearch(displayKey, value, timezone))
                       }}
                       style={{ wordBreak: "break-all", cursor: onSearchTag ? "pointer" : undefined }}
-                      title={formatTagValue(displayKey, value, timezone)}
+                      title={tagValueTitle(displayKey, value, timezone)}
                     >
                       {formatTagValue(displayKey, value, timezone)}
                     </a>
