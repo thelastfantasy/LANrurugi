@@ -32,6 +32,7 @@ pub mod health;
 pub mod heartbeat;
 pub mod integrity_backfill;
 pub mod integrity_scan;
+pub mod job_worker;
 pub mod jobs;
 pub mod library_diagnostics;
 pub mod llm_prompts;

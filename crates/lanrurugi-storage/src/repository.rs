@@ -78,8 +78,8 @@ where
 pub(crate) const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
 
 /// A library archive that claims a subscription source. `added_at` is its own `date_added:` —
-/// when it entered the library — and is absent when the tag was never stamped (`usedateadded` off,
-/// or an archive catalogued by something that skipped it).
+/// when it entered the library. Every archive carries one; `None` only for a record whose stored
+/// tags were never rewritten since an older version wrote it without one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldSource {
     pub archive_id: String,
@@ -389,6 +389,11 @@ impl ArchiveRepository {
     /// had just recorded). Progress is protected here as well, since the reader writes it on its
     /// own at any moment.
     pub async fn create_or_replace(&self, archive: &Archive) -> Result<()> {
+        let mut archive = std::borrow::Cow::Borrowed(archive);
+        if !archive.tags.has_date_added() {
+            archive.to_mut().ensure_date_added();
+        }
+        let archive = archive.as_ref();
         let key = archive.id.as_str();
         // One round trip: a catalogue pass saves thousands of these.
         let mut pipe = deadpool_redis::redis::pipe();
@@ -449,6 +454,8 @@ impl ArchiveRepository {
         };
         let mut archive = before.clone();
         change(&mut archive);
+        // Only the record being written gets the date, so a stored one without it is filled in.
+        archive.ensure_date_added();
         let old = Self::stored_fields(&before)?;
         let new = Self::stored_fields(&archive)?;
         let mut set: Vec<String> = Vec::new();
@@ -492,6 +499,52 @@ impl ArchiveRepository {
         }
         then(before, archive.clone()).await;
         Ok(Some(archive))
+    }
+
+    /// Every archive's `tags` field exactly as stored, by id: one `KEYS` plus pipelined `HGET`s.
+    pub async fn stored_tags(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(500) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGET").arg(id).arg("tags");
+            }
+            let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, tags) in chunk.iter().zip(tags) {
+                if let Some(tags) = tags {
+                    out.insert(id.clone(), tags);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes `tags` back in the form [`TagList`] keeps, when the stored text still carries what the
+    /// one-value rule drops on every read (a second `date_added:` written by an older version).
+    /// [`Self::update`] cannot: before and after read the same. Returns the stored and the kept
+    /// tags as comma strings, for the search index; `None` when there was nothing to rewrite.
+    pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "tags").await?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let kept = lanrurugi_core::entities::TagList::from_stored(&raw);
+        let stored = lanrurugi_core::entities::TagList::stored_names(&raw).join(",");
+        if stored == kept.as_string() {
+            return Ok(None);
+        }
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'tags', ARGV[1]) return 1 end return 0";
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(id.as_str())
+            .arg(kept.to_stored())
+            .invoke_async(&mut conn)
+            .await?;
+        Ok((written == 1).then(|| (stored, kept.as_string())))
     }
 
     /// Writes only the `isnew` flag, of a record that still exists; `false` when it does not.
@@ -1261,7 +1314,9 @@ impl GroupingRepository {
     /// approach as `CategoryRepository::create_or_replace`, see that method's own docs for the reasoning.
     pub async fn create_or_replace(&self, grouping: &Grouping) -> Result<()> {
         let _guard = crate::record_lock::lock(&format!("tankoubon:{}", grouping.tankid)).await;
-        self.write(grouping).await
+        let mut grouping = grouping.clone();
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
+        self.write(&grouping).await
     }
 
     /// Changes an existing tankoubon under its lock (#302): reads it as it is now, applies
@@ -1292,6 +1347,8 @@ impl GroupingRepository {
         };
         let before = grouping.clone();
         change(&mut grouping);
+        // Only on the copy being written, so one stored with them is cleaned by any update.
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
         if grouping != before {
             self.write(&grouping).await?;
             then(before, grouping.clone()).await;
@@ -1752,7 +1809,9 @@ mod tests {
             name: "some manga v1".to_string(),
             title: "Some Manga Vol. 1".to_string(),
             file: "/library/some manga v1.zip".to_string(),
-            tags: "artist:jane,language:english".to_string().into(),
+            tags: "date_added:1793928516,artist:jane,language:english"
+                .to_string()
+                .into(),
             summary: "a summary".to_string(),
             arcsize: 123456,
             pagecount: 20,
@@ -1783,8 +1842,8 @@ mod tests {
     }
 
     /// The subscription history reads this to answer "when did it enter the library", so the archive
-    /// id and its own `date_added:` both have to survive the scan — and an archive stamped without
-    /// one (`usedateadded` off) must still be found, just without a time.
+    /// id and its own `date_added:` both have to survive the scan — and an archive stored without
+    /// one gets one on the way in.
     #[tokio::test]
     async fn held_sources_reports_the_archive_and_when_it_entered() {
         let Some(pool) = test_pool().await else {
@@ -1811,10 +1870,10 @@ mod tests {
                 added_at: Some(1_793_928_516),
             })
         );
-        assert_eq!(
-            held.get("e-hentai.org/g/2/def").map(|h| h.added_at),
-            Some(None)
-        );
+        // Stored without one, the archive was given a `date_added:` on the way in.
+        assert!(held
+            .get("e-hentai.org/g/2/def")
+            .is_some_and(|h| h.added_at.is_some()));
 
         repo.delete(&dated).await.unwrap();
         repo.delete(&undated).await.unwrap();
@@ -1938,7 +1997,8 @@ mod tests {
             .unwrap();
         repo.update(&id, |a| a.heal_failed_at = None).await.unwrap();
         let after = repo.get(&id).await.unwrap().unwrap();
-        assert_eq!(after.tags.as_string().split(',').count(), 20);
+        // The 20 written by the racing updates, plus the `date_added:` every record carries.
+        assert_eq!(after.tags.as_string().split(',').count(), 21);
         assert_eq!((after.lastreadpage, after.lastreadtime), (3, 1_794_797_658));
         assert_eq!(after.heal_failed_at, None);
         let mut conn = pool.get().await.unwrap();

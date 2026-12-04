@@ -1173,6 +1173,30 @@ async fn update_tankoubon_thumbnail(
 
 /// Brings the search index from `old` to `new` (membership, the tank's own tags, its title). Run
 /// through `update_then`, under the tank's lock: these are diffs.
+/// Drops `date_added:`/`timestamp:` from every tankoubon's own tags, with the search index brought
+/// along. Runs on each start; every write already keeps them out (`GroupingRepository`), so this
+/// only meets tankoubons written before that or by another client.
+pub async fn clean_tankoubon_date_tags(state: &AppState) {
+    let Ok(groupings) = state.repos.groupings.list_all().await else {
+        return;
+    };
+    for grouping in groupings
+        .into_iter()
+        .filter(|g| lanrurugi_core::entities::without_single_valued_tags(&g.tags) != g.tags)
+    {
+        let id = grouping.tankid.clone();
+        let _ = state
+            .repos
+            .groupings
+            .update_then(
+                &id,
+                |_| {},
+                |old, new| reindex_tankoubon(state, &id, old, new),
+            )
+            .await;
+    }
+}
+
 pub(crate) async fn reindex_tankoubon(state: &AppState, id: &TankId, old: Grouping, new: Grouping) {
     let others = other_groupings(state, id).await;
     let (joined, left) = tank_membership_delta(&old.archives, &new.archives, &others);

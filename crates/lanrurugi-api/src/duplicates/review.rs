@@ -21,8 +21,8 @@ const PROMPT_VERSION: u32 = 1;
 const MAX_MEMBERS: usize = 8;
 const MODEL: &str = "deepseek-v4-pro";
 
-pub async fn load_all(state: &AppState) -> HashMap<String, ReviewVerdict> {
-    let Ok(mut conn) = state.redis.config.get().await else {
+pub async fn load_all(ctx: &crate::job_worker::JobContext) -> HashMap<String, ReviewVerdict> {
+    let Ok(mut conn) = ctx.redis.config.get().await else {
         return HashMap::new();
     };
     let raw: HashMap<String, String> = conn.hgetall(REVIEW_KEY).await.unwrap_or_default();
@@ -33,15 +33,19 @@ pub async fn load_all(state: &AppState) -> HashMap<String, ReviewVerdict> {
 
 /// Reviews one group. Never fails: no provider, an invalid answer, or a model error all produce a
 /// `fallback: true` verdict from the local rule.
-pub async fn ensure(state: &AppState, group: &GroupRecord, metas: &[ArchiveMeta]) -> ReviewVerdict {
-    let mut cache = load_all(state).await;
-    ensure_with(state, group, metas, &mut cache).await
+pub async fn ensure(
+    ctx: &crate::job_worker::JobContext,
+    group: &GroupRecord,
+    metas: &[ArchiveMeta],
+) -> ReviewVerdict {
+    let mut cache = load_all(ctx).await;
+    ensure_with(ctx, group, metas, &mut cache).await
 }
 
 /// Same as [`ensure`], reusing a review map the caller already loaded: a scan reviews every group
 /// and one `HGETALL` per group made the pass quadratic in the number of groups.
 pub async fn ensure_with(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     group: &GroupRecord,
     metas: &[ArchiveMeta],
     cache: &mut HashMap<String, ReviewVerdict>,
@@ -60,7 +64,7 @@ pub async fn ensure_with(
     // The content key carries the prompt version, the model and a member signature, so upgrading
     // the prompt or the model invalidates old verdicts even though the group key is unchanged.
     let cache_key = review_cache_key(&key, &members);
-    let has_provider = lanrurugi_llm::resolve_api_key(&state.redis.config)
+    let has_provider = lanrurugi_llm::resolve_api_key(&ctx.redis.config)
         .await
         .is_some();
     // A fallback verdict is a local guess, not a model answer: show it while there is no provider,
@@ -81,7 +85,7 @@ pub async fn ensure_with(
     }
 
     let verdict = if has_provider {
-        ask_model(state, group, &members).await
+        ask_model(ctx, group, &members).await
     } else {
         local_verdict(&members, "not_configured")
     };
@@ -90,7 +94,7 @@ pub async fn ensure_with(
     // Also under the group key: the read endpoints load by group key, and a local fallback still
     // has to be visible in the UI before a model is configured.
     cache.insert(key.clone(), verdict.clone());
-    if let Ok(mut conn) = state.redis.config.get().await {
+    if let Ok(mut conn) = ctx.redis.config.get().await {
         let value = serde_json::to_string(&verdict).unwrap_or_default();
         let _: Result<(), _> = conn.hset(REVIEW_KEY, &cache_key, &value).await;
         let _: Result<(), _> = conn.hset(REVIEW_KEY, &key, &value).await;
@@ -102,14 +106,14 @@ pub async fn ensure_with(
 /// made the other worth keeping, so no model is asked. Stored under the group key only — the
 /// content-keyed cache stays for when the patch is removed.
 pub async fn store_patched_verdict(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     group: &GroupRecord,
     cache: &mut HashMap<String, ReviewVerdict>,
 ) -> ReviewVerdict {
     let key = super::group_key(&group.members);
     let verdict = patched_verdict(group);
     cache.insert(key.clone(), verdict.clone());
-    if let Ok(mut conn) = state.redis.config.get().await {
+    if let Ok(mut conn) = ctx.redis.config.get().await {
         let value = serde_json::to_string(&verdict).unwrap_or_default();
         let _: Result<(), _> = conn.hset(REVIEW_KEY, &key, &value).await;
     }
@@ -140,14 +144,14 @@ fn patched_verdict(group: &GroupRecord) -> ReviewVerdict {
 
 /// The one model call, returning a local fallback when the answer never arrives or fails validation.
 async fn ask_model(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     group: &GroupRecord,
     members: &[&ArchiveMeta],
 ) -> ReviewVerdict {
     let user = build_input(members, group);
     let spec = lanrurugi_llm::CallSpec::new(lanrurugi_llm::FeatureId::DUPLICATE_REVIEW);
     let answer = crate::repair::json_chat_checked::<LlmAnswer>(
-        &state.redis.config,
+        &ctx.redis.config,
         &spec,
         &crate::llm_prompts::duplicate_review_system(),
         &user.to_string(),

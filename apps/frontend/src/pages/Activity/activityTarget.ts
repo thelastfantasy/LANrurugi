@@ -236,7 +236,6 @@ const SETTINGS_FIELD_SECTIONS: Record<string, string> = {
   excludednamespaces: "tags-thumbnails",
   tagruleson: "tags-thumbnails",
   tagrules: "tags-thumbnails",
-  usedateadded: "tags-thumbnails",
   usedatemodified: "tags-thumbnails",
   timezone: "tags-thumbnails",
 }

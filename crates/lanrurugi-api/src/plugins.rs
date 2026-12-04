@@ -1414,7 +1414,7 @@ pub struct UsePluginParams {
 }
 
 /// The small, deliberately narrow subset of `LRR_CONFIG` values a metadata plugin might need to
-/// consult (currently just `plugins/metadata/dateadded.ts`'s `usedateadded`/`usedatemodified`) —
+/// consult (currently just `plugins/metadata/dateadded.ts`'s `usedatemodified`) —
 /// passed to every metadata/download/script call under `args["settings"]` rather than the plugin
 /// making its own round trip back into `GET /settings`, and rather than handing over the *entire*
 /// settings hash (which includes things like `session_secret`/`password` a plugin has no
@@ -1428,7 +1428,6 @@ async fn get_plugin_relevant_settings(state: &AppState) -> Value {
 
 fn relevant_settings(fields: &std::collections::HashMap<String, String>) -> Value {
     json!({
-        "usedateadded": fields.get("usedateadded").map(|v| v != "0").unwrap_or(true),
         "usedatemodified": fields.get("usedatemodified").map(|v| v != "0").unwrap_or(false),
     })
 }

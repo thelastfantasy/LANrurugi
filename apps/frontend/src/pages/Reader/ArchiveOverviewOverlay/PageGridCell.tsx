@@ -166,6 +166,7 @@ export function PageGridCell({
   isTank,
   isPatch = false,
   chapterNames,
+  pageLabels,
   toc = [],
   cornerButtons = true,
 }: {
@@ -191,6 +192,9 @@ export function PageGridCell({
   /** Set only when this page starts a chapter — painted top-left, always visible (unlike the
    * hover-only page-number label and action icons, a chapter start is worth seeing at a glance). */
   chapterNames?: string[]
+  /** Set while the reader's Tab view is on: the page's file name, and the chapter it belongs to
+   * (drawn on every page, not only where the chapter starts). */
+  pageLabels?: { fileName?: string; chapters: string[] }
   /** The archive's whole ToC, so the phone sheet's quick-add buttons can say where an entry each
    * button would add already sits. Pages are whatever the grid shows (global in Tankoubon mode). */
   toc?: { page: number; name: string; synthetic?: boolean }[]
@@ -230,6 +234,7 @@ export function PageGridCell({
    * the component tree — without this, tapping the backdrop or an item also hits the cell's
    * `onClick` (select that page, closing the overview). */
   const stopCellClick = (e: MouseEvent) => e.stopPropagation()
+  const badgeNames = pageLabels ? pageLabels.chapters : chapterNames
   return (
     <div
       ref={hasActions ? setCellEl : undefined}
@@ -255,9 +260,9 @@ export function PageGridCell({
         onMouseLeave={() => setHovered(false)}
       >
         <PageNumberLabel hovered={hovered}>{t("common.pageN", { n: page })}</PageNumberLabel>
-        {chapterNames && chapterNames.length > 0 && (
+        {badgeNames && badgeNames.length > 0 && (
           <span
-            title={chapterNames.join(" · ")}
+            title={badgeNames.join(" · ")}
             style={{
               position: "absolute",
               top: 0,
@@ -275,7 +280,7 @@ export function PageGridCell({
               padding: "2px 6px",
               // One size for the whole chip: the volume line and the chapter line would look ragged
               // shrinking independently.
-              fontSize: Math.min(...chapterNames.map(chapterBadgeFontSize)),
+              fontSize: Math.min(...badgeNames.map(chapterBadgeFontSize)),
               lineHeight: 1.4,
               // Same treatment as the page-number label and patch badge: a dark chip over the
               // thumbnail, so it stays legible on every theme without its own theme rule.
@@ -287,7 +292,7 @@ export function PageGridCell({
               zIndex: 2,
             }}
           >
-            {chapterNames.map((name) => (
+            {badgeNames.map((name) => (
               <span
                 key={name}
                 style={{
@@ -307,12 +312,39 @@ export function PageGridCell({
           </span>
         )}
         <OverviewThumbnail src={thumbnailSrc} alt={t("common.pageN", { n: page }) ?? undefined} cropLong={!cornerButtons} />
+        {pageLabels?.fileName && (
+          <span
+            title={pageLabels.fileName}
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: 0,
+              padding: "2px 6px",
+              fontSize: 11,
+              lineHeight: 1.4,
+              // Same dark chip as the chapter badge: legible on every theme without a theme rule.
+              backgroundColor: "rgba(0,0,0,0.6)",
+              color: "#fff",
+              // The end of a path is the part that tells pages apart.
+              direction: "rtl",
+              textAlign: "left",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              pointerEvents: "none",
+              zIndex: 2,
+            }}
+          >
+            <bdi>{pageLabels.fileName}</bdi>
+          </span>
+        )}
         {isPatch && (
           <Tooltip label={t("reader.patchPage")} wrapperStyle={{ position: "static" }}>
             <span
               style={{
                 position: "absolute",
-                bottom: 8,
+                bottom: pageLabels?.fileName ? 26 : 8,
                 left: "50%",
                 transform: "translateX(-50%)",
                 fontSize: 14,

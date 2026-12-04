@@ -103,39 +103,53 @@ pub(crate) struct BackfillSummary {
 
 async fn run(state: &AppState, job_id: &str, cancel: &CancellationToken) {
     state.jobs.mark_active(job_id).await;
-    match backfill(state, cancel, |done, total| {
-        let jobs = state.jobs.clone();
-        let job_id = job_id.to_string();
-        async move {
-            jobs.set_progress(&job_id, done as f32 / total.max(1) as f32)
-                .await
-        }
-    })
+    // Runs in a `job-worker` child (032).
+    let report = crate::job_worker::job_progress(state, job_id);
+    let in_process_report = report.clone();
+    match crate::job_worker::run_job(
+        state,
+        crate::job_worker::JobKind::Blake3Backfill,
+        serde_json::Value::Null,
+        cancel,
+        crate::job_worker::on_progress(report),
+        |ctx| async move {
+            backfill_job(&ctx, cancel, in_process_report, serde_json::Value::Null).await
+        },
+    )
     .await
     {
-        Ok(summary) => {
-            tracing::info!(?summary, "blake3 backfill finished");
-            state
-                .jobs
-                .finish(
-                    job_id,
-                    json!({
-                        "archives": summary.total,
-                        "filled": summary.filled,
-                        "failed": summary.failed,
-                        "cancelled": summary.cancelled,
-                    }),
-                )
-                .await;
+        Ok(result) => {
+            tracing::info!(%result, "blake3 backfill finished");
+            state.jobs.finish(job_id, result).await;
         }
         Err(e) => state.jobs.fail(job_id, e).await,
     }
 }
 
+/// [`backfill`] as a `job-worker` job: the summary the Jobs page shows.
+pub(crate) async fn backfill_job(
+    ctx: &crate::job_worker::JobContext,
+    cancel: &CancellationToken,
+    progress: impl Fn(usize, usize),
+    _params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let summary = backfill(ctx, cancel, |done, total| {
+        progress(done, total);
+        async {}
+    })
+    .await?;
+    Ok(json!({
+        "archives": summary.total,
+        "filled": summary.filled,
+        "failed": summary.failed,
+        "cancelled": summary.cancelled,
+    }))
+}
+
 /// Hashes every archive that has a file but no fingerprint. Missing or unreadable files are
 /// counted and skipped; a later run tries them again.
 pub(crate) async fn backfill<F, Fut>(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     cancel: &CancellationToken,
     progress: F,
 ) -> Result<BackfillSummary, String>
@@ -143,7 +157,7 @@ where
     F: Fn(usize, usize) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let archives = state
+    let archives = ctx
         .repos
         .archives
         .list_all()
@@ -193,14 +207,14 @@ where
         .map_err(|e| e.to_string())?;
         for (id, path, hash) in hashed {
             match hash {
-                Ok(hash) => match state.repos.archives.set_blake3(&id, &hash.to_hex()).await {
+                Ok(hash) => match ctx.repos.archives.set_blake3(&id, &hash.to_hex()).await {
                     Ok(true) => {
                         summary.filled += 1;
                         // The sidecar keeps a copy for a rebuild (absent on by-name archives), with
                         // the sample that lets the rebuild trust it.
                         let hex = hash.to_hex().to_string();
                         let _ = lanrurugi_storage::sidecar::amend(
-                            &state.library.archive_dir,
+                            &ctx.library.archive_dir,
                             id.as_str(),
                             |s| {
                                 s.blake3 = Some(hex);
@@ -294,11 +308,12 @@ mod tests {
 
         let stopped = CancellationToken::new();
         stopped.cancel();
-        let summary = backfill(&state, &stopped, |_, _| async {}).await.unwrap();
+        let ctx = crate::job_worker::JobContext::from_state(&state);
+        let summary = backfill(&ctx, &stopped, |_, _| async {}).await.unwrap();
         assert!(summary.cancelled);
         assert_eq!(summary.filled, 0);
 
-        let summary = backfill(&state, &CancellationToken::new(), |_, _| async {})
+        let summary = backfill(&ctx, &CancellationToken::new(), |_, _| async {})
             .await
             .unwrap();
         assert!(summary.filled >= 2, "{summary:?}");

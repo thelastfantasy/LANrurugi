@@ -844,6 +844,18 @@ const NUMBER_FIELDS: &[(&str, i64)] = &[
     ("logmaxfiles", 3),
 ];
 
+/// Settings that no longer exist. A save that still carries one (a page loaded before the upgrade)
+/// skips it rather than failing whole, and startup removes its stored value
+/// ([`drop_retired_fields`]). `usedateadded`: every archive carries a `date_added:`.
+const RETIRED_FIELDS: &[&str] = &["usedateadded"];
+
+/// Removes the stored values of [`RETIRED_FIELDS`] from `LRR_CONFIG`.
+pub async fn drop_retired_fields(state: &AppState) {
+    if let Ok(mut conn) = state.redis.config.get().await {
+        let _: Result<(), _> = conn.hdel(CONFIG_KEY, RETIRED_FIELDS).await;
+    }
+}
+
 const BOOL_FIELDS: &[(&str, bool)] = &[
     // 007-guest-restricted-access: the site-wide guest-mode master switch. On its own it grants
     // nothing — `procedure::require_api_key`'s guest-eligibility branch also requires at least one
@@ -877,11 +889,10 @@ const BOOL_FIELDS: &[(&str, bool)] = &[
     ("jxlthumbpages", true),
     ("replacedupe", false),
     ("tagruleson", true),
-    // `Model/Config.pm::enable_dateadded`/`use_lastmodified` — consumed by
-    // `lanrurugi_scanner::pipeline::catalogue_new_archive` to auto-tag newly catalogued archives
-    // with a `date_added:<unix timestamp>` tag, and by `plugins/metadata/dateadded.ts` for the
-    // same tag as a manual, per-archive re-run.
-    ("usedateadded", true),
+    // `Model/Config.pm::use_lastmodified`: where a new archive's `date_added:` comes from (file time
+    // or now), in `lanrurugi_scanner::pipeline::catalogue_new_archive` and
+    // `plugins/metadata/dateadded.ts`. Legacy's `enable_dateadded` switch is gone: every archive
+    // carries one.
     ("usedatemodified", false),
     // issue #97: placing a stamp on a page auto-bookmarks it; removing a page's last remaining
     // stamp auto-removes that page's bookmark (only when both this and `stampautounbookmark` are
@@ -1587,6 +1598,9 @@ async fn put_settings(
             // `password` has its own endpoint (needs hashing); `session_secret` is internal-only.
             continue;
         }
+        if RETIRED_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
         // Issue #65: `put_settings` used to write *any* key whose value happened to be a
         // string/bool/number straight into `LRR_CONFIG`, with no check against the known
         // `STRING_FIELDS`/`NUMBER_FIELDS`/`BOOL_FIELDS` sets this same file already declares (and
@@ -1677,11 +1691,7 @@ async fn put_settings(
     let enablewebp_changed = new_enablewebp.is_some_and(|v| v != previous_enablewebp);
     let jxlthumbpages_changed = new_jxlthumbpages.is_some_and(|v| v != previous_jxlthumbpages);
     if enablewebp_changed || jxlthumbpages_changed {
-        let thumb_settings = lanrurugi_scanner::thumbnail::read_settings(&mut conn).await;
-        if let Ok(archives) = state.repos.archives.list_all().await {
-            crate::archives::spawn_regen_thumbnails_job(&state, archives, thumb_settings, true)
-                .await;
-        }
+        crate::archives::spawn_regen_thumbnails_job(&state, true).await;
     }
 
     if new_recommend_precision.is_some_and(|v| Some(&v) != previous_recommend_precision.as_ref()) {

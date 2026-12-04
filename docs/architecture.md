@@ -40,6 +40,7 @@ flowchart LR
     book["lanrurugi-book-worker<br/>电子书渲染"]
     gpu["lanrurugi-gpu-worker<br/>OCR / 去字"]
     embed["lanrurugi-embed-worker<br/>推荐向量"]
+    jw["lanrurugi-server job-worker<br/>批量重任务（032）"]
     remote["外部站点 / LLM / 分享节点"]
 
     browser -- "/api/*、页面" --> axum
@@ -53,19 +54,22 @@ flowchart LR
     axum <--> book
     axum <--> gpu
     axum <--> embed
+    jobs <--> jw
+    jw --> redis
+    jw --> fs
     deno -- "经宿主中继" --> remote
     axum --> remote
 ```
 
 - **同一个进程**里有 HTTP 服务、后台任务、文件监视、定时器。没有消息队列，也没有独立的 worker 服务。
-- **子进程按需启动**：插件（Deno）、电子书渲染、GPU（OCR/去字）、推荐向量。每类都有自己的进程池和上限，
-  崩溃只影响那一次调用。
+- **子进程按需启动**：插件（Deno）、电子书渲染、GPU（OCR/去字）、推荐向量、批量重任务（`job-worker`，
+  见 5.10）。每类都有自己的进程池和上限，崩溃只影响那一次调用。
 - **部署形态**：Docker 镜像（含 Redis）和原生包（Linux / macOS / FreeBSD，015）。安装位置由
   `crates/lanrurugi-server/src/install_layout.rs` 在启动最早期填好。
 
 服务端子命令（`crates/lanrurugi-server/src/main.rs` 的 `enum Command`）：`serve`、`rebuild-index`、
 `migrate-tags`、`bench`、`formats`、`eval-grouping`、`share-node`、`snapshots`、`reset-safety-password`、
-`telemetry-ingest`。
+`telemetry-ingest`，以及不对外的 `job-worker`（主进程自己启动，见 5.10）。
 
 ---
 
@@ -204,7 +208,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 字段 | 含义 |
 |---|---|
 | `name` / `title` / `file` | 原文件名 / 标题 / 文件路径 |
-| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`） |
+| `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
 | `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
@@ -243,7 +247,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | 结构 | 位置 | 说明 |
 |---|---|---|
 | `Category` | `SET_<id>`（db0） | 静态（成员列表）或动态（`search` 查询）；`pinned`、`visible_to_guest` |
-| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度 |
+| `Grouping`（单行本） | `TANK_<时间戳>`（db0，Zset） | 有序成员、标题、简介、标签、阅读进度。入库时间就是创建时间（`created_at`，没有就用 ID 里的时间戳），自己的标签里不存 `date_added:`/`timestamp:`（仓储层写入时去掉） |
 | `JobStatus` | **内存**（`lanrurugi_core::jobs::JobRegistry`） | 后台任务；重启即清空，Jobs 页读它 |
 | `DownloadQueueItem` | db2 | 下载队列行：状态、阶段耗时、插件、暂存文件 |
 | `DiagnosticEvent` / `DiagnosticIssue` | db2 | 诊断事件与按指纹归组的问题 |
@@ -409,14 +413,27 @@ flowchart LR
 
 - 任务登记在内存里的 `JobRegistry`（`lanrurugi_core::jobs`），Jobs 页读它；重启即清空，持久化的状态
   （下载队列、扫描结果）各自存在 Redis。
+- 一次性的批量重任务在**子进程**里跑（032，`crates/lanrurugi-api/src/job_worker.rs`）：坏档扫描、重复档案
+  扫描、BLAKE3 补算、页面指纹补算、缩略图全量重生成。主进程照常在 `JobRegistry` 建任务，再启动
+  `lanrurugi-server job-worker`；子进程只连 Redis、建仓储和目录（`JobContext`），不建 `AppState`。
+  stdin 第一行是任务描述，之后的 `cancel` 行或 stdin 关闭（主进程没了）都让它停下；stdout 每行一条
+  JSON 消息（进度、阶段、通知、心跳、结果、错误），日志走 stderr 转记到主进程。60 秒没有任何输出就杀掉。
+  子进程启动失败或设了 `LANRURUGI_JOB_WORKER=0` 时，同一份逻辑改在主进程里跑。恢复闸门由主进程看守，
+  关上时向子进程发取消。
 - CPU 重活用自己的 rayon 线程池，最多占约 30% 核心（`recommend_precompute::precompute_worker_budget`），
   后台任务再用 `LoadThrottle` 在主机繁忙时退让。
-- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。启动时把"延迟归还"设为 0，
-  内存页一空闲就还给系统；任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟各再强制回收一次。
-  `/resources` 页面能看到程序自己"正在使用"的量、mimalloc 区域的常驻量和线程栈。
+- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。mimalloc 把释放的页留在
+  用过它的线程名下，别的线程碰不到，所以归还分几处做：
+  - 启动时把"延迟归还"设为 0：页一回到公共区域就立即还给系统（`return_memory_promptly`）；
+  - Tokio 线程空闲时回收自己的空页（每线程最多每秒一次），退出前再强制回收（`main.rs` 的运行时钩子）；
+  - 共用 rayon 池在任务结束时让每个线程各回收一次（`core::concurrency::release_pool_threads`），任务自建的
+    临时池在线程退出时回收（`exit_handler`）；
+  - 任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟，再在当前线程强制回收一次。
+
+  `/resources` 页面能看到程序自己"正在使用"的量、"C 库在用与空闲"、mimalloc 区域的常驻量和线程栈。
 - mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
-  也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。子进程（Deno、book/gpu/embed
-  worker）是别的程序，不受影响。
+  也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。Deno 与 book/gpu/embed worker
+  是别的程序，不受影响；`job-worker` 与主服务是同一个程序，同样如此。
 - Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
   一直占着用过的栈（约 1 MB）。
 
@@ -444,3 +461,4 @@ flowchart LR
 | 插件：每个命名空间一把锁、临时声明进程有上限 | `lanrurugi_plugin::pool` | 一个插件等站点时不拖住别的插件（029） |
 | 写入书库目录走 `fsutil::in_dir` | `storage::fsutil` | 并发清理可能删掉分桶目录 |
 | 子进程（book / gpu / embed / Deno）都有池和超时 | 各自 crate | 一次崩溃只影响一次调用 |
+| 批量重任务在 `job-worker` 子进程里跑 | `api::job_worker` | 峰值和碎片不留在主进程，崩溃不连累服务（032） |

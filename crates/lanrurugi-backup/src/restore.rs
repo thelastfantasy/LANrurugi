@@ -223,6 +223,15 @@ pub async fn relink_stamp_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tags as the assertions compare them: every archive also carries a `date_added:` the
+    /// repository fills in, which these tests are not about.
+    fn without_date_added(tags: &str) -> String {
+        tags.split(',')
+            .filter(|t| !t.trim().starts_with("date_added:"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use crate::build::{self, BackupArchive};
     use lanrurugi_core::entities::Archive;
 
@@ -308,7 +317,14 @@ mod tests {
 
         let restored = archives.get(&id).await.unwrap().unwrap();
         assert_eq!(restored.title, "Restored Title");
-        assert_eq!(restored.tags.as_string(), "artist:restored");
+        assert_eq!(
+            without_date_added(&restored.tags.as_string()),
+            "artist:restored"
+        );
+        assert!(
+            restored.date_added().is_some(),
+            "every archive keeps a date_added"
+        );
         assert_eq!(restored.summary, "restored summary");
         assert_eq!(restored.thumbhash.as_deref(), Some("deadbeef"));
 

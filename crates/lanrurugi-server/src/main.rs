@@ -63,6 +63,10 @@ enum Command {
     /// Redis and behind a Cloudflare Tunnel. One instance serves every deployment of the project;
     /// it is not part of a normal installation.
     TelemetryIngest(lanrurugi_server::cli::telemetry_ingest::TelemetryIngestArgs),
+    /// Internal: runs one batch job for `serve` in its own process, reading the task from stdin
+    /// (`lanrurugi_api::job_worker`). Not meant to be started by hand.
+    #[command(hide = true)]
+    JobWorker,
 }
 
 #[derive(clap::Args)]
@@ -310,6 +314,7 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
         Command::ShareNode(args) => lanrurugi_server::cli::share_node::run(args).await,
         Command::Snapshots(args) => lanrurugi_server::cli::snapshots::run(args).await,
         Command::TelemetryIngest(args) => lanrurugi_server::cli::telemetry_ingest::run(args).await,
+        Command::JobWorker => std::process::exit(lanrurugi_api::job_worker::child_main().await),
         Command::Formats(args) => {
             tokio::task::spawn_blocking(move || lanrurugi_server::cli::formats::run(args)).await?
         }
@@ -375,6 +380,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ));
 
     let redis = RedisDbs::connect(&args.redis_url)?;
+    // 032: batch jobs run in a `job-worker` child that connects to the same Redis.
+    lanrurugi_api::job_worker::set_launch(lanrurugi_api::job_worker::Launch {
+        redis_url: args.redis_url.clone(),
+    });
     // Log rotation limits live in Settings; the writer installed above consults them on its next
     // rollover, so this has to happen before the first one. Failures leave the environment
     // defaults in place — logging must never be the reason the server refuses to start.
@@ -658,6 +667,15 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         let state = state.clone();
         tokio::spawn(async move {
             lanrurugi_api::page_identity_jobs::anchor_marks_once(&state).await;
+        });
+    }
+    // Every archive has a `date_added:`; records from before that rule get theirs here.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::settings::drop_retired_fields(&state).await;
+            lanrurugi_api::archives::fill_missing_date_added(&state).await;
+            lanrurugi_api::tankoubons::clean_tankoubon_date_tags(&state).await;
         });
     }
     // 031: `is:updated` for replacements made before archives recorded them.
