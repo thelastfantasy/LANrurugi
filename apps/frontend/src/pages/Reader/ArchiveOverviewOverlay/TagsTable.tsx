@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { useSettings } from "@/api/hooks"
 import { PopupMenu } from "@/components/common-ui/Display"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
+import { useSupportsHover } from "@/hooks/useSupportsHover"
 import {
   displayNamespace,
   formatTagValue,
@@ -34,6 +35,7 @@ export function TagsTable({
 }) {
   const settings = useSettings()
   const timezone = settings.data?.timezone ?? ""
+  const withTime = !useSupportsHover()
   if (!tags) return null
   const byNamespace = new Map<string, string[]>()
   for (const raw of tags.split(",")) {
@@ -105,7 +107,7 @@ export function TagsTable({
                         onClick={(e) => e.stopPropagation()}
                         title={tagValueTitle(namespace, value, timezone)}
                       >
-                        {formatTagValue(namespace, value, timezone)}
+                        {formatTagValue(namespace, value, timezone, withTime)}
                       </a>
                     )}
                   </div>

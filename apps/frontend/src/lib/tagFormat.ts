@@ -66,23 +66,34 @@ export function displayNamespace(key: string): string {
   return key.charAt(0).toUpperCase() + key.slice(1)
 }
 
-export function formatTagValue(namespace: string, value: string, timezone: string): string {
+/** `withTime` adds the time of day to a time tag's date: for a device that cannot hover, where
+ *  [`tagValueTitle`] never shows. */
+export function formatTagValue(namespace: string, value: string, timezone: string, withTime = false): string {
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
-  return formatTimestampForDisplay(value, timezone)
+  return formatTimestampForDisplay(value, timezone, withTime)
 }
 
-export function formatTimestampForDisplay(value: string, timezone: string): string {
+export function formatTimestampForDisplay(value: string, timezone: string, withTime = false): string {
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
   const options: Intl.DateTimeFormatOptions = {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" } : {}),
     timeZone: timezone || undefined,
   }
-  const parts = new Intl.DateTimeFormat("en-US", options).formatToParts(new Date(seconds * 1000))
+  let parts: Intl.DateTimeFormatPart[]
+  try {
+    parts = new Intl.DateTimeFormat("en-US", options).formatToParts(new Date(seconds * 1000))
+  } catch {
+    parts = new Intl.DateTimeFormat("en-US", { ...options, timeZone: undefined }).formatToParts(
+      new Date(seconds * 1000),
+    )
+  }
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ""
-  return `${get("year")}-${get("month")}-${get("day")}`
+  const date = `${get("year")}-${get("month")}-${get("day")}`
+  return withTime ? `${date} ${get("hour")}:${get("minute")}:${get("second")}` : date
 }
 
 /** A tag value's hover text. A time tag shows only its date in the chip; the hover gives the full

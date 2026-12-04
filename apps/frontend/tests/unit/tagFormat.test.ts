@@ -4,6 +4,7 @@ import {
   buildSearchToken,
   clearAutomaticTags,
   clearTagsExcept,
+  formatTagValue,
   getTagSearchURL,
   isProtectedTag,
   normalizeTag,
@@ -173,5 +174,13 @@ describe("tagValueTitle", () => {
     expect(tagValueTitle("timestamp", "1733369425", "Not/AZone")).toBe(
       new Date(1733369425 * 1000).toLocaleString(),
     )
+  })
+})
+
+describe("formatTagValue withTime", () => {
+  it("adds the time of day to the second, for a device that cannot hover", () => {
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo")).toBe("2024-12-05")
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo", true)).toBe("2024-12-05 12:30:25")
+    expect(formatTagValue("artist", "someone", "Asia/Tokyo", true)).toBe("someone")
   })
 })
