@@ -1,5 +1,4 @@
 import "./index.css"
-import { i18nReady } from "./i18n"
 
 import { QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode } from "react"
@@ -9,6 +8,7 @@ import { queryClient } from "./api/queryClient"
 import { App } from "./App"
 import { ErrorBoundary } from "./components/common-ui/Display/ErrorBoundary"
 import { startDiagnostics } from "./diagnostics/sdk"
+import { i18nReady } from "./i18n"
 import { syncLibraryCookie } from "./lib/librarySearch"
 import {
   hasImageFormatSupportCookie,
