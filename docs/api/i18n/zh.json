@@ -158,8 +158,8 @@
     "The name was empty.": "名称为空。",
     "The queue.": "队列。",
     "The renamed token.": "重命名后的令牌。",
-    "The thumbnails are queued for extraction. You can use `/api/minion/:jobid` to track progress, by looking at `notes->progress` and `notes->pages`.": "缩略图已排入提取队列。可以用 `/api/minion/:jobid` 跟踪进度，查看 `notes->progress` 与 `notes->pages`。",
-    "The thumbnail is queued for extraction. Use `/api/minion/:jobid` to track when your thumbnail is ready.": "缩略图已排入提取队列。用 `/api/minion/:jobid` 跟踪它何时就绪。",
+    "The thumbnails are queued for extraction. You can use `/api/jobs/{id}` to track progress, by looking at `notes->progress` and `notes->pages`.": "缩略图已排入提取队列。可以用 `/api/jobs/{id}` 跟踪进度，查看 `notes->progress` 与 `notes->pages`。",
+    "The thumbnail is queued for extraction. Use `/api/jobs/{id}` to track when your thumbnail is ready.": "缩略图已排入提取队列。用 `/api/jobs/{id}` 跟踪它何时就绪。",
     "The token, including its secret under `data.token`.": "该令牌，密钥在 `data.token` 下。",
     "Which items started, and which were skipped and why.": "哪些项启动了、哪些被跳过以及原因。",
     "Unprocessable Entity": "无法处理的实体",
@@ -453,9 +453,6 @@
       "summary": "获取全部分类",
       "description": "获取服务端保存的全部分类。"
     },
-    "getDuplicates": {
-      "summary": "读取所有已存储的重复组，把 ID 解析成当前的档案元数据，并剔除已失效的条目"
-    },
     "getFacets": {
       "summary": "列出活动记录的筛选项",
       "description": "日志中出现过的操作类型与操作者，各自带计数——这样客户端可以按「实际存在的内容」来构建筛选界面，而不是按一份写死的列表。\n\n与列表端点一样，范围限定为调用者可见的内容：只有当调用者有权读取某操作者的记录时，该操作者才会出现。"
@@ -661,14 +658,6 @@
     "lookup": {
       "summary": "查询"
     },
-    "minionJobDetail": {
-      "summary": "获取 Minion 任务的完整状态",
-      "description": "获取一个 Minion 任务的状态。  \n这个 API 主要供内部使用，但你可以用它来获取插件执行、URL 下载这类任务的详细状态。"
-    },
-    "minionJobStatus": {
-      "summary": "获取 Minion 任务的基本状态",
-      "description": "给定 Minion 任务 ID，检查它是成功还是失败。  \nMinion 任务用于缩略图、缓存预热、处理新进来的文件等各种场合。  \n对部分任务，你可以查看 notes 字段获取进度信息。详见 https://docs.mojolicious.org/Minion/Guide#Job-progress 。"
-    },
     "opensearchXml": {
       "summary": "OpenSearch 描述文档"
     },
@@ -727,19 +716,12 @@
     "queueImportLegacy": {
       "summary": "导入调用者直接上传的 LANraragi（或 LANrurugi）备份 JSON 文件——不需要实例在线"
     },
-    "queueMinionJob": {
-      "summary": "排入一个 Minion 任务",
-      "description": "按指定的类型和参数排入一个任务。  \n可用的任务类型及各自所需参数见 LANraragi::Utils::Minion 。  \n\n对于某个任务类型在给定服务端版本上是否存在，并没有 API 契约，所以除非你有充分理由，否则不建议使用它。  "
-    },
     "queueRestoreJob": {
       "summary": "排入一个恢复任务",
       "description": "排入一个 Minion 任务，从备份 JSON 文件恢复。  \n用返回的任务 ID 查看进度。"
     },
     "queueStream": {
       "summary": "推送下载队列项状态变化的 SSE 端点（`GET /download_queue/stream`）"
-    },
-    "rebuildIndex": {
-      "summary": "重建索引"
     },
     "recordLocalTranslation": {
       "summary": "记录浏览器用它自己的本地模型得到的译文（T049a）"
@@ -808,7 +790,7 @@
       "summary": "保存"
     },
     "scanDuplicates": {
-      "summary": "把重复扫描排入后台任务（对应 legacy 的 `/api/minion/find_duplicates/queue`）"
+      "summary": "把重复扫描排入后台任务"
     },
     "searchArchiveIds": {
       "summary": "搜索档案 ID",
@@ -997,9 +979,8 @@
     "putHoverPageOrder": "不记入活动日志——属于仅影响显示的偏好，与 `settings.rs` 自己的 `theme` 字段采取的姿态相同（同样没有 `record_manual` 调用）。",
     "getOnlyMatchingBookmarks": "`GET /bookmarks/only-matching`——已保存的「只显示自身匹配 `q` 的书签」偏好（从未设置过时为 `false`，与历史上一直显示全部的行为一致）。",
     "putOnlyMatchingBookmarks": "不记入活动日志——与 `put_hover_page_order` 相同的「仅影响显示」姿态。",
-    "getDuplicates": "读取所有已存储的重复组，把 ID 解析成当前的档案元数据，并剔除自扫描以来已消失（被删除）的条目——与 legacy 在 `Controller/Duplicates.pm::index` 中的自愈行为一致（若剔除后组成员少于 2 个就丢弃整组，否则只移除消失的 ID 并重写该组）。",
     "clearDuplicates": "`DELETE /database/duplicates`——对应 legacy 同一页面路由上的 `?delete=1` 参数。",
-    "scanDuplicates": "把扫描排入后台任务（对应 legacy 的 `/api/minion/find_duplicates/queue` 是由 Minion 承载而非同步执行），因为对每一对档案做哈希是 O(n²)，不该阻塞请求。",
+    "scanDuplicates": "把扫描排入后台任务，因为对每一对档案做哈希是 O(n²)，不该阻塞请求。",
     "queueImportLegacy": "导入调用者直接上传的 LANraragi（或 LANrurugi）备份 JSON 文件——不连接任何远端 Redis 实例（原因见 `lanrurugi_backup::import_legacy` 自身的模块文档：官方 LANraragi Docker 镜像默认从不把它内置的 Redis 暴露到容器外）。与上面的 `queue_restore` 是相同的 multipart 文件上传形态，但这里刻意做成独立的 handler/解析/持久化路径，而不是 `queue_restore` 的一个变体——尽管两者的 JSON 形状表面相似却绝不能共用代码，原因见 `import_legacy` 自身的文档。",
     "importLegacyCount": "本实例一共执行过多少次 LANraragi 导入——前端在展示导入界面之前会读它，以便在第 2 次及以后的导入时给出提醒（「你之前做过这个——建议先做一次完整备份」），而不必等导入本身完成。只读，与 `queue_import_legacy` 自己的递增（在真实导入完成后发生）分开，与 `ImportSnapshotRepository::import_count` 自身的读/增分离一致。",
     "listImportSnapshots": "按时间倒序的元数据列表（不含 `document` 内容——见 `ImportSnapshotRepository::list_metadata` 自身的文档），供备份页面那个「时光机」式回滚点选择器使用。",

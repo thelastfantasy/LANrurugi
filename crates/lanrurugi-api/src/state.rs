@@ -188,7 +188,7 @@ pub struct AppState {
     /// every "自动运行"/enabled metadata plugin on each newly-catalogued archive id (matching
     /// legacy's own `Shinobu.pm::add_new_file` → `exec_enabled_plugins_on_file`) — carried on
     /// `AppState` itself so every call site that starts/restarts the watcher or a full scan
-    /// (`shinobu.rs`, `database.rs::rebuild_index`, `main.rs`'s own startup scan) can hand the
+    /// (`shinobu.rs`, the LANraragi import's rebuild in `database.rs`, `main.rs`'s own startup scan) can hand the
     /// *same* long-lived consumer a clone of this one sender, rather than each spawning its own
     /// short-lived, redundant consumer task.
     pub new_archive_tx: tokio::sync::mpsc::UnboundedSender<lanrurugi_scanner::events::IngestEvent>,

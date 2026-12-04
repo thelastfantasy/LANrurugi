@@ -8,7 +8,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use lanrurugi_api_docgen::legacy::{self, LegacyLayer};
 use lanrurugi_api_docgen::merge::{self, SchemaSource};
 use lanrurugi_api_docgen::scan::handlers::FnLookup;
 use lanrurugi_api_docgen::scan::{FnInfo, HttpMethod, RouteRecord};
@@ -67,8 +66,8 @@ fn route(path: &str, method: HttpMethod, handler: &str) -> RouteRecord {
     }
 }
 
-fn empty_layers() -> (LegacyLayer, SidecarLayer) {
-    (LegacyLayer::default(), SidecarLayer::default())
+fn empty_layers() -> SidecarLayer {
+    SidecarLayer::default()
 }
 
 /// A policy that reaches everything the fixtures register under `/api`.
@@ -205,115 +204,7 @@ components:
     assert!(layer.schemas.contains_key("Thing"));
 }
 
-#[test]
-fn sidecar_schema_colliding_with_an_upstream_schema_fails_at_merge() {
-    let routes = vec![route("/api/thing", HttpMethod::Get, "list_things")];
-
-    let mut legacy = LegacyLayer::default();
-    legacy
-        .schemas
-        .insert("Thing".to_string(), json!({ "type": "object" }));
-
-    let mut sidecar = SidecarLayer::default();
-    sidecar
-        .schemas
-        .insert("Thing".to_string(), json!({ "type": "string" }));
-
-    let fns = no_fns();
-    let error = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns))
-        .expect_err("a silent schema override must fail");
-    assert!(format!("{error:#}").contains("Thing"));
-}
-
 // ── precedence ──────────────────────────────────────────────────────────────
-
-#[test]
-fn a_fragment_replaces_an_upstream_operation_whole() {
-    let routes = vec![route("/api/search", HttpMethod::Get, "search")];
-
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
-        ("/api/search".to_string(), HttpMethod::Get),
-        json!({
-            "summary": "Upstream's summary",
-            "description": "Upstream's description",
-            "security": [],
-            "parameters": [ { "name": "category", "in": "query" } ],
-            "responses": { "200": { "description": "from upstream" } },
-        }),
-    );
-
-    let mut sidecar = SidecarLayer::default();
-    sidecar.operations.insert(
-        ("/api/search".to_string(), HttpMethod::Get),
-        json!({
-            "summary": "LANrurugi's summary",
-            "responses": { "200": { "description": "from the sidecar" } },
-        }),
-    );
-
-    let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
-    let op = merged
-        .operations
-        .get(&("/api/search".to_string(), HttpMethod::Get))
-        .expect("operation present");
-
-    assert_eq!(op.source, SchemaSource::Sidecar);
-    assert_eq!(op.value["summary"], json!("LANrurugi's summary"));
-    // Whole-operation replacement: upstream's `parameters` are gone, not merged in.
-    assert!(op.value.get("parameters").is_none());
-    assert_eq!(merged.coverage.by_source.get("sidecar").copied(), Some(1));
-    assert_eq!(merged.coverage.by_source.get("legacy").copied(), None);
-}
-
-#[test]
-fn a_fragment_may_add_a_method_to_an_upstream_path_without_disturbing_the_others() {
-    let routes = vec![
-        route("/api/things", HttpMethod::Get, "list_things"),
-        route("/api/things", HttpMethod::Post, "create_thing"),
-    ];
-
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
-        ("/api/things".to_string(), HttpMethod::Get),
-        json!({
-            "summary": "List things",
-            "responses": { "200": { "description": "from upstream" } },
-        }),
-    );
-
-    let mut sidecar = SidecarLayer::default();
-    sidecar.operations.insert(
-        ("/api/things".to_string(), HttpMethod::Post),
-        json!({
-            "summary": "Create a thing",
-            "responses": { "201": { "description": "created" } },
-        }),
-    );
-
-    let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
-
-    assert_eq!(
-        merged
-            .operations
-            .get(&("/api/things".to_string(), HttpMethod::Get))
-            .expect("get present")
-            .source,
-        SchemaSource::Legacy
-    );
-    assert_eq!(
-        merged
-            .operations
-            .get(&("/api/things".to_string(), HttpMethod::Post))
-            .expect("post present")
-            .source,
-        SchemaSource::Sidecar
-    );
-    assert_eq!(merged.coverage.by_source.get("legacy").copied(), Some(1));
-    assert_eq!(merged.coverage.by_source.get("sidecar").copied(), Some(1));
-}
 
 #[test]
 fn a_route_no_layer_describes_is_still_emitted_and_marked() {
@@ -326,8 +217,8 @@ fn a_route_no_layer_describes_is_still_emitted_and_marked() {
         doc: Some("Every thing, newest first.\n\nMore detail follows.".to_string()),
     }];
 
-    let (legacy, sidecar) = empty_layers();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let sidecar = empty_layers();
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
     let op = merged
         .operations
         .get(&("/api/thing".to_string(), HttpMethod::Get))
@@ -350,135 +241,14 @@ fn a_route_no_layer_describes_is_still_emitted_and_marked() {
 
 // ── upstream layer ──────────────────────────────────────────────────────────
 
-#[test]
-fn upstream_layer_prefixes_paths_from_its_own_servers_entry_and_reports_the_rest() {
-    let scratch = Scratch::new();
-    let legacy_path = scratch.write(
-        "legacy.yaml",
-        r#"
-openapi: 3.1.0
-info:
-  title: Whatever
-  version: 0.0.0
-  license: { name: MIT, identifier: MIT }
-servers:
-  - url: https://example.invalid/some-prefix
-tags:
-  - name: search
-    description: Perform searches.
-paths:
-  "/search":
-    get:
-      summary: Search
-      security: []
-      x-mojo-to: api-search#handle_api
-      operationId: searchArchives
-      responses:
-        "200": { description: results }
-  "/gone":
-    get:
-      summary: Only upstream has this
-      responses:
-        "200": { description: gone }
-components:
-  schemas:
-    ServerInfo:
-      type: object
-"#,
-    );
-
-    let routes = vec![route("/some-prefix/search", HttpMethod::Get, "search")];
-    let layer = legacy::load(&legacy_path, &routes).expect("load");
-
-    assert_eq!(layer.prefix, "/some-prefix");
-    let op = layer
-        .operations
-        .get(&("/some-prefix/search".to_string(), HttpMethod::Get))
-        .expect("shared path carried over under the derived prefix");
-    assert!(
-        op.get("security").is_none(),
-        "per-operation security is dropped"
-    );
-    assert!(
-        op.get("x-mojo-to").is_none(),
-        "upstream controller names are dropped"
-    );
-    assert_eq!(op["summary"], json!("Search"));
-
-    assert_eq!(
-        layer.upstream_only_paths,
-        vec!["/some-prefix/gone".to_string()]
-    );
-    assert!(layer.schemas.contains_key("ServerInfo"));
-    // Upstream's tag prose is carried, but only for tags an operation actually uses — the upstream
-    // document declares tags for paths this server does not serve, and emitting those would render
-    // empty groups in the reference.
-    assert_eq!(
-        layer.tag_descriptions.get("search").map(String::as_str),
-        Some("Perform searches.")
-    );
-}
-
-#[test]
-fn upstream_document_in_a_different_dialect_is_refused() {
-    let scratch = Scratch::new();
-    let path = scratch.write(
-        "legacy.yaml",
-        r#"
-openapi: 3.0.0
-info: { title: Old, version: 1.0.0 }
-paths: {}
-"#,
-    );
-
-    let error = legacy::load(&path, &[]).expect_err("a different dialect must not be translated");
-    assert!(format!("{error:#}").contains("3.0.0"));
-}
-
-#[test]
-fn upstream_method_we_do_not_serve_is_reported_separately() {
-    let scratch = Scratch::new();
-    let path = scratch.write(
-        "legacy.yaml",
-        r#"
-openapi: 3.1.0
-info: { title: Whatever, version: 0.0.0 }
-servers: [ { url: https://example.invalid/api } ]
-paths:
-  "/thing":
-    get:
-      responses: { "200": { description: ok } }
-    delete:
-      responses: { "200": { description: ok } }
-"#,
-    );
-
-    let routes = vec![route("/api/thing", HttpMethod::Get, "list_things")];
-    let layer = legacy::load(&path, &routes).expect("load");
-
-    assert!(layer.upstream_only_paths.is_empty());
-    assert_eq!(
-        layer.upstream_only_operations,
-        vec!["DELETE /api/thing".to_string()]
-    );
-    assert_eq!(layer.operations.len(), 1);
-}
-
 // ── coverage and integrity ──────────────────────────────────────────────────
 
 #[test]
 fn coverage_accounts_for_every_route_exactly_once() {
     let routes = vec![
-        route("/api/from-legacy", HttpMethod::Get, "a"),
         route("/api/from-sidecar", HttpMethod::Get, "b"),
         route("/api/from-nowhere", HttpMethod::Get, "c"),
     ];
-
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
-        ("/api/from-legacy".to_string(), HttpMethod::Get),
-        json!({ "responses": { "200": { "description": "ok" } } }),
-    );
 
     let mut sidecar = SidecarLayer::default();
     sidecar.operations.insert(
@@ -487,11 +257,10 @@ fn coverage_accounts_for_every_route_exactly_once() {
     );
 
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
 
-    assert_eq!(merged.coverage.routes_registered, 3);
-    assert_eq!(merged.coverage.routes_described, 3);
-    assert_eq!(merged.coverage.by_source.get("legacy").copied(), Some(1));
+    assert_eq!(merged.coverage.routes_registered, 2);
+    assert_eq!(merged.coverage.routes_described, 2);
     assert_eq!(merged.coverage.by_source.get("sidecar").copied(), Some(1));
     assert_eq!(merged.coverage.by_source.get("none").copied(), Some(1));
 
@@ -508,9 +277,9 @@ fn operation_ids_are_unique_even_when_handlers_share_a_name() {
     b.module = "b".to_string();
 
     let routes = vec![a, b];
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
 
     let ids = operation_ids(&merged);
     assert_eq!(ids.len(), 2);
@@ -522,9 +291,9 @@ fn operation_ids_are_unique_even_when_handlers_share_a_name() {
 #[test]
 fn tags_default_to_the_module_and_the_document_collects_them() {
     let routes = vec![route("/api/thing", HttpMethod::Get, "list_things")];
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
 
     assert!(merged.tags.contains("thing"));
 }
@@ -533,15 +302,14 @@ fn tags_default_to_the_module_and_the_document_collects_them() {
 fn an_operation_that_arrives_without_responses_gets_a_valid_placeholder() {
     let routes = vec![route("/api/thing", HttpMethod::Get, "list_things")];
 
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
+    let mut sidecar = SidecarLayer::default();
+    sidecar.operations.insert(
         ("/api/thing".to_string(), HttpMethod::Get),
         json!({ "summary": "No responses declared" }),
     );
 
-    let sidecar = SidecarLayer::default();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
     let op = merged
         .operations
         .get(&("/api/thing".to_string(), HttpMethod::Get))
@@ -562,9 +330,9 @@ fn an_operation_that_arrives_without_responses_gets_a_valid_placeholder() {
 fn assemble_with(routes: Vec<RouteRecord>, policy_text: &str) -> Value {
     use lanrurugi_api_docgen::access_notes::AccessNotes;
     use lanrurugi_api_docgen::policy::Policy;
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
     let policy = Policy::parse(policy_text).expect("policy");
     lanrurugi_api_docgen::emit::assemble(&merged, &policy, &AccessNotes::default(), "0.0.0")
 }
@@ -652,11 +420,10 @@ fn a_guest_visible_route_is_marked_rather_than_called_public() {
 
 #[test]
 fn a_route_the_policy_never_mentions_fails_the_gate() {
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
     let merged = merge::merge(
         &[route("/api/forgotten", HttpMethod::Get, "forgotten")],
-        legacy,
         sidecar,
         &FnLookup::new(&fns),
     )
@@ -675,11 +442,10 @@ fn a_route_the_policy_never_mentions_fails_the_gate() {
 
 #[test]
 fn a_route_only_denied_fails_the_gate() {
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
     let merged = merge::merge(
         &[route("/api/locked", HttpMethod::Get, "locked")],
-        legacy,
         sidecar,
         &FnLookup::new(&fns),
     )
@@ -699,11 +465,10 @@ fn a_mutating_route_reachable_by_a_guest_token_fails_the_gate() {
     // The one invariant in this policy that is not default-allow. `token_guest` gets `GET` by
     // wildcard, so every mutating route must deny it explicitly; the previous version of this gate
     // asked a question the wildcards made unanswerable, and could never fire.
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
     let merged = merge::merge(
         &[route("/api/thing", HttpMethod::Post, "make_thing")],
-        legacy,
         sidecar,
         &FnLookup::new(&fns),
     )
@@ -724,11 +489,10 @@ fn a_mutating_route_reachable_by_a_guest_token_fails_the_gate() {
 
 #[test]
 fn a_guest_token_denied_the_mutating_method_passes() {
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
     let merged = merge::merge(
         &[route("/api/thing", HttpMethod::Post, "make_thing")],
-        legacy,
         sidecar,
         &FnLookup::new(&fns),
     )
@@ -740,52 +504,6 @@ fn a_guest_token_denied_the_mutating_method_passes() {
     .expect("policy");
 
     lanrurugi_api_docgen::validate::run(&merged, &policy).expect("gates pass");
-}
-
-#[test]
-fn the_upstream_key_marker_is_stripped_from_summaries() {
-    // Upstream prefixes "requires an API key" with 🔑. This document states the requirement in
-    // `security`, derived from the route policy — and for `POST /api/database/drop` the policy
-    // refuses every token role, so the marker was not merely redundant there but false.
-    let routes = vec![route(
-        "/api/database/drop",
-        HttpMethod::Post,
-        "drop_database",
-    )];
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
-        ("/api/database/drop".to_string(), HttpMethod::Post),
-        json!({ "summary": "\u{1f511} Drop the Database" }),
-    );
-    let sidecar = SidecarLayer::default();
-    let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
-
-    let summary = merged
-        .operations
-        .get(&("/api/database/drop".to_string(), HttpMethod::Post))
-        .and_then(|op| op.value.get("summary"))
-        .and_then(Value::as_str);
-    assert_eq!(summary, Some("Drop the Database"));
-}
-
-#[test]
-fn a_summary_without_the_marker_is_left_alone() {
-    let routes = vec![route("/api/thing", HttpMethod::Get, "list_things")];
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
-        ("/api/thing".to_string(), HttpMethod::Get),
-        json!({ "summary": "List  things" }),
-    );
-    let sidecar = SidecarLayer::default();
-    let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
-    let summary = merged
-        .operations
-        .get(&("/api/thing".to_string(), HttpMethod::Get))
-        .and_then(|op| op.value.get("summary"))
-        .and_then(Value::as_str);
-    assert_eq!(summary, Some("List  things"));
 }
 
 #[test]
@@ -856,9 +574,9 @@ fn access_notes_reach_the_document_as_their_own_field() {
     let notes = access_notes::load(&notes_path, &routes).expect("load notes");
     let _ = std::fs::remove_file(&notes_path);
 
-    let (legacy, sidecar) = empty_layers();
+    let sidecar = empty_layers();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
     let policy =
         Policy::parse("p, session, /api/*, *, allow\np, token_admin, /api/*, GET, allow\n")
             .expect("policy");
@@ -892,14 +610,13 @@ fn access_notes_also_reach_the_description_as_prose() {
     let notes = access_notes::load(&notes_path, &routes).expect("load notes");
     let _ = std::fs::remove_file(&notes_path);
 
-    let mut legacy = LegacyLayer::default();
-    legacy.operations.insert(
+    let mut sidecar = SidecarLayer::default();
+    sidecar.operations.insert(
         ("/api/activity".to_string(), HttpMethod::Get),
         json!({ "description": "A page of entries." }),
     );
-    let sidecar = SidecarLayer::default();
     let fns = no_fns();
-    let merged = merge::merge(&routes, legacy, sidecar, &FnLookup::new(&fns)).expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
     let policy = Policy::parse("p, session, /api/*, *, allow\n").expect("policy");
     let document = lanrurugi_api_docgen::emit::assemble(&merged, &policy, &notes, "0.0.0");
 
@@ -944,13 +661,7 @@ fn an_internal_operation_is_gated_but_not_published() {
         route("/api/thing", HttpMethod::Get, "list_things"),
     ];
     let fns = no_fns();
-    let merged = merge::merge(
-        &routes,
-        LegacyLayer::default(),
-        sidecar,
-        &FnLookup::new(&fns),
-    )
-    .expect("merge");
+    let merged = merge::merge(&routes, sidecar, &FnLookup::new(&fns)).expect("merge");
 
     assert!(merged
         .hidden
@@ -1001,12 +712,7 @@ fn an_internal_marker_that_is_not_a_boolean_fails() {
 
     let routes = vec![route("/api/panel", HttpMethod::Get, "panel")];
     let fns = no_fns();
-    let error = merge::merge(
-        &routes,
-        LegacyLayer::default(),
-        sidecar,
-        &FnLookup::new(&fns),
-    )
-    .expect_err("a typo must not silently publish an internal endpoint");
+    let error = merge::merge(&routes, sidecar, &FnLookup::new(&fns))
+        .expect_err("a typo must not silently publish an internal endpoint");
     assert!(format!("{error:#}").contains("x-internal"));
 }

@@ -58,7 +58,6 @@ import type {
   DownloadQueueItem,
   DownloadQueueListResponse,
   DuplicateCompare,
-  DuplicateGroup,
   DuplicateGroupsResponse,
   DuplicatePatchPick,
   DuplicatePatchResult,
@@ -2137,13 +2136,6 @@ export function useRecheckArchive() {
 export function useDropDatabase() {
   return useMutation({
     mutationFn: () => sendJson("POST", "/database/drop"),
-  })
-}
-
-export function useDuplicates() {
-  return useQuery({
-    queryKey: ["duplicates"],
-    queryFn: () => fetchJson<DuplicateGroup[]>("/database/duplicates"),
   })
 }
 

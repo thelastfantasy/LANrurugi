@@ -1,23 +1,11 @@
-//! Job-status API. Two contracts live here:
-//!
-//! - `/minion/*` (T071) — mimics legacy LANraragi's Minion job-status JSON shape for any
-//!   third-party tooling or legacy-derived frontend code that polls a specific, already-known job
-//!   ID by the legacy contract (`task`/`state`/`notes`/`error` + the detail stub fields). Shapes
-//!   verified against `~/LANraragi/tools/openapi.yaml`.
-//! - `/jobs` (the Background Job Console, `specs/002-job-console`) — additive, native-shape
-//!   endpoints (`id`/`name`/`state`/`progress`/`result`/`error`) with no legacy equivalent (see
-//!   `contracts/jobs-api.md` / research.md §1). List, clear-one, and clear-all-finished over the
-//!   existing in-process `lanrurugi_core::jobs::JobRegistry`.
-//!
-//! Both route groups share the same auth middleware: they're merged into the protected
-//! `lanrurugi_api::router()`, which `build_app` wraps with `require_api_key` (FR-008 — there is no
-//! unauthenticated `/minion`-style bypass; the middleware is exercised by the existing server-level
-//! auth coverage shared with every other protected endpoint, so it isn't re-tested per route here).
+//! The background-job console (`specs/002-job-console`): list, one job's state, clear one, and
+//! clear every finished job, over the in-process `lanrurugi_core::jobs::JobRegistry`. Merged into
+//! the protected `lanrurugi_api::router()`, so `require_api_key` covers every route.
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::get;
 use axum::Router;
 use lanrurugi_core::jobs::{ClearOutcome, JobState};
 use serde::Deserialize;
@@ -28,13 +16,8 @@ use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        // Legacy-mimicking contract — left untouched (constitution Principle II).
-        .route("/minion/{jobid}", get(job_status))
-        .route("/minion/{jobid}/detail", get(job_detail))
-        .route("/minion/{jobname}/queue", post(queue_job))
-        // Native job-console contract (additive — contracts/jobs-api.md).
         .route("/jobs", get(list_jobs).delete(clear_finished_jobs))
-        .route("/jobs/{id}", delete(clear_job))
+        .route("/jobs/{id}", get(job_status).delete(clear_job))
 }
 
 fn state_str(state: JobState) -> &'static str {
@@ -46,6 +29,8 @@ fn state_str(state: JobState) -> &'static str {
     }
 }
 
+/// `GET /jobs/{id}` — one job's state, for a caller waiting on it (`waitForJob`). `state` is
+/// `inactive` (queued) / `active` / `finished` / `failed`; `notes` is the result once finished.
 async fn job_status(State(state): State<AppState>, Path(jobid): Path<String>) -> Response {
     match state.jobs.get(&jobid).await {
         Some(job) => axum::Json(json!({
@@ -55,48 +40,7 @@ async fn job_status(State(state): State<AppState>, Path(jobid): Path<String>) ->
             "error": job.error,
         }))
         .into_response(),
-        None => not_found("minion_job_status", format!("Job {jobid} not found.")),
-    }
-}
-
-async fn job_detail(State(state): State<AppState>, Path(jobid): Path<String>) -> Response {
-    match state.jobs.get(&jobid).await {
-        Some(job) => axum::Json(json!({
-            "id": job.id,
-            "task": job.name,
-            "state": state_str(job.state),
-            "result": job.result,
-            "error": job.error,
-            "notes": {},
-            "args": [],
-            "attempts": 1,
-            "children": [],
-            "parents": [],
-            "priority": 0,
-            "queue": "default",
-            "retries": 0,
-        }))
-        .into_response(),
-        None => not_found("minion_job_detail", format!("Job {jobid} not found.")),
-    }
-}
-
-/// Legacy's own docs disclaim any real contract here ("no API contract in place for whether a Job
-/// type exists on a given server version"). LANrurugi honors that by only actually dispatching job
-/// names it has real handlers for; anything else is a clear 400 rather than a job that reports
-/// "finished" without doing anything.
-async fn queue_job(State(state): State<AppState>, Path(jobname): Path<String>) -> Response {
-    match jobname.as_str() {
-        "regen_all_thumbnails" => {
-            let job_id = state.jobs.create(&jobname).await;
-            axum::Json(json!({ "operation": "queue_minion_job", "success": 1, "job": job_id }))
-                .into_response()
-        }
-        _ => error(
-            StatusCode::BAD_REQUEST,
-            "queue_minion_job",
-            format!("Unsupported job type {jobname:?} in this version."),
-        ),
+        None => not_found("job_status", format!("Job {jobid} not found.")),
     }
 }
 

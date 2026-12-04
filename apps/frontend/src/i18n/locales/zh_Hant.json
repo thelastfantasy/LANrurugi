@@ -1736,5 +1736,6 @@
   "upload.queueErrorNetwork": "網路錯誤",
   "upload.queueErrorDuplicate": "重複或已存在",
   "upload.queueErrorStorage": "寫入或校驗失敗",
-  "upload.queueErrorOther": "其他錯誤"
+  "upload.queueErrorOther": "其他錯誤",
+  "activity.actionType.database.upgrade": "升級書庫資料"
 }

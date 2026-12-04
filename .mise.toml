@@ -273,38 +273,6 @@ description = "Generate the API reference document (apps/docs-site/public/openap
 # specs/011-api-docs-site/contracts/docgen-cli.md are all reachable from here.
 run = "scripts/cargo-container-run.sh cargo run -p lanrurugi-api-docgen -- \"$@\""
 
-[tasks.docs-vendor-legacy]
-description = "Refresh the vendored upstream LANraragi OpenAPI document (docs/api/legacy-openapi.yaml). Run this deliberately and review the diff — the generated reference's compatibility surface comes from that file."
-# Provenance header is regenerated with the body so the recorded fetch date cannot go stale
-# unnoticed; the body itself is kept byte-for-byte so a diff against upstream stays meaningful.
-run = """
-#!/usr/bin/env bash
-set -euo pipefail
-url="https://raw.githubusercontent.com/Difegue/LANraragi/dev/tools/openapi.yaml"
-tmp="$(mktemp)"
-curl -fsSL --max-time 120 "$url" -o "$tmp"
-{
-  printf '# VENDORED — do not hand-edit.\\n'
-  printf '#\\n'
-  printf '# Upstream: https://github.com/Difegue/LANraragi/blob/dev/tools/openapi.yaml\\n'
-  printf '# Fetched:  %s (refresh with `mise run docs-vendor-legacy`)\\n' "$(date -u +%Y-%m-%d)"
-  printf '# Licence:  MIT (see the upstream repository'"'"'s LICENSE)\\n'
-  printf '#\\n'
-  printf '# This is LANraragi'"'"'s own description of its REST API, kept verbatim so the two can be\\n'
-  printf '# diffed. It is the base documentation layer for every endpoint the two projects share:\\n'
-  printf '# `lanrurugi-api-docgen` reads it, rewrites only the path prefix (from the `servers` entry\\n'
-  printf '# below) and drops the auth section, and uses the rest of each operation as-is rather than\\n'
-  printf '# re-writing a description that already exists and is already accurate.\\n'
-  printf '#\\n'
-  printf '# It is vendored rather than fetched at build time so that generation is offline and\\n'
-  printf '# reproducible: an upstream edit must never silently change what this project publishes.\\n'
-  printf '\\n'
-  cat "$tmp"
-} > docs/api/legacy-openapi.yaml
-rm -f "$tmp"
-echo "wrote docs/api/legacy-openapi.yaml — review the diff before committing."
-"""
-
 [tasks.changelog]
 description = "Preview the release notes for the next tag (bilingual when DEEPSEEK_API_KEY is set), written to release-notes.md — the GitHub release body is what the app's upgrade overlay renders"
 # Same generator `native-release.yml` runs on a tag, so a local preview is exactly what will ship.

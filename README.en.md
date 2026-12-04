@@ -13,8 +13,10 @@ A self-hosted manga / doujinshi library manager. Rust backend, React frontend, a
 
 ## Relationship to LANraragi
 
-LANrurugi keeps LANraragi's library layout, tag syntax and HTTP API, so existing clients, readers and
-migration flows keep working — mount the same manga directory and import a backup JSON. The rewrite is
+To move from LANraragi, export a backup JSON there, mount the same manga directory, and import it under
+Settings → Backup & Restore → Import from LANraragi; the tag syntax is the same. LANrurugi does not read or
+write LANraragi's Redis, and its HTTP API is not guaranteed to stay compatible with LANraragi's (clients
+written for LANraragi may need changes); data moves from LANraragi to LANrurugi, not back. The rewrite is
 about speed and reliability: Rust + Tokio lets CPU-bound paths (thumbnails, OCR, image comparison) use
 every core, and moving downloads out of the plugin sandbox into the host process is what makes byte-level
 progress and per-domain rate limits possible. For the item-by-item comparison (including deliberate

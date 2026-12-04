@@ -1,6 +1,27 @@
 <!--
 Sync Impact Report
 ===================
+Version change: 1.10.0 → 2.0.0 (MAJOR — Principles I and II redefined, issue #445)
+Modified principles:
+- I. "Legacy Data & User-Trust Compatibility" → "User Data Continuity, Not Legacy Compatibility":
+  the only way in from LANraragi is importing its exported JSON backup; no direct takeover of a
+  LANraragi Redis; compatibility-only data (legacy-format copies, rollback backup keys) and runtime
+  legacy read paths are removed; a stored-shape change converts everything once at startup after a
+  backup, and the runtime reads only the new shape (replaces "legacy algorithm stays readable").
+- II. "API Contract Fidelity (Phase 1)" → "API Contract Ownership": LANraragi REST compatibility
+  is no longer promised; existing endpoints may change shape without a versioned surface, provided
+  the OpenAPI document changes with them and breaking changes are named in the release notes.
+Other sections updated to match: Principle III performance bullet, Principle VII UI bullet,
+Technology Stack (data store, archive identity algorithm, newtype-ID DTO example), Engineering
+Workflow (migration, breaking-change sign-off), Governance (MAJOR example).
+Templates: .specify/templates/*.md reference principles by the Constitution Check gate only; no
+wording depends on the old Principle I/II text — no change needed.
+Follow-up (outside this file): CLAUDE.md, README.md, docs/comparison-with-lanraragi.md and
+docs/architecture.md still describe reusing LANraragi's Redis, third-party client compatibility
+and rollback; they are updated by the #445 feature (spec 033), together with the code.
+
+Previous amendment
+------------------
 Version change: 1.9.0 → 1.10.0 (MINOR — the 1.9.0 bullet extended, nothing removed)
 Added (2026-11-19): shared library directories in Principle III's "Changing a stored record"
 bullet. A bucket directory pruned the moment it emptied was removed between another task's
@@ -79,47 +100,42 @@ Follow-up TODOs:
 
 ## Core Principles
 
-### I. Legacy Data & User-Trust Compatibility (NON-NEGOTIABLE)
+### I. User Data Continuity, Not Legacy Compatibility (NON-NEGOTIABLE)
 
-LANrurugi is a from-scratch Rust + React reimplementation of LANraragi, but it MUST remain a
-drop-in continuation of a user's existing library, not a fresh start. Concretely:
+LANrurugi is a from-scratch Rust + React successor to LANraragi, not a compatible replacement for
+it. A user's library MUST survive every upgrade intact; LANraragi's own storage MUST NOT shape how
+LANrurugi stores anything. Concretely:
 
-- Existing Redis-stored data (archive records, tags, categories, reading progress, thumbnails,
-  tankoubon groupings, configuration) produced by legacy LANraragi MUST remain readable by
-  LANrurugi without requiring a destructive migration as a precondition for basic operation.
-- Any change to a core identity or integrity algorithm inherited from LANraragi (e.g. archive ID
-  computation) MUST preserve read-compatibility with data already produced by the legacy
-  algorithm. A new/improved algorithm may become the default for newly scanned content, but it
-  MUST ship alongside an explicit, user-triggered migration ("rebuild index") path before the
-  legacy algorithm is ever removed — it MUST NOT be silently swapped in place.
-- Known behavioral quirks of the legacy implementation that are being deliberately fixed (e.g.
-  the SHA-1-of-first-512KB archive ID causing false duplicate-merging of distinct archives that
-  share a leading byte range) MUST be fixed going forward without breaking reads of data already
-  keyed under the old behavior. Fixes are additive/opt-in upgrades, not silent rewrites of
-  existing identities.
-- Rationale: the target users already have years of tagging, favorites, and reading-progress
-  history in Redis. Silently invalidating that data is the single largest adoption risk for this
-  project and is treated as a correctness bug, not a migration inconvenience.
+- The one way in from LANraragi is importing the JSON backup LANraragi exports (Settings → Backup
+  & Restore → import from LANraragi). Pointing LANrurugi at a LANraragi Redis is not supported, and
+  whether LANraragi can read LANrurugi's data is out of scope.
+- Data and code that exist only for LANraragi compatibility MUST NOT be kept: legacy-format copies
+  written alongside the real record, backup keys kept only to allow a rollback to an older
+  version, and runtime read paths for legacy shapes. The import converts everything to
+  LANrurugi's own shapes on the way in; runtime code reads only those.
+- A library that already exists — including one an early LANrurugi version took over directly from
+  a LANraragi Redis — MUST NOT lose data on upgrade. Any change to a stored shape, key or identity
+  (archive ID included) MUST convert all existing data once, at startup, before the server takes
+  requests, after writing a backup of what it converts; afterwards the runtime reads only the new
+  shape. A shape changes in one release: there is no period where both are read.
+- Rationale: users keep years of tags, progress and bookmarks here, so losing any of it is a
+  correctness bug. Carrying LANraragi's shapes forward, on the other hand, cost Redis memory and a
+  second read path in every component that touched them, for a rollback nobody performs.
 
-### II. API Contract Fidelity (Phase 1)
+### II. API Contract Ownership
 
-The Rust backend MUST honor the existing LANraragi REST API contract (as documented in
-`tools/openapi.yaml` in the legacy repository) for the duration of Phase 1: same endpoints,
-request/response shapes, and API-key authentication semantics. Third-party clients that already
-integrate with LANraragi (e.g. Tachiyomi/Mihon extensions, community scripts, OPDS readers) MUST
-continue to work against LANrurugi without modification.
+LANrurugi owns its `/api` contract. It does not promise compatibility with LANraragi's REST API or
+with clients written for it (Tachiyomi/Mihon extensions, OPDS readers, community scripts).
 
-- Deliberate breaking changes to request/response shape MUST be introduced as a new, explicitly
-  versioned API surface (e.g. `/api/v2/...`) rather than silently altering the existing `/api`
-  paths relied upon by the ecosystem.
-- New, LANrurugi-only functionality MAY freely add new endpoints; this principle constrains
-  changes to *existing* endpoints only.
-
-(Note, added pre-release: this project has deliberately broken this principle's API-key
-authentication-semantics clause ahead of its 1.0 release — legacy's Bearer-base64(apikey)/`?key=`
-mechanisms were removed in favor of a first-party token system; third-party clients relying on
-that legacy auth scheme are no longer guaranteed to work without modification. Endpoint
-shapes/paths themselves are unaffected.)
+- Existing endpoints MAY change shape when LANrurugi needs them to; no versioned parallel surface
+  (`/api/v2/...`) is required for that.
+- Every change MUST land together with its OpenAPI documentation (`lanrurugi-api-docgen` and
+  `docs/api/sidecar/`), and a change that breaks an existing caller MUST say so in the release
+  notes (`docs/dev/commits.md`). LANraragi's `docs/api/legacy-openapi.yaml` is not a source of field
+  documentation.
+- Rationale: holding every endpoint to another project's contract froze shapes this project has
+  outgrown (comma-joined tag strings, LANraragi-era authentication), while the clients it protected
+  can be pointed at LANrurugi's own documented API.
 
 ### III. Resource-Conscious, Genuinely Concurrent Single-Process Architecture
 
@@ -136,7 +152,7 @@ the legacy Perl implementation had none, not just a byproduct of switching langu
   over embedding a full browser-grade JS engine (V8) directly inside the main server process.
 - Performance-sensitive paths (archive scanning, hashing, thumbnail generation) SHOULD prefer
   algorithms/libraries with real-world throughput advantages (e.g. BLAKE3 over SHA-1/256 for new
-  hashing work) but MUST NOT be chosen at the expense of Principle I (data compatibility).
+  hashing work) but MUST NOT be chosen at the expense of Principle I (user data continuity).
 - **Concurrency is a first-class design goal, planned in Phase 1, not deferred.** Weak
   parallelism was a named, concrete weakness of the legacy implementation (Perl's interpreter-level
   threading limitations meant bulk work — library scans, hashing, thumbnailing — ran effectively
@@ -265,10 +281,9 @@ requirements specific to reproducing an existing, already-shipped UI.
   never rendered at all.
 - **UI ported from real legacy LANraragi (an icon, a layout region, a component's markup structure)
   MUST be verified against the real legacy reference's own computed styles/DOM, not eyeballed from
-  a screenshot or read from CSS source.** Phase 1's premise is that this is a drop-in continuation
-  of a user's existing experience (Principles I and II already establish this for data and API
-  compatibility); the same continuity bar applies to the UI a user actually sees and interacts
-  with day to day, not just to the data underneath it. A screenshot comparison alone is not
+  a screenshot or read from CSS source.** Phase 1's premise is that this is a continuation of a
+  user's existing experience; the continuity bar Principle I sets for their data applies to the UI
+  a user actually sees and interacts with day to day. A screenshot comparison alone is not
   sufficient sign-off — subtle mismatches (an icon's size class, a few pixels of padding, a class-
   order dependency in a legacy CSS selector) are easy to miss by eye at screenshot scale but still
   real, user-visible drift from the reference. See this project's own `CLAUDE.md` for the concrete,
@@ -319,9 +334,10 @@ requirements specific to reproducing an existing, already-shipped UI.
   other blocking CPU-bound work) MUST be dispatched via `tokio::task::spawn_blocking` (or an
   equivalent bridge), never run directly on a Tokio worker thread, so bulk CPU-bound work cannot
   stall concurrent request handling. See Principle III.
-- **Data store**: Redis (via an async Rust Redis client), reused as-is from the legacy deployment
-  model — see Principle I. Introducing an additional relational/embedded store requires an
-  amendment to this constitution, not an ad-hoc decision in a feature plan.
+- **Data store**: Redis (via an async Rust Redis client). Key names inherited from LANraragi
+  (`LRR_*`) that LANrurugi itself still reads are its own data, not compatibility data; renaming
+  them is optional. Introducing an additional relational/embedded store requires an amendment to
+  this constitution, not an ad-hoc decision in a feature plan.
 - **Frontend**: React 19 + TypeScript, built with Vite, styled with Tailwind CSS, shipped as a
   static SPA served by the Axum backend. State/data layer: Zustand for client state, TanStack
   Query for server-state synchronization and caching. Package manager: `pnpm`, using its
@@ -368,16 +384,16 @@ requirements specific to reproducing an existing, already-shipped UI.
   every new call site in the meantime. The newtype MUST stay `#[serde(transparent)]` (or
   equivalent) so the wire/storage representation is unaffected — this is a compile-time safety
   measure, not a data-shape change — and MUST NOT be introduced into pure external wire-format DTOs
-  (e.g. a backup-export JSON record, an HTTP response shape already fixed by Principle II) where a
+  (e.g. a backup-export JSON record, an HTTP response shape documented in the OpenAPI document) where a
   plain `String` field is the correct, deliberate choice; the newtype belongs at the
   domain/repository layer where cross-entity mixups are actually possible, converted explicitly at
   the DTO boundary.
-- **Archive identity algorithm**: new scans use a "size-aware" fingerprint —
-  `hash(first 512KB of file bytes ++ u64 big-endian file size)` — as the default going forward.
-  Legacy `SHA-1(first 512KB)` remains supported as a read-compatible fallback for data migrated
-  from LANraragi, per Principle I. The specific hash function (e.g. BLAKE3) is an implementation
-  detail to be finalized in Phase 1 planning, but the byte-layout (content sample, then size,
-  fixed-width big-endian) is fixed by this constitution.
+- **Archive identity algorithm**: archive IDs use a "size-aware" fingerprint —
+  `hash(first 512KB of file bytes ++ u64 big-endian file size)`. LANraragi's `SHA-1(first 512KB)`
+  IDs are converted when a LANraragi backup is imported, and any still in an existing library are
+  converted once at upgrade (Principle I); the runtime does not recognise the old algorithm. The
+  specific hash function (e.g. BLAKE3) is an implementation detail, but the byte-layout (content
+  sample, then size, fixed-width big-endian) is fixed by this constitution.
 - **LLM provider abstraction (Phase 2)**: internal translation-request/response types are modeled
   on the OpenAI Chat Completions shape as the common denominator (also covers Ollama via its
   OpenAI-compatible `/v1` endpoint); a distinct adapter handles Anthropic's native Messages API
@@ -411,12 +427,12 @@ requirements specific to reproducing an existing, already-shipped UI.
   surfaced real discrepancies this way (e.g. the true archive-ID algorithm, and Shinobu's
   silent-merge behavior on ID collision) — assumptions here have repeatedly been wrong in ways
   that would have broken user data or product decisions if uncorrected.
-- **Migration tooling is part of the feature, not a follow-up.** Any change that alters the shape
-  or keying of persisted data (per Principle I) MUST ship its migration/rebuild tooling in the
-  same feature, not as a deferred task.
-- **Compatibility-affecting changes require explicit sign-off.** Changes touching the API surface
-  (Principle II) or on-disk/Redis data compatibility (Principle I) MUST be called out explicitly
-  in the relevant spec's Assumptions/Requirements sections, not left implicit.
+- **Migration is part of the feature, not a follow-up.** Any change that alters the shape or
+  keying of persisted data MUST ship, in the same feature, the startup conversion and backup that
+  Principle I requires, not as a deferred task or a manual step.
+- **Breaking changes require explicit sign-off.** A change that breaks an existing API caller
+  (Principle II) or converts stored data (Principle I) MUST be called out explicitly in the
+  relevant spec's Assumptions/Requirements sections, not left implicit.
 - **Cost- and rate-limit-aware defaults.** Features that can trigger automatic background calls to
   metered external services (e.g. sliding-window pre-fetch against a paid LLM API in Phase 2)
   MUST default to conservative behavior for metered providers and MAY be more aggressive by
@@ -452,8 +468,8 @@ must update the version per the policy below, and must re-run the consistency pr
 against `.specify/templates/*` before being considered complete.
 
 **Versioning policy** (semantic versioning applied to governance content):
-- **MAJOR**: Backward-incompatible removal or redefinition of a principle (e.g. dropping the
-  Redis-compatibility guarantee, or abandoning Phase 1/Phase 2 scope separation).
+- **MAJOR**: Backward-incompatible removal or redefinition of a principle (e.g. 2.0.0 dropping
+  LANraragi data/API compatibility, or abandoning Phase 1/Phase 2 scope separation).
 - **MINOR**: A new principle or materially expanded constraint is added (e.g. adding a new
   Phase 2 sub-principle once that phase's design solidifies).
 - **PATCH**: Clarifications, wording fixes, or non-semantic refinements that don't change what is
@@ -475,4 +491,4 @@ convention and the language already used throughout the `001`/`002`/`003` artifa
 technical design documents, not chat communication, and English keeps them consistent with the
 Rust/TypeScript code, comments, and commit history they describe.
 
-**Version**: 1.10.0 | **Ratified**: 2026-07-05 | **Last Amended**: 2026-11-19
+**Version**: 2.0.0 | **Ratified**: 2026-07-05 | **Last Amended**: 2026-12-04

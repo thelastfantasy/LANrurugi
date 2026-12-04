@@ -248,6 +248,29 @@ impl RecycleRepository {
         Ok(exists)
     }
 
+    /// 033 upgrade: entries recycled before tags were stored as JSON keep LANraragi's comma string
+    /// in their snapshot; rewrite it (and the entry's `meta.json`, best effort) so a restore reads
+    /// it. Returns how many entries changed.
+    pub async fn convert_comma_tags(&self, library: &Path) -> Result<usize> {
+        let mut converted = 0;
+        for mut entry in self.list().await? {
+            if !crate::repository::unreadable_tags(&entry.snapshot.tags) {
+                continue;
+            }
+            entry.snapshot.tags =
+                lanrurugi_core::entities::TagList::parse(&entry.snapshot.tags).to_stored();
+            self.put(&entry).await?;
+            let dir = entry_dir(library, &entry.id);
+            if dir.is_dir()
+                && let Err(e) = write_meta(&dir, &entry).await
+            {
+                tracing::warn!(id = %entry.id, error = %e, "could not rewrite a recycle entry's meta.json");
+            }
+            converted += 1;
+        }
+        Ok(converted)
+    }
+
     pub async fn get_tank(&self, tank_id: &str) -> Result<Option<RecycleTank>> {
         let mut conn = self.pool.get().await?;
         let raw: Option<String> = conn.hget(RECYCLE_TANKS_KEY, tank_id).await?;

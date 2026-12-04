@@ -1627,6 +1627,7 @@
   "activity.actionType.database.clear_new_flags": "清除新标记",
   "activity.actionType.database.drop": "清空数据库",
   "activity.actionType.database.import_legacy": "导入旧版数据",
+  "activity.actionType.database.upgrade": "升级书库数据",
   "activity.actionType.database.rebuild_index": "重建索引",
   "activity.actionType.database.restore": "恢复数据库",
   "activity.actionType.download_queue.add": "加入下载队列",

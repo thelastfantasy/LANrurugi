@@ -37,6 +37,12 @@ pub enum RepositoryError {
     },
     #[error("{0} {1:?} not found")]
     NotFound(&'static str, String),
+    /// The record's stored `tags` value is not the JSON this version writes (written by something
+    /// else); replacing it would lose a value nobody has read. Fix or clear the field first.
+    #[error("archive {0:?} has an unreadable stored tags value; it was not overwritten")]
+    UnreadableTags(String),
+    #[error("bookmarks: {0}")]
+    Bookmarks(String),
     #[error("parallel hashing task failed: {0}")]
     Concurrency(#[from] lanrurugi_core::concurrency::BlockingTaskError),
     /// A field this codebase now requires on every record (added by a schema change) is absent —
@@ -389,6 +395,13 @@ impl ArchiveRepository {
     /// had just recorded). Progress is protected here as well, since the reader writes it on its
     /// own at any moment.
     pub async fn create_or_replace(&self, archive: &Archive) -> Result<()> {
+        {
+            let mut conn = self.pool.get().await?;
+            let raw: Option<String> = conn.hget(archive.id.as_str(), "tags").await?;
+            if raw.as_deref().is_some_and(unreadable_tags) {
+                return Err(RepositoryError::UnreadableTags(archive.id.to_string()));
+            }
+        }
         let mut archive = std::borrow::Cow::Borrowed(archive);
         if !archive.tags.has_date_added() {
             archive.to_mut().ensure_date_added();
@@ -476,9 +489,15 @@ impl ArchiveRepository {
             return Ok(Some(archive));
         }
         // Only a record that still exists: one deleted meanwhile must not come back as a hash of
-        // just these fields.
+        // just these fields. A `tags` value this version cannot read is never replaced (-1).
         const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end \
             local n = tonumber(ARGV[1]) \
+            for i = 2, 2 * n, 2 do \
+              if ARGV[i] == 'tags' then \
+                local cur = redis.call('HGET', KEYS[1], 'tags') \
+                if cur and string.find(cur, '^%s*[^%s%[]') then return -1 end \
+              end \
+            end \
             for i = 2, 2 * n, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end \
             for i = 2 * n + 2, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end \
             return 1";
@@ -497,8 +516,31 @@ impl ArchiveRepository {
         if written == 0 {
             return Ok(None);
         }
+        if written < 0 {
+            return Err(RepositoryError::UnreadableTags(id.to_string()));
+        }
         then(before, archive.clone()).await;
         Ok(Some(archive))
+    }
+
+    /// Every archive's `file` field, by id, without loading the records.
+    pub async fn stored_files(&self) -> Result<Vec<(ArchiveId, String)>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGET").arg(id).arg("file");
+            }
+            let files: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, file) in chunk.iter().zip(files) {
+                if let Some(file) = file {
+                    out.push((ArchiveId(id.clone()), file));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Every archive's `tags` field exactly as stored, by id: one `KEYS` plus pipelined `HGET`s.
@@ -525,6 +567,41 @@ impl ArchiveRepository {
     /// one-value rule drops on every read (a second `date_added:` written by an older version).
     /// [`Self::update`] cannot: before and after read the same. Returns the stored and the kept
     /// tags as comma strings, for the search index; `None` when there was nothing to rewrite.
+    /// 033 upgrade: rewrites a `tags` field still in LANraragi's comma shape as the JSON this
+    /// version reads, under the record's lock, by the same rules a comma list gets anywhere else.
+    /// `auto` is the record's entry in the pre-object `LANRURUGI_AUTO_TAGS` hash: tags it does not
+    /// name were typed by a person. `None` when the field is already JSON (or gone); otherwise how
+    /// many stored values the rules dropped or merged.
+    pub async fn convert_comma_tags(
+        &self,
+        id: &ArchiveId,
+        auto: Option<&str>,
+    ) -> Result<Option<usize>> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "tags").await?;
+        let Some(raw) = raw.filter(|raw| unreadable_tags(raw)) else {
+            return Ok(None);
+        };
+        let mut tags = lanrurugi_core::entities::TagList::parse(&raw);
+        if let Some(auto) = auto {
+            let auto: std::collections::HashSet<&str> = auto
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect();
+            let manual: std::collections::HashSet<String> = tags
+                .names()
+                .filter(|tag| !auto.contains(tag) && !lanrurugi_core::entities::is_system_tag(tag))
+                .map(str::to_owned)
+                .collect();
+            tags.set_marks_of(&manual);
+        }
+        let stored_count = raw.split(',').filter(|t| !t.trim().is_empty()).count();
+        let _: () = conn.hset(id.as_str(), "tags", tags.to_stored()).await?;
+        Ok(Some(stored_count.saturating_sub(tags.iter().count())))
+    }
+
     pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
         let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
         let mut conn = self.pool.get().await?;
@@ -827,6 +904,12 @@ impl ArchiveRepository {
     }
 }
 
+/// A stored `tags` value that is neither empty nor the JSON array this version writes.
+pub fn unreadable_tags(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    !trimmed.is_empty() && !trimmed.starts_with('[')
+}
+
 fn toc_to_legacy_map(toc: &[TocEntry]) -> std::collections::BTreeMap<String, String> {
     toc.iter()
         .map(|e| (e.page.to_string(), e.name.clone()))
@@ -879,9 +962,14 @@ fn archive_from_fields(
         name,
         title,
         file: fields.remove("file").unwrap_or_default(),
-        tags: lanrurugi_core::entities::TagList::from_stored(
-            &fields.remove("tags").unwrap_or_default(),
-        ),
+        tags: {
+            let raw = fields.remove("tags").unwrap_or_default();
+            lanrurugi_core::entities::TagList::try_from_stored(&raw).unwrap_or_else(|e| {
+                // An error-level event reaches the diagnostics capture with the archive named.
+                tracing::error!(archive = %id, error = %e, "unreadable stored tags; shown as none, kept as stored");
+                lanrurugi_core::entities::TagList::default()
+            })
+        },
         summary: fields.remove("summary").unwrap_or_default(),
         arcsize: arcsize.parse().unwrap_or(0),
         pagecount: pagecount.parse().unwrap_or(0),
@@ -2623,5 +2711,52 @@ mod tests {
         archives_repo.delete(&a3_unscanned).await.unwrap();
         archives_repo.delete(&a4).await.unwrap();
         archives_repo.delete(&not_a_member).await.unwrap();
+    }
+
+    /// 033: a `tags` value this version cannot read (LANraragi's comma string written by
+    /// something else) is shown as none and never silently replaced by an edit.
+    #[tokio::test]
+    async fn a_tag_value_this_version_cannot_read_is_never_overwritten() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ArchiveRepository::new(pool.clone());
+        let id = ArchiveId("0335".repeat(10));
+        let mut conn = pool.get().await.unwrap();
+        let _: () = conn
+            .hset_multiple(
+                id.as_str(),
+                &[("title", "T"), ("file", "/nowhere"), ("tags", "a,b")],
+            )
+            .await
+            .unwrap();
+
+        let read = repo.get(&id).await.unwrap().unwrap();
+        assert_eq!(read.tags.iter().count(), 0);
+
+        let edit = repo
+            .update(&id, |a| {
+                a.tags = lanrurugi_core::entities::TagList::parse("c")
+            })
+            .await;
+        assert!(
+            matches!(edit, Err(RepositoryError::UnreadableTags(_))),
+            "{edit:?}"
+        );
+        // Any edit would also write the `date_added` the unreadable list lacks: refused as well,
+        // until the field is fixed.
+        assert!(matches!(
+            repo.update(&id, |a| a.title = "T2".to_string()).await,
+            Err(RepositoryError::UnreadableTags(_))
+        ));
+        let raw: String = conn.hget(id.as_str(), "tags").await.unwrap();
+        assert_eq!(raw, "a,b");
+        assert!(matches!(
+            repo.create_or_replace(&read).await,
+            Err(RepositoryError::UnreadableTags(_))
+        ));
+
+        let _: () = conn.del(id.as_str()).await.unwrap();
     }
 }

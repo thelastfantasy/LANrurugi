@@ -20,14 +20,14 @@
 
 ## 1. 总览
 
-LANrurugi 是 LANraragi 的 Rust 重写：**一个服务进程**（`lanrurugi-server serve`）+ **沿用的 Redis** + 一个
-React 前端，外加几类按需启动的子进程。它必须能直接接手 LANraragi 的现有库（宪法 Principle I），
-所以 Redis 的分库、档案记录的字段名、`LRR_*` 键都沿用旧版。
+LANrurugi 是 LANraragi 的 Rust 重写：**一个服务进程**（`lanrurugi-server serve`）+ **Redis** + 一个 React
+前端，外加几类按需启动的子进程。Redis 的分库、档案记录的字段名、`LRR_*` 键名起初沿用 LANraragi，现在都是本
+程序自己的数据：接手 LANraragi 只通过导入它导出的备份（宪法 2.0.0 Principle I），不再直接读写它的 Redis。
 
 ```mermaid
 flowchart LR
     browser["浏览器<br/>React 前端 apps/frontend"]
-    third["第三方客户端<br/>（旧版 API 兼容）"]
+    third["第三方客户端<br/>（API Token）"]
     subgraph server["lanrurugi-server serve（一个进程）"]
         axum["HTTP：Axum 路由<br/>lanrurugi-api"]
         jobs["后台任务<br/>JobRegistry（内存）"]
@@ -67,9 +67,9 @@ flowchart LR
 - **部署形态**：Docker 镜像（含 Redis）和原生包（Linux / macOS / FreeBSD，015）。安装位置由
   `crates/lanrurugi-server/src/install_layout.rs` 在启动最早期填好。
 
-服务端子命令（`crates/lanrurugi-server/src/main.rs` 的 `enum Command`）：`serve`、`rebuild-index`、
-`migrate-tags`、`bench`、`formats`、`eval-grouping`、`share-node`、`snapshots`、`reset-safety-password`、
-`telemetry-ingest`，以及不对外的 `job-worker`（主进程自己启动，见 5.10）。
+服务端子命令（`crates/lanrurugi-server/src/main.rs` 的 `enum Command`）：`serve`、`bench`、`formats`、
+`eval-grouping`、`share-node`、`snapshots`、`reset-safety-password`、`telemetry-ingest`，以及不对外的
+`job-worker`（主进程自己启动，见 5.10）。
 
 ---
 
@@ -116,7 +116,7 @@ flowchart LR
 
 ### 3.1 Redis 分库
 
-沿用 LANraragi 的分库编号（`crates/lanrurugi-storage/src/redis.rs`）：
+分库编号起初沿用 LANraragi（`crates/lanrurugi-storage/src/redis.rs`）：
 
 | 库 | 用途 | 主要内容 |
 |---|---|---|
@@ -126,7 +126,7 @@ flowchart LR
 | **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_TANKGROUPED`、`LRR_SUMMARIES_FOLDED`… |
 | db4 metrics | 旧版指标 | LANrurugi 不用 |
 
-**db3 可以整个重建**（`rebuild-index` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
+**db3 可以整个重建**（`rebuild_folded_indexes` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
 需要长期保存的标记放在档案记录或 db2。
 
 ### 3.2 主要键族
@@ -266,7 +266,8 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 ```mermaid
 flowchart TB
     a["main：关透明大页、mimalloc 立即归还、安装位置"] --> b["连 Redis（全部分库）、建仓储"]
-    b --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>书签格式转换（031）、活动记录类型"]
+    b --> u["033 升级（同步，只跑一次）：<br/>需要时先写 pre-upgrade 快照，<br/>再转换 LANraragi 时代的格式"]
+    u --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>活动记录类型"]
     c --> d["建 AppState"]
     d --> e["崩溃残留修复（同步）：<br/>卡住的队列项、半途改名、僵尸记录、<br/>隐藏中的入库一律公开"]
     e --> f["后台任务（异步）：<br/>补页身份、补 is:updated、补主来源、<br/>推荐缓存重建、诊断库修复"]
@@ -462,13 +463,16 @@ flowchart LR
 
 ### 5.11 存储格式变更（约定）
 
-改 Redis 里某类数据的格式时：
-1. 新版本**启动时、接请求前**一次性把旧数据全部转成新格式，先把原数据备份到带版本后缀的键；
+宪法 2.0.0 Principle I。改 Redis 里某类数据的格式时：
+1. 新版本**启动时、接请求前**一次性把旧数据全部转成新格式；转换前先写一份全量快照（`snapshots::take_full_backup_in`），
+   不在 Redis 里另留备份键；
 2. 运行时代码只认新格式，不保留"读时两种都认"的分支；
-3. 需要读大量文件的补算放到启动后的后台任务，自动跑一次，完成后写标记；
-4. 在 spec 里写明回退步骤。
+3. 需要读大量文件的补算放到启动后的后台任务，自动跑一次，完成后写标记；必须在扫描器启动前完成的（如档案 ID）
+   例外，放在接请求前；
+4. 退回旧版的唯一途径是恢复那份快照，在发版说明里写明。
 
-例：031 的书签转换（`BookmarksRepository::migrate_legacy`）、诊断库修复（`DiagnosticsRepo::repair_once`）。
+例：033 升级（`lanrurugi-server/src/upgrade_033.rs`：逗号标签 → JSON、031 之前的书签、LANraragi 算法的档案 ID、
+只为兼容存在的键；完成后写 `LANRURUGI_UPGRADE_033`）、诊断库修复（`DiagnosticsRepo::repair_once`）。
 
 ---
 

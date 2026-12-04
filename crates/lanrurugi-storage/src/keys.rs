@@ -1,5 +1,6 @@
-//! Redis key names shared across crates (constitution Principle I: these must match legacy's own
-//! key names exactly, since this Redis instance is reused as-is from the legacy deployment).
+//! Redis key names shared across crates. The `LRR_` ones keep the names they had under LANraragi,
+//! but they are this program's own data now (constitution 2.0.0): a LANraragi library comes in only
+//! through its exported backup, never by pointing at its Redis.
 //! Each was previously a locally-duplicated `const`/bare string literal in several call sites
 //! across `lanrurugi-api`/`lanrurugi-scanner`/`lanrurugi-search`; centralized here so the name
 //! only needs to change in one place.
@@ -16,9 +17,7 @@ pub const FILEMAP_KEY: &str = "LRR_FILEMAP";
 /// `incr("LRR_TOTALPAGESTAT")`), surfaced verbatim on `GET /info`.
 pub const TOTAL_PAGES_STAT_KEY: &str = "LRR_TOTALPAGESTAT";
 
-/// Additive, LANrurugi-only (no legacy equivalent — `LRR_`-prefixed keys above are all real
-/// legacy names this Redis instance is reused as-is against; this one deliberately isn't, to
-/// avoid ever colliding with a real legacy key a future upstream version might introduce).
+/// LANrurugi-only, so prefixed `LANRURUGI_` like every key added since.
 /// Journal hash for `archives.rs::rename_archive`'s in-flight intent: `archive_id -> "old_path\n
 /// new_path"`, written *before* the on-disk `fs::rename` and cleared only after the archive
 /// record itself is durably saved with the new path — so a crash between those two steps leaves

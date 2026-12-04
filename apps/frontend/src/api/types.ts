@@ -346,17 +346,6 @@ export interface ShinobuStatus {
   recoveries?: number
 }
 
-export interface DuplicateArchive {
-  arcid: string
-  title: string
-  tags: string
-  size: number
-  extension: string
-  group_key: string
-}
-
-export type DuplicateGroup = DuplicateArchive[]
-
 export interface PluginInfo {
   namespace: string
   type: "metadata" | "login" | "download" | "script" | "discovery"

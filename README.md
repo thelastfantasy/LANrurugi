@@ -12,8 +12,9 @@
 
 ## 与 LANraragi 的关系
 
-沿用 LANraragi 的库目录、标签语法和 HTTP API，现有客户端、阅读器与迁移流程都不用改 —— 挂上同一个漫画目录、
-导入备份 JSON 即可。重写是为了性能与可靠性：Rust + Tokio 让缩略图 / OCR / 图像对比真正跑满多核，下载从插件
+从 LANraragi 迁过来：在 LANraragi 里导出备份 JSON，挂上同一个漫画目录，在「设置 → 备份/还原 → 从 LANraragi
+导入」里导入即可，标签语法照旧。LANrurugi 不再直接读写 LANraragi 的 Redis，也不保证与 LANraragi 的 HTTP API
+兼容（为 LANraragi 写的第三方客户端可能需要修改）；数据只能从 LANraragi 迁入，迁不回去。重写是为了性能与可靠性：Rust + Tokio 让缩略图 / OCR / 图像对比真正跑满多核，下载从插件
 沙箱搬进宿主进程，才有字节级进度与按域名限速。逐项差异（包括刻意保留的）见
 [docs/comparison-with-lanraragi.md](./docs/comparison-with-lanraragi.md)。
 

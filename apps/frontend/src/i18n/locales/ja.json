@@ -1406,6 +1406,7 @@
   "activity.actionType.database.clear_new_flags": "新規フラグをクリア",
   "activity.actionType.database.drop": "データベースを空にする",
   "activity.actionType.database.import_legacy": "旧データをインポート",
+  "activity.actionType.database.upgrade": "ライブラリのデータを更新",
   "activity.actionType.database.rebuild_index": "インデックス再構築",
   "activity.actionType.database.restore": "データベースを復元",
   "activity.actionType.download_queue.add": "ダウンロードキューに追加",
