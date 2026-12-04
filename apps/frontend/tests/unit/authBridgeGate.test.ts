@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { isGuestAccessiblePath, peerReachable } from "@/AuthBridgeGate"
+import {
+  guestBridgeRecentlyChecked,
+  isGuestAccessiblePath,
+  markGuestBridgeChecked,
+  peerReachable,
+} from "@/AuthBridgeGate"
 
 describe("isGuestAccessiblePath", () => {
   it("matches the two routes App.tsx wraps in AllowGuest", () => {
@@ -36,5 +41,17 @@ describe("peerReachable", () => {
     vi.stubGlobal("fetch", fetchMock)
     expect(await peerReachable(window.location.origin)).toBe(true)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("guest bridge marker", () => {
+  afterEach(() => {
+    document.cookie = "lrr_sso_guest_checked=; Path=/; Max-Age=0"
+  })
+
+  it("is absent until a guest bridge has come back empty-handed", () => {
+    expect(guestBridgeRecentlyChecked()).toBe(false)
+    markGuestBridgeChecked()
+    expect(guestBridgeRecentlyChecked()).toBe(true)
   })
 })
