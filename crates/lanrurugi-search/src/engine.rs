@@ -2899,6 +2899,11 @@ async fn tank_date_sort_value(
 
 #[cfg(test)]
 mod tests {
+    /// Tags as this version stores them (JSON), written from a comma list for readability.
+    fn stored(tags: impl AsRef<str>) -> String {
+        lanrurugi_core::entities::TagList::parse(tags.as_ref()).to_stored()
+    }
+
     use super::*;
 
     /// Two archives with the same `date_added` second (a split's outputs, a batch import) must
@@ -2961,7 +2966,7 @@ mod tests {
             (id_new.as_str(), "date_added:2000"),
             (id_no_date.as_str(), "artist:x"),
         ] {
-            let _: () = aconn.hset(id, "tags", tags).await.unwrap();
+            let _: () = aconn.hset(id, "tags", stored(tags)).await.unwrap();
         }
         // The tank's only member has no date tag either → the tank itself stays unkeyed.
         let _: () = aconn
@@ -3104,7 +3109,7 @@ mod tests {
             (id_old.as_str(), "date_added:1000"),
             (id_new.as_str(), "date_added:2000"),
         ] {
-            let _: () = aconn.hset(id, "tags", tags).await.unwrap();
+            let _: () = aconn.hset(id, "tags", stored(tags)).await.unwrap();
         }
         let filtered: HashSet<String> = [&id_old, &id_new]
             .into_iter()
@@ -3169,11 +3174,11 @@ mod tests {
         let tank = "TANK_1785750001";
 
         let _: () = aconn
-            .hset(&id_old, "tags", "date_added:1000")
+            .hset(&id_old, "tags", stored("date_added:1000"))
             .await
             .unwrap();
         let _: () = aconn
-            .hset(&member_new, "tags", "date_added:3000")
+            .hset(&member_new, "tags", stored("date_added:3000"))
             .await
             .unwrap();
         // Tank's own tags (zset score -2, `tags_` member) carry no date; its member does.
@@ -3335,7 +3340,7 @@ mod tests {
         let published = format!("{:0>40}", format!("{nonce}b"));
         let tank = format!("TANK_{:0>10}", nonce % 10_000_000_000);
         for id in [&pending, &published] {
-            let _: () = aconn.hset(id, "tags", &tag).await.unwrap();
+            let _: () = aconn.hset(id, "tags", stored(&tag)).await.unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, "pending gate")
                 .await
                 .unwrap();
@@ -3515,7 +3520,7 @@ mod tests {
                 &id,
                 &[
                     ("title", "Quiet Shelf"),
-                    ("tags", "artist:bob"),
+                    ("tags", stored("artist:bob").as_str()),
                     ("summary", summary),
                     ("pagecount", "10"),
                     ("progress", "0"),
@@ -3583,7 +3588,7 @@ mod tests {
             .hset_multiple(
                 &id_a,
                 &[
-                    ("tags", "artist:jane"),
+                    ("tags", stored("artist:jane").as_str()),
                     ("pagecount", "10"),
                     ("progress", "0"),
                 ],
@@ -3594,7 +3599,7 @@ mod tests {
             .hset_multiple(
                 &id_b,
                 &[
-                    ("tags", "artist:bob"),
+                    ("tags", stored("artist:bob").as_str()),
                     ("pagecount", "10"),
                     ("progress", "0"),
                 ],
@@ -3686,7 +3691,14 @@ mod tests {
             (&id_b, scheme, "source scheme b"),
         ] {
             let _: () = aconn
-                .hset_multiple(id, &[("tags", tag), ("pagecount", "1"), ("progress", "0")])
+                .hset_multiple(
+                    id,
+                    &[
+                        ("tags", stored(tag).as_str()),
+                        ("pagecount", "1"),
+                        ("progress", "0"),
+                    ],
+                )
                 .await
                 .unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, title)
@@ -3779,7 +3791,14 @@ mod tests {
             (&id_g, ex_apex, "wildcard source ex apex"),
         ] {
             let _: () = aconn
-                .hset_multiple(id, &[("tags", tag), ("pagecount", "1"), ("progress", "0")])
+                .hset_multiple(
+                    id,
+                    &[
+                        ("tags", stored(tag).as_str()),
+                        ("pagecount", "1"),
+                        ("progress", "0"),
+                    ],
+                )
                 .await
                 .unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, title)
@@ -3871,7 +3890,7 @@ mod tests {
                 .hset_multiple(
                     &id,
                     &[
-                        ("tags", format!("artist:progresstest{suffix}")),
+                        ("tags", stored(format!("artist:progresstest{suffix}"))),
                         ("pagecount", pagecount.to_string()),
                         ("progress", progress.to_string()),
                     ],
@@ -4037,7 +4056,14 @@ mod tests {
         let mut aconn = archive_pool.get().await.unwrap();
         for (id, title) in [(&id_a, "Book A"), (&id_b, "Book B")] {
             let _: () = aconn
-                .hset_multiple(id, &[("tags", ""), ("pagecount", "10"), ("progress", "0")])
+                .hset_multiple(
+                    id,
+                    &[
+                        ("tags", stored("").as_str()),
+                        ("pagecount", "10"),
+                        ("progress", "0"),
+                    ],
+                )
                 .await
                 .unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, title)
@@ -4120,7 +4146,11 @@ mod tests {
         let _: () = aconn
             .hset_multiple(
                 &id,
-                &[("tags", tags), ("pagecount", "10"), ("progress", "0")],
+                &[
+                    ("tags", stored(tags).as_str()),
+                    ("pagecount", "10"),
+                    ("progress", "0"),
+                ],
             )
             .await
             .unwrap();
@@ -4228,7 +4258,11 @@ mod tests {
         let _: () = aconn
             .hset_multiple(
                 &id,
-                &[("tags", tags), ("pagecount", "10"), ("progress", "0")],
+                &[
+                    ("tags", stored(tags).as_str()),
+                    ("pagecount", "10"),
+                    ("progress", "0"),
+                ],
             )
             .await
             .unwrap();
@@ -4315,7 +4349,11 @@ mod tests {
             let _: () = aconn
                 .hset_multiple(
                     id,
-                    &[("tags", tags), ("pagecount", "10"), ("progress", "0")],
+                    &[
+                        ("tags", stored(tags).as_str()),
+                        ("pagecount", "10"),
+                        ("progress", "0"),
+                    ],
                 )
                 .await
                 .unwrap();
@@ -4582,7 +4620,14 @@ mod tests {
             ),
         ] {
             let _: () = aconn
-                .hset_multiple(id, &[("title", title), ("tags", tags), ("pagecount", "1")])
+                .hset_multiple(
+                    id,
+                    &[
+                        ("title", title),
+                        ("tags", stored(tags).as_str()),
+                        ("pagecount", "1"),
+                    ],
+                )
                 .await
                 .unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, title)
@@ -4724,7 +4769,14 @@ mod tests {
             ),
         ] {
             let _: () = aconn
-                .hset_multiple(id, &[("title", title), ("tags", tags), ("pagecount", "1")])
+                .hset_multiple(
+                    id,
+                    &[
+                        ("title", title),
+                        ("tags", stored(tags).as_str()),
+                        ("pagecount", "1"),
+                    ],
+                )
                 .await
                 .unwrap();
             crate::indexer::index_new_archive(&search_pool, &eq, id, title)
@@ -4875,7 +4927,7 @@ mod tests {
                     id,
                     &[
                         ("title", title),
-                        ("tags", tags),
+                        ("tags", stored(tags).as_str()),
                         ("pagecount", "10"),
                         ("progress", progress),
                         ("arcsize", arcsize),
@@ -5255,7 +5307,11 @@ mod tests {
             .as_secs();
         let mut aconn2 = archive_pool.get().await.unwrap();
         let _: () = aconn2
-            .hset(&id_c, "tags", format!("artist:gamma,date_added:{stamp}"))
+            .hset(
+                &id_c,
+                "tags",
+                stored(format!("artist:gamma,date_added:{stamp}")),
+            )
             .await
             .unwrap();
         crate::indexer::update_tag_indexes(
