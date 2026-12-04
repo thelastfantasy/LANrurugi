@@ -411,8 +411,14 @@ flowchart LR
   （下载队列、扫描结果）各自存在 Redis。
 - CPU 重活用自己的 rayon 线程池，最多占约 30% 核心（`recommend_precompute::precompute_worker_budget`），
   后台任务再用 `LoadThrottle` 在主机繁忙时退让。
-- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。启动时把"延迟归还"设为 0，
-  内存页一空闲就还给系统；任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟各再强制回收一次。
+- 内存：全局分配器是 mimalloc（计数包装 `resources::memory::TrackedMimalloc`）。mimalloc 把释放的页留在
+  用过它的线程名下，别的线程碰不到，所以归还分几处做：
+  - 启动时把"延迟归还"设为 0：页一回到公共区域就立即还给系统（`return_memory_promptly`）；
+  - Tokio 线程空闲时回收自己的空页（每线程最多每秒一次），退出前再强制回收（`main.rs` 的运行时钩子）；
+  - 共用 rayon 池在任务结束时让每个线程各回收一次（`core::concurrency::release_pool_threads`），任务自建的
+    临时池在线程退出时回收（`exit_handler`）；
+  - 任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟，再在当前线程强制回收一次。
+
   `/resources` 页面能看到"正在使用"与"空闲但未归还"。
 
 ### 5.11 存储格式变更（约定）
