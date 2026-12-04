@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+backtrace.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-storage.workspace = true
 lanrurugi-search.workspace = true

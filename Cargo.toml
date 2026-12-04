@@ -68,6 +68,7 @@ tokio-stream = "0.1"
 rayon = "1.12"
 axum = { version = "0.8", features = ["multipart"] }
 bytes = "1.12"
+backtrace = "0.3"
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "fs"] }
 semver = "1"

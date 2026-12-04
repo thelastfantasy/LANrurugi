@@ -67,6 +67,10 @@ enum Command {
     /// (`lanrurugi_api::job_worker`). Not meant to be started by hand.
     #[command(hide = true)]
     JobWorker,
+    /// Internal: resolves a heap-profile report's frames to function names
+    /// (`LANRURUGI_HEAP_PROFILE`). Started by `serve` itself so the symbol tables never load into
+    /// the server's own memory.
+    HeapSymbolize { input: PathBuf, output: PathBuf },
 }
 
 #[derive(clap::Args)]
@@ -255,6 +259,7 @@ static GLOBAL: lanrurugi_api::resources::memory::TrackedMimalloc =
     lanrurugi_api::resources::memory::TrackedMimalloc;
 
 fn main() -> anyhow::Result<()> {
+    lanrurugi_api::resources::heap_profile::enable_from_env();
     lanrurugi_api::resources::memory::disable_huge_pages();
     lanrurugi_api::resources::memory::return_memory_promptly();
     // Before any thread exists (it sets environment variables): a native package finds its own
@@ -295,6 +300,7 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             // Before the subscriber: the tracing bridge only captures once a client exists.
             lanrurugi_api::diagnostics::init_server_capture();
             telemetry::init(Some(&args.log_dir));
+            lanrurugi_api::resources::heap_profile::start(&args.log_dir);
         }
         _ => telemetry::init(None),
     }
@@ -315,6 +321,9 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
         Command::Snapshots(args) => lanrurugi_server::cli::snapshots::run(args).await,
         Command::TelemetryIngest(args) => lanrurugi_server::cli::telemetry_ingest::run(args).await,
         Command::JobWorker => std::process::exit(lanrurugi_api::job_worker::child_main().await),
+        Command::HeapSymbolize { input, output } => Ok(
+            lanrurugi_api::resources::heap_profile::symbolize_report(&input, &output)?,
+        ),
         Command::Formats(args) => {
             tokio::task::spawn_blocking(move || lanrurugi_server::cli::formats::run(args)).await?
         }
