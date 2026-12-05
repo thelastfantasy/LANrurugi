@@ -324,7 +324,7 @@ function GroupCard({
   const hidden = group.members.length - visible.length
   const keepCount = selected.size
   const maxSimilarity = group.pairs.reduce((max, p) => Math.max(max, p.similarity), 0)
-  const contained = group.containment ? group.pairs.find((p) => p.contains) : undefined
+  const contained = group.containment ? group.pairs.filter((p) => p.contains) : []
 
   function toggle(id: string) {
     setSelected((current) => {
@@ -433,7 +433,9 @@ function GroupCard({
               {t("duplicates.containment")}
             </span>
           )}
-          <span>{Math.round(maxSimilarity * 100)}%</span>
+          {/* A containment pair's "similarity" is how much of the anthology one chapter is: a low
+              number that reads as a weak match, so the evidence block's coverages stand alone. */}
+          {!group.containment && <span>{Math.round(maxSimilarity * 100)}%</span>}
         </span>
       </div>
 
@@ -459,12 +461,16 @@ function GroupCard({
       )}
 
       <GroupEvidence group={group} />
-      {contained?.contains && (
-        <div className="mt-2 rounded bg-black/5 p-2 text-left text-xs">
-          {t("duplicates.containmentNote", {
-            container: titleOf(group, contained.contains),
-            inner: titleOf(group, contained.contains === contained.a ? contained.b : contained.a),
-          })}
+      {contained.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1 rounded bg-black/5 p-2 text-left text-xs">
+          {contained.map((pair) => (
+            <div key={`${pair.a}-${pair.b}`}>
+              {t("duplicates.containmentNote", {
+                container: titleOf(group, pair.contains ?? pair.a),
+                inner: titleOf(group, pair.contains === pair.a ? pair.b : pair.a),
+              })}
+            </div>
+          ))}
         </div>
       )}
 

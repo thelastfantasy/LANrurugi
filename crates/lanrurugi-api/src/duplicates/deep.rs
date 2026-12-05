@@ -559,19 +559,32 @@ pub async fn verify(
     Ok(out)
 }
 
-/// Each containment pair as a group of its own.
+/// One group per containing archive: it and everything found inside it (an anthology and each copy
+/// of each chapter it holds), so two copies of one chapter do not make two near-identical cards.
 pub fn containment_groups(pairs: &[PairEvidence], now: i64) -> Vec<super::model::GroupRecord> {
-    pairs
-        .iter()
-        .map(|pair| {
-            let mut members = vec![pair.a.clone(), pair.b.clone()];
+    let mut by_container: std::collections::BTreeMap<&str, Vec<&PairEvidence>> =
+        std::collections::BTreeMap::new();
+    for pair in pairs {
+        if let Some(container) = pair.contains.as_deref() {
+            by_container.entry(container).or_default().push(pair);
+        }
+    }
+    by_container
+        .into_iter()
+        .map(|(container, pairs)| {
+            let mut members: Vec<String> = pairs
+                .iter()
+                .flat_map(|p| [p.a.clone(), p.b.clone()])
+                .chain([container.to_string()])
+                .collect();
             members.sort();
+            members.dedup();
             super::model::GroupRecord {
                 algorithm: super::detect::PAGES_ALGORITHM.to_string(),
                 threshold: 0,
                 built_at: now,
                 members,
-                pairs: vec![pair.clone()],
+                pairs: pairs.into_iter().cloned().collect(),
                 containment: true,
                 ..Default::default()
             }
@@ -723,8 +736,12 @@ mod tests {
         assert_eq!(e.contains.as_deref(), Some("y"));
         assert_eq!(e.method, EvidenceMethod::Pages);
         assert_eq!(e.coverage_a, Some(1.0));
-        let groups = containment_groups(&[e], 1);
+        // `y` holds two copies of one chapter: one card, not two.
+        let other_copy = page_evidence("z", "y", 32, 200, 31, Judgement::BContainsA);
+        let groups = containment_groups(&[e, other_copy], 1);
+        assert_eq!(groups.len(), 1);
         assert!(groups[0].containment);
-        assert_eq!(groups[0].members, vec!["x".to_string(), "y".to_string()]);
+        assert_eq!(groups[0].members, vec!["x", "y", "z"]);
+        assert_eq!(groups[0].pairs.len(), 2);
     }
 }

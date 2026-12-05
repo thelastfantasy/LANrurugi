@@ -83,8 +83,9 @@ again; the candidate count differs between runs (70 → 62) without changing a s
   page 1 (page 1 is the differing cover).
 - Every page-level group reviewed by hand (titles seen locally, not recorded here): 14 duplicate groups, all
   the same work (re-downloads, ±1–2 page scans, original vs translation, two translation groups, nhentai vs
-  DL); 11 containment groups, all an anthology (総集編 1-3 / 4-6 / 7-9) holding one of its chapters. Single
-  chapters of one series (e.g. 4 vs 5) were not grouped.
+  DL); 11 containment pairs, all an anthology (総集編 1-3 / 4-6 / 7-9) holding one of its chapters. Single
+  chapters of one series (e.g. 4 vs 5) were not grouped. After the user's review, containment pairs are
+  grouped per containing archive (one card for 総集編【4-6】 with chapters 4, 5 and both copies of 6): 4 groups.
 - Bookmark/stamp re-anchoring (T026): `page_anchors` job anchored 159 of 163 marks (2 skipped: their page is no
   longer readable); `LANRURUGI_PAGE_ANCHORS_034` set, `LANRURUGI_PAGE_ANCHORS_031` deleted; anchors now carry
   `<plain>/<normalized>`.
