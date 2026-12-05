@@ -13,9 +13,9 @@
     "generate-versions": "node scripts/generate-versions.mjs"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.1",
-    "@scalar/api-reference": "^1.83.0",
-    "@scalar/starlight": "^0.2.26",
+    "@astrojs/starlight": "^0.43.2",
+    "@scalar/api-reference": "^1.86.0",
+    "@scalar/starlight": "^0.2.29",
     "astro": "^7.4.13",
     "starlight-llms-txt": "0.12.0"
   },
