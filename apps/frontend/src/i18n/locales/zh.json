@@ -2960,6 +2960,7 @@
   "hooks.storageWarning.library_unmounted": "漫画目录没有挂载：库是空的，放进来的文件会在重建容器时丢失。",
   "hooks.storageWarning.database_unmounted": "数据库目录没有挂载：设置、标签、分类和阅读进度会在重建容器时丢失。",
   "hooks.storageWarning.thumbnails_unmounted": "缩略图目录没有挂载：每次重建容器后都要重新生成缩略图。",
+  "hooks.storageWarning.cache_unmounted": "缓存目录没有挂载：页面指纹和索引在重建容器后要重新生成，深度重复扫描也要从头算。",
   "hooks.storageWarning.library_missing": "数据库里登记的档案文件一个都找不到。记录已保留，请检查漫画目录是否挂载。",
   "share.panel.edit": "设置…",
   "share.panel.defaultsDesc": "新建分享时预填的权限、下载次数、地址限制、有效期和嵌入选项。",
@@ -3277,6 +3278,7 @@
   "duplicates.chained": "链式",
   "duplicates.deepScan": "深度扫描（逐页比对，较慢）",
   "duplicates.deepScanHint": "除了比封面，还抽样比对内页并逐页核验，能找出换过封面、重新压缩过的同一本。第一次较慢，算过的页面会保存下来，之后再扫很快。",
+  "duplicates.deepScanHeld": "缓存目录没有挂载，深度扫描暂时不能开始（会生成页面指纹）。",
   "duplicates.foundBy.cover": "普通扫描发现（封面比对）",
   "duplicates.foundBy.pages": "深度扫描发现（逐页核验）",
   "duplicates.foundBy.both": "封面比对与逐页核验都命中",
@@ -3435,7 +3437,8 @@
   "settings.fingerprintBackfillDescription": "给每本档案记下各页的文件名、大小和校验值（只读目录，不解压），供换版本时找回书签、图章和进度用。新入库的档案会自动记录，这里补齐较早的档案，进度在任务页查看。",
   "settings.fingerprintBackfillStarted": "已开始补算页面指纹，进度见任务页。",
   "settings.fingerprintBackfillRunning": "页面指纹补算已在进行，进度见任务页。",
-  "settings.fingerprintBackfillStop": "停止",
+  "settings.fingerprintBackfillStop": "暂停",
+  "settings.fingerprintBackfillHeld": "缓存目录没有挂载，页面指纹的生成已暂停。请先挂载缓存目录，或在启动提醒里选择继续。",
   "settings.fingerprintBackfillStopped": "补算会在当前这一批完成后停止，下次从没做完的地方继续。",
   "settings.fingerprintBackfillIdle": "当前没有在补算页面指纹。",
   "activity.actionType.database.blake3_backfill": "补算档案指纹",
@@ -3959,5 +3962,11 @@
   "upload.queueErrorNetwork": "网络错误",
   "upload.queueErrorDuplicate": "重复或已存在",
   "upload.queueErrorStorage": "写入或校验失败",
-  "upload.queueErrorOther": "其他错误"
+  "upload.queueErrorOther": "其他错误",
+  "cacheMount.title": "缓存目录没有挂载",
+  "cacheMount.body": "这个版本新增了缓存目录，用来存页面指纹（深度重复扫描、书签换页都要用）和以后的搜索索引。它现在写在容器内部，重建容器后会全部丢失，大书库第一次生成要几十分钟。建议在 compose 的 volumes 里加一行挂载，然后重建容器：",
+  "cacheMount.held": "在你做出选择之前，不会生成任何页面指纹（深度扫描和补全页面指纹也暂时不能开始）。",
+  "cacheMount.later": "暂不生成，我去加挂载",
+  "cacheMount.goAhead": "继续使用，不挂载",
+  "cacheMount.remember": "不再提示（以后启动直接生成）"
 }

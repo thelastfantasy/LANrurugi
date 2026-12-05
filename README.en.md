@@ -62,6 +62,7 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/manga:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```

@@ -80,6 +80,13 @@ async fn scan_duplicates(
         );
     }
     let mode = params.mode.unwrap_or_default();
+    if mode == scan::ScanMode::Deep && crate::storage_warnings::cache_work_held() {
+        return error(
+            StatusCode::CONFLICT,
+            "find_duplicates",
+            "the cache directory is not mounted; mount it or choose to go ahead first",
+        );
+    }
     let Some(job_id) = scan::start_scan(&state, threshold, mode).await else {
         return error(
             StatusCode::CONFLICT,
@@ -394,7 +401,7 @@ async fn deep_pass(
     cancel: &tokio_util::sync::CancellationToken,
     report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
 ) -> Result<deep::Verified, String> {
-    let store = lanrurugi_scanner::fingerprints::FingerprintStore::new(&ctx.library.thumb_dir);
+    let store = lanrurugi_scanner::fingerprints::FingerprintStore::new(&ctx.library.cache_dir);
     let inputs: HashMap<String, deep::DeepInput> = metas
         .iter()
         .filter_map(|m| {

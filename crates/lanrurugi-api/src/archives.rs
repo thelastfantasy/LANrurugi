@@ -757,7 +757,7 @@ pub(crate) async fn purge_one_archive(
                 }
                 let pages_dir = state.library.thumb_dir.join(shard).join(id.as_str());
                 let _ = tokio::fs::remove_dir_all(&pages_dir).await;
-                lanrurugi_scanner::fingerprints::FingerprintStore::new(&state.library.thumb_dir)
+                lanrurugi_scanner::fingerprints::FingerprintStore::new(&state.library.cache_dir)
                     .remove(id.as_str());
             }
             DeleteOneOutcome::Deleted {

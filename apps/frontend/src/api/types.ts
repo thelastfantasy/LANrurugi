@@ -1218,6 +1218,7 @@ export interface SearchResponse {
 export type StorageWarning =
   | "library_unmounted"
   | "thumbnails_unmounted"
+  | "cache_unmounted"
   | "database_unmounted"
   | "library_missing"
 
@@ -1231,6 +1232,9 @@ export interface LoginStatus {
   /** Start-up storage problems (unmounted volumes, a library whose files are all gone); empty for
    *  anyone but a logged-in admin. Optional so a cached payload from an older server still reads. */
   storage_warnings?: StorageWarning[]
+  /** The cache directory is unmounted and the administrator has not said to go ahead: no page
+   *  fingerprints are computed (`POST /storage/cache-unmounted` releases it). */
+  cache_work_held?: boolean
   /** Whether guest mode is on; doesn't alone guarantee a guest sees anything (needs a
    *  `visible_to_guest` category too). */
   guest_mode_enabled: boolean

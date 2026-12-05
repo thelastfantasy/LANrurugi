@@ -714,7 +714,7 @@ pub(crate) fn anchor_later(
     target: AnchorTarget,
 ) {
     let state = state.clone();
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&state.library.cache_dir);
     let id = archive.id.as_str().to_string();
     let file = archive.file.clone();
     let blake3 = archive.blake3.clone();

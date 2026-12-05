@@ -44,6 +44,7 @@ function nearestCoverStop(percent: number): number {
     Math.abs(stop - percent) < Math.abs(best - percent) ? stop : best,
   )
 }
+import { useSession } from "@/session/SessionProvider"
 import { useApplyTheme } from "@/theme"
 
 /**
@@ -89,6 +90,7 @@ export function Duplicates() {
 
   const [threshold, setThreshold] = useState(7)
   const [deep, setDeep] = useState(false)
+  const cacheWorkHeld = useSession().status?.cache_work_held === true
   const [filter, setFilter] = useState("")
   const [coverPercent, setCoverPercent] = useState(() => {
     const stored = Number(localStorage.getItem(DUPLICATES_COVER_PERCENT_KEY))
@@ -129,7 +131,7 @@ export function Duplicates() {
 
   async function handleScan() {
     try {
-      await scanDuplicates.mutateAsync({ threshold, deep })
+      await scanDuplicates.mutateAsync({ threshold, deep: deep && !cacheWorkHeld })
     } catch (error) {
       // 409: a scan started elsewhere (another tab, or before a reload) is already running, and the
       // event stream is already following it.
@@ -159,11 +161,15 @@ export function Duplicates() {
             <NumberInput value={threshold} min={0} max={7} onValueChange={setThreshold} />
           </div>
         </label>
-        <span className="text-sm" title={t("duplicates.deepScanHint") ?? undefined}>
-          <CheckboxField checked={deep} onCheckedChange={setDeep} disabled={busy}>
+        <span
+          className="text-sm"
+          title={(cacheWorkHeld ? t("duplicates.deepScanHeld") : t("duplicates.deepScanHint")) ?? undefined}
+        >
+          <CheckboxField checked={deep && !cacheWorkHeld} onCheckedChange={setDeep} disabled={busy || cacheWorkHeld}>
             {t("duplicates.deepScan")}
           </CheckboxField>
         </span>
+        {cacheWorkHeld && <span className="text-xs opacity-70">{t("duplicates.deepScanHeld")}</span>}
         <label className="ml-auto flex items-center gap-2 text-xs whitespace-nowrap">
           <i className="fa fa-image opacity-70" aria-hidden="true" />
           <input

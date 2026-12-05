@@ -48,6 +48,9 @@ pub struct AuthConfig {
 pub struct LibraryPaths {
     pub archive_dir: PathBuf,
     pub thumb_dir: PathBuf,
+    /// Data derived from the library and the database that can always be rebuilt: page
+    /// fingerprints now, search indexes later (`LANRURUGI_CACHE_DIR`). One subdirectory per feature.
+    pub cache_dir: PathBuf,
     /// Staging area for uploads and other transient files (legacy `Utils::TempFolder::get_temp`).
     pub temp_dir: PathBuf,
     /// Where the categorized log files (`lanrurugi_server::telemetry::CATEGORIES`) are written —

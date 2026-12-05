@@ -212,6 +212,9 @@ p, token_guest, /api/database/blake3-backfill, POST, deny
 p, token_guest, /api/database/blake3-backfill, DELETE, deny
 p, token_guest, /api/database/fingerprint-backfill, POST, deny
 p, token_guest, /api/database/fingerprint-backfill, DELETE, deny
+p, token_admin, /api/storage/cache-unmounted, *, deny
+p, token_guest, /api/storage/cache-unmounted, *, deny
+p, guest_visitor, /api/storage/cache-unmounted, *, deny
 p, token_guest, /api/database/integrity-scan, GET, deny
 p, token_guest, /api/database/integrity-scan, POST, deny
 p, token_guest, /api/database/integrity-scan, DELETE, deny

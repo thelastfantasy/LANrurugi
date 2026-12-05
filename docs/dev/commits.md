@@ -49,7 +49,10 @@ Changelog: fix 同内容重新入库后不再被启动修复误删
 Changelog: feat 首页鼠标指着档案按 1～9 预览第 n 页
 ```
 
-- 每行一条：`Changelog: <feat|fix|perf|refactor> 说明`。
+- 每行一条：`Changelog: <upgrade|feat|fix|perf|refactor> 说明`。
+- `Changelog: upgrade`：升级时**需要管理员动手或必须知道**的事（新增要挂载的目录、不能退回旧版的数据转换），
+  在更新说明里排在最前面的「升级须知」。只用在 `Changelog:` 行，不能当提交标题的类型。写清要做什么，
+  例如「compose 里新增挂载 `…/cache:/home/koyomi/lanrurugi/cache`」。
 - 提交里只要有 `Changelog:` 行，生成器就只按这些行列条目，标题和改动的文件都不再参与判断。
 - `Changelog: none`：整个提交不进更新说明（例如标题是 `fix` 但用户看不到任何变化）。
 - 能在做完一个功能时就提交的，仍然优先分开提交；`Changelog:` 行是给已经混在一起的改动用的。

@@ -78,7 +78,7 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
                 .filter_map(|s| Some((s.page()?, s.anchor.clone()?))),
         )
         .collect();
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&state.library.cache_dir);
     let id = old_id.as_str().to_string();
     let file = archive.file.clone();
     let (anchors, old_names) = tokio::task::spawn_blocking(move || {
@@ -109,7 +109,7 @@ pub(crate) async fn apply(
     let Ok(Some(new_archive)) = state.repos.archives.get(new_id).await else {
         return None;
     };
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&state.library.cache_dir);
     let id = new_id.as_str().to_string();
     let file = new_archive.file.clone();
     let blake3 = new_archive.blake3.clone();

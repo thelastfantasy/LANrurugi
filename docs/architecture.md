@@ -171,7 +171,10 @@ flowchart TB
     subgraph thumb["缩略图目录 LANRURUGI_THUMB_DIR"]
         t1["&lt;ab&gt;/&lt;id&gt;.&lt;fmt&gt; 封面"]
         t2["&lt;ab&gt;/&lt;id&gt;/ 每页缩略图"]
-        t3["fingerprints/&lt;ab&gt;/&lt;id&gt;.json<br/>页面指纹（031）"]
+    end
+    subgraph cache["缓存目录 LANRURUGI_CACHE_DIR"]
+        c1["fingerprints/&lt;ab&gt;/&lt;id&gt;.json<br/>页面指纹（031，034 起在这里）"]
+        c2["以后：search/ 搜索索引、lexicon/ 分词词表（#444）…"]
     end
     temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染"]
     models["模型目录<br/>OCR / 去字 / 推荐向量"]
@@ -180,7 +183,12 @@ flowchart TB
 
 - **书库**：新档案一律写成 `<ab>/<id>.<ext>`（`ab` 是 ID 前两位）。写入、移动都要经过 `fsutil::in_dir`
   （见 `docs/dev/data-writes.md`）。
-- **缩略图目录**放的是**可再生缓存**：封面、每页缩略图、页面指纹。丢了会按需重算。
+- **缩略图目录**只放缩略图（封面、每页缩略图），丢了会按需重算。
+- **缓存目录**放其它**可再生的派生数据**，每个功能一个子目录：页面指纹，以后的搜索索引、分词词表等。可以整个
+  删掉，用到时重建；不进快照、不需要备份。真正算不回来的（模型判定结果、用户手动修改）放 Redis。034 启动时把
+  旧位置 `thumb/fingerprints/` 一次性搬过来并删除旧目录。启动时（缓存不处于暂停）在后台删掉书库里已经没有的档案的指纹（一小时内写的不动）：没挂载期间删掉的档案，
+  删的是容器内部那份，挂回原来的目录后靠这一步清掉。缓存目录没挂载且管理员没表态时，指纹的生成全部暂停
+  （`storage_warnings::hold_cache_work_if_unmounted`，`POST /storage/cache-unmounted` 放行，可选记住）。
 - **临时目录**有容量上限（`tempmaxsize`），会被清理，不要放需要保留的东西。
 
 ---
@@ -193,7 +201,7 @@ erDiagram
     ARCHIVE ||--o{ BOOKMARK : "按 档案ID:页"
     ARCHIVE }o--o{ CATEGORY : "成员"
     ARCHIVE }o--o{ TANKOUBON : "成员，有序"
-    ARCHIVE ||--o| FINGERPRINTS : "thumb/fingerprints"
+    ARCHIVE ||--o| FINGERPRINTS : "cache/fingerprints"
     ARCHIVE ||--o| SIDECAR : "书库 <id>.json"
     ARCHIVE ||--o{ VERSION_HISTORY : "版本链"
     BOOKMARK ||--o| PAGE_IDENTITY : "anchor"
@@ -234,7 +242,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 
 ### 4.3 页面指纹（031）
 
-`<thumb>/fingerprints/<ab>/<id>.json`，`lanrurugi_scanner::fingerprints::FingerprintStore`：
+`<cache>/fingerprints/<ab>/<id>.json`，`lanrurugi_scanner::fingerprints::FingerprintStore`：
 
 ```json
 {"v":1,"file_len":…,"mtime_ns":…,"pages":[{"name":"0001.jpg","size":…,"crc32":…,"sha1":"…","phash":"…"}]}

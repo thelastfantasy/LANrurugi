@@ -90,7 +90,7 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   debug build renders process names as `lanrurugi-server (debug)`.
 - **Code implemented, deployment verification outstanding**: `031-page-fingerprints-relocate`
   (issue #435, m0). A shared per-page fingerprint store (`lanrurugi-scanner::fingerprints`, one JSON
-  file per archive under `<thumb_dir>/fingerprints/<ab>/<id>.json`, invalidated by file length + mtime;
+  file per archive under `<cache_dir>/fingerprints/<ab>/<id>.json` (`<thumb_dir>` before 034), invalidated by file length + mtime;
   name/size/CRC32 from the zip central directory without decompressing, SHA-1 and perceptual hash on
   demand and kept) — #425/#433/#434 are meant to read it rather than build their own indexes. Revision
   carry-over relocates through `crates/lanrurugi-api/src/page_relocate.rs`: content (size group, then

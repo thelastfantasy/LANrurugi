@@ -44,6 +44,13 @@ const ANCHORS_DONE_KEY_031: &str = "LANRURUGI_PAGE_ANCHORS_031";
 const BATCH: usize = 32;
 
 async fn start_fingerprints(State(state): State<AppState>) -> Response {
+    if crate::storage_warnings::cache_work_held() {
+        return crate::common::error(
+            axum::http::StatusCode::CONFLICT,
+            "fingerprint_backfill",
+            "the cache directory is not mounted; mount it or choose to go ahead first",
+        );
+    }
     start(
         &state,
         &FINGERPRINTS,
@@ -159,7 +166,7 @@ pub(crate) async fn fingerprint_job(
             .build()
             .map_err(|e| e.to_string())?,
     );
-    let store = FingerprintStore::new(&ctx.library.thumb_dir);
+    let store = FingerprintStore::new(&ctx.library.cache_dir);
     let mut throttle = crate::recommend_precompute::LoadThrottle::new();
     let (mut done, mut filled, mut failed, mut cancelled) = (0usize, 0usize, 0usize, false);
     for batch in all.chunks(BATCH) {
@@ -218,6 +225,10 @@ pub(crate) struct AnchorSummary {
 
 /// Runs [`anchor_marks`] as a Jobs-page job unless it already completed once.
 pub async fn anchor_marks_once(state: &AppState) {
+    // Held for an unmounted cache directory; started again when the administrator goes ahead.
+    if crate::storage_warnings::cache_work_held() {
+        return;
+    }
     let done = match state.redis.config.get().await {
         Ok(mut conn) => {
             deadpool_redis::redis::AsyncCommands::exists::<_, bool>(&mut conn, ANCHORS_DONE_KEY)
@@ -312,7 +323,7 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
     }
 
     let total = by_archive.len();
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&state.library.cache_dir);
     let mut throttle = crate::recommend_precompute::LoadThrottle::new();
     for (done, (archive_id, marks)) in by_archive.into_iter().enumerate() {
         let started = std::time::Instant::now();
