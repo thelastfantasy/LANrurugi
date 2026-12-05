@@ -50,9 +50,11 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     let thumb_dir = args.library_dir.join(".lanrurugi-bench-thumb");
     let models_dir = args.library_dir.join(".lanrurugi-bench-models");
     let temp_dir = args.library_dir.join(".lanrurugi-bench-temp");
+    let cache_dir = args.library_dir.join(".lanrurugi-bench-cache");
     let plugins_dir = args.library_dir.join(".lanrurugi-bench-plugins");
     std::fs::create_dir_all(&thumb_dir)?;
     std::fs::create_dir_all(&temp_dir)?;
+    std::fs::create_dir_all(&cache_dir)?;
     std::fs::create_dir_all(&plugins_dir)?;
 
     let dispatcher_path = temp_dir.join("dispatcher.ts");
@@ -136,6 +138,7 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
         library: LibraryPaths {
             archive_dir: args.library_dir.clone(),
             thumb_dir,
+            cache_dir,
             temp_dir,
             log_dir: None,
         },

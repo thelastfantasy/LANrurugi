@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
@@ -87,6 +87,13 @@ struct ServeArgs {
     /// (verified: `Model/Config.pm::get_thumbdir`).
     #[arg(long, env = "LANRURUGI_THUMB_DIR", default_value = "./thumb")]
     thumb_dir: PathBuf,
+
+    /// Data derived from the library and the database that can always be rebuilt (page
+    /// fingerprints, search indexes): one subdirectory per feature, safe to delete. Unset, it is
+    /// `cache` next to the thumbnail directory, so an install whose settings predate it still
+    /// keeps it inside its data directory.
+    #[arg(long, env = "LANRURUGI_CACHE_DIR")]
+    cache_dir: Option<PathBuf>,
 
     /// Staging directory for uploads and other transient files.
     #[arg(long, env = "LANRURUGI_TEMP_DIR", default_value = "./temp")]
@@ -320,10 +327,62 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
     }
 }
 
+/// 034 moved the page fingerprints (031) from `<thumb>/fingerprints` to `<cache>/fingerprints`.
+/// Carries an existing store over once — a rename, or a copy when the two are different mounts —
+/// and removes the old directory; nothing reads the old place afterwards. Failure only costs the
+/// fingerprints being computed again.
+fn move_fingerprints_to_cache(thumb_dir: &Path, cache_dir: &Path) {
+    let old = thumb_dir.join("fingerprints");
+    if !old.is_dir() {
+        return;
+    }
+    let new = cache_dir.join("fingerprints");
+    let moved = if new.exists() {
+        Ok(())
+    } else {
+        std::fs::rename(&old, &new).or_else(|_| copy_tree(&old, &new))
+    };
+    match moved.and_then(|()| {
+        if old.exists() {
+            std::fs::remove_dir_all(&old)
+        } else {
+            Ok(())
+        }
+    }) {
+        Ok(()) => {
+            tracing::info!(from = %old.display(), to = %new.display(), "page fingerprints moved to the cache directory")
+        }
+        Err(e) => {
+            tracing::warn!(from = %old.display(), error = %e, "could not move the page fingerprints; they will be computed again")
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+    let cache_dir = args.cache_dir.clone().unwrap_or_else(|| {
+        let data = args.thumb_dir.parent().unwrap_or(Path::new("."));
+        data.join("cache")
+    });
     std::fs::create_dir_all(&args.library_path)?;
     std::fs::create_dir_all(&args.thumb_dir)?;
+    std::fs::create_dir_all(&cache_dir)?;
     std::fs::create_dir_all(&args.temp_dir)?;
+    move_fingerprints_to_cache(&args.thumb_dir, &cache_dir);
+    lanrurugi_scanner::fingerprints::set_cache_dir(&cache_dir);
     // Repackaged downloads (patched archives, tankoubon zips) are cached here so a resumed
     // download can be answered with a range; keeping them under the instance's own temp directory
     // keeps them inside `tempmaxsize` accounting and the usual cleanup.
@@ -394,6 +453,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 "thumbnails are regenerated after every container recreate",
                 StorageWarning::ThumbnailsUnmounted,
             ),
+            (
+                cache_dir.as_path(),
+                "page fingerprints and indexes are rebuilt after every container recreate",
+                StorageWarning::CacheUnmounted,
+            ),
         ];
         if let Some(dir) = &redis_dir {
             kept.push((
@@ -406,6 +470,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             storage_warnings::report(warning);
         }
     }
+    // Until the administrator answers, an unmounted cache directory gets no fingerprint work.
+    storage_warnings::hold_cache_work_if_unmounted(&redis.config).await;
 
     // Auto-persist DEEPSEEK_API_KEY to Redis: if the env var is set but the config hash's
     // `llm_api_key` is empty/absent, write it now so the Settings page always shows the
@@ -591,6 +657,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         library: LibraryPaths {
             archive_dir: args.library_path.clone(),
             thumb_dir: args.thumb_dir.clone(),
+            cache_dir: cache_dir.clone(),
             temp_dir: args.temp_dir,
             log_dir: Some(args.log_dir),
         },
@@ -659,6 +726,33 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             serde_json::to_value(&report).ok(),
         )
         .await;
+    }
+
+    // Fingerprints of archives the library no longer has: deleted while another cache directory was
+    // in use (the container's own, before the volume was mounted again). Not while fingerprint work
+    // is held: the directory in use then is the throwaway one.
+    if !storage_warnings::cache_work_held() {
+        let archives = repos.archives.clone();
+        let cache_dir = cache_dir.clone();
+        tokio::spawn(async move {
+            let Ok(ids) = archives.list_ids().await else {
+                return;
+            };
+            let keep: std::collections::HashSet<String> =
+                ids.iter().map(|id| id.as_str().to_string()).collect();
+            let removed = tokio::task::spawn_blocking(move || {
+                lanrurugi_scanner::fingerprints::FingerprintStore::new(&cache_dir)
+                    .prune(&keep, std::time::Duration::from_secs(3600))
+            })
+            .await
+            .unwrap_or(0);
+            if removed > 0 {
+                tracing::info!(
+                    removed,
+                    "removed page fingerprints of archives no longer in the library"
+                );
+            }
+        });
     }
 
     // 031: every bookmark and stamp records which page it is on, once; reads archive files, so it

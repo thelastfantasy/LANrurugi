@@ -52,6 +52,13 @@
     "description_en": "031: backfill every archive's page fingerprints (entry name, size, checksum): start and stop the background job."
   },
   {
+    "key": "storage_warnings",
+    "zh": "存储提醒 API",
+    "en": "Storage Warnings API",
+    "description_zh": "034：容器里缓存目录没有挂载时，管理员确认不挂载、继续生成页面指纹。",
+    "description_en": "034: with the cache directory unmounted in a container, the administrator's go-ahead to generate page fingerprints anyway."
+  },
+  {
     "key": "integrity_scan",
     "zh": "损坏档案扫描 API",
     "en": "Integrity Scan API",

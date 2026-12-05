@@ -25,15 +25,17 @@ set -e
 DATA_DIR="${LANRURUGI_DATA_DIR:-}"
 if [ -n "$DATA_DIR" ]; then
   : "${LANRURUGI_THUMB_DIR:=$DATA_DIR/thumb}"
+  : "${LANRURUGI_CACHE_DIR:=$DATA_DIR/cache}"
   : "${LANRURUGI_LOG_DIRECTORY:=$DATA_DIR/log}"
   : "${LANRURUGI_TEMP_DIR:=$DATA_DIR/temp}"
   # The server derives the recommendation model directory from the thumbnail directory's parent,
   # so `$DATA_DIR/models` follows from the line above without its own variable.
-  export LANRURUGI_THUMB_DIR LANRURUGI_LOG_DIRECTORY LANRURUGI_TEMP_DIR
+  export LANRURUGI_THUMB_DIR LANRURUGI_CACHE_DIR LANRURUGI_LOG_DIRECTORY LANRURUGI_TEMP_DIR
 fi
 REDIS_DIR="${LANRURUGI_DATABASE_DIR:-${DATA_DIR:+$DATA_DIR/database}}"
 REDIS_DIR="${REDIS_DIR:-/home/koyomi/lanrurugi/database}"
 mkdir -p "$REDIS_DIR" "${LANRURUGI_THUMB_DIR:-/home/koyomi/lanrurugi/thumb}" \
+  "${LANRURUGI_CACHE_DIR:-/home/koyomi/lanrurugi/cache}" \
   "${LANRURUGI_LOG_DIRECTORY:-/log}" "${LANRURUGI_TEMP_DIR:-/temp}"
 
 redis-server /etc/lanrurugi/redis.conf --dir "$REDIS_DIR" &

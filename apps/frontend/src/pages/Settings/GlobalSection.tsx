@@ -19,6 +19,7 @@ import { TimezoneSelect } from "@/components/Form"
 import { confirmDialog } from "@/dialog"
 import { routes } from "@/lib/routes"
 import { getImageFormatSupport } from "@/lib/utils/imageFormatSupport"
+import { useSession } from "@/session/SessionProvider"
 import { FONT_SIZE_SM } from "@/theme"
 
 import { LanguageOrderEditor } from "./LanguageOrderEditor"
@@ -175,6 +176,7 @@ export function GlobalSection({
     )
   const blake3BackfillRunning = isRunning("blake3_backfill")
   const fingerprintBackfill = useFingerprintBackfill()
+  const cacheWorkHeld = useSession().status?.cache_work_held === true
 
   return (
     <CollapsibleSection id="global" icon="fa-cubes" title={t("settings.globalSettings")}>
@@ -553,6 +555,7 @@ export function GlobalSection({
             job={fingerprintBackfill}
             running={isRunning("fingerprint_backfill")}
             onStatus={onStatus}
+            held={cacheWorkHeld ? t("settings.fingerprintBackfillHeld") : undefined}
           />
           <ActionRow
             id="clean-db"
@@ -599,12 +602,15 @@ function StoppableJobRow({
   job,
   running,
   onStatus,
+  held,
 }: {
   id: string
   prefix: string
   job: ReturnType<typeof useFingerprintBackfill>
   running: boolean
   onStatus: (message: string) => void
+  /** Why the job cannot start now (the server would refuse it); clicking only says so. */
+  held?: string
 }) {
   const { t } = useTranslation()
   return (
@@ -612,6 +618,10 @@ function StoppableJobRow({
       id={id}
       label={t(prefix)}
       onClick={async () => {
+        if (held) {
+          onStatus(held)
+          return
+        }
         const result = await job.start.mutateAsync()
         onStatus(t(result.already_running ? `${prefix}Running` : `${prefix}Started`))
       }}

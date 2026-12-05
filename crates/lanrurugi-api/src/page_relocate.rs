@@ -23,11 +23,19 @@ use serde::Serialize;
 pub(crate) type PageHash = [u8; 20];
 
 /// What a page looks like, independent of its encoding and resolution: a still's 64-bit perceptual
-/// hash, or an animation's frame count with the hashes of frames sampled at fixed fractions of it.
+/// hash (and, from 034, the same hash of its normalized content box), or an animation's frame
+/// count with the hashes of frames sampled at fixed fractions of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Picture {
-    Still([u8; 8]),
-    Animated { frames: u32, samples: Vec<[u8; 8]> },
+    Still {
+        plain: [u8; 8],
+        /// `None` for a hash recorded before 034; it is then compared by `plain` alone.
+        normalized: Option<[u8; 8]>,
+    },
+    Animated {
+        frames: u32,
+        samples: Vec<[u8; 8]>,
+    },
 }
 
 /// Where in an animation its sample frames are taken: four moments spread across it. Frames up to
@@ -45,7 +53,24 @@ impl Picture {
             a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
         };
         match (self, other) {
-            (Picture::Still(a), Picture::Still(b)) => Some(bits(a, b)),
+            // The nearer of the two hashes: the plain one is best between near-identical
+            // versions, the normalized one between differently cropped or scanned ones.
+            (
+                Picture::Still {
+                    plain: a,
+                    normalized: na,
+                },
+                Picture::Still {
+                    plain: b,
+                    normalized: nb,
+                },
+            ) => {
+                let plain = bits(a, b);
+                Some(match (na, nb) {
+                    (Some(x), Some(y)) => plain.min(bits(x, y)),
+                    _ => plain,
+                })
+            }
             (
                 Picture::Animated {
                     frames: fa,
@@ -62,11 +87,18 @@ impl Picture {
         }
     }
 
-    /// Text form kept in the fingerprints and in a mark's identity: 16 hex digits for a still,
-    /// `a<frames>:<hex>,<hex>,…` for an animation.
+    /// Text form kept in the fingerprints and in a mark's identity: 16 hex digits for a still
+    /// (`<plain>/<normalized>` from 034), `a<frames>:<hex>,<hex>,…` for an animation.
     pub fn encode(&self) -> String {
         match self {
-            Picture::Still(hash) => to_hex(hash),
+            Picture::Still {
+                plain,
+                normalized: None,
+            } => to_hex(plain),
+            Picture::Still {
+                plain,
+                normalized: Some(normalized),
+            } => format!("{}/{}", to_hex(plain), to_hex(normalized)),
             Picture::Animated { frames, samples } => format!(
                 "a{frames}:{}",
                 samples
@@ -78,9 +110,20 @@ impl Picture {
         }
     }
 
+    /// An animation is `a<frames>:<samples>`; a still is bare hex, which may itself start with `a`,
+    /// so the colon, not the letter, tells them apart.
     pub fn decode(raw: &str) -> Option<Picture> {
-        match raw.strip_prefix('a') {
-            None => from_hex(raw).map(Picture::Still),
+        match raw.strip_prefix('a').filter(|_| raw.contains(':')) {
+            None => {
+                let (plain, normalized) = match raw.split_once('/') {
+                    Some((plain, normalized)) => (plain, Some(from_hex(normalized)?)),
+                    None => (raw, None),
+                };
+                Some(Picture::Still {
+                    plain: from_hex(plain)?,
+                    normalized,
+                })
+            }
             Some(rest) => {
                 let (frames, samples) = rest.split_once(':')?;
                 Some(Picture::Animated {
@@ -367,11 +410,25 @@ pub(crate) fn picture_hash(bytes: &[u8]) -> Option<Picture> {
         return None;
     }
     let image = lanrurugi_scanner::image_decode::load_for_min_edge(bytes, 256).ok()?;
-    Some(Picture::Still(crate::duplicates::cover::hash_image(&image)))
+    let normalized = lanrurugi_imgcompare::alignment::hash_page_normalized(&image);
+    let mut normalized_bytes = [0u8; 8];
+    for (slot, byte) in normalized_bytes.iter_mut().zip(normalized.as_bytes()) {
+        *slot = *byte;
+    }
+    Some(Picture::Still {
+        plain: crate::duplicates::cover::hash_image(&image),
+        normalized: Some(normalized_bytes),
+    })
+}
+
+/// Whether a stored picture text is in the current form: a still recorded before 034 lacks its
+/// normalized hash and is computed again the next time it is asked for.
+pub(crate) fn picture_is_current(raw: &str) -> bool {
+    raw.contains(':') || raw.contains('/')
 }
 
 /// [`picture_hash`] in the fingerprints' text form.
-fn picture_text(bytes: &[u8]) -> Option<String> {
+pub(crate) fn picture_text(bytes: &[u8]) -> Option<String> {
     picture_hash(bytes).map(|p| p.encode())
 }
 
@@ -488,7 +545,7 @@ pub(crate) fn old_anchors(
         }
     }
     if !to_picture.is_empty() && !lanrurugi_scanner::archive_format::is_book(path) {
-        match store.ensure_phash(id, path, &to_picture, picture_text) {
+        match store.ensure_phash(id, path, &to_picture, picture_is_current, picture_text) {
             Ok(hashes) => {
                 for anchor in anchors.iter_mut().filter(|a| a.phash.is_none()) {
                     anchor.phash = hashes.get(&anchor.name).and_then(|t| Picture::decode(t));
@@ -577,7 +634,7 @@ pub(crate) fn picture_new_pages(
         .iter()
         .filter_map(|n| Some(pages.get(*n as usize - 1)?.name.clone()))
         .collect();
-    let hashes = match store.ensure_phash(id, path, &names, picture_text) {
+    let hashes = match store.ensure_phash(id, path, &names, picture_is_current, picture_text) {
         Ok(hashes) => hashes,
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "could not picture-hash new pages to relocate");
@@ -626,7 +683,7 @@ pub(crate) fn page_identity(
                 .ok()
                 .and_then(|h| h.get(&p.name).copied()),
             store
-                .ensure_phash(id, path, one, picture_text)
+                .ensure_phash(id, path, one, picture_is_current, picture_text)
                 .ok()
                 .and_then(|h| h.get(&p.name).cloned()),
         )
@@ -657,7 +714,7 @@ pub(crate) fn anchor_later(
     target: AnchorTarget,
 ) {
     let state = state.clone();
-    let store = FingerprintStore::new(&state.library.thumb_dir);
+    let store = FingerprintStore::new(&state.library.cache_dir);
     let id = archive.id.as_str().to_string();
     let file = archive.file.clone();
     let blake3 = archive.blake3.clone();
@@ -743,7 +800,10 @@ mod tests {
     }
 
     fn still(bits: u64) -> Picture {
-        Picture::Still(bits.to_be_bytes())
+        Picture::Still {
+            plain: bits.to_be_bytes(),
+            normalized: None,
+        }
     }
 
     fn pictures(table: &[(u32, Picture)]) -> impl FnOnce(&[u32]) -> HashMap<u32, Picture> + '_ {
@@ -1292,10 +1352,31 @@ mod tests {
             "different frame count"
         );
         assert_eq!(a.distance(&still(0)), None, "an animation is never a still");
-        for picture in [a, still(0x0123_4567_89AB_CDEF)] {
+        // A still whose hex starts with `a` is still a still (1 in 16 pages; read as a broken
+        // animation before 034).
+        for picture in [
+            a,
+            still(0x0123_4567_89AB_CDEF),
+            still(0xA6E6_D8AA_9EB6_CE8E),
+            Picture::Still {
+                plain: 0xA6E6_D8AA_9EB6_CE8Eu64.to_be_bytes(),
+                normalized: Some(0x0123_4567_89AB_CDEFu64.to_be_bytes()),
+            },
+        ] {
             assert_eq!(Picture::decode(&picture.encode()), Some(picture));
         }
         assert_eq!(Picture::decode("zz"), None);
+        // The nearer hash decides; a mark recorded before 034 has only the plain one to offer.
+        let rescan = |plain: u64, normalized: u64| Picture::Still {
+            plain: plain.to_be_bytes(),
+            normalized: Some(normalized.to_be_bytes()),
+        };
+        let page = rescan(0, 0xFF);
+        assert_eq!(page.distance(&rescan(0xFFFF_FFFF, 0xFE)), Some(1));
+        assert_eq!(page.distance(&still(0xFFFF_FFFF)), Some(32));
+        assert!(!picture_is_current("0123456789abcdef"));
+        assert!(picture_is_current(&page.encode()));
+        assert!(picture_is_current("a24:0000000000000000"));
     }
 
     fn png(image: &image::RgbaImage) -> Vec<u8> {

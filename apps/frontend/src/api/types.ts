@@ -1218,6 +1218,7 @@ export interface SearchResponse {
 export type StorageWarning =
   | "library_unmounted"
   | "thumbnails_unmounted"
+  | "cache_unmounted"
   | "database_unmounted"
   | "library_missing"
 
@@ -1231,6 +1232,9 @@ export interface LoginStatus {
   /** Start-up storage problems (unmounted volumes, a library whose files are all gone); empty for
    *  anyone but a logged-in admin. Optional so a cached payload from an older server still reads. */
   storage_warnings?: StorageWarning[]
+  /** The cache directory is unmounted and the administrator has not said to go ahead: no page
+   *  fingerprints are computed (`POST /storage/cache-unmounted` releases it). */
+  cache_work_held?: boolean
   /** Whether guest mode is on; doesn't alone guarantee a guest sees anything (needs a
    *  `visible_to_guest` category too). */
   guest_mode_enabled: boolean
@@ -1719,6 +1723,14 @@ export interface DuplicatePairEvidence {
   similarity: number
   distance: number
   title_similarity: number
+  /** Found through the covers, or proven page by page by a deep scan. */
+  method?: "cover" | "pages"
+  pages_matched?: number | null
+  /** `pages_matched` over each side's page count. */
+  coverage_a?: number | null
+  coverage_b?: number | null
+  /** Containment: the archive holding (nearly) all of the other's pages. */
+  contains?: string | null
 }
 
 export interface DuplicateReview {
@@ -1744,6 +1756,10 @@ export interface DuplicateGroupView {
   matrix?: number[][]
   /** `target`'s patch was built from `source` (matched by the source file's CRC32). */
   patch_links?: { target: string; source: string }[]
+  /** One member holds the other's pages: not a duplicate, nothing to delete. */
+  containment?: boolean
+  /** The cover-distance threshold the scan that built this group used. */
+  threshold?: number
 }
 
 /** A duplicate scan's state, from `GET /database/duplicates/events` and the groups listing. */
@@ -1754,7 +1770,16 @@ export interface DuplicateScanStatus {
   progress: number
   /** Changes whenever the stored groups do; the page refetches them only then. */
   revision: number
-  phase: "preparing" | "covers" | "grouping" | "patches" | "reviewing" | "cleanup" | null
+  phase:
+    | "preparing"
+    | "covers"
+    | "fingerprints"
+    | "verify"
+    | "grouping"
+    | "patches"
+    | "reviewing"
+    | "cleanup"
+    | null
   /** Covers hashed / groups reviewed so far, and of how many; both 0 in phases that do not count. */
   done: number
   total: number

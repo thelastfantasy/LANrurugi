@@ -25,7 +25,9 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
 ## What it does
 
 - **Library and reading**: categories, tags, reading progress, full-text and tag search; shelf / grid / list
-  views, 14 UI languages.
+  views, 14 UI languages. Duplicate detection compares covers by default; a deep scan also compares the pages,
+  finding the same book behind a different cover or a re-compressed copy, and marks an anthology and the chapter
+  it contains as containment rather than duplicates.
 - **Plugins**: metadata, download and login plugins run in Deno subprocesses with per-namespace permissions;
   the AI wizard can generate new ones for a site.
 - **Downloads**: byte-level progress, pause / resume, per-domain concurrency and rate limits, and a queue that says how long
@@ -60,6 +62,7 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/manga:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```

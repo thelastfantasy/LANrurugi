@@ -90,6 +90,7 @@ async fn test_app_with_static_dir() -> Option<(axum::Router, RedisDbs, tempfile:
         library: LibraryPaths {
             archive_dir: PathBuf::from("/tmp"),
             thumb_dir: PathBuf::from("/tmp"),
+            cache_dir: PathBuf::from("/tmp"),
             temp_dir: PathBuf::from("/tmp"),
             log_dir: None,
         },

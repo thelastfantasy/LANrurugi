@@ -119,6 +119,7 @@ pub fn router() -> Router<AppState> {
         .merge(archives::router())
         .merge(integrity_backfill::router())
         .merge(page_identity_jobs::router())
+        .merge(storage_warnings::router())
         .merge(integrity_scan::router())
         .merge(direct_download::router())
         .merge(bench::router())

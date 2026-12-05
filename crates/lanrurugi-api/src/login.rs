@@ -748,6 +748,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
         "first_run_wizard_available": wizard_available,
         "first_run_wizard_pending": wizard_pending,
         "storage_warnings": if logged_in { crate::storage_warnings::current() } else { Vec::new() },
+        "cache_work_held": logged_in && crate::storage_warnings::cache_work_held(),
     }))
     .into_response()
 }

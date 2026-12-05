@@ -12,8 +12,8 @@ import {
   useStopDuplicateScan,
 } from "@/api/hooks"
 import type { DuplicateGroupView, DuplicateMember, DuplicateScanStatus } from "@/api/types"
-import { Button, NumberInput } from "@/components/common-ui/Form"
-import { STATE_COLOR } from "@/components/Display"
+import { Button, CheckboxField, NumberInput } from "@/components/common-ui/Form"
+import { MemberTitleFilter, STATE_COLOR } from "@/components/Display"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { routes } from "@/lib/routes"
@@ -44,6 +44,7 @@ function nearestCoverStop(percent: number): number {
     Math.abs(stop - percent) < Math.abs(best - percent) ? stop : best,
   )
 }
+import { useSession } from "@/session/SessionProvider"
 import { useApplyTheme } from "@/theme"
 
 /**
@@ -88,6 +89,9 @@ export function Duplicates() {
   useDocumentTitle(t("app.duplicateDetection") ?? undefined)
 
   const [threshold, setThreshold] = useState(7)
+  const [deep, setDeep] = useState(false)
+  const cacheWorkHeld = useSession().status?.cache_work_held === true
+  const [filter, setFilter] = useState("")
   const [coverPercent, setCoverPercent] = useState(() => {
     const stored = Number(localStorage.getItem(DUPLICATES_COVER_PERCENT_KEY))
     if (!Number.isFinite(stored) || stored <= 0) return DEFAULT_DUPLICATES_COVER_PERCENT
@@ -127,7 +131,7 @@ export function Duplicates() {
 
   async function handleScan() {
     try {
-      await scanDuplicates.mutateAsync(threshold)
+      await scanDuplicates.mutateAsync({ threshold, deep: deep && !cacheWorkHeld })
     } catch (error) {
       // 409: a scan started elsewhere (another tab, or before a reload) is already running, and the
       // event stream is already following it.
@@ -138,8 +142,12 @@ export function Duplicates() {
   // A group whose other members were deleted since the scan has nothing left to compare.
   const list = (groups.data?.groups ?? []).filter((group) => group.members.length >= 2)
   // A group whose members were all kept is handled; a rescan with the same members keeps it so.
-  const pending = list.filter((group) => !group.resolved)
-  const handled = list.filter((group) => group.resolved)
+  const needle = filter.trim().toLowerCase()
+  const shown = needle
+    ? list.filter((group) => group.members.some((m) => (m.title ?? "").toLowerCase().includes(needle)))
+    : list
+  const pending = shown.filter((group) => !group.resolved)
+  const handled = shown.filter((group) => group.resolved)
 
   return (
     <div className="ido duplicates-page">
@@ -153,6 +161,15 @@ export function Duplicates() {
             <NumberInput value={threshold} min={0} max={7} onValueChange={setThreshold} />
           </div>
         </label>
+        <span
+          className="text-sm"
+          title={(cacheWorkHeld ? t("duplicates.deepScanHeld") : t("duplicates.deepScanHint")) ?? undefined}
+        >
+          <CheckboxField checked={deep && !cacheWorkHeld} onCheckedChange={setDeep} disabled={busy || cacheWorkHeld}>
+            {t("duplicates.deepScan")}
+          </CheckboxField>
+        </span>
+        {cacheWorkHeld && <span className="text-xs opacity-70">{t("duplicates.deepScanHeld")}</span>}
         <label className="ml-auto flex items-center gap-2 text-xs whitespace-nowrap">
           <i className="fa fa-image opacity-70" aria-hidden="true" />
           <input
@@ -201,7 +218,7 @@ export function Duplicates() {
       <p className="mb-4 text-xs opacity-70">
         {groups.data?.scanned_at
           ? t("duplicates.lastScan", {
-              count: pending.length,
+              count: list.filter((group) => !group.resolved).length,
               chained: groups.data.chained_groups,
             })
           : busy
@@ -225,8 +242,25 @@ export function Duplicates() {
         </div>
       )}
 
-      {!groups.isLoading && !busy && pending.length === 0 && (
-        <p className="opacity-70">{handled.length > 0 ? t("duplicates.nothingPending") : t("duplicates.empty")}</p>
+      {list.length > 0 && (
+        <div className="mb-4">
+          <MemberTitleFilter value={filter} onChange={setFilter} matched={shown.length} total={list.length} />
+        </div>
+      )}
+
+      {needle && shown.length === 0 ? (
+        <p className="opacity-70">
+          {t("library.aiGroupingSearchNoMatch")}{" "}
+          <button type="button" className="underline" onClick={() => setFilter("")}>
+            {t("library.aiGroupingSearchClear")}
+          </button>
+        </p>
+      ) : (
+        !groups.isLoading &&
+        !busy &&
+        pending.length === 0 && (
+          <p className="opacity-70">{handled.length > 0 ? t("duplicates.nothingPending") : t("duplicates.empty")}</p>
+        )
       )}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -296,6 +330,7 @@ function GroupCard({
   const hidden = group.members.length - visible.length
   const keepCount = selected.size
   const maxSimilarity = group.pairs.reduce((max, p) => Math.max(max, p.similarity), 0)
+  const contained = group.containment ? group.pairs.filter((p) => p.contains) : []
 
   function toggle(id: string) {
     setSelected((current) => {
@@ -399,7 +434,14 @@ function GroupCard({
               {t("duplicates.chained")}
             </span>
           )}
-          <span>{Math.round(maxSimilarity * 100)}%</span>
+          {group.containment && (
+            <span className="rounded bg-black/10 px-1.5 py-0.5">
+              {t("duplicates.containment")}
+            </span>
+          )}
+          {/* A containment pair's "similarity" is how much of the anthology one chapter is: a low
+              number that reads as a weak match, so the evidence block's coverages stand alone. */}
+          {!group.containment && <span>{Math.round(maxSimilarity * 100)}%</span>}
         </span>
       </div>
 
@@ -422,6 +464,20 @@ function GroupCard({
         <button className="mt-1 self-start text-xs underline" onClick={() => setExpanded(true)}>
           {t("duplicates.showMore", { count: hidden })}
         </button>
+      )}
+
+      <GroupEvidence group={group} />
+      {contained.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1 rounded bg-black/5 p-2 text-left text-xs">
+          {contained.map((pair) => (
+            <div key={`${pair.a}-${pair.b}`}>
+              {t("duplicates.containmentNote", {
+                container: titleOf(group, pair.contains ?? pair.a),
+                inner: titleOf(group, pair.contains === pair.a ? pair.b : pair.a),
+              })}
+            </div>
+          ))}
+        </div>
       )}
 
       {group.review && (
@@ -471,13 +527,15 @@ function GroupCard({
           <button className="stdbtn flex-1" disabled={save.isPending} onClick={markNotDuplicate}>
             {t("duplicates.notDuplicate")}
           </button>
-          <button
-            className="stdbtn flex-1"
-            disabled={deleteArchive.isPending || keepCount === 0 || keepCount === group.members.length}
-            onClick={deleteUnselected}
-          >
-            {t("duplicates.deleteUnselected", { count: group.members.length - keepCount })}
-          </button>
+          {!group.containment && (
+            <button
+              className="stdbtn flex-1"
+              disabled={deleteArchive.isPending || keepCount === 0 || keepCount === group.members.length}
+              onClick={deleteUnselected}
+            >
+              {t("duplicates.deleteUnselected", { count: group.members.length - keepCount })}
+            </button>
+          )}
         </div>
       </div>
       {compare && (
@@ -487,6 +545,71 @@ function GroupCard({
           onDecided={applyCompareDecision}
           onClose={() => setCompare(null)}
         />
+      )}
+    </div>
+  )
+}
+
+/** A pair carries cover evidence when its covers matched: a pair found only through its pages has
+ *  no cover distance (the server fills 64). */
+function hasCoverEvidence(pair: DuplicateGroupView["pairs"][number]): boolean {
+  return pair.method !== "pages" || pair.distance < 64
+}
+
+/** Pairs listed in the evidence block before the rest are summarised as a count. */
+const EVIDENCE_PAIRS_SHOWN = 3
+
+/** How the group was found (cover pass, deep scan, or both) and each pair's numbers. */
+function GroupEvidence({ group }: { group: DuplicateGroupView }) {
+  const { t } = useTranslation()
+  const byCover = group.pairs.some(hasCoverEvidence)
+  const byPages = group.pairs.some((p) => p.method === "pages")
+  const foundBy = byCover && byPages ? "both" : byPages ? "pages" : "cover"
+  // Strongest first: page-proven pairs by pages matched, then cover pairs by similarity.
+  const pairs = [...group.pairs].sort(
+    (a, b) => (b.pages_matched ?? 0) - (a.pages_matched ?? 0) || b.similarity - a.similarity,
+  )
+  const shown = pairs.slice(0, EVIDENCE_PAIRS_SHOWN)
+  const percent = (value: number | null | undefined) => Math.round((value ?? 0) * 100)
+  const short = (id: string) => {
+    const title = titleOf(group, id)
+    return title.length > 24 ? `${title.slice(0, 24)}…` : title
+  }
+  return (
+    <div className="mt-2 text-left text-xs opacity-80">
+      <div className="font-semibold">
+        <i className={`fa ${byPages ? "fa-copy" : "fa-image"} mr-1`} aria-hidden="true" />
+        {t(`duplicates.foundBy.${foundBy}`)}
+      </div>
+      <ul className="m-0 list-none ps-0">
+        {shown.map((pair) => (
+          <li key={`${pair.a}-${pair.b}`}>
+            {group.members.length > 2 && (
+              <span className="opacity-80">
+                {short(pair.a)} ↔ {short(pair.b)}：
+              </span>
+            )}
+            {[
+              hasCoverEvidence(pair) &&
+                t("duplicates.evidence.cover", {
+                  similarity: percent(pair.similarity),
+                  distance: pair.distance,
+                  threshold: group.threshold ?? 7,
+                }),
+              pair.method === "pages" &&
+                t("duplicates.evidence.pages", {
+                  matched: pair.pages_matched ?? 0,
+                  a: percent(pair.coverage_a),
+                  b: percent(pair.coverage_b),
+                }),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </li>
+        ))}
+      </ul>
+      {pairs.length > shown.length && (
+        <div>{t("duplicates.evidence.more", { count: pairs.length - shown.length })}</div>
       )}
     </div>
   )

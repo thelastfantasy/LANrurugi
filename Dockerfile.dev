@@ -305,11 +305,12 @@ COPY plugins /usr/local/share/lanrurugi/plugins
 COPY redis.conf /etc/lanrurugi/redis.conf
 COPY scripts/docker-entrypoint.dev.sh /usr/local/bin/docker-entrypoint.dev.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.dev.sh \
-    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/database
+    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/cache /home/koyomi/lanrurugi/database
 
 ENV LANRURUGI_PLUGINS_DIR=/usr/local/share/lanrurugi/plugins
 ENV LANRURUGI_LIBRARY_PATH=/home/koyomi/lanrurugi/content
 ENV LANRURUGI_THUMB_DIR=/home/koyomi/lanrurugi/thumb
+ENV LANRURUGI_CACHE_DIR=/home/koyomi/lanrurugi/cache
 # The mounted `/temp` volume is otherwise dead weight: `--temp-dir` defaults to `./temp` under the
 # working directory, i.e. the container's own writable layer, which a container recreate discards —
 # taking the resize/animation conversion cache (and upload staging) with it.

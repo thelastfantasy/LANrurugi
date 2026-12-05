@@ -2202,8 +2202,11 @@ export function useCreateDuplicatePatch() {
 
 export function useScanDuplicates() {
   return useMutation({
-    mutationFn: (threshold: number) =>
-      sendJson<{ job: string }>("POST", `/database/duplicates/scan?threshold=${threshold}`),
+    mutationFn: ({ threshold, deep }: { threshold: number; deep: boolean }) =>
+      sendJson<{ job: string }>(
+        "POST",
+        `/database/duplicates/scan?threshold=${threshold}&mode=${deep ? "deep" : "cover"}`,
+      ),
   })
 }
 

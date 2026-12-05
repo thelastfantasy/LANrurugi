@@ -59,6 +59,7 @@ redis-server --daemonize yes      # or enable your system's Redis service
 ./bin/lanrurugi-server serve \
   --library-path ~/manga \
   --thumb-dir ~/.local/share/lanrurugi/thumb \
+  --cache-dir ~/.local/share/lanrurugi/cache \
   --temp-dir ~/.local/share/lanrurugi/temp \
   --log-dir ~/.local/share/lanrurugi/log
 ```
@@ -99,8 +100,8 @@ generated definition without installing it.
 
 ## Moving from a Docker deployment
 
-Reuse the container's three mounted directories: `content` as the library and `thumb` as the
-thumbnail directory. Give the `database` directory to a Redis 7.4+ configured like
+Reuse the container's mounted directories: `content` as the library, `thumb` as the
+thumbnail directory and `cache` as the cache directory (optional — it is rebuilt if missing). Give the `database` directory to a Redis 7.4+ configured like
 `service/redis.conf.example` (its `dir` pointing there, port 16379), and set `LANRURUGI_REDIS_URL` to
 `redis://127.0.0.1:16379`.
 
