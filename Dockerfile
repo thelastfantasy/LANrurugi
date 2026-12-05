@@ -382,7 +382,7 @@ COPY --from=docs-builder /build/docs /usr/local/share/lanrurugi/docs
 COPY redis.conf /etc/lanrurugi/redis.conf
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
-    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/database \
+    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/cache /home/koyomi/lanrurugi/database \
     && mkdir -p /var/lib/GeoIP
 
 ENV LANRURUGI_STATIC_DIR=/usr/local/share/lanrurugi/frontend
@@ -396,6 +396,8 @@ ENV LANRURUGI_DOCS_DIR=/usr/local/share/lanrurugi/docs
 # for non-Docker/bare-metal use where no such convention applies.
 ENV LANRURUGI_LIBRARY_PATH=/home/koyomi/lanrurugi/content
 ENV LANRURUGI_THUMB_DIR=/home/koyomi/lanrurugi/thumb
+# Rebuildable derived data (page fingerprints, search indexes); mount it so a recreate keeps it.
+ENV LANRURUGI_CACHE_DIR=/home/koyomi/lanrurugi/cache
 # The mounted `/temp` volume is otherwise dead weight: `--temp-dir` defaults to `./temp` under the
 # working directory, i.e. the container's own writable layer, which a container recreate discards —
 # taking the resize/animation conversion cache (and upload staging) with it.

@@ -25,7 +25,8 @@ LANraragi からの移行は、LANraragi でバックアップ JSON を書き出
 ## できること
 
 - **ライブラリと閲覧**：カテゴリ、タグ、読書進捗、全文検索とタグ絞り込み。本棚 / グリッド / リスト表示、
-  UI は 14 言語。
+  UI は 14 言語。重複検出は既定で表紙を比較し、詳細スキャンでは本文ページも照合するため、表紙違いや再圧縮版の
+  同じ本も見つかります。単行本とそれに収録された単話は「包含関係」として扱い、削除は勧めません。
 - **プラグイン**：メタデータ・ダウンロード・ログインの 3 種類が Deno サブプロセスで動作し、名前空間ごとに権限を
   分離。AI ウィザードでサイト向けのプラグインを生成できます。
 - **ダウンロード**：バイト単位の進捗、一時停止 / レジューム、ドメイン別の同時実行数とレート制限。キューには待ち時間・
@@ -58,6 +59,7 @@ LANraragi からの移行は、LANraragi でバックアップ JSON を書き出
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/manga:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```

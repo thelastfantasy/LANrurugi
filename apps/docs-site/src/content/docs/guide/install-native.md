@@ -47,6 +47,7 @@ redis-server --daemonize yes      # 或启用系统自带的 Redis 服务
 ./bin/lanrurugi-server serve \
   --library-path ~/manga \
   --thumb-dir ~/.local/share/lanrurugi/thumb \
+  --cache-dir ~/.local/share/lanrurugi/cache \
   --temp-dir ~/.local/share/lanrurugi/temp \
   --log-dir ~/.local/share/lanrurugi/log
 ```
@@ -82,7 +83,7 @@ sudo ./install-service.sh /var/lib/lanrurugi   # Linux（systemd）、FreeBSD（
 
 ## 从 Docker 部署迁移
 
-把容器挂载的三个目录直接拿过来用：`content` 作为书库，`thumb` 作为缩略图目录。`database` 目录交给一个按
+把容器挂载的目录直接拿过来用：`content` 作为书库，`thumb` 作为缩略图目录，`cache` 作为缓存目录（没有也行，会重新生成）。`database` 目录交给一个按
 `service/redis.conf.example` 配置的 Redis（7.4 及以上），它的 `dir` 指向这个目录，端口 16379；再把
 `LANRURUGI_REDIS_URL` 设为 `redis://127.0.0.1:16379`。
 

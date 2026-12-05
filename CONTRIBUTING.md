@@ -67,6 +67,7 @@ docker build -t lanrurugi .
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   lanrurugi
 ```

@@ -17,6 +17,11 @@ const ReleaseNotesOverlay = lazy(() =>
   import("@/components/Layout/ReleaseNotesOverlay").then((m) => ({ default: m.ReleaseNotesOverlay })),
 )
 
+// Shown only to an administrator whose cache directory is not mounted.
+const CacheMountPrompt = lazy(() =>
+  import("@/components/Layout/CacheMountPrompt").then((m) => ({ default: m.CacheMountPrompt })),
+)
+
 // Legacy's top nav (`<p id="nb">`) is a single centered link line; anonymous nav deliberately
 // shows just "Admin Login", not legacy's "Admin Login" + "Statistics". On a phone the signed-in
 // line wraps into several rows of small links, so it collapses into `MobileNav`'s drawer there.
@@ -85,6 +90,7 @@ export function Layout() {
       {idle && (
         <Suspense fallback={null}>
           <ReleaseNotesOverlay />
+          <CacheMountPrompt />
         </Suspense>
       )}
       {/* Its own boundary: a page chunk arriving must not blank the navigation bar above it. */}

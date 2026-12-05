@@ -4,13 +4,15 @@
 //!
 //! Three layers per original entry: name + uncompressed size + CRC32 straight from the archive's
 //! directory (no decompression), then SHA-1 and a 64-bit perceptual hash, each computed the first
-//! time someone needs it and kept. One JSON file per archive under `<thumb_dir>/fingerprints/`, so
+//! time someone needs it and kept. One JSON file per archive under `<cache_dir>/fingerprints/`, so
 //! nothing stays resident and reading one archive's fingerprints reads only that file. A file whose
 //! recorded length/mtime no longer match the archive is treated as absent. Patch pages are never
 //! recorded: they are not the archive's own bytes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,26 @@ impl ArchiveFingerprints {
     }
 }
 
+static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Records the instance's cache directory for [`FingerprintStore::configured`]; set once at start.
+pub fn set_cache_dir(dir: &Path) {
+    let _ = CACHE_DIR.set(dir.to_path_buf());
+}
+
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Holds back fingerprint work nobody asked for (ingest's first layer, the background jobs) while
+/// the cache directory is not mounted and the administrator has not said to go ahead: what is
+/// computed there would be lost on the next container recreate.
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+}
+
+pub fn paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 /// Where the fingerprint files live; cheap to construct.
 #[derive(Debug, Clone)]
 pub struct FingerprintStore {
@@ -67,10 +89,20 @@ pub struct FingerprintStore {
 }
 
 impl FingerprintStore {
-    pub fn new(thumb_dir: &Path) -> Self {
+    /// The store under the instance's cache directory (`LANRURUGI_CACHE_DIR`).
+    pub fn new(cache_dir: &Path) -> Self {
         Self {
-            root: thumb_dir.join("fingerprints"),
+            root: cache_dir.join("fingerprints"),
         }
+    }
+
+    /// The store under the cache directory [`set_cache_dir`] recorded, for code that is not handed
+    /// the instance's paths (the scanner's ingest); `None` before it is set (tests, tools).
+    pub fn configured() -> Option<Self> {
+        if paused() {
+            return None;
+        }
+        CACHE_DIR.get().map(|dir| Self::new(dir))
     }
 
     fn path_for(&self, id: &str) -> PathBuf {
@@ -147,23 +179,29 @@ impl FingerprintStore {
             .collect())
     }
 
-    /// Picture fingerprint of each named entry, computing only those not already recorded. `hash`
-    /// turns a page's bytes into its text form (the caller owns the image hashing and its encoding);
-    /// a page it returns `None` for is simply absent from the result, and asked again next time.
-    pub fn ensure_phash<H>(
+    /// Picture fingerprint of each named entry, computing only those not already recorded in a
+    /// form `current` accepts. `hash` turns a page's bytes into its text form (the caller owns the
+    /// image hashing and its encoding); a page it returns `None` for keeps what it had (or stays
+    /// absent from the result), and is asked again next time.
+    pub fn ensure_phash<C, H>(
         &self,
         id: &str,
         archive: &Path,
         names: &[String],
+        current: C,
         hash: H,
     ) -> Result<HashMap<String, String>>
     where
+        C: Fn(&str) -> bool,
         H: Fn(&[u8]) -> Option<String>,
     {
         let mut fp = self.layer1(id, archive)?;
         let missing: Vec<String> = names
             .iter()
-            .filter(|n| fp.page(n).is_some_and(|p| p.phash.is_none()))
+            .filter(|n| {
+                fp.page(n)
+                    .is_some_and(|p| !p.phash.as_deref().is_some_and(&current))
+            })
             .cloned()
             .collect();
         if !missing.is_empty() && !archive_format::is_book(archive) {
@@ -187,6 +225,47 @@ impl FingerprintStore {
             .iter()
             .filter_map(|n| Some((n.clone(), fp.page(n)?.phash.clone()?)))
             .collect())
+    }
+
+    /// Removes the fingerprints of every archive not in `keep`: ones deleted while another cache
+    /// directory was in use (an unmounted container's), or left by a crash between a deletion and
+    /// its cleanup. A file written within `settle` is left alone: `keep` may have been read before
+    /// a concurrent ingest added the archive it belongs to. Returns how many files were removed.
+    pub fn prune(
+        &self,
+        keep: &std::collections::HashSet<String>,
+        settle: std::time::Duration,
+    ) -> usize {
+        let Ok(shards) = std::fs::read_dir(&self.root) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for shard in shards.flatten() {
+            let Ok(files) = std::fs::read_dir(shard.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                let Some(id) = path
+                    .extension()
+                    .filter(|e| *e == "json")
+                    .and_then(|_| path.file_stem())
+                    .and_then(|s| s.to_str())
+                else {
+                    continue;
+                };
+                let recent = file
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_none_or(|age| age < settle);
+                if !keep.contains(id) && !recent && std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 
     /// Drops an archive's fingerprints; absent is fine.
@@ -312,9 +391,13 @@ mod tests {
 
         // A later phash write keeps the SHA-1 already on disk.
         store
-            .ensure_phash("abcdef", &archive, &["1.jpg".to_string()], |_| {
-                Some("0707070707070707".to_string())
-            })
+            .ensure_phash(
+                "abcdef",
+                &archive,
+                &["1.jpg".to_string()],
+                |_| true,
+                |_| Some("0707070707070707".to_string()),
+            )
             .unwrap();
         let stored = store.load("abcdef", &archive).unwrap();
         assert_eq!(stored.page("2.jpg").unwrap().sha1_bytes(), Some(expected));
@@ -337,6 +420,22 @@ mod tests {
         let fresh = store.layer1("abcdef", &archive).unwrap();
         assert_eq!(fresh.pages.len(), 2);
         assert!(fresh.pages.iter().all(|p| p.sha1.is_none()));
+    }
+
+    #[test]
+    fn prune_removes_only_archives_no_longer_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_with(dir.path(), "a.zip", &[("1.jpg", "a")]);
+        let store = FingerprintStore::new(dir.path());
+        store.layer1("abcdef", &archive).unwrap();
+        store.layer1("abgone", &archive).unwrap();
+        let keep: std::collections::HashSet<String> = ["abcdef".to_string()].into();
+        // Just written: left alone until it settles.
+        assert_eq!(store.prune(&keep, std::time::Duration::from_secs(3600)), 0);
+        assert_eq!(store.prune(&keep, std::time::Duration::ZERO), 1);
+        assert!(store.load("abcdef", &archive).is_some());
+        assert_eq!(store.load("abgone", &archive), None);
+        assert_eq!(store.prune(&keep, std::time::Duration::ZERO), 0);
     }
 
     #[test]

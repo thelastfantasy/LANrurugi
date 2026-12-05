@@ -504,10 +504,11 @@ pub fn compare_archives_streaming_with(
         "compare_archives: decode + fingerprints (both sides) done"
     );
 
-    let a_hashes: Vec<image_hasher::ImageHash> =
-        a_fingerprints.iter().map(|f| f.hash.clone()).collect();
-    let b_hashes: Vec<image_hasher::ImageHash> =
-        b_fingerprints.iter().map(|f| f.hash.clone()).collect();
+    // Each page carries two hashes (plain and normalized); the nearer of the two decides.
+    let page_distance = |i: usize, j: usize| {
+        let (a, b) = (&a_fingerprints[i], &b_fingerprints[j]);
+        a.hash.dist(&b.hash).min(a.normalized.dist(&b.normalized))
+    };
 
     let t_align = std::time::Instant::now();
     let mut rescue_attempts = 0u32;
@@ -515,20 +516,25 @@ pub fn compare_archives_streaming_with(
     // Rescue correlates the two pages' precomputed 48px grids rather than two freshly decoded
     // full-resolution images: the grids are what the coarse algorithm works on anyway, so this
     // is the same answer for a fraction of the cost.
-    let pairs = alignment::align_sequences_with_rescue(&a_hashes, &b_hashes, |a_index, b_index| {
-        rescue_attempts += 1;
-        let a = &a_fingerprints[a_index];
-        let b = &b_fingerprints[b_index];
-        let (_, confidence) = crop_align::estimate_crop_alignment_from_grid(
-            &a.grid, a.height, &b.grid, b.width, b.height,
-        );
-        if confidence >= alignment::RESCUE_CONFIDENCE_THRESHOLD {
-            rescue_hits += 1;
-            Some(alignment::rescued_match_distance())
-        } else {
-            None
-        }
-    });
+    let pairs = alignment::align_with_rescue(
+        a_fingerprints.len(),
+        b_fingerprints.len(),
+        page_distance,
+        |a_index, b_index| {
+            rescue_attempts += 1;
+            let a = &a_fingerprints[a_index];
+            let b = &b_fingerprints[b_index];
+            let (_, confidence) = crop_align::estimate_crop_alignment_from_grid(
+                &a.grid, a.height, &b.grid, b.width, b.height,
+            );
+            if confidence >= alignment::RESCUE_CONFIDENCE_THRESHOLD {
+                rescue_hits += 1;
+                Some(alignment::rescued_match_distance())
+            } else {
+                None
+            }
+        },
+    );
     tracing::info!(
         aligned_pairs = pairs.len(),
         rescue_attempts,
@@ -833,6 +839,8 @@ struct PageFingerprint {
     height: u32,
     file_size: u64,
     hash: image_hasher::ImageHash,
+    /// [`alignment::hash_page_normalized`]: margins and paper tone left out.
+    normalized: image_hasher::ImageHash,
     sharpness: f64,
     /// The 48px grid [`crop_align::estimate_crop_alignment_from_grid`] correlates over — a couple
     /// of KB per page, so the rescue path never has to decode a full image again.
@@ -888,6 +896,7 @@ fn load_fingerprints(
                             height: image.height(),
                             file_size,
                             hash: alignment::hash_page(&image),
+                            normalized: alignment::hash_page_normalized(&image),
                             sharpness: sharpness::laplacian_variance(&image),
                             grid: crop_align::gray_grid(&image),
                         }),
@@ -982,7 +991,7 @@ pub struct CompareHooks<'a> {
 }
 
 /// Bumped whenever a fingerprint would be computed differently, so old cache entries are not used.
-const FINGERPRINT_FORMAT: &str = "fp1";
+const FINGERPRINT_FORMAT: &str = "fp2";
 
 /// Identifies an archive's effective pages as they are now: the archive's and its patch's size and
 /// modification time, and the page list. A changed file or patch gives a new key. `None` when the
@@ -1018,9 +1027,11 @@ fn encode_fingerprints(fingerprints: &[PageFingerprint]) -> Vec<u8> {
         out.extend_from_slice(&f.height.to_le_bytes());
         out.extend_from_slice(&f.file_size.to_le_bytes());
         out.extend_from_slice(&f.sharpness.to_le_bytes());
-        let hash = f.hash.as_bytes();
-        out.extend_from_slice(&(hash.len() as u32).to_le_bytes());
-        out.extend_from_slice(hash);
+        for hash in [&f.hash, &f.normalized] {
+            let hash = hash.as_bytes();
+            out.extend_from_slice(&(hash.len() as u32).to_le_bytes());
+            out.extend_from_slice(hash);
+        }
         out.extend_from_slice(&f.grid.width().to_le_bytes());
         out.extend_from_slice(&f.grid.height().to_le_bytes());
         out.extend_from_slice(f.grid.as_raw());
@@ -1059,6 +1070,8 @@ fn decode_fingerprints(bytes: &[u8]) -> Option<Vec<PageFingerprint>> {
         let sharpness = f64::from_bits(r.u64()?);
         let hash_len = r.u32()? as usize;
         let hash = image_hasher::ImageHash::from_bytes(r.take(hash_len)?).ok()?;
+        let normalized_len = r.u32()? as usize;
+        let normalized = image_hasher::ImageHash::from_bytes(r.take(normalized_len)?).ok()?;
         let grid_width = r.u32()?;
         let grid_height = r.u32()?;
         let raw = r.take(grid_width as usize * grid_height as usize)?.to_vec();
@@ -1068,6 +1081,7 @@ fn decode_fingerprints(bytes: &[u8]) -> Option<Vec<PageFingerprint>> {
             height,
             file_size,
             hash,
+            normalized,
             sharpness,
             grid,
         });
@@ -1206,6 +1220,7 @@ mod tests {
             height: 1700,
             file_size: 345_678,
             hash: alignment::hash_page(&image),
+            normalized: alignment::hash_page_normalized(&image),
             sharpness: 123.456,
             grid: crop_align::gray_grid(&image),
         };
@@ -1219,6 +1234,7 @@ mod tests {
         );
         assert_eq!(back.sharpness, 123.456);
         assert_eq!(back.hash, original.hash);
+        assert_eq!(back.normalized, original.normalized);
         assert_eq!(back.grid, original.grid);
         // Truncated or trailing bytes are not a fingerprint list.
         assert!(decode_fingerprints(&bytes[..bytes.len() - 1]).is_none());

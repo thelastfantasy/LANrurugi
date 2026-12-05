@@ -5293,6 +5293,7 @@ pub(crate) mod tests {
             library: crate::LibraryPaths {
                 archive_dir: std::env::temp_dir(),
                 thumb_dir: std::env::temp_dir(),
+                cache_dir: std::env::temp_dir(),
                 temp_dir: std::env::temp_dir(),
                 log_dir: None,
             },

@@ -30,6 +30,7 @@ data files written by Redis 7.4, so use Redis itself to keep a container deploym
 redis-server --daemonize yes              # or your system's Redis service
 ./bin/lanrurugi-server serve \
   --library-path ~/manga --thumb-dir ~/.local/share/lanrurugi/thumb \
+  --cache-dir ~/.local/share/lanrurugi/cache \
   --temp-dir ~/.local/share/lanrurugi/temp --log-dir ~/.local/share/lanrurugi/log
 ```
 

@@ -11,7 +11,7 @@ use deadpool_redis::redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::model::{ArchiveMeta, GroupRecord};
+use super::model::{ArchiveMeta, DecisionRecord, GroupRecord};
 use super::{cover, decisions, group_key, notify_changed, review};
 use crate::AppState;
 
@@ -30,6 +30,10 @@ const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 pub enum ScanPhase {
     Preparing,
     Covers,
+    /// Deep scan: page fingerprints for candidates.
+    Fingerprints,
+    /// Deep scan: page-by-page checks of candidate pairs.
+    Verify,
     Grouping,
     Patches,
     Reviewing,
@@ -59,25 +63,44 @@ fn clear_progress() {
     *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// How much a scan compares: covers only, or covers then pages (034).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanMode {
+    #[default]
+    Cover,
+    Deep,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct ScanMarker {
     threshold: u32,
     attempts: u32,
+    #[serde(default)]
+    mode: ScanMode,
 }
 
 /// Starts a scan in the background unless one is already queued or running (`None` then).
-pub async fn start_scan(state: &AppState, threshold: u32) -> Option<String> {
-    start_scan_attempt(state, threshold, 0).await
+pub async fn start_scan(state: &AppState, threshold: u32, mode: ScanMode) -> Option<String> {
+    start_scan_attempt(state, threshold, mode, 0).await
 }
 
-async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> Option<String> {
-    if state
+async fn running(state: &AppState) -> bool {
+    state
         .jobs
         .by_name("find_duplicates")
         .await
         .iter()
         .any(|job| !job.state.is_terminal())
-    {
+}
+
+async fn start_scan_attempt(
+    state: &AppState,
+    threshold: u32,
+    mode: ScanMode,
+    attempts: u32,
+) -> Option<String> {
+    if running(state).await {
         return None;
     }
     let job_id = state.jobs.create("find_duplicates").await;
@@ -86,6 +109,7 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
         &ScanMarker {
             threshold,
             attempts,
+            mode,
         },
     )
     .await;
@@ -135,7 +159,7 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
         let result = crate::job_worker::run_job(
             &state,
             crate::job_worker::JobKind::DuplicateScan,
-            json!({ "threshold": threshold }),
+            json!({ "threshold": threshold, "mode": mode }),
             &cancel,
             on_event,
             |ctx| async move {
@@ -144,7 +168,7 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
                     &ctx,
                     &cancel_for_run,
                     &report,
-                    json!({ "threshold": threshold }),
+                    json!({ "threshold": threshold, "mode": mode }),
                 )
                 .await
             },
@@ -162,6 +186,7 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
                 &ScanMarker {
                     threshold,
                     attempts: MAX_RESUME_ATTEMPTS,
+                    mode,
                 },
             )
             .await;
@@ -212,6 +237,10 @@ pub async fn resume_interrupted(state: &AppState) {
     let Some(marker) = read_marker(state).await else {
         return;
     };
+    // A scan started since boot wrote this marker itself: nothing was interrupted.
+    if running(state).await {
+        return;
+    }
     if marker.attempts >= MAX_RESUME_ATTEMPTS {
         tracing::warn!(
             attempts = marker.attempts,
@@ -222,9 +251,10 @@ pub async fn resume_interrupted(state: &AppState) {
     }
     tracing::info!(
         threshold = marker.threshold,
+        mode = ?marker.mode,
         "restarting an interrupted duplicate scan"
     );
-    start_scan_attempt(state, marker.threshold, marker.attempts + 1).await;
+    start_scan_attempt(state, marker.threshold, marker.mode, marker.attempts + 1).await;
 }
 
 /// A scan was cut short and has not been started again yet: the stored groups are incomplete.
@@ -286,6 +316,8 @@ pub async fn prune(
         .flat_map(|g| review::keys_for(g, metas))
         .collect();
 
+    inherit_decisions(&mut conn, groups, &group_keys).await;
+
     let mut removed = 0usize;
     for (key, keep) in [
         (cover::COVER_HASH_KEY, library_ids),
@@ -302,6 +334,59 @@ pub async fn prune(
     if removed > 0 {
         tracing::info!(removed, "duplicate scan pruned stale cached entries");
     }
+}
+
+/// Gives each group without a decision record the keep/discard choices its members had in the
+/// records about to be pruned (034): a decision is about an archive, not the member list it was
+/// made in, so a group that gained or lost a member keeps what the user already chose.
+async fn inherit_decisions(
+    conn: &mut deadpool_redis::Connection,
+    groups: &[GroupRecord],
+    group_keys: &HashSet<String>,
+) {
+    let raw: HashMap<String, String> = conn
+        .hgetall(decisions::DECISIONS_KEY)
+        .await
+        .unwrap_or_default();
+    let stale: Vec<DecisionRecord> = raw
+        .iter()
+        .filter(|(key, _)| !group_keys.contains(*key))
+        .filter_map(|(_, value)| serde_json::from_str(value).ok())
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    for group in groups {
+        let key = group_key(&group.members);
+        if raw.contains_key(&key) {
+            continue;
+        }
+        let Some(record) = inherited_decisions(&group.members, &stale) else {
+            continue;
+        };
+        if let Ok(value) = serde_json::to_string(&record) {
+            let _: Result<(), _> = conn.hset(decisions::DECISIONS_KEY, &key, value).await;
+        }
+    }
+}
+
+/// The decisions `members` carry in `records`, the most recently updated record winning where two
+/// disagree; `None` when none of them was decided.
+pub fn inherited_decisions(
+    members: &[String],
+    records: &[DecisionRecord],
+) -> Option<DecisionRecord> {
+    let mut newest_first: Vec<&DecisionRecord> = records.iter().collect();
+    newest_first.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+    let mut out = DecisionRecord::default();
+    for id in members {
+        if let Some(record) = newest_first.iter().find(|r| r.decisions.contains_key(id)) {
+            out.decisions
+                .insert(id.clone(), record.decisions[id].clone());
+            out.updated_at = out.updated_at.max(record.updated_at);
+        }
+    }
+    (!out.decisions.is_empty()).then_some(out)
 }
 
 /// Removes patch temp files (`.<name>.<pid>.tmp`) a restart left beside archives. Only another
@@ -349,6 +434,39 @@ fn is_patch_temp_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(at: i64, pairs: &[(&str, &str)]) -> DecisionRecord {
+        DecisionRecord {
+            decisions: pairs
+                .iter()
+                .map(|(id, d)| (id.to_string(), d.to_string()))
+                .collect(),
+            updated_at: at,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_regrouped_member_keeps_its_decision_and_a_newcomer_has_none() {
+        let old = record(10, &[("a", "keep"), ("b", "discard")]);
+        let members: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let got = inherited_decisions(&members, &[old]).expect("decided members");
+        assert_eq!(got.state("a"), "keep");
+        assert_eq!(got.decisions.get("b").map(String::as_str), Some("discard"));
+        assert!(!got.decisions.contains_key("c"));
+        // A newcomer means the group is not "all kept": it shows up again.
+        assert!(!got.keeps_all(&members));
+    }
+
+    #[test]
+    fn the_newest_record_wins_and_nothing_decided_gives_nothing() {
+        let older = record(10, &[("a", "discard")]);
+        let newer = record(20, &[("a", "keep")]);
+        let members = vec!["a".to_string(), "x".to_string()];
+        let got = inherited_decisions(&members, &[older, newer]).unwrap();
+        assert_eq!(got.decisions["a"], "keep");
+        assert!(inherited_decisions(&["z".to_string()], &[record(1, &[("a", "keep")])]).is_none());
+    }
 
     #[test]
     fn patch_temp_names_are_recognised() {

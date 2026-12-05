@@ -1,0 +1,22 @@
+# Storage warnings (`crates/lanrurugi-api/src/storage_warnings.rs`). Session-only: an API token and
+# a guest visitor are refused by `route_policy.csv`. `x-internal: true`: the only caller is this
+# repository's own cache-mount prompt.
+"/api/storage/cache-unmounted":
+  post:
+    summary: Go ahead without a mounted cache directory
+    description: |
+      Lifts the hold on page-fingerprint work that start-up puts in place when the cache directory
+      is not on a mounted volume inside a container (`cache_work_held` in `GET /api/login/status`).
+      With `remember: true` the answer is kept, and later starts generate fingerprints without
+      asking. If the hold was in place, the one-off bookmark and stamp anchoring starts now.
+    tags: [storage_warnings]
+    x-internal: true
+    requestBody:
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              remember: { type: boolean, description: Do not ask again on later starts. }
+    responses:
+      "200": { description: Fingerprint work may proceed. }

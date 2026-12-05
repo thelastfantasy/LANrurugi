@@ -7,6 +7,7 @@
 pub mod compare_cache;
 pub mod cover;
 pub mod decisions;
+pub mod deep;
 pub mod detect;
 pub mod model;
 pub mod patching;
@@ -62,6 +63,8 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize, Default)]
 struct ScanParams {
     threshold: Option<u32>,
+    /// `cover` (default) or `deep` (034).
+    mode: Option<scan::ScanMode>,
 }
 
 async fn scan_duplicates(
@@ -76,7 +79,15 @@ async fn scan_duplicates(
             "threshold must be between 0 and 7",
         );
     }
-    let Some(job_id) = scan::start_scan(&state, threshold).await else {
+    let mode = params.mode.unwrap_or_default();
+    if mode == scan::ScanMode::Deep && crate::storage_warnings::cache_work_held() {
+        return error(
+            StatusCode::CONFLICT,
+            "find_duplicates",
+            "the cache directory is not mounted; mount it or choose to go ahead first",
+        );
+    }
+    let Some(job_id) = scan::start_scan(&state, threshold, mode).await else {
         return error(
             StatusCode::CONFLICT,
             "find_duplicates",
@@ -100,7 +111,7 @@ async fn stop_duplicates() -> Response {
 /// when a restore was the reason, the restore message).
 pub(crate) const SCAN_CANCELLED: &str = "duplicate scan stopped";
 
-/// [`run_scan`] as a `job-worker` job: `params` carries the threshold.
+/// [`run_scan`] as a `job-worker` job: `params` carries the threshold and the mode.
 pub(crate) async fn scan_job(
     ctx: &crate::job_worker::JobContext,
     cancel: &tokio_util::sync::CancellationToken,
@@ -112,7 +123,11 @@ pub(crate) async fn scan_job(
         .and_then(|t| t.as_u64())
         .map(|t| t as u32)
         .unwrap_or(detect::DEFAULT_THRESHOLD);
-    let found = run_scan(ctx, threshold, cancel, report).await?;
+    let mode = params
+        .get("mode")
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let found = run_scan(ctx, threshold, mode, cancel, report).await?;
     Ok(json!({ "groups_found": found }))
 }
 
@@ -139,6 +154,7 @@ fn notice(report: &(dyn Fn(crate::job_worker::Message) + Send + Sync), what: &st
 pub(crate) async fn run_scan(
     ctx: &crate::job_worker::JobContext,
     threshold: u32,
+    mode: scan::ScanMode,
     cancel: &tokio_util::sync::CancellationToken,
     report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
 ) -> Result<usize, String> {
@@ -238,6 +254,9 @@ pub(crate) async fn run_scan(
     let mut last_tick = Instant::now();
     let mut last_publish = Instant::now();
     let mut no_cover = 0usize;
+    let deep = mode == scan::ScanMode::Deep;
+    // A deep scan leaves room in the job's fraction for its two page phases.
+    let cover_span = if deep { 0.3 } else { 0.55 };
     for (done, id) in missing.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(SCAN_CANCELLED.to_string());
@@ -251,7 +270,9 @@ pub(crate) async fn run_scan(
         if last_tick.elapsed() >= PROGRESS_INTERVAL {
             phase(report, scan::ScanPhase::Covers, done + 1, missing.len());
             let fraction = (done + 1) as f32 / missing.len() as f32;
-            report(crate::job_worker::Message::Fraction(0.05 + 0.55 * fraction));
+            report(crate::job_worker::Message::Fraction(
+                0.05 + cover_span * fraction,
+            ));
             if last_publish.elapsed() >= PARTIAL_PUBLISH_INTERVAL {
                 publish_partial(
                     ctx,
@@ -276,13 +297,26 @@ pub(crate) async fn run_scan(
             "duplicate scan skipped archives without a cover thumbnail"
         );
     }
+    let deep_found = if deep {
+        deep_pass(ctx, &metas, &files, &rejects, cancel, report).await?
+    } else {
+        deep::Verified::default()
+    };
     report(crate::job_worker::Message::Fraction(0.6));
 
     phase(report, scan::ScanPhase::Grouping, 0, 0);
     notice(report, "changed");
     let metas_for_task = metas.clone();
     let hashes_for_task = hashes.clone();
-    let rejects_for_task = rejects.clone();
+    // A pair its pages show to be containment is never a duplicate edge, however alike the covers.
+    let mut rejects_for_task = rejects.clone();
+    rejects_for_task.extend(
+        deep_found
+            .containment
+            .iter()
+            .map(|p| detect_ordered(&p.a, &p.b)),
+    );
+    let page_pairs = deep_found.duplicates.clone();
     let mut groups = lanrurugi_core::concurrency::run_blocking(move || {
         detect::build_groups(
             &metas_for_task,
@@ -290,6 +324,7 @@ pub(crate) async fn run_scan(
             threshold,
             now_secs(),
             &rejects_for_task,
+            &page_pairs,
         )
     })
     .await
@@ -299,6 +334,13 @@ pub(crate) async fn run_scan(
         .iter()
         .flat_map(|group| detect::regroup_by_pairs(group, &hashes_for_regroup))
         .collect();
+    let containment: Vec<_> = deep_found
+        .containment
+        .iter()
+        .filter(|p| !rejects.contains(&detect_ordered(&p.a, &p.b)))
+        .cloned()
+        .collect();
+    groups.extend(deep::containment_groups(&containment, now_secs()));
     phase(report, scan::ScanPhase::Patches, 0, 0);
     notice(report, "changed");
     attach_patch_info(&mut groups, &mut patch_states, &files, &blake3s).await?;
@@ -322,6 +364,10 @@ pub(crate) async fn run_scan(
             notice(report, "changed");
             last_tick = Instant::now();
         }
+        // Containment is not a duplicate: nothing to keep or discard.
+        if group.containment {
+            continue;
+        }
         if group.patch_links.is_empty() {
             review::ensure_with(ctx, group, &metas, &mut reviews).await;
         } else {
@@ -335,6 +381,100 @@ pub(crate) async fn run_scan(
 
     report(crate::job_worker::Message::Fraction(1.0));
     Ok(groups.len())
+}
+
+fn detect_ordered(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// The deep scan's page phases (034): fingerprints for every archive with a file, candidate pairs
+/// from identical page files and sampled pictures, then a page-by-page check of each candidate.
+async fn deep_pass(
+    ctx: &crate::job_worker::JobContext,
+    metas: &[ArchiveMeta],
+    files: &HashMap<String, String>,
+    rejects: &HashSet<(String, String)>,
+    cancel: &tokio_util::sync::CancellationToken,
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
+) -> Result<deep::Verified, String> {
+    let store = lanrurugi_scanner::fingerprints::FingerprintStore::new(&ctx.library.cache_dir);
+    let inputs: HashMap<String, deep::DeepInput> = metas
+        .iter()
+        .filter_map(|m| {
+            let file = files.get(&m.id)?;
+            Some((
+                m.id.clone(),
+                deep::DeepInput {
+                    id: m.id.clone(),
+                    path: file.into(),
+                },
+            ))
+        })
+        .collect();
+    let mut ordered_inputs: Vec<deep::DeepInput> = inputs.values().cloned().collect();
+    ordered_inputs.sort_by(|a, b| a.id.cmp(&b.id));
+
+    phase(
+        report,
+        scan::ScanPhase::Fingerprints,
+        0,
+        ordered_inputs.len(),
+    );
+    notice(report, "changed");
+    let started = Instant::now();
+    let tick = |phase_name: scan::ScanPhase, base: f32, span: f32| {
+        move |done: usize, total: usize| {
+            phase(report, phase_name, done, total);
+            report(crate::job_worker::Message::Fraction(
+                base + span * done as f32 / total.max(1) as f32,
+            ));
+            notice(report, "changed");
+        }
+    };
+    let prepared = deep::prepare(
+        &store,
+        ordered_inputs,
+        cancel,
+        &tick(scan::ScanPhase::Fingerprints, 0.35, 0.15),
+    )
+    .await?;
+
+    let mut candidates: HashSet<(String, String)> =
+        deep::identical_page_candidates(&prepared.files);
+    let identical = candidates.len();
+    candidates.extend(deep::sampled_candidates(&prepared.samples));
+    candidates.retain(|pair| !rejects.contains(pair));
+    let mut candidates: Vec<(String, String)> = candidates.into_iter().collect();
+    candidates.sort();
+
+    phase(report, scan::ScanPhase::Verify, 0, candidates.len());
+    notice(report, "changed");
+    let candidate_count = candidates.len();
+    let verified = deep::verify(
+        &store,
+        candidates,
+        &inputs,
+        cancel,
+        &tick(scan::ScanPhase::Verify, 0.5, 0.1),
+    )
+    .await?;
+    tracing::info!(
+        archives = inputs.len(),
+        skipped = prepared.skipped,
+        candidates = candidate_count,
+        identical_file_candidates = identical,
+        duplicates = verified.duplicates.len(),
+        containment = verified.containment.len(),
+        decoded_for_samples = prepared.decoded,
+        decoded_for_verify = verified.decoded,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "deep duplicate scan: page phases done"
+    );
+    Ok(verified)
 }
 
 /// Whether an archive record points at a file: not empty, and not a directory path (a damaged
@@ -365,7 +505,7 @@ async fn publish_partial(
     let hashes = hashes.clone();
     let rejects = rejects.clone();
     let groups = lanrurugi_core::concurrency::run_blocking(move || {
-        detect::build_groups(&metas, &hashes, threshold, now_secs(), &rejects)
+        detect::build_groups(&metas, &hashes, threshold, now_secs(), &rejects, &[])
             .iter()
             .flat_map(|group| detect::regroup_by_pairs(group, &hashes))
             .collect::<Vec<_>>()
@@ -385,7 +525,7 @@ async fn publish_partial(
     Ok(())
 }
 
-/// Replaces the stored groups (ours and legacy's) in one transaction, so a reader never sees the
+/// Replaces the stored groups in one transaction, so a reader never sees the
 /// set half-written.
 async fn store_groups(
     ctx: &crate::job_worker::JobContext,
@@ -689,9 +829,13 @@ async fn group_view(
         "pairs": group.pairs.iter().map(|p| json!({
             "a": p.a, "b": p.b, "similarity": p.similarity,
             "distance": p.distance, "title_similarity": p.title_similarity,
+            "method": p.method, "pages_matched": p.pages_matched,
+            "coverage_a": p.coverage_a, "coverage_b": p.coverage_b, "contains": p.contains,
         })).collect::<Vec<_>>(),
-        "review": review,
+        "review": if group.containment { None } else { review },
         "patch_links": group.patch_links,
+        "containment": group.containment,
+        "threshold": group.threshold,
     })
 }
 

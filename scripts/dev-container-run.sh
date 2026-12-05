@@ -54,6 +54,7 @@ podman run -d --replace \
   --restart unless-stopped \
   -v ./data/manga:/home/koyomi/lanrurugi/content \
   -v ./data/thumb:/home/koyomi/lanrurugi/thumb \
+  -v ./data/cache:/home/koyomi/lanrurugi/cache \
   -v ./data/database:/home/koyomi/lanrurugi/database \
   -v ./data/models:/home/koyomi/lanrurugi/models \
   -v lrr-dev-log:/log \

@@ -65,6 +65,7 @@ pub struct Task {
     pub redis_url: String,
     pub archive_dir: PathBuf,
     pub thumb_dir: PathBuf,
+    pub cache_dir: PathBuf,
     pub temp_dir: PathBuf,
 }
 
@@ -182,6 +183,7 @@ where
         redis_url: launch.redis_url,
         archive_dir: state.library.archive_dir.clone(),
         thumb_dir: state.library.thumb_dir.clone(),
+        cache_dir: state.library.cache_dir.clone(),
         temp_dir: state.library.temp_dir.clone(),
     };
     match run_in_child(&task, cancel, &mut on_event).await {
@@ -289,12 +291,14 @@ pub async fn child_main() -> i32 {
             return 1;
         }
     };
+    lanrurugi_scanner::fingerprints::set_cache_dir(&task.cache_dir);
     let ctx = JobContext {
         repos: Repositories::new(&redis),
         redis,
         library: LibraryPaths {
             archive_dir: task.archive_dir.clone(),
             thumb_dir: task.thumb_dir.clone(),
+            cache_dir: task.cache_dir.clone(),
             temp_dir: task.temp_dir.clone(),
             log_dir: None,
         },
@@ -406,6 +410,7 @@ mod tests {
             redis_url: "redis://127.0.0.1:6379".into(),
             archive_dir: "/lib".into(),
             thumb_dir: "/thumb".into(),
+            cache_dir: "/cache".into(),
             temp_dir: "/temp".into(),
         };
         let back: Task = serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();

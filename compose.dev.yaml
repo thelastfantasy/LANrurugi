@@ -34,6 +34,7 @@ services:
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
       - ./data/thumb:/home/koyomi/lanrurugi/thumb
+      - ./data/cache:/home/koyomi/lanrurugi/cache
       - ./data/database:/home/koyomi/lanrurugi/database
       # ONNX embedding model + tokenizer for the reader recommender (lanrurugi-recommend,
       # auto-downloaded on startup — see crates/lanrurugi-recommend/src/model_download.rs).
