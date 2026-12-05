@@ -105,7 +105,7 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   bookmarks are converted once, synchronously, by `serve` before it takes requests
   (`BookmarksRepository::migrate_legacy`: backs both Hashes up to `*_BACKUP_031`, folds names in,
   deletes `LANRURUGI_BOOKMARK_NAMES`); the runtime reads only the new shape. `anchor_marks_once` then
-  anchors every bookmark and stamp in the background, once (`LANRURUGI_PAGE_ANCHORS_031`). No manual
+  anchors every bookmark and stamp in the background, once (`LANRURUGI_PAGE_ANCHORS_034` since 034, which reran it to add the normalized picture hash). No manual
   upgrade step exists, by the user's choice. Rollback steps are in its
 `spec.md`). See its `tasks.md` Implementation Record for what was and was not verified.
 - **Code implemented, NAS verification outstanding**: `032-job-worker-process`. The five library-wide
@@ -129,6 +129,20 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   `POST /database/rebuild-index`, `GET /database/duplicates`, `/api/minion/*` (job status is
   `GET /api/jobs/{id}`), `docs/api/legacy-openapi.yaml` (its 66 operations now live in
   `docs/api/sidecar/core.yaml`). See its `tasks.md`.
+- **Code implemented, NAS verification outstanding**: `034-page-level-duplicates` (issue #433). The duplicate
+  scan gains `mode=deep` (`crates/lanrurugi-api/src/duplicates/deep.rs`): after the cover pass, every archive's
+  031 fingerprints give candidates from identical page files (≥ 3 shared size+CRC32, stock pages in > 8 archives
+  ignored) and from 18 sampled pages' picture hashes (seven 9–10-bit bands, ≥ 2 hits); each candidate's full page
+  hashes are aligned order-preserving and unbanded, and judged duplicate (≥ 50 % of the shorter book, ≥ 8 pages,
+  3 of 4 quarters, length ratio < 1.5) or containment (≥ 90 %, ratio ≥ 1.5). Page pairs bypass the metadata
+  gates and volume guard; containment pairs are their own groups with no review and no delete action. Pruning
+  now hands stale groups' keep/discard decisions to the new groups by archive id. Every still page now
+  carries two 64-bit hashes, plain and content-box+equalized (`<plain>/<normalized>`, nearer one wins;
+  `lanrurugi_imgcompare::alignment::hash_page_normalized`), used by the smart comparison (cache `fp2`), the
+  deep scan and 031's relocation; pre-034 values are recomputed on next use, and marks were re-anchored once
+  (`LANRURUGI_PAGE_ANCHORS_034`). Pages 7–12 bits apart also match when mutually nearest by a 5-bit lead
+  (`alignment::distinct_matches`). It also fixed 031's `Picture::decode`, which read every still hash whose
+  hex began with `a` (1 page in 16) as a broken animation. See its `tasks.md`.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging

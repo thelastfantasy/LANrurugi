@@ -56,8 +56,151 @@ pub fn rescued_match_distance() -> u32 {
 /// drift are unusual enough that a full match likely isn't the right model anyway.
 const BAND_WIDTH: i64 = 20;
 
+/// Beyond [`MAX_HAMMING_DISTANCE`], how far a pair may still be apart and count as the same page
+/// when it stands out (see [`distinct_matches`]). Measured on a re-scanned book (different
+/// resolution and crop): its true counterparts sat 7–13 bits apart, every other page 17 or more.
+pub const DISTINCT_MAX_DISTANCE: u32 = 12;
+/// How much nearer than the runner-up, on both sides, such a pair has to be.
+pub const DISTINCT_MARGIN: u32 = 5;
+
+/// Pairs `(i, j)` a little past [`MAX_HAMMING_DISTANCE`] (up to [`DISTINCT_MAX_DISTANCE`]) that are
+/// each other's nearest page by at least [`DISTINCT_MARGIN`] bits: a re-scan with another
+/// resolution or crop moves its pages a few bits further than a re-encode does, but its pages still
+/// stand out from everything else. `dist` is `None` for a page that cannot match (no usable hash);
+/// only pairs `window` accepts are looked at.
+pub fn distinct_matches(
+    n: usize,
+    m: usize,
+    dist: impl Fn(usize, usize) -> Option<u32>,
+    window: impl Fn(usize, usize) -> bool,
+) -> Vec<(usize, usize)> {
+    // (best index, best distance, runner-up distance) per row and per column.
+    let mut rows: Vec<(usize, u32, u32)> = vec![(0, u32::MAX, u32::MAX); n];
+    let mut cols: Vec<(usize, u32, u32)> = vec![(0, u32::MAX, u32::MAX); m];
+    fn offer(slot: &mut (usize, u32, u32), index: usize, distance: u32) {
+        if distance < slot.1 {
+            *slot = (index, distance, slot.1);
+        } else if distance < slot.2 {
+            slot.2 = distance;
+        }
+    }
+    for (i, row) in rows.iter_mut().enumerate() {
+        for (j, col) in cols.iter_mut().enumerate() {
+            if !window(i, j) {
+                continue;
+            }
+            let Some(d) = dist(i, j) else { continue };
+            offer(row, j, d);
+            offer(col, i, d);
+        }
+    }
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, &(j, d, runner_up))| {
+            let col = cols.get(j)?;
+            let stands_out = d > MAX_HAMMING_DISTANCE
+                && d <= DISTINCT_MAX_DISTANCE
+                && runner_up.saturating_sub(d) >= DISTINCT_MARGIN
+                && col.0 == i
+                && col.2.saturating_sub(d) >= DISTINCT_MARGIN;
+            stands_out.then_some((i, j))
+        })
+        .collect()
+}
+
 pub fn hash_page(image: &DynamicImage) -> ImageHash {
     HasherConfig::new().to_hasher().hash_image(image)
+}
+
+/// [`hash_page`] of the page's content box with its levels equalized: margins, crop and a scan's
+/// paper tone stop moving the hash. Measured on four real version pairs it lifts a re-scan from
+/// 66 % to 87 % of pages within [`MAX_HAMMING_DISTANCE`], but loses on near-identical versions (a
+/// translation's changed balloons weigh more once levels are stretched), so callers keep both
+/// hashes and take the nearer.
+pub fn hash_page_normalized(image: &DynamicImage) -> ImageHash {
+    hash_page(&DynamicImage::ImageLuma8(normalized(image)))
+}
+
+/// Grey, cropped to what differs from the page's border tone, histogram-equalized.
+fn normalized(image: &DynamicImage) -> image::GrayImage {
+    let gray = image.to_luma8();
+    let equalized = |img: image::GrayImage| equalize(img);
+    let (w, h) = gray.dimensions();
+    if w < 8 || h < 8 {
+        return equalized(gray);
+    }
+    // The box is found on a small copy; ink is anything 40 levels off the border's median tone,
+    // and a row or column needs 1 % of it to count.
+    let scale = (512.0 / w.max(h) as f32).min(1.0);
+    let small = image::imageops::resize(
+        &gray,
+        ((w as f32 * scale) as u32).max(1),
+        ((h as f32 * scale) as u32).max(1),
+        image::imageops::FilterType::Triangle,
+    );
+    let (sw, sh) = small.dimensions();
+    let mut border: Vec<u8> = Vec::with_capacity(2 * (sw + sh) as usize);
+    for x in 0..sw {
+        border.push(small.get_pixel(x, 0)[0]);
+        border.push(small.get_pixel(x, sh - 1)[0]);
+    }
+    for y in 0..sh {
+        border.push(small.get_pixel(0, y)[0]);
+        border.push(small.get_pixel(sw - 1, y)[0]);
+    }
+    border.sort_unstable();
+    let background = border[border.len() / 2] as i16;
+    let ink = |x: u32, y: u32| (small.get_pixel(x, y)[0] as i16 - background).abs() > 40;
+    let rows: Vec<u32> = (0..sh)
+        .filter(|&y| (0..sw).filter(|&x| ink(x, y)).count() * 100 > sw as usize)
+        .collect();
+    let cols: Vec<u32> = (0..sw)
+        .filter(|&x| (0..sh).filter(|&y| ink(x, y)).count() * 100 > sh as usize)
+        .collect();
+    let (Some(&top), Some(&bottom), Some(&left), Some(&right)) =
+        (rows.first(), rows.last(), cols.first(), cols.last())
+    else {
+        return equalized(gray);
+    };
+    if bottom <= top || right <= left {
+        return equalized(gray);
+    }
+    let (fx, fy) = (w as f32 / sw as f32, h as f32 / sh as f32);
+    let x0 = (left as f32 * fx) as u32;
+    let y0 = (top as f32 * fy) as u32;
+    let x1 = (((right + 1) as f32 * fx) as u32).min(w);
+    let y1 = (((bottom + 1) as f32 * fy) as u32).min(h);
+    equalized(image::imageops::crop_imm(&gray, x0, y0, x1 - x0, y1 - y0).to_image())
+}
+
+/// Histogram equalization, the same mapping as Pillow's `ImageOps.equalize` (what the thresholds
+/// were measured with).
+fn equalize(mut img: image::GrayImage) -> image::GrayImage {
+    let mut histogram = [0u64; 256];
+    for p in img.pixels() {
+        histogram[p[0] as usize] += 1;
+    }
+    let total: u64 = histogram.iter().sum();
+    let last = histogram
+        .iter()
+        .rev()
+        .find(|&&n| n > 0)
+        .copied()
+        .unwrap_or(0);
+    let step = (total - last) / 255;
+    if step == 0 {
+        return img;
+    }
+    let mut lut = [0u8; 256];
+    let mut n = step / 2;
+    for (value, count) in histogram.iter().enumerate() {
+        lut[value] = (n / step).min(255) as u8;
+        n += count;
+    }
+    for p in img.pixels_mut() {
+        p[0] = lut[p[0] as usize];
+    }
+    img
 }
 
 /// One matched pair — indices into the two original page-hash slices.
@@ -102,10 +245,19 @@ pub fn align_sequences(a: &[ImageHash], b: &[ImageHash]) -> Vec<AlignedPair> {
 pub fn align_sequences_with_rescue(
     a: &[ImageHash],
     b: &[ImageHash],
+    rescue: impl FnMut(usize, usize) -> Option<u32>,
+) -> Vec<AlignedPair> {
+    align_with_rescue(a.len(), b.len(), |i, j| a[i].dist(&b[j]), rescue)
+}
+
+/// [`align_sequences_with_rescue`] over any page distance: `dist(i, j)` between page `i` of one
+/// side and `j` of the other (a caller holding two hashes per page passes the nearer of the two).
+pub fn align_with_rescue(
+    n: usize,
+    m: usize,
+    dist: impl Fn(usize, usize) -> u32,
     mut rescue: impl FnMut(usize, usize) -> Option<u32>,
 ) -> Vec<AlignedPair> {
-    let n = a.len();
-    let m = b.len();
     if n == 0 || m == 0 {
         return Vec::new();
     }
@@ -126,22 +278,34 @@ pub fn align_sequences_with_rescue(
     // in-band candidate pass Hamming" is independent of the DP's later global path optimization,
     // so this doesn't need (and can't cheaply get) confirmed-match state from the DP itself, which
     // only exists after backtracking the fully-filled table.
-    let mut rescued: std::collections::HashMap<(usize, usize), u32> =
-        std::collections::HashMap::new();
+    let mut rescued: std::collections::HashMap<(usize, usize), u32> = distinct_matches(
+        n,
+        m,
+        |i, j| Some(dist(i, j)),
+        |i, j| band_index(i as i64 + 1, j as i64 + 1).is_some(),
+    )
+    .into_iter()
+    .map(|pair| (pair, RESCUED_MATCH_DISTANCE))
+    .collect();
+    let distinct_rows: std::collections::HashMap<usize, usize> =
+        rescued.keys().map(|&(i, j)| (i, j)).collect();
     let mut rolling_offset: i64 = 0;
     let mut have_trend = false;
-    for (i, a_hash) in a.iter().enumerate() {
+    for i in 0..n {
         let mut best: Option<(usize, u32)> = None;
-        for (j, b_hash) in b.iter().enumerate() {
+        for j in 0..m {
             if band_index(i as i64 + 1, j as i64 + 1).is_none() {
                 continue;
             }
-            let distance = a_hash.dist(b_hash);
+            let distance = dist(i, j);
             if distance <= MAX_HAMMING_DISTANCE && best.is_none_or(|(_, d)| distance < d) {
                 best = Some((j, distance));
             }
         }
-        if let Some((j, _)) = best {
+        if let Some(j) = best
+            .map(|(j, _)| j)
+            .or_else(|| distinct_rows.get(&i).copied())
+        {
             rolling_offset = j as i64 - i as i64;
             have_trend = true;
             continue;
@@ -192,7 +356,7 @@ pub fn align_sequences_with_rescue(
             {
                 let prev = cost[i - 1][prev_idx];
                 if prev != UNREACHABLE {
-                    let raw_distance = a[i - 1].dist(&b[j - 1]);
+                    let raw_distance = dist(i - 1, j - 1);
                     let distance = if raw_distance <= MAX_HAMMING_DISTANCE {
                         Some(raw_distance)
                     } else {
@@ -646,5 +810,42 @@ mod tests {
             b_index: 3,
         }];
         assert_eq!(default_insert_after_a_index(0, &pairs), None);
+    }
+
+    #[test]
+    fn a_rescan_s_pages_a_little_past_the_threshold_match_when_they_stand_out() {
+        // Distances from the reported pair: true counterparts 7–10 bits, everything else 17+.
+        let table = [[7, 29, 30], [25, 8, 20], [28, 24, 10]];
+        let dist = |i: usize, j: usize| Some(table[i][j]);
+        assert_eq!(
+            distinct_matches(3, 3, dist, |_, _| true),
+            vec![(0, 0), (1, 1), (2, 2)]
+        );
+        // Too far apart, or not clearly the nearest: no match.
+        let far = [[13, 30], [30, 13]];
+        assert!(distinct_matches(2, 2, |i, j| Some(far[i][j]), |_, _| true).is_empty());
+        let close_runner_up = [[9, 12], [30, 30]];
+        assert!(distinct_matches(2, 2, |i, j| Some(close_runner_up[i][j]), |_, _| true).is_empty());
+        // Within MAX_HAMMING_DISTANCE is the plain rule's job, not this one's.
+        assert!(distinct_matches(1, 1, |_, _| Some(3), |_, _| true).is_empty());
+    }
+
+    #[test]
+    fn the_normalized_hash_ignores_margins_and_paper_tone() {
+        // A page of dark and light blocks, and the same page on a wide, greyish margin.
+        let page = image::GrayImage::from_fn(200, 300, |x, y| {
+            image::Luma([if (x / 25 + y / 40) % 3 == 0 { 20 } else { 230 }])
+        });
+        let mut padded = image::GrayImage::from_pixel(320, 420, image::Luma([200]));
+        image::imageops::overlay(&mut padded, &page, 60, 60);
+        let plain = |g: &image::GrayImage| hash_page(&DynamicImage::ImageLuma8(g.clone()));
+        let normalized =
+            |g: &image::GrayImage| hash_page_normalized(&DynamicImage::ImageLuma8(g.clone()));
+        let plain_distance = plain(&page).dist(&plain(&padded));
+        let normalized_distance = normalized(&page).dist(&normalized(&padded));
+        assert!(
+            normalized_distance <= 2 && normalized_distance < plain_distance,
+            "normalized {normalized_distance}, plain {plain_distance}"
+        );
     }
 }

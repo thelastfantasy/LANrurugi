@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PairEvidence {
     pub a: String,
     pub b: String,
@@ -14,6 +14,28 @@ pub struct PairEvidence {
     pub shared_tags: Vec<String>,
     #[serde(default)]
     pub chained: bool,
+    /// Where the pair's evidence came from: the covers, or the pages themselves (034).
+    #[serde(default)]
+    pub method: EvidenceMethod,
+    /// Page level: pages aligned between the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_matched: Option<u32>,
+    /// Page level: `pages_matched` over each side's page count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_b: Option<f64>,
+    /// Containment: the archive that holds (nearly) all of the other's pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceMethod {
+    #[default]
+    Cover,
+    Pages,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -33,6 +55,10 @@ pub struct GroupRecord {
     /// Members whose patch was built from another member of this group.
     #[serde(default)]
     pub patch_links: Vec<PatchLink>,
+    /// One archive holds the other's pages (an anthology and a single chapter): not a duplicate,
+    /// so no review and no delete suggestion.
+    #[serde(default)]
+    pub containment: bool,
 }
 
 /// `target`'s patch holds pages taken from `source`, matched by the source file's CRC32.

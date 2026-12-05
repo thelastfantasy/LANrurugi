@@ -147,23 +147,29 @@ impl FingerprintStore {
             .collect())
     }
 
-    /// Picture fingerprint of each named entry, computing only those not already recorded. `hash`
-    /// turns a page's bytes into its text form (the caller owns the image hashing and its encoding);
-    /// a page it returns `None` for is simply absent from the result, and asked again next time.
-    pub fn ensure_phash<H>(
+    /// Picture fingerprint of each named entry, computing only those not already recorded in a
+    /// form `current` accepts. `hash` turns a page's bytes into its text form (the caller owns the
+    /// image hashing and its encoding); a page it returns `None` for keeps what it had (or stays
+    /// absent from the result), and is asked again next time.
+    pub fn ensure_phash<C, H>(
         &self,
         id: &str,
         archive: &Path,
         names: &[String],
+        current: C,
         hash: H,
     ) -> Result<HashMap<String, String>>
     where
+        C: Fn(&str) -> bool,
         H: Fn(&[u8]) -> Option<String>,
     {
         let mut fp = self.layer1(id, archive)?;
         let missing: Vec<String> = names
             .iter()
-            .filter(|n| fp.page(n).is_some_and(|p| p.phash.is_none()))
+            .filter(|n| {
+                fp.page(n)
+                    .is_some_and(|p| !p.phash.as_deref().is_some_and(&current))
+            })
             .cloned()
             .collect();
         if !missing.is_empty() && !archive_format::is_book(archive) {
@@ -312,9 +318,13 @@ mod tests {
 
         // A later phash write keeps the SHA-1 already on disk.
         store
-            .ensure_phash("abcdef", &archive, &["1.jpg".to_string()], |_| {
-                Some("0707070707070707".to_string())
-            })
+            .ensure_phash(
+                "abcdef",
+                &archive,
+                &["1.jpg".to_string()],
+                |_| true,
+                |_| Some("0707070707070707".to_string()),
+            )
             .unwrap();
         let stored = store.load("abcdef", &archive).unwrap();
         assert_eq!(stored.page("2.jpg").unwrap().sha1_bytes(), Some(expected));

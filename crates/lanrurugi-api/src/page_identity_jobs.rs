@@ -33,8 +33,12 @@ pub fn router() -> Router<AppState> {
 type Running = Mutex<Option<(String, CancellationToken)>>;
 
 static FINGERPRINTS: Running = Mutex::const_new(None);
-/// Set once every bookmark and stamp has been given an anchor; stops [`anchor_marks_once`].
-const ANCHORS_DONE_KEY: &str = "LANRURUGI_PAGE_ANCHORS_031";
+/// Set once every bookmark and stamp has been given an anchor in the current form; stops
+/// [`anchor_marks_once`]. 034 added the normalized picture hash, so its pass reruns once, rewriting
+/// only anchors without it.
+const ANCHORS_DONE_KEY: &str = "LANRURUGI_PAGE_ANCHORS_034";
+/// 031's marker, superseded by [`ANCHORS_DONE_KEY`] and deleted when that is set.
+const ANCHORS_DONE_KEY_031: &str = "LANRURUGI_PAGE_ANCHORS_031";
 
 /// Archives per batch before progress, cancellation and load are checked again.
 const BATCH: usize = 32;
@@ -233,6 +237,9 @@ pub async fn anchor_marks_once(state: &AppState) {
                 let _: Result<(), _> =
                     deadpool_redis::redis::AsyncCommands::set(&mut conn, ANCHORS_DONE_KEY, "1")
                         .await;
+                let _: Result<(), _> =
+                    deadpool_redis::redis::AsyncCommands::del(&mut conn, ANCHORS_DONE_KEY_031)
+                        .await;
             }
             state
                 .jobs
@@ -394,7 +401,12 @@ fn anchor_still_matches(
     };
     anchor.name == current.name
         && anchor.size == current.size
-        && (!current.hashable || (anchor.sha1.is_some() && anchor.phash.is_some()))
+        && (!current.hashable
+            || (anchor.sha1.is_some()
+                && anchor
+                    .phash
+                    .as_deref()
+                    .is_some_and(crate::page_relocate::picture_is_current)))
 }
 
 #[cfg(test)]
@@ -413,9 +425,15 @@ mod tests {
             name: "1.jpg".into(),
             size: Some(5),
             sha1: Some("ab".repeat(20)),
-            phash: Some("cd".repeat(8)),
+            phash: Some(format!("{}/{}", "cd".repeat(8), "ef".repeat(8))),
         };
         assert!(anchor_still_matches(Some(&good), &pages, 1));
+        // Recorded before 034: only the plain picture hash, so it is anchored again.
+        let plain_only = PageIdentity {
+            phash: Some("cd".repeat(8)),
+            ..good.clone()
+        };
+        assert!(!anchor_still_matches(Some(&plain_only), &pages, 1));
         let resized = PageIdentity {
             size: Some(6),
             ..good.clone()

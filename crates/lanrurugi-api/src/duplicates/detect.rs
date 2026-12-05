@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use super::model::{ArchiveMeta, GroupRecord, PairEvidence};
 
 pub const ALGORITHM: &str = "cover-phash-v1";
+/// A group holding at least one pair proven by its pages (034's deep scan).
+pub const PAGES_ALGORITHM: &str = "pages-v1";
 pub const DEFAULT_THRESHOLD: u32 = 7;
 
 /// The largest threshold the 8×8 pigeonhole banding can support: at 8 bits, two hashes 7 bits
@@ -117,7 +119,19 @@ pub fn evidence(
             .cloned()
             .collect(),
         chained: distance > threshold,
+        ..Default::default()
     })
+}
+
+fn algorithm_for(pairs: &[PairEvidence]) -> &'static str {
+    if pairs
+        .iter()
+        .any(|p| p.method == super::model::EvidenceMethod::Pages)
+    {
+        PAGES_ALGORITHM
+    } else {
+        ALGORITHM
+    }
 }
 
 fn ratio(a: u32, b: u32) -> f64 {
@@ -177,12 +191,16 @@ fn trigrams(s: &str) -> HashSet<String> {
 }
 
 /// Components of the accepted pairs, as full records ready to store.
+/// `pages` are pairs a deep scan proved page by page: edges in their own right, past the metadata
+/// gates and the volume guard (pages that overlap are not different volumes). A pair in `rejects`
+/// is never an edge, whichever way it was found.
 pub fn build_groups(
     metas: &[ArchiveMeta],
     hashes: &HashMap<String, [u8; 8]>,
     threshold: u32,
     now: i64,
     rejects: &HashSet<(String, String)>,
+    pages: &[PairEvidence],
 ) -> Vec<GroupRecord> {
     let by_id: HashMap<&str, &ArchiveMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut parent: HashMap<&str, &str> = metas
@@ -238,6 +256,32 @@ pub fn build_groups(
         }
         accepted.push(pair);
     }
+    for page_pair in pages {
+        let (Some(ma), Some(mb)) = (
+            by_id.get(page_pair.a.as_str()),
+            by_id.get(page_pair.b.as_str()),
+        ) else {
+            continue;
+        };
+        if rejects.contains(&ordered(&page_pair.a, &page_pair.b)) {
+            continue;
+        }
+        let same = |p: &PairEvidence| ordered(&p.a, &p.b) == ordered(&page_pair.a, &page_pair.b);
+        // A pair the covers already found keeps its cover distance and gains the page evidence.
+        if let Some(existing) = accepted.iter_mut().find(|p| same(p)) {
+            existing.method = page_pair.method;
+            existing.pages_matched = page_pair.pages_matched;
+            existing.coverage_a = page_pair.coverage_a;
+            existing.coverage_b = page_pair.coverage_b;
+        } else {
+            accepted.push(page_pair.clone());
+        }
+        let ra = find(&mut parent, ma.id.as_str());
+        let rb = find(&mut parent, mb.id.as_str());
+        if ra != rb {
+            parent.insert(ra, rb);
+        }
+    }
 
     let mut components: HashMap<&str, Vec<String>> = HashMap::new();
     let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
@@ -261,7 +305,7 @@ pub fn build_groups(
         let mut members = members;
         members.sort();
         groups.push(GroupRecord {
-            algorithm: ALGORITHM.to_string(),
+            algorithm: algorithm_for(&pairs).to_string(),
             threshold,
             built_at: now,
             members,
@@ -283,10 +327,14 @@ fn chain_marker(
     hashes: &HashMap<String, [u8; 8]>,
     threshold: u32,
 ) -> (bool, Option<String>) {
+    // A member found through its pages may have no cover hash; it takes no part in the chain test.
+    let distance = |a: &str, b: &str| -> Option<u32> {
+        Some(super::cover::distance(hashes.get(a)?, hashes.get(b)?))
+    };
     let mut worst: Option<(u32, &str, &str)> = None;
     for (i, a) in members.iter().enumerate() {
         for b in members.iter().skip(i + 1) {
-            let d = super::cover::distance(&hashes[a], &hashes[b]);
+            let Some(d) = distance(a, b) else { continue };
             if d > threshold && worst.map(|(wd, _, _)| d > wd).unwrap_or(true) {
                 worst = Some((d, a, b));
             }
@@ -295,14 +343,15 @@ fn chain_marker(
     let Some((_, a, b)) = worst else {
         return (false, None);
     };
-    let goal = (super::cover::distance(&hashes[a], &hashes[b]) as f64 / 2.0).ceil() as u32;
+    let goal = (distance(a, b).unwrap_or(0) as f64 / 2.0).ceil() as u32;
     let mut best: Option<(u32, &String)> = None;
     for m in members {
         if m == a || m == b {
             continue;
         }
-        let left = super::cover::distance(&hashes[m], &hashes[a]);
-        let right = super::cover::distance(&hashes[m], &hashes[b]);
+        let (Some(left), Some(right)) = (distance(m, a), distance(m, b)) else {
+            continue;
+        };
         if left > threshold || right > threshold {
             continue;
         }
@@ -417,7 +466,7 @@ pub fn regroup_by_pairs(
         let mut members = members;
         members.sort();
         out.push(GroupRecord {
-            algorithm: record.algorithm.clone(),
+            algorithm: algorithm_for(&pairs).to_string(),
             threshold: record.threshold,
             built_at: record.built_at,
             members,
@@ -578,7 +627,7 @@ mod tests {
             meta("b", "Work [中国翻訳]", &["artist:someone"], 99, 800),
         ];
         let hashes = HashMap::from([("a".to_string(), hash_of(0)), ("b".to_string(), hash_of(0))]);
-        let groups = build_groups(&metas, &hashes, 7, 1, &HashSet::new());
+        let groups = build_groups(&metas, &hashes, 7, 1, &HashSet::new(), &[]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].members, vec!["a".to_string(), "b".to_string()]);
         assert!(!groups[0].chained);
@@ -591,7 +640,7 @@ mod tests {
             meta("b", "Work", &["artist:bob"], 100, 1000),
         ];
         let hashes = HashMap::from([("a".to_string(), hash_of(0)), ("b".to_string(), hash_of(0))]);
-        assert!(build_groups(&metas, &hashes, 7, 1, &HashSet::new()).is_empty());
+        assert!(build_groups(&metas, &hashes, 7, 1, &HashSet::new(), &[]).is_empty());
     }
 
     #[test]
@@ -613,7 +662,7 @@ mod tests {
             meta("b", "Work 2", &["artist:alice"], 100, 900),
             meta("c", "Work 3", &["artist:alice"], 100, 800),
         ];
-        let groups = build_groups(&metas, &hashes, 7, 1, &HashSet::new());
+        let groups = build_groups(&metas, &hashes, 7, 1, &HashSet::new(), &[]);
         assert_eq!(groups.len(), 1);
         assert!(groups[0].chained);
         assert_eq!(groups[0].middle.as_deref(), Some("b"));
@@ -631,7 +680,7 @@ mod tests {
             ("b".to_string(), hash_of(0)),
             ("c".to_string(), hash_of(0)),
         ]);
-        let group = build_groups(&metas, &hashes, 7, 1, &HashSet::new()).remove(0);
+        let group = build_groups(&metas, &hashes, 7, 1, &HashSet::new(), &[]).remove(0);
         let pages = HashMap::from([
             ("a".to_string(), 100u32),
             ("b".to_string(), 120),
@@ -657,7 +706,7 @@ mod tests {
             ("b".to_string(), hash_of(0)),
             ("c".to_string(), hash_of(0)),
         ]);
-        let mut group = build_groups(&metas, &hashes, 7, 1, &HashSet::new());
+        let mut group = build_groups(&metas, &hashes, 7, 1, &HashSet::new(), &[]);
         assert_eq!(group.len(), 1);
         let mut record = group.remove(0);
         // The user says a..b is not a duplicate; c was only connected through b.

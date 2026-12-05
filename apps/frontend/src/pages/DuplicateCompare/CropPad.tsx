@@ -180,7 +180,15 @@ export function AlignmentBandOverlay({
 
       // Stripe the entire buffer, then draw the image on top — whatever it doesn't cover is the border.
       drawStripedRect(ctx, canvas, { left: 0, top: 0, width: otherWidth, height: otherHeight });
-      ctx.drawImage(img, pad.offsetX * otherWidth, pad.offsetY * otherHeight);
+      // Drawn into its matched region, not at its own pixel size: a lower-resolution scan would
+      // otherwise sit in the corner at a fraction of the other side's scale.
+      ctx.drawImage(
+        img,
+        pad.offsetX * otherWidth,
+        pad.offsetY * otherHeight,
+        pad.contentWidth * otherWidth,
+        pad.contentHeight * otherHeight,
+      );
     }
 
     draw();

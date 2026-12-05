@@ -154,7 +154,7 @@ flowchart LR
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
 
-**一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_031`、
+**一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_034`、
 `LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`。格式变更的做法见 5.11。
 
 ### 3.3 文件系统布局
@@ -229,7 +229,8 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 - **图章**：`STAMPS_<页>_<毫秒>` Hash（db0），字段 `content` / `position` / `icon` / `rect` /
   `archive_id`，另有可缺的 `anchor`。页号在键名里，档案记录的 `stamps` 列出它拥有的图章。
 - **页身份**（`lanrurugi_core::entities::PageIdentity`）：`name`（条目名）、`size`（字节数）、
-  `sha1`、`phash`（图片特征：静图 16 位十六进制；动图 `a<帧数>:<4 个抽样帧哈希>`）。
+  `sha1`、`phash`（图片特征：静图 `<原哈希>/<裁白边并均衡后的哈希>` 各 16 位十六进制，比较取两者中较近的；
+  034 之前记下的只有原哈希，照样可比；动图 `a<帧数>:<4 个抽样帧哈希>`）。
 
 ### 4.3 页面指纹（031）
 
@@ -240,7 +241,22 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 ```
 
 文件长度或修改时间对不上就整份作废。第一层（名、大小、CRC32）读 zip 中央目录不解压；SHA-1 与图片特征
-按需算、算过即存。
+按需算、算过即存。读它的：031 的页面换位，以及 034 的深度重复扫描。
+
+### 4.3a 重复扫描（024、034）
+
+`api::duplicates`，在 `job-worker` 子进程里跑，结果写 `LANRURUGI_DUP_GROUPS`。
+
+- **封面扫描**（默认）：每本封面缩略图一个 8×8 梯度哈希（`LANRURUGI_DUP_COVER_HASH`），8 段鸽笼分桶
+  找阈值内的对，再按作者、标题、页数、卷号过滤后成组。
+- **深度扫描**（`mode=deep`，034）：封面扫描之后加两个阶段。
+  1. 指纹：每本读页面指纹第一层，并在 15%…90% 六处各取连续 3 页算图片特征（存进页面指纹）。
+  2. 候选：至少 3 个「大小 + CRC32」相同的页（出现在超过 8 本里的页不算），或至少 2 个抽样页特征
+     相近（7 段 9–10 位分桶，距离 ≤ 6 必定共享一段）。
+  3. 核验：候选两本的全部页特征做不带宽限制的有序对齐，按对上的页数、覆盖率与在全书的分布判为重复、
+     包含关系或无关。重复对作为页级边并入分组，不受卷号、作者等元数据过滤；包含关系各自成组，
+     不做模型评审，界面不给删除建议。
+- 清理过期分组时，新组继承旧组里同一本档案的保留/删除决定（`scan::inherited_decisions`）。
 
 ### 4.4 其它
 
