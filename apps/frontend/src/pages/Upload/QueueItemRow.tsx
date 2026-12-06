@@ -763,7 +763,7 @@ export function QueueItemRow({
         </Tooltip>
       )}
 
-      <RowActionButtons actions={actions} primary={primary} />
+      <RowActionButtons actions={actions} primary={primary} title={item.title ?? item.url} />
     </RowContextMenu>
   );
 }

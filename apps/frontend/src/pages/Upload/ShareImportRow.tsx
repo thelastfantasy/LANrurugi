@@ -228,7 +228,7 @@ export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: Jo
           ) : null}
         </div>
         <span className="share-import-row-actions">
-          <RowActionButtons actions={actions} primary={primary} />
+          <RowActionButtons actions={actions} primary={primary} title={item.title ?? item.url} />
         </span>
       </RowContextMenu>
       {showCode && d?.code && (

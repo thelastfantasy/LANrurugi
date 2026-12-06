@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react"
 
 import { reportError } from "@/diagnostics/sdk"
 import i18n from "@/i18n"
+import { reloadForStaleChunk } from "@/lib/staleChunk"
 
 /** Contains a render crash to one panel of a multi-panel page, so the rest of the page and the way
  * out of the broken feature stay usable (#283). Reported with the panel id as a tag. */
@@ -20,7 +21,21 @@ export class SectionErrorBoundary extends Component<
     return { error }
   }
 
+  componentDidMount() {
+    // Dev only: recover once the hot update that fixes a half-edited file arrives.
+    import.meta.hot?.on("vite:afterUpdate", this.reset)
+  }
+
+  componentWillUnmount() {
+    import.meta.hot?.off("vite:afterUpdate", this.reset)
+  }
+
+  private reset = () => {
+    if (this.state.error) this.setState({ error: null })
+  }
+
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (reloadForStaleChunk(error)) return
     console.error(`Render error in section "${this.props.section}"`, error, info)
     reportError(error, { section: this.props.section })
   }
