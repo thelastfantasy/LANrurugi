@@ -54,6 +54,7 @@ fn system_actor(subsystem: &str) -> Actor {
         "reader" => "Reader (auto)",
         "recycle_bin" => "Recycle Bin (auto)",
         "auto_update" => "Archive Auto-Update",
+        "subscription" => "Subscription (auto)",
         _ => subsystem,
     };
     Actor {

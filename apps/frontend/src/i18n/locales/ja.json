@@ -4044,6 +4044,7 @@
   "activity.actionType.auto_update.start": "アーカイブ自動更新開始",
   "activity.actionType.auto_update.finish": "アーカイブ自動更新終了",
   "activity.systemActor.auto_update": "アーカイブ自動更新",
+  "activity.systemActor.subscription": "購読（自動）",
   "activity.autoUpdate.archive": "アーカイブ",
   "activity.autoUpdate.newest": "サイト上の新しい版",
   "activity.autoUpdate.posted": "{{date}} 投稿",

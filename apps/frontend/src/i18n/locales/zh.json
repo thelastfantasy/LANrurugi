@@ -4044,6 +4044,7 @@
   "activity.actionType.auto_update.start": "档案自动更新开始",
   "activity.actionType.auto_update.finish": "档案自动更新结束",
   "activity.systemActor.auto_update": "档案自动更新",
+  "activity.systemActor.subscription": "订阅（自动）",
   "activity.autoUpdate.archive": "档案",
   "activity.autoUpdate.newest": "站点上的新版本",
   "activity.autoUpdate.posted": "发布于 {{date}}",

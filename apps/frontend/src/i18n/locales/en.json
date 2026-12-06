@@ -4044,6 +4044,7 @@
   "activity.actionType.auto_update.start": "Archive Auto-Update Started",
   "activity.actionType.auto_update.finish": "Archive Auto-Update Finished",
   "activity.systemActor.auto_update": "Archive Auto-Update",
+  "activity.systemActor.subscription": "Subscription (auto)",
   "activity.autoUpdate.archive": "Archive",
   "activity.autoUpdate.newest": "Newer revision on the site",
   "activity.autoUpdate.posted": "posted {{date}}",
