@@ -481,7 +481,7 @@ export function Reader() {
   useDocumentTitle(metadata.data?.title);
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
-  const { isAuthenticated: loggedIn } = useSession();
+  const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
@@ -527,14 +527,27 @@ export function Reader() {
   // resolve the real archive a page belongs to synchronously, during render, rather than needing
   // an effect to sync it a render late (react-hooks' `set-state-in-effect` correctly flags that
   // pattern when the value is actually available synchronously, as it is here).
-  const currentPage = clamp(
-    pageOverride ??
-      (readerSettings.ignoreProgress
-        ? 1
-        : Math.max(localReaderProgress || metadata.data?.progress || 1, 1)),
-    1,
-    totalPages || 1,
-  );
+  // The saved page is read once, after everything it depends on has settled: who is logged in,
+  // where progress lives, and a fresh `/metadata` rather than a cached one from an earlier visit.
+  // Reading it live made the reader hop from page to page as each answer arrived, saving every
+  // stop as progress on the way.
+  const progressFetching = isTank ? tankFull.isFetching : singleMetadata.isFetching;
+  const startSettled =
+    readerSettings.ignoreProgress ||
+    (!sessionPending &&
+      (!loggedIn || settings.data !== undefined || settings.isError) &&
+      !progressFetching &&
+      metadata.data !== undefined);
+  if (pageOverride === null && startSettled && totalPages > 0) {
+    setPageOverride(
+      clamp(
+        readerSettings.ignoreProgress ? 1 : Math.max(localReaderProgress || metadata.data?.progress || 1, 1),
+        1,
+        totalPages,
+      ),
+    );
+  }
+  const currentPage = clamp(pageOverride ?? 1, 1, totalPages || 1);
   // The archive the currently-displayed left page actually belongs to, for scoping the translation
   // enabled switch. A single-archive read is immediate (`archiveId` already *is* the real archive).
   // Tankoubon reading resolves through `getArchiveForPage` (global page → real member archive) —
@@ -1267,6 +1280,7 @@ export function Reader() {
 
   if (
     infiniteScrollResumePageRef.current === null &&
+    pageOverride !== null &&
     !metadata.isLoading &&
     !pages.isLoading
   ) {
@@ -1720,7 +1734,7 @@ export function Reader() {
   }, [spread.left, spread.right, pageStreamUrl, pages.data, readerSettings.infiniteScroll, infiniteLoadView?.centre]);
 
   useEffect(() => {
-    if (!archiveId || totalPages === 0) return;
+    if (!archiveId || totalPages === 0 || pageOverride === null) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {
@@ -1729,7 +1743,7 @@ export function Reader() {
       updateProgress.mutate({ page: currentPage, pages: totalPages });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archiveId, currentPage, totalPages]);
+  }, [archiveId, currentPage, totalPages, pageOverride === null]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;
@@ -3455,7 +3469,7 @@ export function Reader() {
     infiniteScrollResumeReady,
   ]);
 
-  if (metadata.isLoading || pages.isLoading) {
+  if (metadata.isLoading || pages.isLoading || (pageOverride === null && totalPages > 0 && !metadata.isError && !pages.isError)) {
     return (
       <div className="loading">
         <div className="loading-overlay">
