@@ -224,7 +224,7 @@ tracker and confirm the issues appear with the original timestamps and releases.
   resolved or ignored.
 - **FR-005**: Events and issues MUST be stored locally with bounded retention, evicting the oldest
   first; the administrator MUST be able to set any of the three limits — a retention duration
-  (default 7 days), an event count (default 50,000) and a storage quota (default 512 MB) — and the
+  (default 7 days), an event count (default 50,000) and a storage quota (default 64 MB; 512 MB until 2026-12-03) — and the
   first one reached MUST trigger eviction. The defaults apply until changed, changes take effect
   immediately without discarding the store, and the current usage plus the number of events dropped
   for retention or rate limits MUST be reported in the settings page.
@@ -369,7 +369,7 @@ tracker and confirm the issues appear with the original timestamps and releases.
   served publicly and are not bundled with reports unless explicitly requested.
 - Archive titles and filenames are treated as sensitive and excluded by default; an explicit opt-in is
   required to include them, and share codes/tokens are always removed.
-- The defaults (retention 7 days, 50,000 events, 512 MB store, 64 KB per event, 20 MB per bundle) are
+- The defaults (retention 7 days, 50,000 events, 64 MB store, 64 KB per event, 20 MB per bundle) are
   reasonable for a self-hosted single-administrator deployment; every one of them is administrator
   adjustable, and a storage quota is offered because bytes are easier to reason about than a count.
 - The feedback text is produced in both Chinese and English because the maintainer and the reporting

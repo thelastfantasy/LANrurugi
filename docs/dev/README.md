@@ -2,6 +2,7 @@
 
 给开发者看的项目规范。对外的文档站源码在本目录其他位置，不包括这里。
 
+- [项目架构（docs/architecture.md）的维护规则](architecture.md)
 - [修改已存储的记录](data-writes.md)
 - [删除安全网：台账 / 自动快照 / 批量删除守卫](deletion-safety-net.md)
 - [Issue / PR 标签](labels.md)

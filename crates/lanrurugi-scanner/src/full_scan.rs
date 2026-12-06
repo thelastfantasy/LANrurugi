@@ -796,6 +796,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,
@@ -813,11 +814,15 @@ mod tests {
         let jobs = lanrurugi_core::jobs::JobRegistry::new();
         let job_id = jobs.create("rebuild").await;
 
+        let bookmarks = lanrurugi_storage::bookmarks::BookmarksRepository::new(config_pool.clone());
         let rekey_summary = lanrurugi_storage::rebuild::rekey_all(
-            &archives,
-            &categories,
-            &groupings,
-            &stamps,
+            &lanrurugi_storage::rebuild::RekeyRefs {
+                archives: &archives,
+                categories: &categories,
+                groupings: &groupings,
+                stamps: &stamps,
+                bookmarks: &bookmarks,
+            },
             &jobs,
             &job_id,
         )
@@ -828,7 +833,14 @@ mod tests {
 
         // B's record kept its original metadata under its new, correct identity.
         let rekeyed = archives.get(new_id_for_b).await.unwrap().unwrap();
-        assert_eq!(rekeyed.tags, "artist:legacy");
+        assert_eq!(
+            rekeyed
+                .tags
+                .names()
+                .filter(|t| !t.starts_with("date_added:"))
+                .collect::<Vec<_>>(),
+            vec!["artist:legacy"]
+        );
         assert_eq!(rekeyed.lastreadpage, 7);
 
         // A is still completely untracked at this point — only a fresh scan discovers it.
@@ -854,8 +866,8 @@ mod tests {
         );
 
         // A is "revealed as new" — no pre-existing metadata (Clarifications Q2), not recovered
-        // with B's tags. It does get a fresh `date_added:` tag (`usedateadded` defaults to on,
-        // same as legacy) since it's genuinely new — that's the one tag a brand-new archive is
+        // with B's tags. It does get a fresh `date_added:` tag (every archive carries one) since
+        // it's genuinely new — that's the one tag a brand-new archive is
         // expected to carry, not evidence of an accidental merge with B's own real metadata.
         let a_record = archives.get(&expected_id_for_a).await.unwrap().unwrap();
         assert!(!a_record.tags.contains("artist:legacy"));
@@ -863,7 +875,14 @@ mod tests {
 
         // B's originally-tracked metadata is untouched by the scan.
         let b_record_after_scan = archives.get(new_id_for_b).await.unwrap().unwrap();
-        assert_eq!(b_record_after_scan.tags, "artist:legacy");
+        assert_eq!(
+            b_record_after_scan
+                .tags
+                .names()
+                .filter(|t| !t.starts_with("date_added:"))
+                .collect::<Vec<_>>(),
+            vec!["artist:legacy"]
+        );
 
         archives.delete(new_id_for_b).await.unwrap();
         archives.delete(&expected_id_for_a).await.unwrap();
@@ -958,7 +977,7 @@ mod tests {
                 name: "known".into(),
                 title: "Known".into(),
                 file: path_str.clone(),
-                tags: String::new(),
+                tags: lanrurugi_core::entities::TagList::default(),
                 summary: String::new(),
                 arcsize: 1,
                 pagecount: 1,
@@ -969,6 +988,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,
@@ -1309,7 +1329,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: file.to_string_lossy().to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 123, // Deliberately wrong — this is what `heal_pagecounts` must correct.
             pagecount: 0,
@@ -1320,6 +1340,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

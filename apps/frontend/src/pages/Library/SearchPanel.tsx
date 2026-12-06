@@ -1,10 +1,9 @@
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import type { ReactNode } from "react"
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Tooltip } from "@/components/common-ui/Display"
-import { DateTimeField } from "@/components/common-ui/Form/DateTimeField"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import {
   buildDateRangeToken,
@@ -16,6 +15,11 @@ import {
   suggestionKey,
 } from "@/lib/searchSuggestions"
 import { FONT_SIZE_SM } from "@/theme"
+
+// The calendar picker carries a date library; loaded when the panel first opens, not with the page.
+const DateTimeField = lazy(() =>
+  import("@/components/common-ui/Form/DateTimeField").then((m) => ({ default: m.DateTimeField })),
+)
 
 /** Section heading inside the search panel — small, muted, and non-interactive: it groups rows,
  *  it is not itself a row (Chrome's own omnibox panel does the same with "Search Google for…"). */
@@ -387,19 +391,21 @@ export function SearchPanel({
             center` it is the *margin box* that gets centred, so that 4px top margin pushed the
             fields' visible box 2px below the button's — exactly the "button sits a little high"
             look this row used to have. Zeroing both sides of the row aligns the boxes themselves. */}
-        <DateTimeField
-          mode="date"
-          value={from}
-          onChange={setFrom}
-          style={{ flex: "1 1 96px", width: "auto", minWidth: 96, margin: 0 }}
-        />
-        <span style={{ opacity: 0.6 }}>–</span>
-        <DateTimeField
-          mode="date"
-          value={to}
-          onChange={setTo}
-          style={{ flex: "1 1 96px", width: "auto", minWidth: 96, margin: 0 }}
-        />
+        <Suspense fallback={null}>
+          <DateTimeField
+            mode="date"
+            value={from}
+            onChange={setFrom}
+            style={{ flex: "1 1 96px", width: "auto", minWidth: 96, margin: 0 }}
+          />
+          <span style={{ opacity: 0.6 }}>–</span>
+          <DateTimeField
+            mode="date"
+            value={to}
+            onChange={setTo}
+            style={{ flex: "1 1 96px", width: "auto", minWidth: 96, margin: 0 }}
+          />
+        </Suspense>
         <button
           type="button"
           className="stdbtn"

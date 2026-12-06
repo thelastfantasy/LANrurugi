@@ -1,3 +1,5 @@
+import { formatDate, formatDateTime, fromSeconds } from "@/lib/dateFormat"
+
 import { expandNamespace } from "./namespaceAliases"
 
 export type TagsByNamespace = Record<string, string[]>
@@ -66,23 +68,64 @@ export function displayNamespace(key: string): string {
   return key.charAt(0).toUpperCase() + key.slice(1)
 }
 
-export function formatTagValue(namespace: string, value: string, timezone: string): string {
+/** `withTime` adds the time of day to a time tag's date: for a device that cannot hover, where
+ *  [`tagValueTitle`] never shows. */
+export function formatTagValue(namespace: string, value: string, timezone: string, withTime = false): string {
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
-  return formatTimestampForDisplay(value, timezone)
+  return formatTimestampLocalized(value, timezone, withTime)
 }
 
-export function formatTimestampForDisplay(value: string, timezone: string): string {
+/** A time tag's value as shown: the app's standard date (and time), in `timezone`. */
+export function formatTimestampLocalized(value: string, timezone: string, withTime = false): string {
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds)) return value
+  const at = fromSeconds(seconds)
+  const zone = { timeZone: timezone || undefined }
+  return (withTime ? formatDateTime(at, zone) : formatDate(at, zone)) || value
+}
+
+/** A time tag's value as search matches it: `YYYY-MM-DD` (and time), fixed whatever the interface
+ *  language, since it is what a typed query is compared against. */
+export function formatTimestampForDisplay(value: string, timezone: string, withTime = false): string {
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
   const options: Intl.DateTimeFormatOptions = {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" } : {}),
     timeZone: timezone || undefined,
   }
-  const parts = new Intl.DateTimeFormat("en-US", options).formatToParts(new Date(seconds * 1000))
+  let parts: Intl.DateTimeFormatPart[]
+  try {
+    parts = new Intl.DateTimeFormat("en-US", options).formatToParts(new Date(seconds * 1000))
+  } catch {
+    parts = new Intl.DateTimeFormat("en-US", { ...options, timeZone: undefined }).formatToParts(
+      new Date(seconds * 1000),
+    )
+  }
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ""
-  return `${get("year")}-${get("month")}-${get("day")}`
+  const date = `${get("year")}-${get("month")}-${get("day")}`
+  return withTime ? `${date} ${get("hour")}:${get("minute")}:${get("second")}` : date
+}
+
+/** A tag value's hover text. A time tag shows only its date in the chip; the hover gives the full
+ *  local time to the second, in the same timezone as the chip, with the zone's name. */
+export function tagValueTitle(namespace: string, value: string, timezone: string): string {
+  if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds)) return value
+  // A zone the browser does not know reads in the browser's own, and says so.
+  let zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (timezone) {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: timezone })
+      zone = timezone
+    } catch {
+      // Keeps the browser's zone.
+    }
+  }
+  return `${formatDateTime(fromSeconds(seconds), { timeZone: zone })} (${zone})`
 }
 
 export function tagValueForSearch(namespace: string, value: string, timezone: string): string {
@@ -93,7 +136,7 @@ export function tagValueForSearch(namespace: string, value: string, timezone: st
 export function convertTimestamp(value: string): string {
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
-  return new Date(seconds * 1000).toLocaleDateString()
+  return formatDate(fromSeconds(seconds))
 }
 
 export interface ColorCodedTag {
@@ -137,6 +180,13 @@ export function getTagSearchURL(namespace: string, tag: string, timezone?: strin
 /** Namespaces the archive editor's "clear tags" keeps: where the archive came from and when. */
 export const PROTECTED_TAG_NAMESPACES = ["date_added", "source", "timestamp"]
 
+/** Whether `tag` sits in one of those scanner-owned namespaces: neither a plugin's own output nor
+ * something a person typed, so "only overwrite the plugin tags" and the eraser both leave it be. */
+export function isProtectedTag(tag: string): boolean {
+  const colon = tag.indexOf(":")
+  return colon > 0 && PROTECTED_TAG_NAMESPACES.includes(tag.slice(0, colon).trim().toLowerCase())
+}
+
 /** `tags` with every tag removed except those in `keep`'s namespaces; `tags` itself (same string)
  * when nothing would be removed. */
 export function clearTagsExcept(tags: string, keep: readonly string[]): string {
@@ -151,6 +201,18 @@ export function clearTagsExcept(tags: string, keep: readonly string[]): string {
   return kept.length === all.length ? tags : kept.join(", ")
 }
 
+/** The eraser with "only clear plugin-added tags" on: a tag a person marked survives, and so does
+ * every scanner-owned namespace (`source:`, `date_added:`, `timestamp:`) whether or not one of
+ * them ever ends up marked; everything unmarked is plugin output and goes. */
+export function clearAutomaticTags(tags: string, manual: ReadonlySet<string>): string {
+  const all = tags
+    .split(/,\s?/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  const kept = all.filter((tag) => isProtectedTag(tag) || manual.has(tag))
+  return kept.length === all.length ? tags : kept.join(", ")
+}
+
 /** The values of every `source:` tag in a comma-joined tag string. */
 export function sourceTagValues(tags: string): string[] {
   return tags
@@ -159,4 +221,17 @@ export function sourceTagValues(tags: string): string[] {
     .filter((t) => t.toLowerCase().startsWith("source:"))
     .map((t) => t.slice("source:".length).trim())
     .filter(Boolean)
+}
+
+/** The manual tags of a list/search payload as a lookup set, or `undefined` when the payload
+ * carries none at all — `undefined` means "unknown", which renders no marks, while an empty set
+ * means "this record has none". */
+export function manualTagSet(manualTags: string | null | undefined): ReadonlySet<string> | undefined {
+  if (manualTags === undefined || manualTags === null) return undefined
+  return new Set(
+    manualTags
+      .split(",")
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+  )
 }

@@ -225,6 +225,12 @@ async fn add_stamp(
         .await
     {
         Ok(stamp_id) => {
+            crate::page_relocate::anchor_later(
+                &state,
+                &archive,
+                index,
+                crate::page_relocate::AnchorTarget::Stamp(stamp_id.clone()),
+            );
             // issue #97: a fresh stamp on a not-yet-bookmarked page also bookmarks that page,
             // when enabled — merged into one activity record, never a separate one for the stamp
             // itself (stamps.rs has no activity trail of its own outside this linkage).
@@ -241,6 +247,12 @@ async fn add_stamp(
                 if !already_bookmarked {
                     match state.bookmarks.add(id.as_str(), index, now).await {
                         Ok(()) => {
+                            crate::page_relocate::anchor_later(
+                                &state,
+                                &archive,
+                                index,
+                                crate::page_relocate::AnchorTarget::Bookmark,
+                            );
                             record_manual(
                                 &state,
                                 auth.as_ref().map(|e| &e.0),
@@ -435,7 +447,7 @@ mod tests {
             name: format!("stamp-sync-{id}"),
             title: format!("stamp-sync-{id}"),
             file: format!("/nonexistent/{id}.zip"),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,
@@ -446,6 +458,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

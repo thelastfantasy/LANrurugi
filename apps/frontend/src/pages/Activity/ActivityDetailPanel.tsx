@@ -11,12 +11,20 @@ import type {
 } from "@/api/types"
 import { Modal, Tooltip } from "@/components/common-ui/Display"
 import { CodeBlock, IpGeoLink } from "@/components/Display"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { FONT_SIZE_SM } from "@/theme"
 
 import { actorChipParts } from "./activityActor"
 import { ActivityChip } from "./ActivityChip"
 import { outcomeColor } from "./activityColors"
 import { entryActionLabel, outcomeLabel, replacedRevisions } from "./activityTarget"
+import {
+  AUTO_UPDATE_ACTION_TYPES,
+  AutoUpdateActivityDetails,
+  FailureReason,
+  isRecycleMerge,
+  RecycleMergeActivityDetails,
+} from "./AutoUpdateActivityDetails"
 import { DownloadActivityDetails } from "./DownloadActivityDetails"
 import { LlmCallActivityDetails } from "./LlmCallActivityDetails"
 import { MetadataDiff, type MetadataUpdateAfter, type MetadataUpdateBefore } from "./MetadataDiff"
@@ -166,7 +174,7 @@ export function ActivityDetailPanel({
         )}
       </div>
       <div style={{ fontSize: FONT_SIZE_SM, opacity: 0.8, marginBottom: 12 }}>
-        {new Date(entry.timestamp * 1000).toLocaleString()}
+        {formatDateTime(fromSeconds(entry.timestamp))}
       </div>
 
       {/* alignItems: baseline (not grid's default stretch) lines up dt/dd text baselines; every dd
@@ -207,7 +215,9 @@ export function ActivityDetailPanel({
         {entry.outcome.status === "failure" && (
           <>
             <dt style={{ opacity: 0.65 }}>{t("activity.failureReason")}</dt>
-            <dd style={{ margin: 0, color: outcomeColor("failure").bg }}>{entry.outcome.reason}</dd>
+            <dd style={{ margin: 0, color: outcomeColor("failure").bg }}>
+              <FailureReason entry={entry} />
+            </dd>
           </>
         )}
 
@@ -253,7 +263,11 @@ export function ActivityDetailPanel({
         )}
       </dl>
 
-      {showDownloadDetails ? (
+      {AUTO_UPDATE_ACTION_TYPES.has(entry.action_type) ? (
+        <AutoUpdateActivityDetails entry={entry} />
+      ) : isRecycleMerge(entry) ? (
+        <RecycleMergeActivityDetails entry={entry} />
+      ) : showDownloadDetails ? (
         <DownloadActivityDetails entry={entry} />
       ) : showShareDetails ? (
         <ShareTransferDetails entry={entry} />

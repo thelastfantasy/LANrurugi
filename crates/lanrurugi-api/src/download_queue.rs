@@ -2060,6 +2060,7 @@ mod tests {
             revision_confirmed: false,
             forced: false,
             staged: None,
+            recycle_match: None,
             created_at: 0,
         }
     }
@@ -2290,7 +2291,7 @@ mod tests {
             name: archive_id.clone(),
             title: archive_id.clone(),
             file: file.to_string_lossy().into_owned(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 4,
             pagecount: 1,
@@ -2301,6 +2302,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

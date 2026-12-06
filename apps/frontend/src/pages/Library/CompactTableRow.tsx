@@ -4,9 +4,10 @@ import { useTranslation } from "react-i18next"
 import type { ArchiveMetadata } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
-import { FormatBadge, StatusIcon } from "@/components/Display"
+import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { routes } from "@/lib/routes"
+import { manualTagSet } from "@/lib/tagFormat"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { coverUrl } from "@/lib/utils/coverUrl"
 
@@ -81,6 +82,7 @@ export function CompactTableRow({
               </>
             )}
             {archive.title}
+            <UpdateBadge id={archive.arcid} />
             {isBookExtension(archive.extension) && (
               <>
                 {" "}
@@ -94,7 +96,7 @@ export function CompactTableRow({
         <CustomColumnCell key={i} index={i} tags={archive.tags} onSearchTag={onSearchTag} />
       ))}
       <td className="itd tags" style={{ textAlign: "left" }}>
-        <TagLine tags={archive.tags} onSearchTag={onSearchTag} />
+        <TagLine tags={archive.tags} manualTags={manualTagSet(archive.manual_tags)} onSearchTag={onSearchTag} />
       </td>
     </tr>
   )

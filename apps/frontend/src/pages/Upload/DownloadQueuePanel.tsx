@@ -13,14 +13,16 @@ import {
   useStartSelectedQueue,
 } from "@/api/hooks"
 import type { ArchiveMetadata, DownloadQueueItem, JobRecord, PluginInfo } from "@/api/types"
-import { MenuItem, MenuSeparator, Tooltip } from "@/components/common-ui/Display"
+import { MenuItem, MenuSeparator, MenuSubmenu, Tooltip } from "@/components/common-ui/Display"
 import { SplitButton } from "@/components/common-ui/Form"
 import { Tabs } from "@/components/common-ui/Tabs"
 import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
+import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
 
 import { QueueItemRow } from "./QueueItemRow"
+import { groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
 import { ShareImportRow } from "./ShareImportRow"
 
 /** 017: every share import is one row under its own group. */
@@ -32,6 +34,9 @@ import {
   partitionByOrigin,
   TOOLBAR_BUTTON_STYLE,
 } from "./shared"
+
+/** The "clear completed" menu: clear rows completed before today's midnight minus N days. */
+const CLEAR_BEFORE_DAYS = [0, 7, 30] as const
 
 /** Which half of a group's list a tab shows. */
 export type QueueTab = "manual" | "subscription"
@@ -47,9 +52,6 @@ export function tabByGroupFromUrl(params: URLSearchParams): Record<string, Queue
   const tab = params.get("queue_tab")
   return group && (tab === "manual" || tab === "subscription") ? { [group]: tab } : {}
 }
-
-/** Rows a group shows before its list starts scrolling instead of growing the page. */
-const QUEUE_SCROLL_AFTER = 25
 
 /** Right-column panel: the persistent queue, grouped by `plugin_namespace`, with bulk
  * Select All / Invert Selection / Start / Clear Completed / Delete actions. */
@@ -195,6 +197,13 @@ export function DownloadQueuePanel({
   /** Ids the active tabs are showing — what every bulk button below is allowed to touch. */
   const visibleIds = useMemo(() => new Set(visibleItems.map((i) => i.id)), [visibleItems])
 
+  /** What the Select All caret's submenus offer: per group, its not-started rows and one entry per
+   * error bucket it actually has. Same scope as the button's own left half. */
+  const pickGroups = useMemo(() => {
+    const scoped = new Set([...selectableItemIds].filter((id) => visibleIds.has(id)))
+    return groupPickSets(visibleItems, scoped)
+  }, [selectableItemIds, visibleIds, visibleItems])
+
   // Scoped to the visible tab: with a group split, the items behind the other tab are still in
   // `selected` (switching back finds them as they were) but they are not part of what Start/Delete
   // act on, and they do not count towards the buttons' own numbers.
@@ -277,11 +286,25 @@ export function DownloadQueuePanel({
   const selectableIds = [...selectableItemIds].filter((id) => visibleIds.has(id))
   // "Completed" means the visible tab's completed items: the queue-wide endpoint would clear ones
   // sitting behind the other tab, which the user cannot see and did not ask to lose.
-  const visibleDoneIds = visibleItems.filter((i) => i.state === "done").map((i) => i.id)
+  const visibleDone = visibleItems.filter((i) => i.state === "done")
+  const visibleDoneIds = visibleDone.map((i) => i.id)
   const doneEverywhere = items.filter((i) => i.state === "done").length
+  // "Before today" is before midnight in the settings' timezone; "N days before" moves that
+  // midnight back N days. Judged by the start time the row shows; rows without one count as old.
+  const clearOlderOptions = CLEAR_BEFORE_DAYS.map((days) => {
+    const cutoffMs = midnightDaysAgo(days, settings.data?.timezone ?? "") * 1000
+    const ids = visibleDone.filter((i) => (i.started_at ?? 0) < cutoffMs).map((i) => i.id)
+    return { days, ids }
+  })
 
   function selectAll() {
     setSelected(new Set(selectableIds))
+  }
+
+  /** One submenu entry's rows become the whole selection, exactly as "Select All" does — the caret
+   * narrows *what* all means, it never adds to an earlier pick the user would then have to audit. */
+  function pickOnly(ids: string[]) {
+    setSelected(new Set(ids))
   }
 
   function invertSelection() {
@@ -322,15 +345,42 @@ export function DownloadQueuePanel({
         className="control-btn-group"
         style={{ display: "flex", flexWrap: "nowrap", justifyContent: "center", gap: 4, marginBottom: 6 }}
       >
-        <button
-          type="button"
-          className="stdbtn"
-          style={TOOLBAR_BUTTON_STYLE}
-          disabled={selectableIds.length === 0}
+        {/* Same split shape as the Start button: the left half takes everything selectable, the
+            caret scopes that down to one group's not-started rows or one error bucket. */}
+        <SplitButton
+          label={t("upload.selectAll")}
           onClick={selectAll}
+          disabled={selectableIds.length === 0}
+          caretDisabled={pickGroups.length === 0}
+          menuLabel={t("upload.selectByGroup")}
+          buttonStyle={TOOLBAR_BUTTON_STYLE}
         >
-          {t("upload.selectAll")}
-        </button>
+          {pickGroups.map((group) => (
+            <MenuSubmenu
+              key={group.namespace}
+              label={`${groupTitleFor(group.namespace)} (${group.allIds.length})`}
+            >
+              <MenuItem onClick={() => pickOnly(group.allIds)}>{t("upload.selectGroupAll")}</MenuItem>
+              {(group.queuedIds.length > 0 || group.errorIds.length > 0) && <MenuSeparator />}
+              {group.queuedIds.length > 0 && (
+                <MenuItem onClick={() => pickOnly(group.queuedIds)}>
+                  {`${t("upload.selectGroupNotStarted")} (${group.queuedIds.length})`}
+                </MenuItem>
+              )}
+              {group.errorIds.length > 0 && (
+                <MenuItem onClick={() => pickOnly(group.errorIds)}>
+                  {`${t("upload.selectGroupAllErrors")} (${group.errorIds.length})`}
+                </MenuItem>
+              )}
+              {group.errorsByCategory.length > 0 && <MenuSeparator />}
+              {group.errorsByCategory.map((bucket) => (
+                <MenuItem key={bucket.category} onClick={() => pickOnly(bucket.ids)}>
+                  {`${t(QUEUE_ERROR_CATEGORY_LABEL[bucket.category])} (${bucket.ids.length})`}
+                </MenuItem>
+              ))}
+            </MenuSubmenu>
+          ))}
+        </SplitButton>
         <button
           type="button"
           className="stdbtn"
@@ -363,20 +413,26 @@ export function DownloadQueuePanel({
             </Fragment>
           ))}
         </SplitButton>
-        <button
-          type="button"
-          className="stdbtn"
-          style={TOOLBAR_BUTTON_STYLE}
-          disabled={visibleDoneIds.length === 0 || clearCompleted.isPending || deleteSelected.isPending}
+        {/* Split button: the left half clears every completed row on screen, the caret only those
+            that finished before a chosen day. */}
+        <SplitButton
+          label={t("upload.clearCompleted")}
           onClick={async () => {
             // The queue-wide endpoint still handles the unscoped case, so its own activity record
             // ("clear completed") is what a user who sees the whole queue generates as before.
             if (visibleDoneIds.length === doneEverywhere) await clearCompleted.mutateAsync()
             else await deleteSelected.mutateAsync(visibleDoneIds)
           }}
+          disabled={visibleDoneIds.length === 0 || clearCompleted.isPending || deleteSelected.isPending}
+          menuLabel={t("upload.clearCompletedByDate")}
+          buttonStyle={TOOLBAR_BUTTON_STYLE}
         >
-          {t("upload.clearCompleted")}
-        </button>
+          {clearOlderOptions.map(({ days, ids }) => (
+            <MenuItem key={days} disabled={ids.length === 0} onClick={() => void deleteSelected.mutateAsync(ids)}>
+              {`${t(days === 0 ? "upload.clearCompletedBeforeToday" : "upload.clearCompletedBeforeDays", { n: days })} (${ids.length})`}
+            </MenuItem>
+          ))}
+        </SplitButton>
         <button
           type="button"
           className="stdbtn"
@@ -497,19 +553,15 @@ export function DownloadQueuePanel({
                 caretStyle="right-down"
                 defaultOpen
               >
-                {/* 25 rows is where a group stops being scannable and starts pushing the rest of
-                    the page away; past that it scrolls instead of growing (a 310-URL paste used to
-                    make the panel thousands of pixels tall). `70vh` keeps it usable on a short
-                    window, where 25 rows would not fit anyway. */}
+                {/* Every group is capped: a cap chosen by row count let a 20-row group grow past
+                    the 70vh the 131-row group beside it scrolls inside. `min(70vh, 1000px)` keeps
+                    it usable on a short window, and `overflow-y: auto` means a group that fits
+                    gets no scrollbar at all. */}
                 <div
                   // `queue-items-scroll` is the thin scrollbar (index.css) — a full-width native
                   // one inside a grouped list is visually heavy next to the theme's own controls.
-                  className={shown.length > QUEUE_SCROLL_AFTER ? "queue-items-scroll" : undefined}
-                  style={
-                    shown.length > QUEUE_SCROLL_AFTER
-                      ? { maxHeight: "min(1000px, 70vh)", overflowY: "auto" }
-                      : undefined
-                  }
+                  className="queue-items-scroll"
+                  style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
                 >
                   {shown.map((item) =>
                   item.origin === "share_import" ? (

@@ -54,6 +54,10 @@ pub enum Field {
     /// Title only (`title:` prefix) — the one thing legacy's syntax had no way to
     /// express at all, since a bare token always searched both.
     Title,
+    /// Summary only (`summary:` prefix) — the archive's or Tankoubon's own description text. A
+    /// bare token searches it too (see `Field::Any`), because a phrase a reader remembers is as
+    /// likely to be from the summary as from the title.
+    Summary,
     /// The archive as a *work*: its title plus the namespaces that say who made it
     /// (`artist`/`circle`/`group`/`cosplayer`). `work:` exists because "this artist's stuff" and
     /// "this title" are the same lookup to a reader, while `parody:`/`series:`/`language:` are the
@@ -96,11 +100,33 @@ enum Piece {
 pub fn parse_query(filter: &str) -> Expr {
     let pieces = lex(filter);
     let mut parser = Parser { pieces, pos: 0 };
-    match parser.parse_or() {
-        Some(expr) => expr,
+    // A `)` with no `(` before it ends `parse_or` early. It is what a pasted slice of a title
+    // brings along (`フエタキシ)] ハイエルフ` from `[サークル (フエタキシ)] ハイエルフ`), so it is
+    // skipped and the rest still counts: stopping there dropped every later term and the query
+    // quietly widened.
+    let mut parts = Vec::new();
+    loop {
+        if let Some(expr) = parser.parse_or() {
+            parts.push(expr);
+        }
+        if parser.next().is_none() {
+            break;
+        }
+    }
+    match parts.len() {
         // Nothing parseable (`""`, `"  "`, `","`, a lone `-`) — a query with no conditions, which
         // matches everything, exactly as the empty filter did before.
-        None => Expr::And(Vec::new()),
+        0 => Expr::And(Vec::new()),
+        1 => parts.pop().expect("checked len above"),
+        _ => Expr::And(
+            parts
+                .into_iter()
+                .flat_map(|part| match part {
+                    Expr::And(children) => children,
+                    other => vec![other],
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -227,6 +253,18 @@ fn ascii_quotes(filter: &str) -> String {
         .collect()
 }
 
+/// Whitespace (ASCII or not) and commas separate terms, and a *run* of them counts once: `a   b`
+/// and `a b` are the same query — what every search box does. A full-width space is included
+/// because a Japanese IME inserts one after a conversion, so it is a separator, never term text.
+///
+/// A decorative symbol (`★`, `♡`, `♪`, emoji — Unicode's "other symbol" class) separates terms too:
+/// it searches for nothing, and `恋★愛` as the two terms `恋` and `愛` still finds the title that
+/// spells it with the star. Inside quotes it stays text, so a tag that carries one is reachable.
+fn is_separator(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    c == ',' || c.is_whitespace() || c.general_category() == GeneralCategory::OtherSymbol
+}
+
 /// Splits the input into [`Piece`]s, mirroring the character scanning legacy's
 /// `compute_search_filter` used (quotes, `\"`/`\\` escapes, `_`/`%` glob rewriting, lowercasing)
 /// while additionally recognizing the boolean structure.
@@ -239,7 +277,7 @@ fn lex(filter: &str) -> Vec<Piece> {
     let mut chars = quoted.chars().peekable();
     loop {
         // Delimiters are separators, not pieces: juxtaposition is the AND.
-        while matches!(chars.peek(), Some(',') | Some(' ')) {
+        while chars.peek().is_some_and(|c| is_separator(*c)) {
             chars.next();
         }
         let Some(&first) = chars.peek() else { break };
@@ -273,10 +311,10 @@ fn lex(filter: &str) -> Vec<Piece> {
         if chars.peek() == Some(&'-') {
             chars.next();
             negated = true;
-            if matches!(
-                chars.peek(),
-                None | Some(',') | Some(' ') | Some('|') | Some(')') | Some('}')
-            ) {
+            if chars.peek().is_none()
+                || chars.peek().is_some_and(|c| is_separator(*c))
+                || matches!(chars.peek(), Some('|') | Some(')') | Some('}'))
+            {
                 continue;
             }
         }
@@ -300,7 +338,7 @@ fn lex(filter: &str) -> Vec<Piece> {
         // the field. The quotes are a boundary, not a phrase: a real title rarely spells the words
         // with the same spacing. One plain word keeps the exact-tag reading (`work:"zeta"`), so a
         // single creator name still goes through the literal key lookup.
-        if matches!(field, Field::Work | Field::Title) && isexact {
+        if matches!(field, Field::Work | Field::Title | Field::Summary) && isexact {
             let mut inner = lex(raw);
             let single_word = inner.len() == 1 && matches!(inner[0], Piece::Term(_));
             for piece in &mut inner {
@@ -323,7 +361,7 @@ fn lex(filter: &str) -> Vec<Piece> {
             continue;
         }
         let tag = normalize(raw);
-        if !tag.is_empty() {
+        if !tag.is_empty() && is_searchable(&tag) {
             if negated {
                 pieces.push(Piece::Minus);
             }
@@ -356,8 +394,9 @@ fn read_term(chars: &mut std::iter::Peekable<std::str::Chars>) -> (String, bool)
     let mut isexact = false;
     loop {
         match chars.peek() {
-            None | Some(',') | Some(' ') | Some('|') | Some('(') | Some(')') | Some('{')
-            | Some('}') => break,
+            None => break,
+            Some(c) if is_separator(*c) => break,
+            Some('|') | Some('(') | Some(')') | Some('{') | Some('}') => break,
             // `namespace:"value with spaces"` — matches e-hentai's own real search-box syntax
             // (`female:"double+penetration$"`), where only the *value* half is quoted, not the whole
             // `namespace:value` pair. The colon itself stays outside the quotes in the raw input but
@@ -449,13 +488,17 @@ pub fn expand_namespace_alias(term: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(term)
 }
 
-/// Recognizes the `title:` and `work:` field prefixes, returning the remaining text. Any other
-/// namespace is left alone, so a real tagged namespace can't be shadowed by accident. (`filename:`
-/// is not one of them: it is the archive's actual file name, an engine operator like `stamp:`.)
+/// Recognizes the `title:`, `summary:` and `work:` field prefixes, returning the remaining text.
+/// Any other namespace is left alone, so a real tagged namespace can't be shadowed by accident.
+/// (`filename:` is not one of them: it is the archive's actual file name, an engine operator like
+/// `stamp:`.)
 fn split_field_prefix(raw: &str) -> (Field, &str) {
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with("title:") {
         return (Field::Title, &raw["title:".len()..]);
+    }
+    if lower.starts_with("summary:") {
+        return (Field::Summary, &raw["summary:".len()..]);
     }
     if lower.starts_with("work:") {
         return (Field::Work, &raw["work:".len()..]);
@@ -487,14 +530,47 @@ fn read_delimited(chars: &mut std::iter::Peekable<std::str::Chars>, close: &[cha
                 }
                 _ => s.push('\\'),
             },
+            // A quoted phrase is matched against a title indexed with single spaces, so a run
+            // typed (or pasted) as several spaces must collapse or the phrase never matches.
+            other if other.is_whitespace() => {
+                if !s.ends_with(' ') {
+                    s.push(' ');
+                }
+            }
             other => s.push(other),
         }
     }
     s
 }
 
+/// Brackets (full-width ones too) travel with a title when someone pastes one (`[circle] Title (DL版)`,
+/// `【DL版】`), and at the edges
+/// of a bare term they can only be noise: a tag value that genuinely starts or ends with one is
+/// quoteable, so nothing is lost by trimming. `(`/`)`/`{`/`}`/`|` never reach here — they are
+/// structural and split terms before this runs. A term left with nothing searchable is dropped by
+/// [`is_searchable`], which is what stops a stray `]` from silently narrowing the query to the
+/// titles that happen to contain one.
 fn normalize(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_matches(|c| {
+        matches!(
+            c,
+            '[' | ']'
+                | '<'
+                | '>'
+                | '【'
+                | '】'
+                | '（'
+                | '）'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+        )
+    });
     let mut out = String::with_capacity(trimmed.len());
     for c in trimmed.chars() {
         match c {
@@ -504,6 +580,15 @@ fn normalize(raw: &str) -> String {
         }
     }
     out.to_lowercase()
+}
+
+/// A token worth querying with: at least one letter/digit (CJK included) or a glob wildcard.
+/// Punctuation alone (`]`, `...`, `?` aside) matches no tag and no title on purpose, so keeping it
+/// would only ever narrow the result set by accident.
+fn is_searchable(token: &str) -> bool {
+    token
+        .chars()
+        .any(|c| c.is_alphanumeric() || matches!(c, '*' | '?'))
 }
 
 #[cfg(test)]
@@ -523,6 +608,14 @@ mod tests {
             tag: tag.to_string(),
             isexact,
             field: Field::Title,
+        })
+    }
+
+    fn summary(tag: &str, isexact: bool) -> Expr {
+        Expr::Term(Token {
+            tag: tag.to_string(),
+            isexact,
+            field: Field::Summary,
         })
     }
 
@@ -842,6 +935,89 @@ mod tests {
     }
 
     #[test]
+    fn leading_and_trailing_whitespace_is_trimmed() {
+        // Typing or pasting a query almost always drags a trailing space along; it must never be
+        // its own (empty) condition, and the edges of the whole query are trimmed the same way
+        // every term's own text is.
+        assert_eq!(parse_query("  Xration  "), tok("xration", false));
+        assert_eq!(
+            parse_query("\u{3000}female:milf\u{3000}"),
+            tok("female:milf", false)
+        );
+        assert_eq!(parse_query("   "), and(Vec::new()));
+        assert_eq!(parse_query("\t"), and(Vec::new()));
+        assert_eq!(parse_query(" a , b "), parse_query("a,b"));
+    }
+
+    #[test]
+    fn whitespace_runs_and_full_width_spaces_separate_terms() {
+        let two = and(vec![tok("a", false), tok("b", false)]);
+        assert_eq!(parse_query("a   b"), two);
+        assert_eq!(
+            parse_query("a\u{3000}b"),
+            and(vec![tok("a", false), tok("b", false)])
+        );
+        assert_eq!(
+            parse_query("a\t\nb"),
+            and(vec![tok("a", false), tok("b", false)])
+        );
+        assert_eq!(
+            parse_query("a,,,b"),
+            and(vec![tok("a", false), tok("b", false)])
+        );
+        // Inside quotes a run is still one separating space: the phrase has to match an indexed
+        // title, which never has two.
+        assert_eq!(parse_query("\"big  ass\""), tok("big ass", true));
+    }
+
+    #[test]
+    fn brackets_around_a_pasted_title_are_not_conditions() {
+        // A title pasted out of a filename: the brackets and the stray `]` are noise, the words
+        // are the query. Before this, `]` became a real term and quietly narrowed the result to
+        // titles that happen to contain one.
+        assert_eq!(
+            parse_query("Xration (mil)] 母の日"),
+            and(vec![
+                tok("xration", false),
+                tok("mil", false),
+                tok("母の日", false),
+            ])
+        );
+        // A slice of that title keeps only the closing half of its brackets. The stray `)` used to
+        // end the query there, so everything after it was silently dropped.
+        assert_eq!(
+            parse_query("フエタキシ)] ハイエルフ"),
+            and(vec![tok("フエタキシ", false), tok("ハイエルフ", false)])
+        );
+        assert_eq!(
+            parse_query("a | b) c"),
+            and(vec![
+                Expr::Or(vec![tok("a", false), tok("b", false)]),
+                tok("c", false)
+            ])
+        );
+        assert_eq!(parse_query("[Xration"), tok("xration", false));
+        assert_eq!(
+            parse_query("【DL版】 「タイトル」"),
+            and(vec![tok("dl版", false), tok("タイトル", false)])
+        );
+        // A decorative symbol splits, so the halves still find the title written with it.
+        assert_eq!(
+            parse_query("恋★愛♡"),
+            and(vec![tok("恋", false), tok("愛", false)])
+        );
+        assert_eq!(parse_query("\"恋★愛\""), tok("恋★愛", true));
+        assert_eq!(parse_query("]"), and(Vec::new()));
+        assert_eq!(parse_query("!!!"), and(Vec::new()));
+        // Internal punctuation is untouched: it is part of the value, not an edge.
+        assert_eq!(
+            parse_query("source:e-hentai.org/g/4320983"),
+            tok("source:e-hentai.org/g/4320983", false)
+        );
+        assert_eq!(parse_query("e-hentai"), tok("e-hentai", false));
+    }
+
+    #[test]
     fn dangling_operators_do_not_reject_the_query() {
         // Half-typed input is the normal case in a search box: everything here must degrade to
         // "the conditions that are actually present", never to an error.
@@ -849,6 +1025,8 @@ mod tests {
         assert_eq!(parse_query("(a"), tok("a", false));
         assert_eq!(parse_query("a -"), tok("a", false));
         assert_eq!(parse_query("-"), and(Vec::new()));
+        assert_eq!(parse_query("| a"), tok("a", false));
+        assert_eq!(parse_query("a)"), tok("a", false));
     }
 
     #[test]
@@ -861,6 +1039,12 @@ mod tests {
 
     #[test]
     fn title_prefix_scopes_a_token_to_the_title_half() {
+        assert_eq!(parse_query("summary:tari"), summary("tari", false));
+        // A quoted summary value is lexed like a title's: every inner term takes the field.
+        assert_eq!(
+            parse_query("summary:\"passed away\""),
+            and(vec![summary("passed", false), summary("away", false)])
+        );
         assert_eq!(parse_query("title:tari"), title("tari", false));
         assert_eq!(parse_query("title:tari$"), title("tari", true));
         // `filename:` is the file's own name, left whole for the engine.

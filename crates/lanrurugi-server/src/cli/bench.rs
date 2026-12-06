@@ -50,9 +50,11 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     let thumb_dir = args.library_dir.join(".lanrurugi-bench-thumb");
     let models_dir = args.library_dir.join(".lanrurugi-bench-models");
     let temp_dir = args.library_dir.join(".lanrurugi-bench-temp");
+    let cache_dir = args.library_dir.join(".lanrurugi-bench-cache");
     let plugins_dir = args.library_dir.join(".lanrurugi-bench-plugins");
     std::fs::create_dir_all(&thumb_dir)?;
     std::fs::create_dir_all(&temp_dir)?;
+    std::fs::create_dir_all(&cache_dir)?;
     std::fs::create_dir_all(&plugins_dir)?;
 
     let dispatcher_path = temp_dir.join("dispatcher.ts");
@@ -71,8 +73,8 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     bootstrap(&redis, &args.library_dir).await?;
     let repos = Repositories::new(&redis);
     // No watcher started (Principle III's file-watching mode is irrelevant here): ingestion for
-    // both the "full scan" and "reindex" comparison operations is driven entirely through
-    // `POST /database/rebuild-index`, exactly like `measure_new_rebuild_index` expects.
+    // both comparison operations is driven entirely through `POST /api/shinobu/rescan`, exactly like
+    // `measure_rescan` expects.
     let scanner = ScannerHandle::new();
     let plugin_options = Arc::new(
         lanrurugi_storage::plugin_options::PluginOptionsRepository::new(redis.config.clone()),
@@ -111,8 +113,8 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
     );
 
     // Same long-lived "自动运行" auto-plugin consumer `serve`'s own `main.rs` wires up — kept
-    // consistent here too (rather than a no-op sender) since `rebuild_index`'s handler (what this
-    // bench tool drives its own scans through, per the comment above) always hands it a clone of
+    // consistent here too (rather than a no-op sender) since the rescan handler (what this bench
+    // tool drives its own scans through, per the comment above) always hands it a clone of
     // `state.new_archive_tx`, and legacy's own real deployment also runs auto-plugins during
     // ingestion, so silently skipping that here would make this comparison less representative,
     // not more.
@@ -136,6 +138,7 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
         library: LibraryPaths {
             archive_dir: args.library_dir.clone(),
             thumb_dir,
+            cache_dir,
             temp_dir,
             log_dir: None,
         },
@@ -191,7 +194,7 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
             while let Some(event) = new_archive_rx.recv().await {
                 if let lanrurugi_scanner::events::IngestEvent::Catalogued { id } = event {
                     lanrurugi_api::plugins::run_enabled_metadata_plugins_on_archive(
-                        &state, &id, None,
+                        &state, &id, None, false,
                     )
                     .await;
                 }

@@ -10,6 +10,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 
 import { clearDiagnosticsDevice } from "@/diagnostics/device"
 import { startDiagnostics } from "@/diagnostics/sdk"
+import { takeInitialSearch } from "@/lib/initialSearch"
+import { type SearchOptions, searchParams } from "@/lib/librarySearch"
 import { buildChanged, type BuildIdentity,readSeenBuild, sinceIdentity, writeSeenBuild } from "@/lib/seenBuild"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { clearSearchNavigationState } from "@/pages/Reader/crossArchiveNav"
@@ -37,7 +39,9 @@ import type {
   ArchiveFilesResponse,
   ArchiveMetadata,
   ArchiveSplitTreeResponse,
+  ArchiveUpdate,
   AuthBridgeConfig,
+  AutoUpdate,
   BackupEntry,
   BackupJobResponse,
   BackupJobStatus,
@@ -56,7 +60,6 @@ import type {
   DownloadQueueItem,
   DownloadQueueListResponse,
   DuplicateCompare,
-  DuplicateGroup,
   DuplicateGroupsResponse,
   DuplicatePatchPick,
   DuplicatePatchResult,
@@ -84,6 +87,7 @@ import type {
   PublicThemeSettings,
   RandomArchivesResponse,
   RecycleBinView,
+  RecycleMergeSummary,
   ReservationListItem,
   RestoreAllDeletionsResponse,
   RestoreBackupResponse,
@@ -364,21 +368,6 @@ export interface SearchHistoryResponse {
  *  exactly the filters the applied search would use — a candidate's own hit count has to mean "how
  *  many results would this give *here*", not a library-wide number that contradicts the page after
  *  clicking it. */
-function searchParams(options: SearchOptions): URLSearchParams {
-  const params = new URLSearchParams()
-  if (options.filter) params.set("filter", options.filter)
-  if (options.category) params.set("category", options.category)
-  if (options.sortby) params.set("sortby", options.sortby)
-  if (options.order) params.set("order", options.order)
-  if (options.start !== undefined) params.set("start", String(options.start))
-  if (options.newonly) params.set("newonly", "true")
-  if (options.untaggedonly) params.set("untaggedonly", "true")
-  if (options.tankonly) params.set("tankonly", "true")
-  if (options.hidecompleted) params.set("hidecompleted", "true")
-  if (options.groupbyTanks === false) params.set("groupby_tanks", "false")
-  return params
-}
-
 /** Title autocomplete for the Library search box. Deliberately not `useSearch`: it returns only
  * `arcid` + `title` for a handful of matches, because it fires on every debounced keystroke, where
  * a full `/search` page of 100 archive records would be a few hundred KB of JSON the suggestion
@@ -517,28 +506,16 @@ export function useSetArchiveProgress() {
   })
 }
 
-export interface SearchOptions {
-  filter?: string
-  category?: string
-  /** `"title"` (default), `"lastread"`, or any tag namespace (e.g. `"date_added"`). */
-  sortby?: string
-  order?: "asc" | "desc"
-  /** Pagination cursor — an index into the result set, not a page number. */
-  start?: number
-  newonly?: boolean
-  untaggedonly?: boolean
-  tankonly?: boolean
-  hidecompleted?: boolean
-  groupbyTanks?: boolean
-  /** Defaults to `true`; set `false` to skip firing the request entirely. */
-  enabled?: boolean
-}
+export type { SearchOptions }
 
 export function useSearch(options: SearchOptions) {
   const params = searchParams(options)
   return useQuery({
     queryKey: ["search", options],
-    queryFn: () => fetchJson<SearchResponse>(`/search?${params.toString()}`),
+    queryFn: () => {
+      const path = `/search?${params.toString()}`
+      return takeInitialSearch<SearchResponse>(path) ?? fetchJson<SearchResponse>(path)
+    },
     enabled: options.enabled ?? true,
   })
 }
@@ -566,7 +543,13 @@ export function fetchAllSearchResults(options: Omit<SearchOptions, "start" | "en
 export function useUpdateArchiveMetadata(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (fields: { title?: string; summary?: string; tags?: string }) => {
+    mutationFn: (fields: {
+      title?: string
+      summary?: string
+      tags?: string
+      /** Which tags a person typed; omitted keeps the stored marks wherever the tag still exists. */
+      manual_tags?: string
+    }) => {
       const query = new URLSearchParams(
         Object.entries(fields).filter(([, v]) => v !== undefined) as [string, string][],
       )
@@ -2075,6 +2058,25 @@ export function useStopBlake3Backfill() {
   })
 }
 
+/**
+ * 031: start/stop the page fingerprint backfill. Same shape and same Jobs-page refresh as the
+ * BLAKE3 backfill above.
+ */
+export function useFingerprintBackfill() {
+  const path = "/database/fingerprint-backfill"
+  const queryClient = useQueryClient()
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["jobs"] })
+  const start = useMutation({
+    mutationFn: () => sendJson<{ job: string; already_running?: boolean }>("POST", path),
+    onSuccess: refresh,
+  })
+  const stop = useMutation({
+    mutationFn: () => sendJson<{ stopped: boolean }>("DELETE", path),
+    onSuccess: refresh,
+  })
+  return { start, stop }
+}
+
 /** #292: the damaged-archive scan and its findings. Polled while a scan runs. */
 export function useIntegrityScan(enabled = true) {
   return useQuery({
@@ -2137,13 +2139,6 @@ export function useRecheckArchive() {
 export function useDropDatabase() {
   return useMutation({
     mutationFn: () => sendJson("POST", "/database/drop"),
-  })
-}
-
-export function useDuplicates() {
-  return useQuery({
-    queryKey: ["duplicates"],
-    queryFn: () => fetchJson<DuplicateGroup[]>("/database/duplicates"),
   })
 }
 
@@ -2210,8 +2205,17 @@ export function useCreateDuplicatePatch() {
 
 export function useScanDuplicates() {
   return useMutation({
-    mutationFn: (threshold: number) =>
-      sendJson<{ job: string }>("POST", `/database/duplicates/scan?threshold=${threshold}`),
+    mutationFn: ({ threshold, deep }: { threshold: number; deep: boolean }) =>
+      sendJson<{ job: string }>(
+        "POST",
+        `/database/duplicates/scan?threshold=${threshold}&mode=${deep ? "deep" : "cover"}`,
+      ),
+  })
+}
+
+export function useStopDuplicateScan() {
+  return useMutation({
+    mutationFn: () => sendJson<{ stopped: boolean }>("DELETE", "/database/duplicates/scan"),
   })
 }
 
@@ -2416,6 +2420,88 @@ export function useAddToQueue() {
     mutationFn: (items: AddToQueueItem[]) =>
       sendJson<AddToQueueResponse>("POST", "/download_queue", { items }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["download-queue"] }),
+  })
+}
+
+/** Whether the source site has a newer revision of these archives. Asked once per page of ids and
+ *  kept for an hour, matching the server's own cache; archives with nothing to check are absent. */
+export function useArchiveUpdates(ids: string[], enabled = true) {
+  const unique = [...new Set(ids)].sort()
+  return useQuery({
+    queryKey: ["archive-updates", unique.join(",")],
+    queryFn: () =>
+      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", { ids: unique }).then(
+        (r) => r.updates,
+      ),
+    enabled: enabled && unique.length > 0,
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+  })
+}
+
+/** Queues the newest revision an {@link ArchiveUpdate} names and starts it; the download plugin's
+ *  overwrite policy then decides what happens to the archive it replaces. */
+export function useDownloadNewerRevision() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (update: ArchiveUpdate) => {
+      if (!update.newest) throw new Error("no newer revision")
+      const added = await sendJson<AddToQueueResponse>("POST", "/download_queue", {
+        items: [{ url: update.newest.url, plugin_namespace: update.plugin, auto_fetch_metadata: true }],
+      })
+      const item = added.added[0]
+      if (!item) throw new Error(added.rejected[0]?.reason ?? "rejected")
+      await sendJson("POST", `/download_queue/${encodeURIComponent(item.id)}/start`)
+      return item
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+      queryClient.invalidateQueries({ queryKey: ["jobs"] })
+    },
+  })
+}
+
+export function useAutoUpdates() {
+  return useQuery({
+    queryKey: ["auto-updates"],
+    queryFn: () => fetchJson<{ auto_updates: AutoUpdate[] }>("/auto-updates").then((r) => r.auto_updates),
+  })
+}
+
+export function useArchiveAutoUpdate(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["auto-update", id],
+    queryFn: () =>
+      fetchJson<{ auto_update: AutoUpdate | null }>(`/archives/${encodeURIComponent(id)}/auto-update`).then(
+        (r) => r.auto_update,
+      ),
+    enabled,
+  })
+}
+
+export function useSetAutoUpdate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, at, every_hours }: { id: string; at: string; every_hours: number }) =>
+      sendJson<{ auto_update: AutoUpdate }>("PUT", `/archives/${encodeURIComponent(id)}/auto-update`, {
+        at,
+        every_hours,
+      }),
+    onSuccess: (_, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ["auto-update", id] })
+      queryClient.invalidateQueries({ queryKey: ["auto-updates"] })
+    },
+  })
+}
+
+export function useDeleteAutoUpdate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => sendJson("DELETE", `/archives/${encodeURIComponent(id)}/auto-update`),
+    onSuccess: (_, id) => {
+      queryClient.invalidateQueries({ queryKey: ["auto-update", id] })
+      queryClient.invalidateQueries({ queryKey: ["auto-updates"] })
+    },
   })
 }
 
@@ -2790,6 +2876,34 @@ export function useRestoreFromBin() {
     mutationFn: (id: string) =>
       sendJson<RestoreResult>("POST", `/recycle-bin/${encodeURIComponent(id)}/restore`),
     onSuccess: () => invalidateAfterBinChange(queryClient),
+  })
+}
+
+/** Fold an entry into the library's copy of the same file; `queueItemId` is the upload row that
+ *  offered it. */
+export function useMergeFromBin() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, queueItemId }: { id: string; queueItemId?: string }) =>
+      sendJson<{ summary: RecycleMergeSummary }>(
+        "POST",
+        `/recycle-bin/${encodeURIComponent(id)}/merge`,
+        queueItemId ? { queue_item_id: queueItemId } : {},
+      ),
+    onSuccess: () => {
+      invalidateAfterBinChange(queryClient)
+      void queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+    },
+  })
+}
+
+/** Decline an upload row's offer; the bin entry stays. */
+export function useDismissBinMerge() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, queueItemId }: { id: string; queueItemId: string }) =>
+      sendJson("POST", `/recycle-bin/${encodeURIComponent(id)}/merge/dismiss`, { queue_item_id: queueItemId }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["download-queue"] }),
   })
 }
 

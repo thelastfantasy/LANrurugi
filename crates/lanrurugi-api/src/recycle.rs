@@ -43,6 +43,8 @@ pub fn router() -> Router<AppState> {
         .route("/recycle-bin", get(list_recycle_bin))
         .route("/recycle-bin/{id}/thumbnail", get(recycle_thumbnail))
         .route("/recycle-bin/{id}/restore", post(restore_entry))
+        .route("/recycle-bin/{id}/merge", post(merge_entry))
+        .route("/recycle-bin/{id}/merge/dismiss", post(dismiss_merge))
         .route("/recycle-bin/{id}", delete(purge_entry_endpoint))
         .route("/recycle-bin", delete(empty_bin))
 }
@@ -52,7 +54,7 @@ struct SafetyBody {
     safety_password: String,
 }
 
-fn repository(state: &AppState) -> RecycleRepository {
+pub(crate) fn repository(state: &AppState) -> RecycleRepository {
     RecycleRepository::new(state.redis.archive.clone())
 }
 
@@ -178,7 +180,7 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         .unwrap_or_default();
 
     RecycleSnapshot {
-        tags: archive.tags.clone(),
+        tags: archive.tags.to_stored(),
         summary: archive.summary.clone(),
         isnew: archive.isnew,
         lastreadpage: archive.lastreadpage,
@@ -191,6 +193,7 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         progress_pages: archive.progress_pages,
         corrupted_pages: archive.corrupted_pages.clone(),
         heal_failed_at: archive.heal_failed_at,
+        replaced_at: archive.replaced_at,
         version_history,
         categories,
         bookmarks,
@@ -280,8 +283,10 @@ pub(crate) async fn recycle_archive(
 
     // A record whose file is already gone (legacy leftovers, a manually deleted file) has nothing
     // to move: purge it like a cleanup would rather than failing the delete.
-    let source =
-        crate::subscriptions::api::archive_source(archive.primary_source.as_deref(), &archive.tags);
+    let source = crate::subscriptions::api::archive_source(
+        archive.primary_source.as_deref(),
+        &archive.tags.as_string(),
+    );
     if archive.file.is_empty() || !Path::new(&archive.file).is_file() {
         tracing::warn!(%id, "deleting an archive whose file is already gone");
         let outcome = purge_one_archive(state, id, auth, PurgeOptions::SINGLE).await;
@@ -428,6 +433,10 @@ async fn view_of(state: &AppState, entry: RecycleEntry, policy: &Policy) -> Recy
         }
     }
 
+    let mergeable = conflict == Some(RecycleConflict::IdenticalArchiveExists)
+        && crate::recycle_merge::preview(state, &entry.id)
+            .await
+            .is_some();
     RecycleEntryView {
         id: entry.id.clone(),
         title: entry.title.clone(),
@@ -441,6 +450,7 @@ async fn view_of(state: &AppState, entry: RecycleEntry, policy: &Policy) -> Recy
         expires_at,
         remaining_seconds,
         restorable: conflict.is_none(),
+        mergeable,
         conflict,
         has_thumbnail: thumbnail_path(state, &entry.id).is_some(),
         kind: RecycleKind::Archive,
@@ -508,6 +518,7 @@ async fn tank_view_of(state: &AppState, tank: &RecycleTank, policy: &Policy) -> 
         expires_at,
         remaining_seconds,
         restorable: conflict.is_none(),
+        mergeable: false,
         conflict,
         has_thumbnail,
         member_count,
@@ -904,6 +915,72 @@ async fn restore_entry(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct MergeBody {
+    /// The queue row that offered this merge, so it can show the answer.
+    #[serde(default)]
+    queue_item_id: Option<String>,
+}
+
+/// `POST /recycle-bin/{id}/merge` — folds the entry's record into the library's copy of the same
+/// file (`recycle_merge`).
+async fn merge_entry(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    body: Option<axum::Json<MergeBody>>,
+) -> Response {
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let archive_id = ArchiveId(id.clone());
+    match crate::recycle_merge::merge_into_library(&state, &archive_id, auth.as_ref().map(|e| &e.0))
+        .await
+    {
+        Ok(summary) => {
+            if let Some(item_id) = body.queue_item_id.as_deref() {
+                crate::recycle_merge::settle_row(
+                    &state,
+                    item_id,
+                    lanrurugi_storage::download_queue::RecycleMatchState::Restored,
+                )
+                .await;
+            }
+            axum::Json(json!({
+                "operation": "merge_recycled",
+                "success": 1,
+                "id": id,
+                "summary": summary,
+            }))
+            .into_response()
+        }
+        Err(crate::recycle_merge::MergeError::NoMatch) => error(
+            StatusCode::CONFLICT,
+            "merge_recycled",
+            "the library holds no archive with this entry's content",
+        ),
+        Err(crate::recycle_merge::MergeError::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, "merge_recycled", e)
+        }
+    }
+}
+
+/// `POST /recycle-bin/{id}/merge/dismiss` — the queue row's "keep it as uploaded" answer; the bin
+/// entry stays.
+async fn dismiss_merge(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    body: Option<axum::Json<MergeBody>>,
+) -> Response {
+    if let Some(item_id) = body.and_then(|b| b.0.queue_item_id) {
+        crate::recycle_merge::settle_row(
+            &state,
+            &item_id,
+            lanrurugi_storage::download_queue::RecycleMatchState::Dismissed,
+        )
+        .await;
+    }
+    axum::Json(json!({ "operation": "dismiss_merge", "success": 1, "id": id })).into_response()
+}
+
 fn conflict_message(reason: RecycleConflict) -> &'static str {
     match reason {
         RecycleConflict::IdenticalArchiveExists => {
@@ -1036,7 +1113,7 @@ async fn restore_record(
         name: entry.name.clone(),
         title: entry.title.clone(),
         file: destination.to_string(),
-        tags: snap.tags.clone(),
+        tags: lanrurugi_core::entities::TagList::from_stored(&snap.tags),
         summary: snap.summary.clone(),
         arcsize,
         pagecount: entry.page_count,
@@ -1047,6 +1124,7 @@ async fn restore_record(
         toc: snap.toc.clone(),
         stamp_ids: snap.stamps.iter().map(|s| s.stamp_id.clone()).collect(),
         heal_failed_at: snap.heal_failed_at,
+        replaced_at: snap.replaced_at,
         corrupted_pages: snap.corrupted_pages.clone(),
         has_patch: entry.patch_file_name.is_some(),
         blake3: snap.blake3.clone(),
@@ -1128,7 +1206,7 @@ async fn restore_record(
         &state.equivalence,
         entry.id.as_str(),
         "",
-        &archive.tags,
+        &archive.tags.as_string(),
     )
     .await
     {
@@ -1770,7 +1848,7 @@ mod tests {
             name: id.to_string(),
             title: "Reconcile fixture".to_string(),
             file: file.to_string_lossy().into_owned(),
-            tags: "artist:fixture".to_string(),
+            tags: "artist:fixture".into(),
             summary: String::new(),
             arcsize: 5,
             pagecount: 1,
@@ -1781,6 +1859,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

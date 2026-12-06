@@ -423,7 +423,7 @@ export async function sendFormDataWithProgress<T>(
 }
 
 export async function pollJob(jobId: string): Promise<JobStatus> {
-  return fetchJson(`/minion/${jobId}`)
+  return fetchJson(`/jobs/${jobId}`)
 }
 
 export function sleep(ms: number) {

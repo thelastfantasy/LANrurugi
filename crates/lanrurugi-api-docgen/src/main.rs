@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use lanrurugi_api_docgen::{access_notes, emit, legacy, merge, policy, scan, sidecar, validate};
+use lanrurugi_api_docgen::{access_notes, emit, merge, policy, scan, sidecar, validate};
 
 /// Generator configuration. Every path is overridable so the tests can point the whole pipeline at
 /// a fixture tree instead of the real repository.
@@ -34,10 +34,6 @@ struct Args {
     /// The file that mounts the routers. Scanned for mount consistency only.
     #[arg(long, default_value = "crates/lanrurugi-server/src/app.rs")]
     app_src: PathBuf,
-
-    /// The vendored upstream LANraragi OpenAPI document.
-    #[arg(long, default_value = "docs/api/legacy-openapi.yaml")]
-    legacy: PathBuf,
 
     /// Directory of hand-written OpenAPI fragments.
     #[arg(long, default_value = "docs/api/sidecar")]
@@ -110,13 +106,11 @@ fn run(args: &Args) -> Result<(), Failure> {
     )?;
     let mounts = scan::resolve_mounts(&scanned)?;
 
-    let legacy_layer = legacy::load(&args.legacy, &scanned.routes)?;
-    let legacy_prefix = legacy_layer.prefix.clone();
     let sidecar_layer = sidecar::load(&args.sidecar, &scanned.routes)?;
     let sidecar_files = sidecar_layer.files_read;
 
     let fns = scanned.fn_lookup();
-    let mut merged = merge::merge(&scanned.routes, legacy_layer, sidecar_layer, &fns)?;
+    let mut merged = merge::merge(&scanned.routes, sidecar_layer, &fns)?;
     merged.coverage.unreferenced_factories = mounts.unreferenced_factories.clone();
 
     let route_policy = policy::Policy::load(&args.policy)?;
@@ -127,7 +121,6 @@ fn run(args: &Args) -> Result<(), Failure> {
     validate::report(
         &merged,
         &route_policy,
-        &legacy_prefix,
         sidecar_files,
         notes.route_count(),
         args.quiet,

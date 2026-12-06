@@ -240,6 +240,106 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   display: none;
 }
 
+/* The site has a newer revision (`ArchiveUpdate.tsx`). Text colour only, so it follows every theme. */
+.revision-update-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  text-align: left;
+}
+.revision-update-notice-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The checkbox (and its schedule) on the left, the download button on the right; they stack on a
+   narrow screen rather than squeezing the button. */
+.revision-update-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.revision-update-notice-buttons {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.revision-update-notice-buttons .stdbtn {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+/* The history caret joined to the download icon's left edge: one control, two halves. */
+.revision-update-notice-buttons.is-joined {
+  gap: 0;
+}
+/* A fixed width: the up and down carets are not the same width, and the open state must not
+   shift the button beside it. */
+.revision-update-notice-buttons.is-joined .revision-history-caret {
+  width: 2.2em;
+  padding: 0;
+  text-align: center;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.revision-update-notice-buttons.is-joined .revision-download-button {
+  width: 2.6em;
+  padding: 0;
+  text-align: center;
+  border-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.auto-update-schedule {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  opacity: 0.8;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.auto-update-schedule .fa {
+  font-size: 0.85em;
+}
+.revision-history-popup {
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  text-align: left;
+}
+.revision-update-badge {
+  flex: none;
+  margin-left: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.revision-update-badge:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .overview-archive-title.is-shown {
   display: block;
   margin: -4px 0 16px;
@@ -472,6 +572,20 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   color: rgba(242, 242, 242, 0.7);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A bookmark's own name, which can be a sentence: wraps to three lines rather than truncating. */
+.reader-goto-preview-bookmark {
+  display: -webkit-box;
+  max-width: 264px;
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
 }
 
 .reader-goto-scrubber-end {
@@ -2440,6 +2554,14 @@ body:has([data-overlay="modal"]) {
     padding-left: 16px;
     padding-right: 16px;
     box-sizing: border-box;
+  }
+}
+/* Legacy's `.stdbtn` is at least 150px wide; three of those overflow a phone, so there each button
+   is only as wide as its text. */
+@media (max-width: 640px) {
+  .duplicates-actions .stdbtn {
+    min-width: 0;
+    padding: 0 10px 1px;
   }
 }
 .library-thumb-grid div.id1 {
@@ -4557,6 +4679,72 @@ div.gt.gt-single > span {
   text-overflow: ellipsis;
 }
 
+/* One row's chip list. Legacy floats each `div.gt`, and a float that does not fit on the line
+ * drops below the whole float band — that is why the quick-add "+" kept landing underneath the
+ * last chip however its own height was tuned. A flex row keeps the chips on one line (wrapping as
+ * a unit only when the row is genuinely full) and centres the "+" against them by `align-items`,
+ * with no dependence on the font's line box. */
+.tag-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tag-flow > div.gt {
+  float: none;
+}
+
+/* The reader overview's per-namespace "+". Hidden on pointer devices until its row is hovered (it
+ * holds a spot either way, so hovering never reflows the row); touch devices have no hover, so
+ * they always see it. */
+.tag-quick-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* The chip's own bottom margin, so the row keeps legacy's rhythm. */
+  margin: 0 2px 5px;
+  padding: 0 3px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.tag-flow:hover > .tag-quick-add,
+.tag-quick-add:focus-within {
+  opacity: 0.55;
+}
+@media (hover: none), (max-width: 767px) {
+  .tag-quick-add {
+    opacity: 0.55;
+  }
+}
+/* The open editor wears a chip's own look (`div.gt`), so it sits in the row at the same size and
+ * in the same place the "+" had. A chip hides its overflow to ellipsize long values; here that
+ * would clip the completion list, hence the override. The stacking context keeps the list above
+ * the next rows' chips, which are `position: relative` floats themselves. */
+.tag-quick-add-open {
+  position: relative;
+  z-index: 40;
+  overflow: visible;
+  max-width: none;
+  cursor: text;
+}
+.tag-quick-add-open > input {
+  width: 7em;
+  height: 1.25em;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.25em;
+  vertical-align: top;
+}
+
 /* A subscription's heading inside the approval list when several subscriptions have works waiting:
    spans every column; neutral rule so it fits every theme. */
 .preview-group-head {
@@ -5959,4 +6147,23 @@ div.gt.gt-single > span {
    only pushes the trigger below the centred line. */
 .upload-category-row > .favtag-btn {
   margin-top: 0;
+}
+
+/* The edit page's label column. Legacy is a fixed two-column table; on a phone that leaves the
+   field about half the screen, so the label takes its own line instead. */
+.edit-row {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 6px;
+    align-items: start;
+}
+.edit-row-center {
+    align-items: center;
+}
+@media (max-width: 767px) {
+    .edit-row,
+    .edit-row-center {
+        grid-template-columns: 1fr;
+        gap: 2px;
+    }
 }

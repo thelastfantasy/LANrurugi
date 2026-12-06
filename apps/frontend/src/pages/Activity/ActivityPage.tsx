@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom"
 
 import { useActivity, useActivityFacets, useBulkDeleteActivityEntries, useDeleteActivityEntry } from "@/api/hooks"
 import type { ActivityEntry } from "@/api/types"
+import { MOBILE_NAV_CLEARANCE, MOBILE_NAV_QUERY } from "@/components/Layout"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle, useIsNarrowViewport } from "@/hooks"
 import { routes } from "@/lib/routes"
@@ -126,12 +127,14 @@ export function ActivityPage() {
     }
   }
 
+  const navInCorner = useIsNarrowViewport(MOBILE_NAV_QUERY)
   const isEmpty = !activity.isLoading && entries.length === 0 && pageIndex === 0
   const gridColumns = canDelete ? "auto auto auto auto 1fr auto auto" : "auto auto auto 1fr auto"
 
   return (
     <div className="ido" style={{ paddingLeft: 12, paddingRight: 12, boxSizing: "border-box", position: "relative" }}>
-      <div style={{ position: "absolute", top: 8, right: 8 }}>
+      {/* On a phone the menu button floats in this corner; the gear sits just left of it. */}
+      <div style={{ position: "absolute", top: 8, right: navInCorner ? MOBILE_NAV_CLEARANCE : 8 }}>
         <RetentionSettingsMenu />
       </div>
       <h1 className="ih">{t("activity.pageTitle")}</h1>

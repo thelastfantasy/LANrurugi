@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react"
 
 import { captureRenderError } from "@/diagnostics/sdk"
 import i18n from "@/i18n"
+import { reloadForStaleChunk } from "@/lib/staleChunk"
 
 /** Catch-all for a render crash (class-only API) — wraps `<App />` so an unhandled exception
  * renders this recovery UI instead of a blank page. Deliberately outside Layout/Router context, so
@@ -19,13 +20,18 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { hasError
 
   componentDidMount() {
     window.addEventListener("popstate", this.reset)
+    // Dev only: a hot update can land with a file half-edited and crash the render; the next update
+    // fixes the code, but this boundary would keep showing the error page until a manual refresh.
+    import.meta.hot?.on("vite:afterUpdate", this.reset)
   }
 
   componentWillUnmount() {
     window.removeEventListener("popstate", this.reset)
+    import.meta.hot?.off("vite:afterUpdate", this.reset)
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (reloadForStaleChunk(error)) return
     console.error("Unhandled render error", error, info)
     captureRenderError(error)
   }

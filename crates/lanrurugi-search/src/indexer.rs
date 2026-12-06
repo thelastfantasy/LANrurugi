@@ -16,8 +16,8 @@ use lanrurugi_equivalence::Equivalence;
 use lanrurugi_storage::repository::{ArchiveRepository, GroupingRepository};
 
 use crate::keys::{
-    FOLD_FINGERPRINT_KEY, NEW_KEY, SOURCE_TAGGED_KEY, SOURCE_TAGGED_READY_KEY, TANKGROUPED_KEY,
-    TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    FOLD_FINGERPRINT_KEY, NEW_KEY, SOURCE_TAGGED_KEY, SOURCE_TAGGED_READY_KEY,
+    SUMMARIES_FOLDED_KEY, TANKGROUPED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -65,6 +65,34 @@ fn title_member(title: &str, id: &str) -> String {
 /// Canonical title-index member, used only for matching.
 fn folded_title_member(eq: &Equivalence, title: &str, id: &str) -> String {
     format!("{}\0{}", eq.fold(&title.to_lowercase()), id)
+}
+
+/// Canonical summary-index member, used only for matching — same `"<text>\0<id>"` shape as the
+/// title index, so `engine::collect_title_matches` can scan it unchanged.
+fn folded_summary_member(eq: &Equivalence, summary: &str, id: &str) -> String {
+    format!("{}\0{}", eq.fold(&summary.to_lowercase()), id)
+}
+
+/// Writes the canonical summary-index member for one archive/tank (idempotent). Empty summaries get
+/// no member at all: they can never match, and one member per archive would still be scanned by
+/// every search.
+async fn write_summary_indexes(
+    conn: &mut deadpool_redis::Connection,
+    eq: &Equivalence,
+    id: &str,
+    summary: &str,
+) -> Result<()> {
+    if summary.trim().is_empty() {
+        return Ok(());
+    }
+    let _: () = conn
+        .zadd(
+            SUMMARIES_FOLDED_KEY,
+            folded_summary_member(eq, summary, id),
+            0,
+        )
+        .await?;
+    Ok(())
 }
 
 /// Canonical tag index key. Lower-casing happens before `fold` so index and query sides apply the
@@ -116,7 +144,7 @@ async fn write_tag_indexes(
     Ok(())
 }
 
-/// One-shot migration for `rebuild-index`: clears the canonical title/tag indexes and rewrites
+/// Full index rebuild (the LANraragi import and the 033 upgrade): clears the canonical title/tag indexes and rewrites
 /// them for every existing archive **and** Tankoubon. Existing original `INDEX_*` keys are
 /// replaced by canonical ones; `LRR_TITLES` is rewritten too (idempotent) so display/sort data
 /// stays consistent.
@@ -133,6 +161,7 @@ pub async fn rebuild_folded_indexes(
     let mut conn = search_pool.get().await?;
 
     let _: () = conn.del(TITLES_FOLDED_KEY).await?;
+    let _: () = conn.del(SUMMARIES_FOLDED_KEY).await?;
     let _: () = conn.del(UNTAGGED_KEY).await?;
     let _: () = conn.del(SOURCE_TAGGED_KEY).await?;
     let _: () = conn.set(SOURCE_TAGGED_READY_KEY, 1).await?;
@@ -143,19 +172,27 @@ pub async fn rebuild_folded_indexes(
 
     for archive in archives {
         write_title_indexes(&mut conn, eq, archive.id.as_str(), &archive.title).await?;
-        write_tag_indexes(&mut conn, eq, archive.id.as_str(), &archive.tags).await?;
+        write_summary_indexes(&mut conn, eq, archive.id.as_str(), &archive.summary).await?;
+        write_tag_indexes(
+            &mut conn,
+            eq,
+            archive.id.as_str(),
+            &archive.tags.as_string(),
+        )
+        .await?;
         // The two derived membership sets are rebuilt here too rather than only on tag edits:
         // otherwise a library that has never had a tag change since this key was introduced reads
         // as "no archive has a source" (`has:source` empty) until every archive is edited by hand.
-        if has_source_tag(&archive.tags) {
+        if has_source_tag(&archive.tags.as_string()) {
             let _: () = conn.sadd(SOURCE_TAGGED_KEY, archive.id.as_str()).await?;
         }
-        if !has_meaningful_tags(&archive.tags) {
+        if !has_meaningful_tags(&archive.tags.as_string()) {
             let _: () = conn.sadd(UNTAGGED_KEY, archive.id.as_str()).await?;
         }
     }
     for grouping in groupings {
         write_title_indexes(&mut conn, eq, grouping.tankid.as_str(), &grouping.name).await?;
+        write_summary_indexes(&mut conn, eq, grouping.tankid.as_str(), &grouping.summary).await?;
         write_tag_indexes(&mut conn, eq, grouping.tankid.as_str(), &grouping.tags).await?;
     }
 
@@ -181,7 +218,7 @@ pub async fn backfill_source_tagged(
     let mut written = 0;
     let mut pipe = deadpool_redis::redis::pipe();
     for archive in &all {
-        if has_source_tag(&archive.tags) {
+        if has_source_tag(&archive.tags.as_string()) {
             pipe.sadd(SOURCE_TAGGED_KEY, archive.id.as_str());
             written += 1;
         }
@@ -275,6 +312,57 @@ pub async fn remove_title_index(
     let folded_key = folded_title_member(eq, title, id);
     let _: () = conn.zrem(TITLES_KEY, key).await?;
     let _: () = conn.zrem(TITLES_FOLDED_KEY, folded_key).await?;
+    Ok(())
+}
+
+/// Strips a summary-index entry — the archive delete path removes its own inside
+/// `remove_archive_index`'s bigger pipeline; this is the standalone one Tankoubon deletion needs.
+pub async fn remove_summary_index(
+    search_pool: &Pool,
+    eq: &Equivalence,
+    id: &str,
+    summary: &str,
+) -> Result<()> {
+    if summary.trim().is_empty() {
+        return Ok(());
+    }
+    let mut conn = search_pool.get().await?;
+    let _: () = conn
+        .zrem(SUMMARIES_FOLDED_KEY, folded_summary_member(eq, summary, id))
+        .await?;
+    Ok(())
+}
+
+/// Moves a summary-index entry when an archive's or Tankoubon's summary changes. Presence is the
+/// state, so an emptied summary just drops out of the index instead of leaving a stale member.
+pub async fn update_summary_index(
+    search_pool: &Pool,
+    eq: &Equivalence,
+    id: &str,
+    old_summary: &str,
+    new_summary: &str,
+) -> Result<()> {
+    if old_summary == new_summary {
+        return Ok(());
+    }
+    let mut conn = search_pool.get().await?;
+    if !old_summary.trim().is_empty() {
+        let _: () = conn
+            .zrem(
+                SUMMARIES_FOLDED_KEY,
+                folded_summary_member(eq, old_summary, id),
+            )
+            .await?;
+    }
+    if !new_summary.trim().is_empty() {
+        let _: () = conn
+            .zadd(
+                SUMMARIES_FOLDED_KEY,
+                folded_summary_member(eq, new_summary, id),
+                0,
+            )
+            .await?;
+    }
     Ok(())
 }
 

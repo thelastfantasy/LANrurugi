@@ -15,8 +15,10 @@ pub const DECISIONS_KEY: &str = "LANRURUGI_DUP_DECISIONS";
 /// another copy of the same work.
 pub const NOT_DUPLICATE_KEY: &str = "LANRURUGI_DUP_NOT_DUPLICATE";
 
-pub async fn load_rejects(state: &AppState) -> std::collections::HashSet<(String, String)> {
-    let Ok(mut conn) = state.redis.config.get().await else {
+pub async fn load_rejects(
+    ctx: &crate::job_worker::JobContext,
+) -> std::collections::HashSet<(String, String)> {
+    let Ok(mut conn) = ctx.redis.config.get().await else {
         return std::collections::HashSet::new();
     };
     let raw: Vec<String> = conn.smembers(NOT_DUPLICATE_KEY).await.unwrap_or_default();

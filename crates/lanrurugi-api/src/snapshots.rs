@@ -740,7 +740,7 @@ pub fn is_known_reason(reason: &str) -> bool {
 fn is_known_backup_reason(reason: &str) -> bool {
     if matches!(
         reason,
-        "scheduled" | "manual" | "daily" | "weekly" | "pre-restore"
+        "scheduled" | "manual" | "daily" | "weekly" | "pre-restore" | "pre-upgrade"
     ) {
         return true;
     }
@@ -1121,8 +1121,9 @@ pub async fn take_full_backup(
     take_full_backup_in(&state.redis, &state.library.archive_dir, reason, progress).await
 }
 
-/// [`take_full_backup`] without an `AppState`, for the offline `snapshots restore` CLI.
-pub(super) async fn take_full_backup_in(
+/// [`take_full_backup`] without an `AppState`: the offline `snapshots restore` CLI, and the start-up
+/// upgrade, which snapshots before the state exists.
+pub async fn take_full_backup_in(
     redis: &RedisDbs,
     archive_dir: &Path,
     reason: &str,
@@ -3565,6 +3566,7 @@ mod tests {
             arcid: id.to_string(),
             title: id.to_string(),
             tags: tags.to_string(),
+            manual_tags: String::new(),
             summary: None,
             thumbhash: None,
             filename: format!("{id}.zip"),

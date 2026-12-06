@@ -57,7 +57,7 @@ export function WizardStepNav({
             // (which has to stay the plain step label), but a sighted user should be able to hover
             // and read what the tick means.
             title={isDone ? t("firstRunWizard.stepCompleted") ?? undefined : undefined}
-            style={{ fontSize: "8pt", padding: "0 8px" }}
+            style={{ fontSize: "10.67px", padding: "0 8px" }}
             onClick={() => onGoTo(step)}
           >
             {isDone && (

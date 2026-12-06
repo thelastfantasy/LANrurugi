@@ -301,6 +301,10 @@ export interface MemoryRegions {
   heap_bytes: number
   arena_bytes: number
   arena_regions: number
+  /** mimalloc's own regions; with `override` they hold the C libraries' allocations too. */
+  allocator_bytes?: number
+  thread_stack_bytes?: number
+  thread_stacks?: number
   other_anon_bytes: number
   stack_bytes: number
   binary_bytes: number

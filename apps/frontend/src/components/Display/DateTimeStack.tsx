@@ -1,12 +1,14 @@
+import { formatDate, formatTime, fromSeconds } from "@/lib/dateFormat"
+
 /** Date and time on their own lines — `toLocaleString()`'s combined string overflowed its grid
  * column at this table's font size; splitting avoids needing the column wide enough for one line. */
 export function DateTimeStack({ epochSeconds }: { epochSeconds: number }) {
-  const date = new Date(epochSeconds * 1000)
+  const at = fromSeconds(epochSeconds)
   return (
     <>
-      {date.toLocaleDateString()}
+      {formatDate(at)}
       <br />
-      {date.toLocaleTimeString()}
+      {formatTime(at)}
     </>
   )
 }

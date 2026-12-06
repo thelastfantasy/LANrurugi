@@ -622,7 +622,13 @@ async fn rename_bookmark(
         .set_name(archive_id.as_str(), page, name)
         .await
     {
-        Ok(()) => {
+        // Moved away (a revision carry-over) between the existence check above and now.
+        Ok(false) => error(
+            StatusCode::NOT_FOUND,
+            "rename_bookmark",
+            format!("no bookmark on page {page} of {archive_id}."),
+        ),
+        Ok(true) => {
             record_manual(
                 &state,
                 auth.as_ref().map(|e| &e.0),
@@ -709,6 +715,12 @@ async fn add_bookmark(
     };
     match state.bookmarks.add(archive_id.as_str(), page, now).await {
         Ok(()) => {
+            crate::page_relocate::anchor_later(
+                &state,
+                &archive,
+                page,
+                crate::page_relocate::AnchorTarget::Bookmark,
+            );
             record_manual(
                 &state,
                 auth.as_ref().map(|e| &e.0),
@@ -1122,7 +1134,7 @@ mod tests {
             name: format!("{id}-basename"),
             title: format!("{id}-title"),
             file: format!("/nonexistent/{id}.zip"),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -1133,6 +1145,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

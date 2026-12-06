@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CheckboxField, Select } from "@/components/common-ui/Form"
+import { formatDateTime } from "@/lib/dateFormat"
 
 import {
   type IssueRow,
@@ -27,12 +28,7 @@ const STATE_OPTIONS = [
 ] as const
 
 function formatStamp(millis: number): string {
-  const date = new Date(millis)
-  if (Number.isNaN(date.getTime())) return "—"
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  return formatDateTime(millis) || "—"
 }
 
 export function IssuesView() {

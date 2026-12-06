@@ -5,6 +5,7 @@ import { useRenameSession, useRevokeSession, useSessions } from "@/api/hooks"
 import { Button, Input, NumberInput } from "@/components/common-ui/Form"
 import { CollapsibleSection } from "@/components/Display"
 import { confirmDialog } from "@/dialog"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
@@ -155,7 +156,7 @@ export function SecuritySection({
 }
 
 function formatTimestamp(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString()
+  return formatDateTime(fromSeconds(seconds))
 }
 
 /** Active login devices for the current admin, with inline rename and revoke. Lives inside the

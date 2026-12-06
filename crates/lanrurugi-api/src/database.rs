@@ -42,7 +42,6 @@ pub fn router() -> Router<AppState> {
         .route("/database/isnew", delete(clear_new_all))
         .route("/database/clean", post(clean_database))
         .route("/database/tidy-tags", post(tidy_tags))
-        .route("/database/rebuild-index", post(rebuild_index))
         .route(
             "/database/import-legacy",
             post(queue_import_legacy).layer(DefaultBodyLimit::max(MAX_IMPORT_LEGACY_BYTES)),
@@ -127,7 +126,7 @@ async fn stats(
 
     let mut counts: HashMap<String, i64> = HashMap::new();
     for archive in &archives {
-        for tag in archive.tags.split(',') {
+        for tag in archive.tags.as_string().split(',') {
             let tag = tag.trim();
             if !tag.is_empty() {
                 *counts.entry(tag.to_string()).or_insert(0) += 1;
@@ -412,6 +411,18 @@ pub(crate) async fn start_restore_job(
                     tracing::warn!(error = %e, "failed to relink stamp ids after a restore");
                 }
                 restore_share_identity(&state_for_task, &doc).await;
+                // The restore rewrote titles, tags and summaries straight into the records; without
+                // this the search kept answering from what they were before.
+                if let Err(e) = lanrurugi_search::indexer::rebuild_folded_indexes(
+                    &repos.archives,
+                    &repos.groupings,
+                    &state_for_task.redis.search,
+                    &state_for_task.equivalence,
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "failed to rebuild the search indexes after a restore");
+                }
 
                 // Phase 2 translation state (FR-022). A backup taken before this feature existed
                 // simply carries none, restoring zero of each rather than failing.
@@ -844,22 +855,11 @@ async fn clean_database(
     .into_response()
 }
 
-/// `POST /database/rebuild-index` (User Story 6, additive endpoint per `contracts/rest-api.md` —
-/// no legacy equivalent). Runs as a background job, pollable the same way as other jobs
-/// (`/minion/{jobid}`-shaped, per contract): first re-keys every already-tracked archive whose
-/// on-disk content now hashes differently (T074/T075), then does a full directory scan to
-/// discover and catalogue any previously-invisible sibling files the historical false-merge
-/// defect had hidden (T074, completing data-model.md's "Rebuild/Reindex operation").
-/// Shared "recompute archive IDs + rescan the library + heal pagecounts + backfill reverse
-/// indexes" sequence — originally inline in `rebuild_index` below, extracted so
-/// `queue_import_legacy` can run the exact same rebuild after a legacy import lands new/changed
-/// archive metadata, without either call site's copy silently drifting from the other over time.
-/// Records its own `record_manual` failure entries (using `action_type`/`target` from the
-/// caller, since `rebuild_index` and `queue_import_legacy` want different activity-log framing)
-/// and returns `Err` with the failure reason on the first failing step — the caller is
-/// responsible for calling `jobs.fail` with it; this function itself never touches `jobs.finish`/
-/// `jobs.fail` so a caller that wants to fold this result into a larger combined payload (e.g.
-/// alongside an import summary) can still do so.
+/// What a LANraragi import runs after it lands: re-keys the imported records from LANraragi's
+/// archive ID to this version's (size-aware) one, scans the library for files the old ID scheme had
+/// merged away, heals page counts and rebuilds the reverse and search indexes. Records its own
+/// `record_manual` failure entries and returns `Err` with the failure reason on the first failing
+/// step; the caller calls `jobs.fail` with it, so it can fold the result into a larger payload.
 async fn run_rebuild_sequence(
     state: &AppState,
     job_id: &str,
@@ -876,10 +876,13 @@ async fn run_rebuild_sequence(
     };
 
     let rekey_summary = match lanrurugi_storage::rebuild::rekey_all(
-        &repos.archives,
-        &repos.categories,
-        &repos.groupings,
-        &repos.stamps,
+        &lanrurugi_storage::rebuild::RekeyRefs {
+            archives: &repos.archives,
+            categories: &repos.categories,
+            groupings: &repos.groupings,
+            stamps: &repos.stamps,
+            bookmarks: &state.bookmarks,
+        },
         jobs,
         job_id,
     )
@@ -1060,68 +1063,6 @@ async fn run_rebuild_sequence(
             "details": heal_summary.details,
         },
     }))
-}
-
-async fn rebuild_index(
-    State(state): State<AppState>,
-    auth: Option<axum::extract::Extension<AuthContext>>,
-) -> Response {
-    record_manual(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        action_types::DATABASE_REBUILD_INDEX,
-        ActivityTarget {
-            id: None,
-            label: None,
-            kind: Some("database".to_string()),
-        },
-        Outcome::Success,
-        None,
-        None,
-    )
-    .await;
-
-    let job_id = state.jobs.create("rebuild_index").await;
-    let jobs = state.jobs.clone();
-    let job_id_for_task = job_id.clone();
-    let state_for_task = state.clone();
-    let auth_for_task = auth.as_ref().map(|e| e.0.clone());
-
-    tokio::spawn(async move {
-        jobs.mark_active(&job_id_for_task).await;
-        // specs/028: a full snapshot before re-keying/rescanning the library. A failure is
-        // reported in the job result, never fatal.
-        let snapshot = crate::snapshots::take_for_operation(&state_for_task, "pre-reindex").await;
-        match run_rebuild_sequence(
-            &state_for_task,
-            &job_id_for_task,
-            action_types::DATABASE_REBUILD_INDEX,
-            auth_for_task.as_ref(),
-        )
-        .await
-        {
-            Ok(mut result) => {
-                if let Some(map) = result.as_object_mut() {
-                    map.insert(
-                        "snapshot".to_string(),
-                        serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null),
-                    );
-                }
-                jobs.finish(&job_id_for_task, result).await
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "index rebuild failed");
-                jobs.fail(&job_id_for_task, e).await
-            }
-        }
-    });
-
-    axum::Json(json!({
-        "operation": "rebuild_index",
-        "success": 1,
-        "job": job_id,
-    }))
-    .into_response()
 }
 
 #[derive(Debug, Deserialize)]

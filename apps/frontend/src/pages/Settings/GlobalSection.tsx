@@ -7,6 +7,7 @@ import {
   useBlake3Backfill,
   useCleanDatabase,
   useDropDatabase,
+  useFingerprintBackfill,
   useJobs,
   useStopBlake3Backfill,
   useTidyTags,
@@ -18,6 +19,7 @@ import { TimezoneSelect } from "@/components/Form"
 import { confirmDialog } from "@/dialog"
 import { routes } from "@/lib/routes"
 import { getImageFormatSupport } from "@/lib/utils/imageFormatSupport"
+import { useSession } from "@/session/SessionProvider"
 import { FONT_SIZE_SM } from "@/theme"
 
 import { LanguageOrderEditor } from "./LanguageOrderEditor"
@@ -168,9 +170,13 @@ export function GlobalSection({
   const jobs = useJobs()
   // 027 US5: the stop control exists only while a backfill is actually running — a permanent one
   // would spend almost all of its life answering "nothing is running", which reads as broken.
-  const blake3BackfillRunning = (jobs.data ?? []).some(
-    (job) => job.name === "blake3_backfill" && (job.state === "queued" || job.state === "active"),
-  )
+  const isRunning = (name: string) =>
+    (jobs.data ?? []).some(
+      (job) => job.name === name && (job.state === "queued" || job.state === "active"),
+    )
+  const blake3BackfillRunning = isRunning("blake3_backfill")
+  const fingerprintBackfill = useFingerprintBackfill()
+  const cacheWorkHeld = useSession().status?.cache_work_held === true
 
   return (
     <CollapsibleSection id="global" icon="fa-cubes" title={t("settings.globalSettings")}>
@@ -543,6 +549,14 @@ export function GlobalSection({
               </>
             )}
           </ActionRow>
+          <StoppableJobRow
+            id="fingerprint-backfill"
+            prefix="settings.fingerprintBackfill"
+            job={fingerprintBackfill}
+            running={isRunning("fingerprint_backfill")}
+            onStatus={onStatus}
+            held={cacheWorkHeld ? t("settings.fingerprintBackfillHeld") : undefined}
+          />
           <ActionRow
             id="clean-db"
             label={t("settings.cleanDatabase")}
@@ -575,5 +589,59 @@ export function GlobalSection({
           </ActionRow>
       </div>
     </CollapsibleSection>
+  )
+}
+
+/**
+ * 031: a job started here and watched on the Jobs page, with a Stop control only while it runs.
+ * Texts come from `<prefix>`, `…Description`, `…Started`, `…Running`, `…Stop`, `…Stopped`, `…Idle`.
+ */
+function StoppableJobRow({
+  id,
+  prefix,
+  job,
+  running,
+  onStatus,
+  held,
+}: {
+  id: string
+  prefix: string
+  job: ReturnType<typeof useFingerprintBackfill>
+  running: boolean
+  onStatus: (message: string) => void
+  /** Why the job cannot start now (the server would refuse it); clicking only says so. */
+  held?: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <ActionRow
+      id={id}
+      label={t(prefix)}
+      onClick={async () => {
+        if (held) {
+          onStatus(held)
+          return
+        }
+        const result = await job.start.mutateAsync()
+        onStatus(t(result.already_running ? `${prefix}Running` : `${prefix}Started`))
+      }}
+    >
+      {t(`${prefix}Description`)}
+      {running && (
+        <>
+          {" "}
+          <button
+            type="button"
+            className="stdbtn"
+            onClick={async () => {
+              const result = await job.stop.mutateAsync()
+              onStatus(t(result.stopped ? `${prefix}Stopped` : `${prefix}Idle`))
+            }}
+          >
+            {t(`${prefix}Stop`)}
+          </button>
+        </>
+      )}
+    </ActionRow>
   )
 }

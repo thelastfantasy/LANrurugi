@@ -1,0 +1,47 @@
+# Automatic updates (`crates/lanrurugi-api/src/auto_update.rs`). A marked archive is checked for a
+# newer revision on its source site on schedule (`POST /api/archives/check_updates`'s logic), and a
+# newer revision is queued and started like a subscription's download, once per revision. Guests
+# and guest tokens are refused by `route_policy.csv`.
+"/api/auto-updates":
+  get:
+    summary: List automatic updates
+    description: |
+      Every archive with an automatic update: its schedule (`at`, local `HH:MM` in the settings'
+      timezone, and `every_hours`), `next_run` (unix seconds), and what the last run found
+      (`last_state`: `current`, `outdated`, `newer_in_library`, `unknown` or `missing` for an archive
+      in the recycle bin; `last_queued` with `last_error` when it queued a newer revision).
+    tags: [auto_update]
+    responses:
+      "200": { description: The list, oldest first. }
+"/api/archives/{id}/auto-update":
+  get:
+    summary: Read an archive's automatic update
+    tags: [auto_update]
+    responses:
+      "200": { description: "`auto_update`, or `null` when it has none." }
+  put:
+    summary: Turn on or reschedule an archive's automatic update
+    description: |
+      `every_hours` is 6, 12, 24, 48, 72 or 168. Shorter intervals repeat within each day from `at`;
+      whole days count from the day this was set. Changing the schedule counts the next run from
+      now. When a newer revision replaces the archive, the automatic update moves to it.
+    tags: [auto_update]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [at, every_hours]
+            properties:
+              at: { type: string, example: "00:00" }
+              every_hours: { type: integer, enum: [6, 12, 24, 48, 72, 168] }
+    responses:
+      "200": { description: The saved automatic update. }
+      "400": { description: A malformed time or an interval not in the list. }
+      "404": { description: No such archive. }
+  delete:
+    summary: Turn off an archive's automatic update
+    tags: [auto_update]
+    responses:
+      "200": { description: Off (also when it was not on). }

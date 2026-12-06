@@ -76,6 +76,7 @@ pub async fn test_state() -> Option<(AppState, RedisDbs)> {
         library: LibraryPaths {
             archive_dir: PathBuf::from("/tmp"),
             thumb_dir: PathBuf::from("/tmp"),
+            cache_dir: PathBuf::from("/tmp"),
             temp_dir: PathBuf::from("/tmp"),
             log_dir: None,
         },

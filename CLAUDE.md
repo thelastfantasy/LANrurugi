@@ -1,5 +1,5 @@
 <!-- SPECKIT START -->
-Twenty-nine feature specs exist. Status below is read from each spec's own `tasks.md` checkbox counts,
+Thirty-one feature specs exist. Status below is read from each spec's own `tasks.md` checkbox counts,
 not from memory — a spec's header status is worth re-checking against its task list whenever this
 block is regenerated, because it has gone stale before. Counts last re-read 2026-11-24 (029 added the same day); `docs`-only
 and bookkeeping churn moves them, so treat a specific figure as a hint, not a fact.
@@ -88,6 +88,61 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   sampler otherwise drops every other frame. GPU is opt-in (`LANRURUGI_RESOURCE_GPU=1`) because probing
   may spawn a process, and a
   debug build renders process names as `lanrurugi-server (debug)`.
+- **Code implemented, deployment verification outstanding**: `031-page-fingerprints-relocate`
+  (issue #435, m0). A shared per-page fingerprint store (`lanrurugi-scanner::fingerprints`, one JSON
+  file per archive under `<cache_dir>/fingerprints/<ab>/<id>.json` (`<thumb_dir>` before 034), invalidated by file length + mtime;
+  name/size/CRC32 from the zip central directory without decompressing, SHA-1 and perceptual hash on
+  demand and kept) — #425/#433/#434 are meant to read it rather than build their own indexes. Revision
+  carry-over relocates through `crates/lanrurugi-api/src/page_relocate.rs`: content (size group, then
+  SHA-1) → picture (perceptual hash; animations by frame count + 4 sampled frames, computed only for
+  marks content did not place) → name unique on both sides → page number only when the count is
+  unchanged, else dropped and
+  counted (`carryover` on the replacement's activity record). A downloaded replacement stays behind the
+  025 visibility gate until that carry-over has run (`ingest_downloaded_file_held`, published by the
+  download task after its superseded loop). Bookmark values are now
+  `{"at","name"?,"anchor"?}` JSON written only through one Lua upsert script, and stamp hashes carry an
+  optional `anchor` field of the same shape (`lanrurugi_core::entities::PageIdentity`). Pre-031
+  bookmarks are converted once, synchronously, by `serve` before it takes requests
+  (`BookmarksRepository::migrate_legacy`: backs both Hashes up to `*_BACKUP_031`, folds names in,
+  deletes `LANRURUGI_BOOKMARK_NAMES`); the runtime reads only the new shape. `anchor_marks_once` then
+  anchors every bookmark and stamp in the background, once (`LANRURUGI_PAGE_ANCHORS_034` since 034, which reran it to add the normalized picture hash). No manual
+  upgrade step exists, by the user's choice. Rollback steps are in its
+`spec.md`). See its `tasks.md` Implementation Record for what was and was not verified.
+- **Code implemented, NAS verification outstanding**: `032-job-worker-process`. The five library-wide
+  batch jobs (integrity scan, duplicate scan, BLAKE3 backfill, page-fingerprint backfill, full
+  thumbnail regeneration) run in a `lanrurugi-server job-worker` child
+  (`crates/lanrurugi-api/src/job_worker.rs`): the child gets a JSON `Task` on stdin, connects to Redis
+  itself and builds only a `JobContext` (Redis, repositories, library paths — no `AppState`); stdout
+  carries JSON-line progress/phase/notice/result messages, a `cancel` line or a closed stdin stops it,
+  60 s of silence kills it. `LANRURUGI_JOB_WORKER=0` or a failed spawn runs the same code in-process.
+  The duplicate scan can now be stopped (`DELETE /database/duplicates/scan`). See its `tasks.md`.
+- **Code implemented, NAS verification outstanding**: `033-drop-lanraragi-compat` (issue #445; constitution
+  2.0.0). LANraragi comes in only through its exported backup; nothing is kept for LANraragi's sake.
+  `crates/lanrurugi-server/src/upgrade_033.rs` runs in `serve` before requests (where 031's bookmark
+  conversion used to): read-only detection → `pre-upgrade` full snapshot → comma-string `tags` to JSON,
+  pre-031 bookmarks, LANraragi-algorithm archive IDs re-keyed (`rebuild::rekey_one`, bookmarks too),
+  compatibility-only keys deleted (`LRR_DUPLICATE_GROUPS`, `*_BACKUP_031`, `LANRURUGI_AUTO_TAGS`) →
+  `LANRURUGI_UPGRADE_033`, after which a start is one `EXISTS`. The runtime reads only the new shapes:
+  `TagList::from_stored` is JSON-only, and a record whose stored `tags` is unreadable cannot have that
+  field overwritten (`RepositoryError::UnreadableTags`). Backup documents and the LANraragi import still
+  carry comma lists and parse them with `TagList::parse`. Gone: `migrate-tags`, `rebuild-index`,
+  `POST /database/rebuild-index`, `GET /database/duplicates`, `/api/minion/*` (job status is
+  `GET /api/jobs/{id}`), `docs/api/legacy-openapi.yaml` (its 66 operations now live in
+  `docs/api/sidecar/core.yaml`). See its `tasks.md`.
+- **Code implemented, NAS verification outstanding**: `034-page-level-duplicates` (issue #433). The duplicate
+  scan gains `mode=deep` (`crates/lanrurugi-api/src/duplicates/deep.rs`): after the cover pass, every archive's
+  031 fingerprints give candidates from identical page files (≥ 3 shared size+CRC32, stock pages in > 8 archives
+  ignored) and from 18 sampled pages' picture hashes (seven 9–10-bit bands, ≥ 2 hits); each candidate's full page
+  hashes are aligned order-preserving and unbanded, and judged duplicate (≥ 50 % of the shorter book, ≥ 8 pages,
+  3 of 4 quarters, length ratio < 1.5) or containment (≥ 90 %, ratio ≥ 1.5). Page pairs bypass the metadata
+  gates and volume guard; containment pairs are their own groups with no review and no delete action. Pruning
+  now hands stale groups' keep/discard decisions to the new groups by archive id. Every still page now
+  carries two 64-bit hashes, plain and content-box+equalized (`<plain>/<normalized>`, nearer one wins;
+  `lanrurugi_imgcompare::alignment::hash_page_normalized`), used by the smart comparison (cache `fp2`), the
+  deep scan and 031's relocation; pre-034 values are recomputed on next use, and marks were re-anchored once
+  (`LANRURUGI_PAGE_ANCHORS_034`). Pages 7–12 bits apart also match when mutually nearest by a 5-bit lead
+  (`alignment::distinct_matches`). It also fixed 031's `Picture::decode`, which read every still hash whose
+  hex began with `a` (1 page in 16) as a broken animation. See its `tasks.md`.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
@@ -248,8 +303,8 @@ constitution Principle II exception (research.md §5), not an oversight. Design 
 `specs/007-guest-restricted-access/{research.md,data-model.md,contracts/,quickstart.md,tasks.md}`.
 
 Stack: Rust (Tokio/Axum/Rayon) backend as a Cargo workspace under `crates/` producing one binary
-(`lanrurugi-server`, with `serve`/`rebuild-index`/`bench` subcommands), Redis reused as-is from
-the legacy deployment, React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query
+(`lanrurugi-server`, with `serve`/`bench`/`snapshots`/… subcommands), Redis (key names inherited from
+LANraragi, but this program's own data — constitution 2.0.0), React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query
 frontend under `apps/frontend/`, Deno-subprocess plugin runtime, `crates/lanrurugi-bench/` for the
 cross-system performance comparison harness. Phase 2 adds `crates/lanrurugi-ocr`,
 `crates/lanrurugi-fontcache`, `crates/lanrurugi-translate`, and
@@ -282,6 +337,9 @@ actually been run and the values shown to agree — not assumed, not eyeballed f
 
 ## Development rules live in `docs/dev/` — read the relevant one before that kind of change
 
+- `docs/dev/architecture.md` — `docs/architecture.md` describes the processes, Redis databases and
+  keys, file layout, core records and the main flows (mermaid). A change to any of those updates it
+  in the same commit; read it first when orienting in an unfamiliar part of the code.
 - `docs/dev/data-writes.md` — changing a stored archive/category/tankoubon/subscription goes through
   the repository's `update` / `update_then` (per-record lock, re-read, write only what changed);
   `create_or_replace` is for new records and deliberate whole replacements only (constitution

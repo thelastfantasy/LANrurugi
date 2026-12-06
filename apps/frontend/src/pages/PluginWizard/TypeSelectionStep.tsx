@@ -27,7 +27,7 @@ export function TypeSelectionStep({
   return (
     <div>
       <p>{t("pluginWizard.selectTypesToCreate")}</p>
-      <ul style={{ listStyle: "none", fontSize: "9pt", padding: 0, margin: 0 }}>
+      <ul style={{ listStyle: "none", fontSize: "12px", padding: 0, margin: 0 }}>
         {PLUGIN_TYPES.map((type) => {
           const coverage = lookupResult[type]
           const selected = selectedTypes.includes(type)
@@ -52,7 +52,7 @@ export function TypeSelectionStep({
                 <button
                   type="button"
                   className={`favtag-btn${selected ? " toggled" : ""}`}
-                  style={{ marginLeft: 8, fontSize: "8pt", minWidth: "auto", width: "auto", padding: "0 8px" }}
+                  style={{ marginLeft: 8, fontSize: "10.67px", minWidth: "auto", width: "auto", padding: "0 8px" }}
                   onClick={() => onToggleType(type)}
                 >
                   {t(selected ? "pluginWizard.overrideSelected" : "pluginWizard.generateOverride")}
@@ -63,7 +63,7 @@ export function TypeSelectionStep({
                   <button
                     type="button"
                     className={`favtag-btn${selected && !isEditingExisting ? " toggled" : ""}`}
-                    style={{ marginLeft: 8, fontSize: "8pt", minWidth: "auto", width: "auto", padding: "0 8px" }}
+                    style={{ marginLeft: 8, fontSize: "10.67px", minWidth: "auto", width: "auto", padding: "0 8px" }}
                     onClick={() => onToggleType(type)}
                   >
                     {t(
@@ -75,7 +75,7 @@ export function TypeSelectionStep({
                   <button
                     type="button"
                     className={`favtag-btn${isEditingExisting ? " toggled" : ""}`}
-                    style={{ marginLeft: 8, fontSize: "8pt", minWidth: "auto", width: "auto", padding: "0 8px" }}
+                    style={{ marginLeft: 8, fontSize: "10.67px", minWidth: "auto", width: "auto", padding: "0 8px" }}
                     onClick={() =>
                       onEditExisting(type, coverage.namespace, coverage.declaredNamespace, coverage.sourceCode)
                     }

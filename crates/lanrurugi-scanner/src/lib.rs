@@ -1,6 +1,7 @@
 pub mod animation;
 pub mod archive_format;
 pub mod events;
+pub mod fingerprints;
 pub mod full_scan;
 pub mod handle;
 pub mod hashing;
@@ -14,6 +15,5 @@ pub mod resize;
 pub mod sidecar_audit;
 pub mod thumbnail;
 pub mod ugoira;
-pub mod verify;
 pub mod watcher;
 pub mod webp_convert;

@@ -11,14 +11,15 @@ import {
   useDeleteTankoubon,
   useLlmKeyStatus,
   useSearch,
+  useSettings,
   useStats,
   useTankoubonFull,
   useUpdateTankoubon,
 } from "@/api/hooks"
 import type { TankoubonMetadata } from "@/api/types"
 import { Modal, PopupMenu, PopupMenuItem } from "@/components/common-ui/Display"
-import { SortableList } from "@/components/common-ui/Display"
 import { Tooltip } from "@/components/common-ui/Display"
+import { SortableList } from "@/components/common-ui/Display/SortableList"
 import { Button, IconButton, IconButtonWithTooltip } from "@/components/common-ui/Form"
 import { AiSkeleton, FormatBadge } from "@/components/Display"
 import { TagInput } from "@/components/Form"
@@ -273,6 +274,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const deleteTankoubon = useDeleteTankoubon()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const stats = useStats(2)
+  const timezone = useSettings().data?.timezone ?? ""
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
   const [name, setName] = useState(tankoubon.name)
@@ -352,7 +354,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
 
       <form
         autoComplete="off"
-        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "8pt" }}
+        style={{ width: "98%", maxWidth: 700, margin: "0 auto", fontSize: "10.67px" }}
         onSubmit={(e) => e.preventDefault()}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 10, textAlign: "left" }}>
@@ -379,9 +381,9 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
 
           <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>
             <span>
-              {t("common.tags")} <span style={{ fontSize: "6pt" }}>{t("edit.separatedByHyphensIE")}</span> :
+              {t("common.tags")} <span style={{ fontSize: "8px" }}>{t("edit.separatedByHyphensIE")}</span> :
             </span>
-            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} />
+            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} timezone={timezone} />
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "start", gap: 6 }}>

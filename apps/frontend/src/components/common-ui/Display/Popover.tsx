@@ -13,6 +13,7 @@ export function Popover({
   triggerNativeButton = true,
   children,
   sideOffset = 10,
+  zIndex = Z_OVERLAY_TOOLTIP,
   ...rootProps
 }: {
   trigger: ReactElement
@@ -21,13 +22,15 @@ export function Popover({
   triggerNativeButton?: boolean
   children: ReactNode
   sideOffset?: number
+  /** Raised for a popover opened from inside a modal overlay, which sits above the default layer. */
+  zIndex?: number
 } & Omit<ComponentProps<typeof BasePopover.Root>, "children">) {
   const palette = useMenuPalette()
   return (
     <BasePopover.Root {...rootProps}>
       <BasePopover.Trigger nativeButton={triggerNativeButton} render={trigger} />
       <BasePopover.Portal>
-        <BasePopover.Positioner sideOffset={sideOffset} collisionPadding={8} className="outline-none" style={{ zIndex: Z_OVERLAY_TOOLTIP }}>
+        <BasePopover.Positioner sideOffset={sideOffset} collisionPadding={8} className="outline-none" style={{ zIndex }}>
           <BasePopover.Popup
             // Autofocusing the first button would also trigger its Tooltip via focus, reading as
             // "opened on its own" — this bubble is click-toggled, not modal, so skip autofocus.

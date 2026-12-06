@@ -1543,9 +1543,10 @@ async fn apply_snapshot_diff(
             // Re-runs the metadata capability rather than copying snapshot values across: a listing
             // truncates its tag list, so writing those tags onto the archive would delete real ones.
             // That path also keeps the existing merge-never-delete rule.
-            let summary =
-                crate::plugins::run_enabled_metadata_plugins_on_archive(state, archive_id, None)
-                    .await;
+            let summary = crate::plugins::run_enabled_metadata_plugins_on_archive(
+                state, archive_id, None, false,
+            )
+            .await;
             tracing::info!(
                 subscription_id = %subscription.id,
                 source = %change.source,
@@ -1566,7 +1567,7 @@ async fn held_archive_ids(state: &AppState) -> std::collections::HashMap<String,
     };
     let mut out = std::collections::HashMap::new();
     for archive in archives {
-        for tag in archive.tags.split(',') {
+        for tag in archive.tags.as_string().split(',') {
             if let Some(source) = tag.trim().strip_prefix("source:") {
                 out.insert(crate::plugins::trim_url(source), archive.id.0.clone());
             }
@@ -1581,7 +1582,7 @@ async fn held_sources(state: &AppState) -> Vec<(String, String)> {
     };
     let mut out = Vec::new();
     for archive in archives {
-        for tag in archive.tags.split(',') {
+        for tag in archive.tags.as_string().split(',') {
             if let Some(source) = tag.trim().strip_prefix("source:") {
                 out.push((crate::plugins::trim_url(source), archive.id.to_string()));
             }

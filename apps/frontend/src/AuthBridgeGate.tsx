@@ -14,6 +14,20 @@ export function isGuestAccessiblePath(pathname: string): boolean {
   return pathname === "/" || /^\/reader\/[^/]+\/?$/.test(pathname)
 }
 
+/** Set once a guest page's bridge has found no session on any peer. While it lasts, guest pages
+ *  stay put instead of leaving for a peer and reloading on every visit — a real guest never has a
+ *  session anywhere. Admin pages still bridge, so a sign-in on a peer is picked up there. */
+const GUEST_CHECKED_COOKIE = "lrr_sso_guest_checked"
+const GUEST_CHECKED_SECONDS = 12 * 60 * 60
+
+export function markGuestBridgeChecked(): void {
+  document.cookie = `${GUEST_CHECKED_COOKIE}=1; Path=/; Max-Age=${GUEST_CHECKED_SECONDS}; SameSite=Lax`
+}
+
+export function guestBridgeRecentlyChecked(): boolean {
+  return document.cookie.split(";").some((part) => part.trim() === `${GUEST_CHECKED_COOKIE}=1`)
+}
+
 /**
  * Asks this origin for a one-time `state` cookie and the first peer's start URL, then navigates
  * there. The handoff returns to `returnTo` signed in, or to `/login?sso_none=1` (or the page itself
@@ -68,7 +82,8 @@ export async function peerReachable(origin: string, timeoutMs = 3000): Promise<b
  * equivalent, so a returning user landing on `/` must end up signed in exactly as on the sibling
  * origin. They pass `guest_ok=1`, which makes the "no peer has a session" fallback return to that
  * same page instead of `/login` (see `no_session_fallback` in `auth_bridge.rs`); the resulting
- * `sso_guest=1` marker is consumed once here so the fallback's own reload cannot loop.
+ * `sso_guest=1` marker is consumed once here so the fallback's own reload cannot loop, and it
+ * leaves {@link GUEST_CHECKED_COOKIE} behind so the next visits skip the round trip.
  */
 export function AuthBridgeGate() {
   const location = useLocation()
@@ -99,6 +114,7 @@ export function AuthBridgeGate() {
     const params = new URLSearchParams(location.search)
     if (params.get("sso_guest") === "1") {
       inFlight.current = true
+      markGuestBridgeChecked()
       params.delete("sso_guest")
       const query = params.toString()
       window.history.replaceState(
@@ -108,6 +124,8 @@ export function AuthBridgeGate() {
       )
       return
     }
+
+    if (guestPage && guestBridgeRecentlyChecked()) return
 
     inFlight.current = true
 

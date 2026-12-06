@@ -3,33 +3,20 @@
 //! `always_overwrite` (issue #107) deletes the older revision once the newer one is catalogued, and
 //! that delete takes the archive's bookmarks, stamps, reading position and category membership with
 //! it. The newer revision is the same work, usually with a few pages added, removed or fixed, so
-//! those are carried across instead, each page followed in this order:
-//!
-//! 1. the same entry name in the new archive;
-//! 2. the same bytes (SHA-1) under another name;
-//! 3. the same page number, if the new archive has that many pages.
-//!
-//! A page none of these find is dropped, along with whatever was on it.
+//! those are carried across, each page found again by [`crate::page_relocate`] (content, then a
+//! unique name, then the page number when the count is unchanged). A page none of these find is
+//! dropped, along with whatever was on it, and counted in the returned report.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use lanrurugi_core::entities::Stamp;
 use lanrurugi_core::ids::{ArchiveId, StampId};
-use lanrurugi_scanner::patch::EffectivePage;
-use lanrurugi_storage::bookmarks::Bookmark;
+use lanrurugi_scanner::fingerprints::FingerprintStore;
+use lanrurugi_storage::bookmarks::{Bookmark, PageIdentity};
 
+use crate::page_relocate::{self, PageAnchor, RelocationReport};
 use crate::AppState;
-
-type PageHash = [u8; 20];
-
-/// How to find one old page again: its entry name and, for a page stored in the archive itself, its
-/// content hash.
-#[derive(Debug, Clone, PartialEq)]
-struct PageKey {
-    name: String,
-    hash: Option<PageHash>,
-}
 
 /// Everything to carry, read from the old revision before it is deleted.
 pub(crate) struct Carryover {
@@ -38,8 +25,10 @@ pub(crate) struct Carryover {
     bookmarks: Vec<Bookmark>,
     stamps: Vec<Stamp>,
     categories: Vec<String>,
-    /// Old 1-based page number → how to find it again, for every page something above sits on.
-    pages: HashMap<u32, PageKey>,
+    /// One per old page something above sits on.
+    anchors: Vec<PageAnchor>,
+    /// The old revision's page names, when it could be listed.
+    old_names: Option<Vec<String>>,
 }
 
 /// Reads what `old_id` carries. `None` when there is nothing to carry, or the record is gone.
@@ -74,16 +63,29 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         return None;
     }
 
-    let wanted: HashSet<u32> = bookmarks
+    let wanted: BTreeSet<u32> = bookmarks
         .iter()
         .map(|b| b.page)
         .chain(stamps.iter().filter_map(Stamp::page))
         .chain((archive.lastreadpage > 0).then_some(archive.lastreadpage))
         .collect();
+    let stored: HashMap<u32, PageIdentity> = bookmarks
+        .iter()
+        .filter_map(|b| Some((b.page, b.anchor.clone()?)))
+        .chain(
+            stamps
+                .iter()
+                .filter_map(|s| Some((s.page()?, s.anchor.clone()?))),
+        )
+        .collect();
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let id = old_id.as_str().to_string();
     let file = archive.file.clone();
-    let pages = tokio::task::spawn_blocking(move || keys_for(Path::new(&file), &wanted))
-        .await
-        .unwrap_or_default();
+    let (anchors, old_names) = tokio::task::spawn_blocking(move || {
+        page_relocate::old_anchors(&store, &id, Path::new(&file), &wanted, &stored)
+    })
+    .await
+    .unwrap_or_default();
 
     Some(Carryover {
         old_id: old_id.clone(),
@@ -91,159 +93,99 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         bookmarks,
         stamps,
         categories,
-        pages,
+        anchors,
+        old_names,
     })
 }
 
-/// The effective page list (what the reader numbers), with patch-sourced pages marked.
-/// `blake3` is the archive's record's, when the caller has it.
-fn effective_pages(path: &Path, blake3: Option<&str>) -> Vec<EffectivePage> {
-    match lanrurugi_scanner::archive_format::list_pages(path) {
-        Ok(names) => lanrurugi_scanner::patch::effective_pages(path, &names, blake3),
-        Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "could not list pages to carry across a revision");
-            Vec::new()
-        }
-    }
-}
-
-/// SHA-1 of each page stored in the archive itself; `None` for a patch-sourced page or a read failure.
-fn hashes_of(path: &Path, pages: &[EffectivePage]) -> Vec<Option<PageHash>> {
-    let original: Vec<String> = pages
-        .iter()
-        .filter_map(|p| match p {
-            EffectivePage::Original(name) => Some(name.clone()),
-            EffectivePage::Patched(_) => None,
-        })
-        .collect();
-    let by_name: HashMap<String, Option<PageHash>> =
-        match lanrurugi_scanner::archive_format::hash_entries(path, &original) {
-            Ok(hashes) => original.into_iter().zip(hashes).collect(),
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "could not hash pages to carry across a revision");
-                HashMap::new()
-            }
-        };
-    pages
-        .iter()
-        .map(|p| match p {
-            EffectivePage::Original(name) => by_name.get(name).copied().flatten(),
-            EffectivePage::Patched(_) => None,
-        })
-        .collect()
-}
-
-fn keys_for(path: &Path, wanted: &HashSet<u32>) -> HashMap<u32, PageKey> {
-    let pages = effective_pages(path, None);
-    let chosen: Vec<(u32, EffectivePage)> = pages
-        .into_iter()
-        .enumerate()
-        .map(|(index, page)| (index as u32 + 1, page))
-        .filter(|(number, _)| wanted.contains(number))
-        .collect();
-    let only: Vec<EffectivePage> = chosen.iter().map(|(_, page)| page.clone()).collect();
-    let hashes = hashes_of(path, &only);
-    chosen
-        .into_iter()
-        .zip(hashes)
-        .map(|((number, page), hash)| {
-            (
-                number,
-                PageKey {
-                    name: page.entry_name().to_string(),
-                    hash,
-                },
-            )
-        })
-        .collect()
-}
-
-/// Where an old page lands in the new revision — see this module's docs for the order. Pure.
-fn map_page(
-    old_page: u32,
-    key: Option<&PageKey>,
-    new_names: &[String],
-    new_hashes: Option<&[Option<PageHash>]>,
-) -> Option<u32> {
-    let position = |index: usize| Some(index as u32 + 1);
-    if let Some(key) = key {
-        if let Some(index) = new_names.iter().position(|n| *n == key.name) {
-            return position(index);
-        }
-        if let (Some(hash), Some(new_hashes)) = (key.hash, new_hashes)
-            && let Some(index) = new_hashes.iter().position(|h| *h == Some(hash))
-        {
-            return position(index);
-        }
-    }
-    (old_page >= 1 && old_page as usize <= new_names.len()).then_some(old_page)
-}
-
-/// Puts what `plan` carried onto `new_id`. Call after the old revision is deleted: a stamp keeps
-/// its own key's timestamp, which could otherwise collide with the old one's key.
-pub(crate) async fn apply(state: &AppState, plan: Carryover, new_id: &ArchiveId) {
+/// Puts what `plan` carried onto `new_id` and reports what moved. Call after the old revision is
+/// deleted: a stamp keeps its own key's timestamp, which could otherwise collide with the old one's
+/// key.
+pub(crate) async fn apply(
+    state: &AppState,
+    plan: Carryover,
+    new_id: &ArchiveId,
+) -> Option<RelocationReport> {
     let Ok(Some(new_archive)) = state.repos.archives.get(new_id).await else {
-        return;
+        return None;
     };
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let id = new_id.as_str().to_string();
     let file = new_archive.file.clone();
     let blake3 = new_archive.blake3.clone();
-    let new_pages =
-        tokio::task::spawn_blocking(move || effective_pages(Path::new(&file), blake3.as_deref()))
-            .await
-            .unwrap_or_default();
-    let new_names: Vec<String> = new_pages
+    let anchors = plan.anchors.clone();
+    let old_names = plan.old_names.clone();
+    let marked_pages: Vec<u32> = plan
+        .bookmarks
         .iter()
-        .map(|p| p.entry_name().to_string())
+        .map(|b| b.page)
+        .chain(plan.stamps.iter().filter_map(Stamp::page))
         .collect();
-    // The whole new archive is hashed only when some old page has a hash to match and its name is
-    // gone: most revisions keep their page names, and hashing reads every page.
-    let needs_hashes = plan
-        .pages
-        .values()
-        .any(|k| k.hash.is_some() && !new_names.contains(&k.name));
-    let new_hashes = if needs_hashes {
-        let file = new_archive.file.clone();
-        tokio::task::spawn_blocking(move || hashes_of(Path::new(&file), &new_pages))
-            .await
-            .ok()
-    } else {
-        None
-    };
-    let hashes = new_hashes.as_deref();
-    let target = |old_page: u32| map_page(old_page, plan.pages.get(&old_page), &new_names, hashes);
+    let (placements, new_anchors) = tokio::task::spawn_blocking(move || {
+        let path = Path::new(&file);
+        let pages = page_relocate::new_pages(&store, &id, path, blake3.as_deref());
+        let placements = page_relocate::relocate(
+            &anchors,
+            old_names.as_deref(),
+            &pages,
+            |wanted| page_relocate::hash_new_pages(&store, &id, path, &pages, wanted),
+            |wanted| page_relocate::picture_new_pages(&store, &id, path, &pages, wanted),
+        );
+        // The identity each carried bookmark or stamp gets on its new page (#435 acceptance 14).
+        // A page found by content has the old page's very bytes, so its size, SHA-1 and picture
+        // carry over under the new name; any other tier reads the new page.
+        let by_old_page: HashMap<u32, &PageAnchor> = anchors.iter().map(|a| (a.page, a)).collect();
+        let new_anchors: HashMap<u32, PageIdentity> = marked_pages
+            .iter()
+            .filter_map(|old| Some((by_old_page.get(old).copied(), placements.get(old)?)))
+            .filter_map(|(old, p)| {
+                let identity = match old {
+                    Some(old) if p.tier == page_relocate::Tier::Content => {
+                        page_relocate::carried_identity(old, &pages, p.page)?
+                    }
+                    _ => page_relocate::page_identity(&store, &id, path, &pages, p.page)?,
+                };
+                Some((p.page, identity))
+            })
+            .collect();
+        (placements, new_anchors)
+    })
+    .await
+    .unwrap_or_default();
+    let target = |old_page: u32| placements.get(&old_page).copied();
 
-    let mut moved = 0usize;
-    let mut dropped = 0usize;
+    let mut report = RelocationReport::default();
 
     let mut placed: HashSet<u32> = HashSet::new();
     for bookmark in &plan.bookmarks {
-        let Some(page) = target(bookmark.page) else {
-            dropped += 1;
+        let placement = target(bookmark.page);
+        report.record(placement);
+        let Some(placement) = placement else {
             continue;
         };
         // Two bookmarks that land on one page become one; the first name found is kept.
-        if !placed.insert(page) {
+        if !placed.insert(placement.page) {
             continue;
         }
-        if state
+        if let Err(e) = state
             .bookmarks
-            .add(new_id.as_str(), page, bookmark.bookmarked_at)
+            .put(
+                new_id.as_str(),
+                placement.page,
+                bookmark.bookmarked_at,
+                bookmark.name.as_deref(),
+                new_anchors.get(&placement.page),
+            )
             .await
-            .is_ok()
         {
-            moved += 1;
-            if let Some(name) = bookmark.name.as_deref() {
-                let _ = state
-                    .bookmarks
-                    .set_name(new_id.as_str(), page, Some(name))
-                    .await;
-            }
+            tracing::warn!(%new_id, error = %e, "could not carry a bookmark across a revision");
         }
     }
 
     for stamp in &plan.stamps {
-        let Some(page) = stamp.page().and_then(target) else {
-            dropped += 1;
+        let placement = stamp.page().and_then(target);
+        report.record(placement);
+        let Some(page) = placement.map(|p| p.page) else {
             continue;
         };
         let mut millis = stamp_millis(&stamp.stamp_id).unwrap_or(0);
@@ -270,23 +212,31 @@ pub(crate) async fn apply(state: &AppState, plan: Carryover, new_id: &ArchiveId)
             )
             .await
         {
-            Ok(_) => moved += 1,
+            Ok(stamp_id) => {
+                if let Some(anchor) = new_anchors.get(&page)
+                    && let Err(e) = state.repos.stamps.set_anchor(&stamp_id, anchor).await
+                {
+                    tracing::warn!(%new_id, error = %e, "could not record a carried stamp's page");
+                }
+            }
             Err(e) => {
                 tracing::warn!(%new_id, error = %e, "could not carry a stamp across a revision")
             }
         }
     }
 
-    if plan.progress > 0
-        && new_archive.lastreadpage == 0
-        && let Some(page) = target(plan.progress)
-        && let Err(e) = state
-            .repos
-            .archives
-            .set_progress(new_id, page, None, now_secs())
-            .await
-    {
-        tracing::warn!(%new_id, error = %e, "could not carry the reading position across a revision");
+    if plan.progress > 0 && new_archive.lastreadpage == 0 {
+        let placement = target(plan.progress);
+        report.record(placement);
+        if let Some(placement) = placement
+            && let Err(e) = state
+                .repos
+                .archives
+                .set_progress(new_id, placement.page, None, now_secs())
+                .await
+        {
+            tracing::warn!(%new_id, error = %e, "could not carry the reading position across a revision");
+        }
     }
 
     for catid in &plan.categories {
@@ -300,11 +250,52 @@ pub(crate) async fn apply(state: &AppState, plan: Carryover, new_id: &ArchiveId)
     tracing::info!(
         old = %plan.old_id,
         new = %new_id,
-        moved,
-        dropped,
+        moved = report.moved,
+        dropped = report.dropped,
+        by_content = report.by_tier.content,
+        by_name = report.by_tier.name,
+        by_page = report.by_tier.page,
         categories = plan.categories.len(),
         "carried bookmarks and stamps across a revision"
     );
+    Some(report)
+}
+
+/// Marks, once, the archives that replaced an older revision before `replaced_at` existed, from
+/// the replacements the activity log still holds. Later replacements mark themselves.
+pub async fn backfill_replaced_at(state: &AppState) {
+    const MARKER: &str = "LANRURUGI_REPLACED_AT_BACKFILLED";
+    let Ok(mut conn) = state.redis.config.get().await else {
+        return;
+    };
+    if deadpool_redis::redis::AsyncCommands::exists::<_, bool>(&mut conn, MARKER)
+        .await
+        .unwrap_or(true)
+    {
+        return;
+    }
+    let Ok(targets) = state.activity.replacement_targets().await else {
+        return;
+    };
+    let mut marked = 0usize;
+    for (id, at) in targets {
+        let at = at.max(0) as u64;
+        if let Ok(Some(_)) = state
+            .repos
+            .archives
+            .update(&ArchiveId(id), |a| {
+                // The newest replacement wins when the log has several for one archive.
+                a.replaced_at = Some(a.replaced_at.map_or(at, |old| old.max(at)));
+            })
+            .await
+        {
+            marked += 1;
+        }
+    }
+    let _: Result<(), _> = deadpool_redis::redis::AsyncCommands::set(&mut conn, MARKER, "1").await;
+    if marked > 0 {
+        tracing::info!(marked, "archives marked as updates of older revisions");
+    }
 }
 
 /// The millisecond timestamp in a `STAMPS_<page>_<ms>` key.
@@ -322,56 +313,6 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn key(name: &str, hash: Option<u8>) -> PageKey {
-        PageKey {
-            name: name.to_string(),
-            hash: hash.map(|b| [b; 20]),
-        }
-    }
-
-    #[test]
-    fn a_page_follows_its_name_first() {
-        // A page inserted before it: same name, new position.
-        let new = names(&["001.jpg", "001a.jpg", "002.jpg"]);
-        assert_eq!(
-            map_page(2, Some(&key("002.jpg", Some(1))), &new, None),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn a_renamed_page_follows_its_bytes() {
-        let new = names(&["p1.jpg", "p2.jpg", "p3.jpg"]);
-        let hashes = vec![Some([9; 20]), Some([9; 20]), Some([1; 20])];
-        assert_eq!(
-            map_page(2, Some(&key("002.jpg", Some(1))), &new, Some(&hashes)),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn otherwise_it_keeps_its_number_while_the_new_archive_has_one() {
-        let new = names(&["x1.jpg", "x2.jpg"]);
-        let hashes = vec![Some([7; 20]), Some([8; 20])];
-        assert_eq!(
-            map_page(2, Some(&key("002.jpg", Some(1))), &new, Some(&hashes)),
-            Some(2)
-        );
-        // Also when nothing was known about the old page.
-        assert_eq!(map_page(1, None, &new, None), Some(1));
-    }
-
-    #[test]
-    fn a_page_past_the_end_with_no_match_is_dropped() {
-        let new = names(&["x1.jpg", "x2.jpg"]);
-        assert_eq!(map_page(5, Some(&key("005.jpg", None)), &new, None), None);
-        assert_eq!(map_page(0, None, &new, None), None);
-    }
 
     #[test]
     fn stamp_keys_keep_their_time() {
@@ -401,7 +342,7 @@ mod tests {
             name: id.to_string(),
             title: id.to_string(),
             file,
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,
@@ -412,6 +353,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -491,21 +433,33 @@ mod tests {
             .unwrap();
         state.repos.stamps.delete_many_raw(&[stamp]).await.unwrap();
         state.repos.archives.delete(&old_id).await.unwrap();
-        apply(&state, plan, &new_id).await;
+        let report = apply(&state, plan, &new_id).await.expect("a report");
 
-        let mut pages: Vec<(u32, Option<String>)> = state
+        let mut carried = state
             .bookmarks
             .list_for_archive(new_id.as_str())
             .await
-            .unwrap()
-            .into_iter()
-            .map(|b| (b.page, b.name))
-            .collect();
-        pages.sort();
+            .unwrap();
+        carried.sort_by_key(|b| b.page);
+        let pages: Vec<(u32, Option<String>)> =
+            carried.iter().map(|b| (b.page, b.name.clone())).collect();
         assert_eq!(
             pages,
             vec![(3, Some("named".to_string())), (4, None)],
-            "02.jpg by name -> 3; 03 by bytes -> 4 (x.jpg); 04 by number -> 4, merged; 05 dropped"
+            "02 by bytes -> 3; 03 by bytes -> 4 (x.jpg); 04 and 05 gone and the count changed: dropped"
+        );
+        // The carried bookmark records the *new* page it sits on.
+        let anchor = carried[1]
+            .anchor
+            .as_ref()
+            .expect("an anchor on the new page");
+        assert_eq!(anchor.name, "x.jpg");
+        assert_eq!(anchor.size, Some(1));
+        assert!(anchor.sha1.is_some());
+        assert_eq!(
+            (report.moved, report.dropped, report.by_tier.content),
+            (4, 2, 4),
+            "two bookmarks, the stamp and the position moved by content; two bookmarks dropped"
         );
         let new = state.repos.archives.get(&new_id).await.unwrap().unwrap();
         assert_eq!(
@@ -522,6 +476,11 @@ mod tests {
             .unwrap();
         assert_eq!(carried.page(), Some(4));
         assert_eq!(carried.content, "note");
+        assert_eq!(
+            carried.anchor.as_ref().map(|a| a.name.as_str()),
+            Some("x.jpg"),
+            "the carried stamp records its new page too"
+        );
 
         state
             .bookmarks

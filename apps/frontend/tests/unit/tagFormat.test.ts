@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest"
 
+import { formatDateTime } from "@/lib/dateFormat"
 import {
   buildSearchToken,
+  clearAutomaticTags,
   clearTagsExcept,
+  formatTagValue,
   getTagSearchURL,
+  isProtectedTag,
   normalizeTag,
   PROTECTED_TAG_NAMESPACES,
   sourceTagValues,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 
 describe("buildSearchToken", () => {
@@ -103,6 +108,38 @@ describe("clearTagsExcept", () => {
     expect(clearTagsExcept(tags, PROTECTED_TAG_NAMESPACES)).toBe(tags)
   })
 
+  it("keeps hand-typed tags and the scanner's own namespaces when only auto tags go", () => {
+    const manual = new Set(["female:milf"])
+    expect(
+      clearAutomaticTags("female:stockings, female:milf, source:e-hentai.org/g/1/a, date_added:1700000000", manual),
+    ).toBe("female:milf, source:e-hentai.org/g/1/a, date_added:1700000000")
+  })
+
+  it("keeps the scanner's namespaces whether or not anyone marked them", () => {
+    // `timestamp:` is automatic in every library that predates the marks, and still survives.
+    expect(clearAutomaticTags("timestamp:1600000000, artist:foo", new Set())).toBe(
+      "timestamp:1600000000",
+    )
+  })
+
+  it("returns the same string when there is nothing automatic to clear", () => {
+    const tags = "artist:foo, date_added:1"
+    expect(clearAutomaticTags(tags, new Set(["artist:foo", "date_added:1"]))).toBe(tags)
+  })
+
+  it("drops every unmarked tag, which is what a library that predates the marks has", () => {
+    expect(clearAutomaticTags("artist:foo, female:bar", new Set())).toBe("")
+  })
+
+  it("detects the scanner-owned namespaces a scrape and the eraser must leave alone", () => {
+    expect(isProtectedTag("source:e-hentai.org/g/1/a")).toBe(true)
+    expect(isProtectedTag("date_added:1700000000")).toBe(true)
+    expect(isProtectedTag(" timestamp:1600000000")).toBe(true)
+    expect(isProtectedTag("female:stockings")).toBe(false)
+    // A bare tag whose text happens to start with a protected word is not that namespace.
+    expect(isProtectedTag("sourcecode")).toBe(false)
+  })
+
   it("does not keep a bare tag that merely starts with a protected word", () => {
     expect(clearTagsExcept("sourcecode, source:x", ["source"])).toBe("source:x")
   })
@@ -114,5 +151,33 @@ describe("sourceTagValues", () => {
       "nhentai.net/g/1",
       "e-hentai.org/g/2/b",
     ])
+  })
+})
+
+describe("tagValueTitle", () => {
+  it("gives a time tag's full local time, to the second, in the configured zone", () => {
+    const title = tagValueTitle("date_added", "1733369425", "Asia/Tokyo")
+    // 12:30:25 in Tokyo, in the test's interface language (English): seconds, then the zone.
+    expect(title).toBe("12/05/2024 12:30:25 PM (Asia/Tokyo)")
+  })
+
+  it("leaves other tags and unreadable times as they are", () => {
+    expect(tagValueTitle("artist", "someone", "Asia/Tokyo")).toBe("someone")
+    expect(tagValueTitle("timestamp", "not a time", "Asia/Tokyo")).toBe("not a time")
+  })
+
+  it("falls back to the browser's zone, and names it, for a zone name it does not know", () => {
+    const browser = Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(tagValueTitle("timestamp", "1733369425", "Not/AZone")).toBe(
+      `${formatDateTime(1733369425 * 1000, { timeZone: browser })} (${browser})`,
+    )
+  })
+})
+
+describe("formatTagValue withTime", () => {
+  it("adds the time of day to the second, for a device that cannot hover", () => {
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo")).toBe("12/05/2024")
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo", true)).toBe("12/05/2024 12:30:25 PM")
+    expect(formatTagValue("artist", "someone", "Asia/Tokyo", true)).toBe("someone")
   })
 })

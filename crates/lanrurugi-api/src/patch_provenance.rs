@@ -168,6 +168,7 @@ pub async fn record_merge(
 pub fn source_sites(archive: &Archive) -> Vec<String> {
     let mut sites: Vec<String> = archive
         .tags
+        .as_string()
         .split(',')
         .filter_map(|tag| tag.trim().strip_prefix("source:"))
         .map(|site| site.trim().to_string())
@@ -456,16 +457,20 @@ async fn shift_bookmarks_and_stamps(
                 if page == bookmark.page {
                     continue;
                 }
+                // Same page content, new number: the anchor moves with it.
                 if let Err(error) = state
                     .bookmarks
-                    .add(archive_id, page, bookmark.bookmarked_at)
+                    .put(
+                        archive_id,
+                        page,
+                        bookmark.bookmarked_at,
+                        bookmark.name.as_deref(),
+                        bookmark.anchor.as_ref(),
+                    )
                     .await
                 {
                     tracing::warn!(archive = %archive.id, error = %error, "could not move a bookmark past an unreadable patch");
                     continue;
-                }
-                if let Some(name) = bookmark.name.as_deref() {
-                    let _ = state.bookmarks.set_name(archive_id, page, Some(name)).await;
                 }
                 let _ = state
                     .bookmarks
@@ -563,7 +568,7 @@ mod tests {
             name: name.to_string(),
             title: title.to_string(),
             file: String::new(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 0,
             pagecount: 0,
@@ -574,6 +579,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -607,7 +613,7 @@ mod tests {
         let mut archive = archive_named("B", "B");
         archive.tags =
             "artist:someone,source:https://example.org/b,source:https://mirror.example/b,other:x"
-                .to_string();
+                .into();
         archive.primary_source = Some("https://example.org/b".to_string());
         assert_eq!(
             source_sites(&archive),

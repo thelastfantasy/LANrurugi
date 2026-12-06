@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
@@ -37,9 +37,6 @@ struct Cli {
 enum Command {
     /// Run the Axum server (HTTP API + static frontend + in-process scanner/plugin pool).
     Serve(ServeArgs),
-    /// Recompute archive IDs with the size-aware algorithm, splitting any historically
-    /// false-merged pairs (User Story 6).
-    RebuildIndex(RebuildIndexArgs),
     /// Run the concurrency/throughput benchmark against a synthetic library (User Story 8 — not
     /// yet implemented).
     Bench(BenchArgs),
@@ -60,6 +57,14 @@ enum Command {
     /// Redis and behind a Cloudflare Tunnel. One instance serves every deployment of the project;
     /// it is not part of a normal installation.
     TelemetryIngest(lanrurugi_server::cli::telemetry_ingest::TelemetryIngestArgs),
+    /// Internal: runs one batch job for `serve` in its own process, reading the task from stdin
+    /// (`lanrurugi_api::job_worker`). Not meant to be started by hand.
+    #[command(hide = true)]
+    JobWorker,
+    /// Internal: resolves a heap-profile report's frames to function names
+    /// (`LANRURUGI_HEAP_PROFILE`). Started by `serve` itself so the symbol tables never load into
+    /// the server's own memory.
+    HeapSymbolize { input: PathBuf, output: PathBuf },
 }
 
 #[derive(clap::Args)]
@@ -82,6 +87,13 @@ struct ServeArgs {
     /// (verified: `Model/Config.pm::get_thumbdir`).
     #[arg(long, env = "LANRURUGI_THUMB_DIR", default_value = "./thumb")]
     thumb_dir: PathBuf,
+
+    /// Data derived from the library and the database that can always be rebuilt (page
+    /// fingerprints, search indexes): one subdirectory per feature, safe to delete. Unset, it is
+    /// `cache` next to the thumbnail directory, so an install whose settings predate it still
+    /// keeps it inside its data directory.
+    #[arg(long, env = "LANRURUGI_CACHE_DIR")]
+    cache_dir: Option<PathBuf>,
 
     /// Staging directory for uploads and other transient files.
     #[arg(long, env = "LANRURUGI_TEMP_DIR", default_value = "./temp")]
@@ -175,22 +187,6 @@ struct ServeArgs {
 }
 
 #[derive(clap::Args)]
-struct RebuildIndexArgs {
-    #[arg(
-        long,
-        env = "LANRURUGI_REDIS_URL",
-        default_value = DEFAULT_REDIS_URL
-    )]
-    redis_url: String,
-
-    #[arg(long, env = "LANRURUGI_LIBRARY_PATH", default_value = "./library")]
-    library_path: PathBuf,
-
-    #[arg(long, env = "LANRURUGI_THUMB_DIR", default_value = "./thumb")]
-    thumb_dir: PathBuf,
-}
-
-#[derive(clap::Args)]
 struct ResetSafetyPasswordArgs {
     #[arg(
         long,
@@ -241,21 +237,36 @@ struct BenchArgs {
 
 /// mimalloc rather than the platform allocator: glibc kept most of a long-running server's freed
 /// memory in per-thread arenas it could not return, and a compiled-in choice covers every
-/// packaging at once, unlike `MALLOC_ARENA_MAX`.
+/// packaging at once, unlike `MALLOC_ARENA_MAX`. Built with mimalloc's `override`, so the C
+/// libraries' own `malloc` calls land here as well.
 #[global_allocator]
 static GLOBAL: lanrurugi_api::resources::memory::TrackedMimalloc =
     lanrurugi_api::resources::memory::TrackedMimalloc;
 
 fn main() -> anyhow::Result<()> {
+    lanrurugi_api::resources::heap_profile::enable_from_env();
     lanrurugi_api::resources::memory::disable_huge_pages();
+    lanrurugi_api::resources::memory::return_memory_promptly();
     // Before any thread exists (it sets environment variables): a native package finds its own
     // frontend, plugins, libraries and models next to the executable.
     let from_install_prefix = lanrurugi_server::install_layout::apply();
+    // One runtime thread per core, at most 8: requests are I/O-bound and the CPU-heavy work runs on
+    // its own capped pools, while every runtime thread keeps the stack it touched (about 1 MB
+    // each), so 32 of them on a big machine held tens of MB for nothing.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
         .enable_all()
         // The default 2 MiB overflowed in a debug build while a finished download was catalogued
         // (start_download → ingest → catalogue_new_archive); unused stack is only reserved, not used.
         .thread_stack_size(8 * 1024 * 1024)
+        // Each runtime thread hands back its own unused memory when it goes idle and before it
+        // exits (a blocking-pool thread leaves after 10 s idle); no other thread can do it for it.
+        .on_thread_park(lanrurugi_api::resources::memory::release_thread_memory_throttled)
+        .on_thread_stop(|| lanrurugi_api::resources::memory::release_thread_memory(true))
         .build()?
         .block_on(run(from_install_prefix))
 }
@@ -274,6 +285,7 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             // Before the subscriber: the tracing bridge only captures once a client exists.
             lanrurugi_api::diagnostics::init_server_capture();
             telemetry::init(Some(&args.log_dir));
+            lanrurugi_api::resources::heap_profile::start(&args.log_dir);
         }
         _ => telemetry::init(None),
     }
@@ -286,12 +298,15 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             lanrurugi_server::capabilities::log_summary(&args.deno_bin);
             serve(args).await
         }
-        Command::RebuildIndex(args) => rebuild_index(args).await,
         Command::ResetSafetyPassword(args) => reset_safety_password(args).await,
         Command::EvalGrouping(args) => lanrurugi_server::cli::eval_grouping::run(args).await,
         Command::ShareNode(args) => lanrurugi_server::cli::share_node::run(args).await,
         Command::Snapshots(args) => lanrurugi_server::cli::snapshots::run(args).await,
         Command::TelemetryIngest(args) => lanrurugi_server::cli::telemetry_ingest::run(args).await,
+        Command::JobWorker => std::process::exit(lanrurugi_api::job_worker::child_main().await),
+        Command::HeapSymbolize { input, output } => Ok(
+            lanrurugi_api::resources::heap_profile::symbolize_report(&input, &output)?,
+        ),
         Command::Formats(args) => {
             tokio::task::spawn_blocking(move || lanrurugi_server::cli::formats::run(args)).await?
         }
@@ -312,10 +327,62 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
     }
 }
 
+/// 034 moved the page fingerprints (031) from `<thumb>/fingerprints` to `<cache>/fingerprints`.
+/// Carries an existing store over once — a rename, or a copy when the two are different mounts —
+/// and removes the old directory; nothing reads the old place afterwards. Failure only costs the
+/// fingerprints being computed again.
+fn move_fingerprints_to_cache(thumb_dir: &Path, cache_dir: &Path) {
+    let old = thumb_dir.join("fingerprints");
+    if !old.is_dir() {
+        return;
+    }
+    let new = cache_dir.join("fingerprints");
+    let moved = if new.exists() {
+        Ok(())
+    } else {
+        std::fs::rename(&old, &new).or_else(|_| copy_tree(&old, &new))
+    };
+    match moved.and_then(|()| {
+        if old.exists() {
+            std::fs::remove_dir_all(&old)
+        } else {
+            Ok(())
+        }
+    }) {
+        Ok(()) => {
+            tracing::info!(from = %old.display(), to = %new.display(), "page fingerprints moved to the cache directory")
+        }
+        Err(e) => {
+            tracing::warn!(from = %old.display(), error = %e, "could not move the page fingerprints; they will be computed again")
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+    let cache_dir = args.cache_dir.clone().unwrap_or_else(|| {
+        let data = args.thumb_dir.parent().unwrap_or(Path::new("."));
+        data.join("cache")
+    });
     std::fs::create_dir_all(&args.library_path)?;
     std::fs::create_dir_all(&args.thumb_dir)?;
+    std::fs::create_dir_all(&cache_dir)?;
     std::fs::create_dir_all(&args.temp_dir)?;
+    move_fingerprints_to_cache(&args.thumb_dir, &cache_dir);
+    lanrurugi_scanner::fingerprints::set_cache_dir(&cache_dir);
     // Repackaged downloads (patched archives, tankoubon zips) are cached here so a resumed
     // download can be answered with a range; keeping them under the instance's own temp directory
     // keeps them inside `tempmaxsize` accounting and the usual cleanup.
@@ -357,6 +424,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ));
 
     let redis = RedisDbs::connect(&args.redis_url)?;
+    // 032: batch jobs run in a `job-worker` child that connects to the same Redis.
+    lanrurugi_api::job_worker::set_launch(lanrurugi_api::job_worker::Launch {
+        redis_url: args.redis_url.clone(),
+    });
     // Log rotation limits live in Settings; the writer installed above consults them on its next
     // rollover, so this has to happen before the first one. Failures leave the environment
     // defaults in place — logging must never be the reason the server refuses to start.
@@ -382,6 +453,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 "thumbnails are regenerated after every container recreate",
                 StorageWarning::ThumbnailsUnmounted,
             ),
+            (
+                cache_dir.as_path(),
+                "page fingerprints and indexes are rebuilt after every container recreate",
+                StorageWarning::CacheUnmounted,
+            ),
         ];
         if let Some(dir) = &redis_dir {
             kept.push((
@@ -394,6 +470,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             storage_warnings::report(warning);
         }
     }
+    // Until the administrator answers, an unmounted cache directory gets no fingerprint work.
+    storage_warnings::hold_cache_work_if_unmounted(&redis.config).await;
 
     // Auto-persist DEEPSEEK_API_KEY to Redis: if the env var is set but the config hash's
     // `llm_api_key` is empty/absent, write it now so the Settings page always shows the
@@ -487,6 +565,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let bookmarks = Arc::new(lanrurugi_storage::bookmarks::BookmarksRepository::new(
         redis.config.clone(),
     ));
+    // 033 (constitution 2.0.0): LANraragi-era shapes still in the library are converted once, after a
+    // snapshot, before anything reads them. A failure is fatal: the runtime reads only new shapes.
+    let upgrade = lanrurugi_server::upgrade_033::run(
+        &redis,
+        &args.library_path,
+        &lanrurugi_search::Equivalence::default(),
+    )
+    .await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -532,7 +618,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // watcher's own *rekey* path, `update_filemap_entry`, deliberately does not — see
     // `pipeline::run`'s own docs). This mechanism was entirely missing from this port until now.
     // The channel's sender lives on `AppState` itself (`new_archive_tx`) so every other call site
-    // that starts/restarts the watcher or a full scan (`shinobu.rs`, `database.rs::rebuild_index`)
+    // that starts/restarts the watcher or a full scan (`shinobu.rs`, the LANraragi import's rebuild)
     // can hand this same long-lived consumer a clone, instead of each spawning its own.
     let (new_archive_tx, mut new_archive_rx) =
         tokio::sync::mpsc::unbounded_channel::<lanrurugi_scanner::events::IngestEvent>();
@@ -571,6 +657,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         library: LibraryPaths {
             archive_dir: args.library_path.clone(),
             thumb_dir: args.thumb_dir.clone(),
+            cache_dir: cache_dir.clone(),
             temp_dir: args.temp_dir,
             log_dir: Some(args.log_dir),
         },
@@ -623,6 +710,75 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         activity_dedup,
         import_snapshots,
     };
+
+    if let Some(report) = upgrade.filter(|r| r.snapshot.is_some()) {
+        lanrurugi_api::activity::record_manual(
+            &state,
+            None,
+            lanrurugi_storage::activity::action_types::DATABASE_UPGRADE,
+            lanrurugi_storage::activity::ActivityTarget {
+                id: None,
+                label: report.snapshot.clone(),
+                kind: Some("database".to_string()),
+            },
+            lanrurugi_storage::activity::Outcome::Success,
+            None,
+            serde_json::to_value(&report).ok(),
+        )
+        .await;
+    }
+
+    // Fingerprints of archives the library no longer has: deleted while another cache directory was
+    // in use (the container's own, before the volume was mounted again). Not while fingerprint work
+    // is held: the directory in use then is the throwaway one.
+    if !storage_warnings::cache_work_held() {
+        let archives = repos.archives.clone();
+        let cache_dir = cache_dir.clone();
+        tokio::spawn(async move {
+            let Ok(ids) = archives.list_ids().await else {
+                return;
+            };
+            let keep: std::collections::HashSet<String> =
+                ids.iter().map(|id| id.as_str().to_string()).collect();
+            let removed = tokio::task::spawn_blocking(move || {
+                lanrurugi_scanner::fingerprints::FingerprintStore::new(&cache_dir)
+                    .prune(&keep, std::time::Duration::from_secs(3600))
+            })
+            .await
+            .unwrap_or(0);
+            if removed > 0 {
+                tracing::info!(
+                    removed,
+                    "removed page fingerprints of archives no longer in the library"
+                );
+            }
+        });
+    }
+
+    // 031: every bookmark and stamp records which page it is on, once; reads archive files, so it
+    // runs in the background and shows on the Jobs page.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::page_identity_jobs::anchor_marks_once(&state).await;
+        });
+    }
+    // Every archive has a `date_added:`; records from before that rule get theirs here.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::settings::drop_retired_fields(&state).await;
+            lanrurugi_api::archives::fill_missing_date_added(&state).await;
+            lanrurugi_api::tankoubons::clean_tankoubon_date_tags(&state).await;
+        });
+    }
+    // 031: `is:updated` for replacements made before archives recorded them.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::revision_carryover::backfill_replaced_at(&state).await;
+        });
+    }
 
     // #302: archives downloaded before `primary_source` existed get it from the download registry.
     {
@@ -1011,7 +1167,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                         // happens inside this call itself (once, after every enabled plugin has
                         // run) — see its own doc comment.
                         lanrurugi_api::plugins::run_enabled_metadata_plugins_on_archive(
-                            &state, &id, None,
+                            &state, &id, None, false,
                         )
                         .await;
 
@@ -1093,6 +1249,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
+    // Automatic updates: archives the user marked are checked for a newer revision on schedule.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::auto_update::scheduler_loop(state).await;
+        });
+    }
+
     // Which interface plugin downloads leave through, restored before anything can download.
     lanrurugi_api::settings::apply_outbound_interface(&state).await;
 
@@ -1141,6 +1305,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // Jobs record the process's allocated bytes at start, peak and end; the peak needs a reading
     // while they run. Twice a second, and only a lock check when no job is active.
     lanrurugi_core::jobs::set_memory_gauge(lanrurugi_api::resources::memory::in_use_bytes);
+    lanrurugi_core::concurrency::set_thread_release_hook(|| {
+        lanrurugi_api::resources::memory::release_thread_memory(true)
+    });
+    lanrurugi_core::jobs::set_job_end_hook(|| {
+        lanrurugi_api::resources::memory::release_free_memory();
+        lanrurugi_core::concurrency::release_pool_threads();
+    });
+    // And now and then regardless: memory freed outside a job (a large request, a reader burst)
+    // is otherwise held the same way.
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            lanrurugi_api::resources::memory::release_free_memory();
+        }
+    });
     {
         let jobs = state.jobs.clone();
         tokio::spawn(async move {
@@ -1197,22 +1378,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
     }
 
-    // A cold start's `library_path` may already contain files the notify-based watcher above
-    // will never see on its own — it only reacts to filesystem events from this point forward,
-    // matching legacy's own reactive Shinobu. Legacy *also* does exactly this one-time
-    // `update_filemap` walk on boot (`~/LANraragi/lib/Shinobu.pm::initialize_from_new_process`),
-    // which this rewrite was missing entirely (previously only reachable via the explicit
-    // `rebuild-index` CLI subcommand or `POST /database/rebuild-index` — an admin had to remember
-    // to run one of those by hand after every restart with new files already in place, e.g. a
-    // freshly-mounted volume). Deliberately just `full_scan`, not `rebuild_index`'s full
-    // `rekey_all` + `full_scan` pair — `rekey_all` re-hashes *every already-tracked* archive to
-    // detect silent content changes, a Rust-rewrite-only consistency check (User Story 6) with no
-    // legacy equivalent at all; legacy's own startup scan never re-validates already-tracked
-    // paths, matching `full_scan`'s own cheap path-only pre-filter (see that module's docs) —
-    // running `rekey_all` unconditionally on every boot too would reintroduce the exact
-    // whole-library-rehash cost this is meant to avoid. Spawned as a background job rather than
-    // awaited here, so a large existing library doesn't delay this process from accepting
-    // connections.
+    // A cold start's `library_path` may already contain files the notify-based watcher above will
+    // never see on its own (it reacts to events from now on), so one `full_scan` walk runs on boot,
+    // as LANraragi's Shinobu does. Path-only: already-tracked archives are not re-hashed. A background
+    // job, so a large library does not delay accepting connections.
     {
         let job_id = jobs.create("startup_scan").await;
         let jobs = jobs.clone();
@@ -1650,11 +1819,22 @@ async fn repair_zombie_archives(state: &AppState) {
             &state.equivalence,
             archive.id.as_str(),
             &archive.title,
-            &archive.tags,
+            &archive.tags.as_string(),
         )
         .await
         {
             tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive from search index");
+        }
+        if !archive.summary.is_empty()
+            && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+                &state.redis.search,
+                &state.equivalence,
+                archive.id.as_str(),
+                &archive.summary,
+            )
+            .await
+        {
+            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive summary from search index");
         }
         if let Err(e) = state.repos.archives.delete(&archive.id).await {
             tracing::warn!(id = %archive.id, error = %e, "failed to delete zombie archive record");
@@ -1724,86 +1904,5 @@ async fn reset_safety_password(args: ResetSafetyPasswordArgs) -> anyhow::Result<
     println!(
         "safety password cleared ({removed} lockout key(s) removed); set a new one in Settings"
     );
-    Ok(())
-}
-
-async fn rebuild_index(args: RebuildIndexArgs) -> anyhow::Result<()> {
-    let redis = RedisDbs::connect(&args.redis_url)?;
-    let repos = Repositories::new(&redis);
-    let jobs = JobRegistry::new();
-    let job_id = jobs.create("rebuild_index").await;
-
-    tracing::info!("Recomputing archive IDs...");
-    let rekey_summary = lanrurugi_storage::rebuild::rekey_all(
-        &repos.archives,
-        &repos.categories,
-        &repos.groupings,
-        &repos.stamps,
-        &jobs,
-        &job_id,
-    )
-    .await?;
-    tracing::info!(
-        rekeyed = rekey_summary.rekeyed.len(),
-        unchanged = rekey_summary.unchanged,
-        missing_file = rekey_summary.missing_file,
-        "Re-key pass complete"
-    );
-
-    tracing::info!("Scanning library for previously-invisible files...");
-    // `None`: this is the standalone `rebuild-index` CLI subcommand, a one-shot maintenance tool
-    // with no `AppState`/Deno plugin pool constructed at all (unlike `serve`'s own startup scan,
-    // which has a live one to thread through) — nothing here could run a metadata plugin even if
-    // asked to.
-    let equivalence = std::sync::Arc::new(lanrurugi_search::Equivalence::default());
-    let scan_summary = lanrurugi_scanner::full_scan::full_scan(
-        &args.library_path,
-        &redis.scanner,
-        equivalence.clone(),
-        &args.thumb_dir,
-        &jobs,
-        &job_id,
-        None,
-        None,
-    )
-    .await;
-    tracing::info!(
-        scanned = scan_summary.scanned,
-        newly_catalogued = scan_summary.catalogued,
-        errors = scan_summary.errors,
-        "Full scan complete"
-    );
-    lanrurugi_core::memory::release_free_heap_soon("full scan finished");
-
-    tracing::info!("Healing pagecount/arcsize for archives left corrupted by past ingest races...");
-    let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(&repos.archives).await;
-    tracing::info!(
-        checked = heal_summary.checked,
-        healed = heal_summary.healed,
-        failed = heal_summary.failed,
-        skipped_known_failed = heal_summary.skipped_known_failed,
-        "Pagecount heal complete"
-    );
-
-    // Issue #67: same unconditional backfill as `POST /database/rebuild-index` — see that
-    // handler's own comment on why this doesn't gate behind `rekey_summary.rekeyed` being
-    // non-empty.
-    tracing::info!("Backfilling archive-to-category/tankoubon reverse indexes...");
-    lanrurugi_storage::rebuild::backfill_reverse_indexes(&repos.categories, &repos.groupings)
-        .await?;
-    tracing::info!("Reverse-index backfill complete");
-
-    tracing::info!("Rebuilding canonical folded search indexes...");
-    lanrurugi_search::indexer::rebuild_folded_indexes(
-        &repos.archives,
-        &repos.groupings,
-        &redis.search,
-        &equivalence,
-    )
-    .await?;
-    lanrurugi_search::indexer::set_fold_fingerprint(&redis.search, &equivalence.fingerprint())
-        .await?;
-    tracing::info!("Canonical folded search indexes rebuilt");
-
     Ok(())
 }

@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest"
 
 import en from "@/i18n/locales/en.json"
 import zh from "@/i18n/locales/zh.json"
+import { loadDateLocale } from "@/lib/dateFormat"
 import { absoluteTimestamp, formatRelativeTime } from "@/lib/relativeTime"
 
 // Real locale files: a missing `time.*` key must fail here, not render as a raw key on the page.
@@ -14,6 +15,8 @@ beforeAll(async () => {
     resources: { en: { translation: en }, zh: { translation: zh } },
     interpolation: { escapeValue: false },
   })
+  // The app loads a language's date formats with its strings; these resources skip that path.
+  await loadDateLocale("zh")
 })
 
 const t = i18n.t.bind(i18n) as unknown as TFunction
@@ -76,15 +79,16 @@ describe("formatRelativeTime", () => {
     })
   })
 
-  it("falls back to a short absolute stamp once it is older than a week", () => {
+  it("falls back to the interface language's date and time once it is older than a week", () => {
     const label = formatRelativeTime(ago(30 * DAY), t, "zh-CN", NOW)
-    // Timezone-independent: the shape and the absence of the (still current) year are the assertions.
-    expect(label).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/)
+    // Timezone-independent: the Chinese shape, minutes but no seconds.
+    expect(label).toMatch(/^2026\/10\/2[45] \d{2}:\d{2}$/)
   })
 
-  it("carries the year once the stamp is from another year", () => {
-    const label = formatRelativeTime(ago(400 * DAY), t, "zh-CN", NOW)
-    expect(label).toMatch(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
+  it("follows the interface language", async () => {
+    await inLanguage("en", () => {
+      expect(formatRelativeTime(ago(400 * DAY), t, "en-US", NOW)).toMatch(/^\d{2}\/\d{2}\/2025 \d{1,2}:\d{2} [AP]M$/)
+    })
   })
 
   it("leaves an unparseable stamp alone", () => {

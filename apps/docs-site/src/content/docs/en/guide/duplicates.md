@@ -54,5 +54,3 @@ apply the decision:
 - Detection is heuristic: a chained group can join two genuinely different works through a shared
   cover template. The comparison view exists for exactly that case.
 - Deleting is permanent; there is no undo beyond your normal backups.
-- The old `/duplicates` data (`LRR_DUPLICATE_GROUPS`) is still written, so third-party tools that read
-  it keep working.

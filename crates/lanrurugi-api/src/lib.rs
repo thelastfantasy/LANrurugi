@@ -7,6 +7,7 @@ pub mod auth;
 pub mod auth_bridge;
 pub mod auth_context;
 pub mod authz;
+pub mod auto_update;
 pub mod bench;
 pub mod bookmarks;
 pub mod categories;
@@ -32,6 +33,7 @@ pub mod health;
 pub mod heartbeat;
 pub mod integrity_backfill;
 pub mod integrity_scan;
+pub mod job_worker;
 pub mod jobs;
 pub mod library_diagnostics;
 pub mod llm_prompts;
@@ -44,6 +46,8 @@ pub mod mojibake;
 pub mod opds;
 pub mod opensearch;
 pub(crate) mod page_dimensions;
+pub mod page_identity_jobs;
+pub(crate) mod page_relocate;
 pub mod patch_provenance;
 pub mod plugin_wizard;
 pub mod plugins;
@@ -53,10 +57,12 @@ pub mod recommend;
 pub mod recommend_llm;
 pub mod recommend_precompute;
 pub mod recycle;
+pub mod recycle_merge;
 pub mod redownload_restore;
 pub mod repair;
 pub mod resources;
-pub(crate) mod revision_carryover;
+pub mod revision_carryover;
+pub mod revision_check;
 pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
@@ -115,6 +121,8 @@ pub fn router() -> Router<AppState> {
         .merge(archive_split::router())
         .merge(archives::router())
         .merge(integrity_backfill::router())
+        .merge(page_identity_jobs::router())
+        .merge(storage_warnings::router())
         .merge(integrity_scan::router())
         .merge(direct_download::router())
         .merge(bench::router())
@@ -133,6 +141,8 @@ pub fn router() -> Router<AppState> {
         .merge(upload::router())
         .merge(search::router())
         .merge(source_lookup::router())
+        .merge(revision_check::router())
+        .merge(auto_update::router())
         .merge(revision_history::router())
         .merge(stats::router())
         .merge(opds::router())

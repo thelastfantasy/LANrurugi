@@ -93,6 +93,7 @@ docker compose up -d      # 或 podman compose up -d
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```
@@ -207,8 +208,6 @@ pnpm --filter lanrurugi-frontend run dev
 ### CLI 子命令
 
 - `lanrurugi serve`——在同一个进程里运行 HTTP API、静态前端、文件监视器与插件池。
-- `lanrurugi rebuild-index`——用大小感知算法重新计算每个档案的 ID，并发现历史上曾被误判合并而隐藏的
-  文件。
 - `lanrurugi bench`——生成合成库，并针对一个正在运行的旧版实例做并发/吞吐量对比。
 
 ## 下一步

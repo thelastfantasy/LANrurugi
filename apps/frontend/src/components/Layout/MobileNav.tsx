@@ -9,6 +9,13 @@ import { routes } from "@/lib/routes"
 
 export type NavItem = { to: string; label: string; end?: boolean }
 
+/** Where the top nav collapses into [`MobileNav`]'s floating button. */
+export const MOBILE_NAV_QUERY = "(max-width: 560px)"
+
+/** How far from the card's right edge a page's own top-right control must sit to clear that
+ *  button: its offset and width plus a gap. */
+export const MOBILE_NAV_CLEARANCE = 14 + 30 + 10
+
 /** The phone form of the top nav: a menu button floating at the page's top-right corner (it takes
  * no row of its own and scrolls away with the page), opening the links in a right-side drawer —
  * finger-sized rows, current page highlighted by each theme's own `.nav-drawer-link.active`. */

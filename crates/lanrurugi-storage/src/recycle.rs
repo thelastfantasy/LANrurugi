@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
-use lanrurugi_core::entities::{Stamp, TocEntry};
+use lanrurugi_core::entities::{Archive, Stamp, TocEntry};
 use lanrurugi_core::ids::{ArchiveId, CategoryId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -82,6 +82,8 @@ pub struct RecycleSnapshot {
     pub corrupted_pages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_failed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_at: Option<u64>,
     #[serde(default)]
     pub version_history: Vec<(String, String)>,
     #[serde(default)]
@@ -174,11 +176,116 @@ pub struct RecycleEntryView {
     pub remaining_seconds: Option<i64>,
     pub restorable: bool,
     pub conflict: Option<RecycleConflict>,
+    /// The library holds this same file again, so the record can be folded into it instead.
+    pub mergeable: bool,
     pub has_thumbnail: bool,
     /// Tankoubon only: how many archives it holds, and their read-only summaries for the bin's
     /// expandable row. Always empty for an archive entry.
     pub member_count: u32,
     pub members: Vec<RecycleMemberView>,
+}
+
+/// What folding a bin entry into a live archive with the same content brings back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecycleMergeSummary {
+    pub deleted_at: i64,
+    /// Tags only the old record had.
+    pub tags_added: Vec<String>,
+    /// The old title, when it replaces one that was only the file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The old record's source when the new one names a different one; the new one is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_source: Option<String>,
+    pub bookmarks: usize,
+    pub categories: usize,
+    pub stamps: usize,
+    /// The page reading resumes at, when the old record had read further.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u32>,
+    pub patch: bool,
+}
+
+/// Namespaces where the new record's value stands and the old one is dropped.
+const NEW_WINS_NAMESPACES: [&str; 3] = ["date_added", "timestamp", "source"];
+
+fn namespace_of(tag: &str) -> Option<String> {
+    tag.split_once(':')
+        .map(|(namespace, _)| namespace.trim().to_ascii_lowercase())
+}
+
+/// Folds `entry`'s snapshot into `archive` (the same file, catalogued again): what only the old
+/// record had comes back, and where both have a value the new one stands, except a title that is
+/// only the file name. Bookmarks, categories, stamps' own records and the patch file live outside
+/// the record; the summary counts them for the caller to apply.
+pub fn merge_snapshot(archive: &mut Archive, entry: &RecycleEntry) -> RecycleMergeSummary {
+    let snap = &entry.snapshot;
+    let old_tags = lanrurugi_core::entities::TagList::from_stored(&snap.tags);
+    let live_namespaces: std::collections::HashSet<String> =
+        archive.tags.names().filter_map(namespace_of).collect();
+    let mut summary = RecycleMergeSummary {
+        deleted_at: entry.deleted_at,
+        ..Default::default()
+    };
+    let mut added = Vec::new();
+    for tag in old_tags.iter() {
+        let namespace = namespace_of(&tag.tag);
+        if let Some(namespace) = namespace.as_deref()
+            && NEW_WINS_NAMESPACES.contains(&namespace)
+            && live_namespaces.contains(namespace)
+        {
+            if namespace == "source" && !archive.tags.contains(&tag.tag) {
+                summary
+                    .replaced_source
+                    .get_or_insert_with(|| tag.tag.clone());
+            }
+            continue;
+        }
+        if archive.tags.contains(&tag.tag) {
+            if tag.is_manual {
+                archive.tags.mark_manual(&tag.tag);
+            }
+            continue;
+        }
+        summary.tags_added.push(tag.tag.clone());
+        added.push(tag.clone());
+    }
+    archive.tags.merge(added);
+
+    let title_is_file_name = archive.title.trim().is_empty() || archive.title == archive.name;
+    if title_is_file_name && !entry.title.trim().is_empty() && entry.title != archive.title {
+        archive.title = entry.title.clone();
+        summary.title = Some(entry.title.clone());
+    }
+    if archive.summary.trim().is_empty() && !snap.summary.trim().is_empty() {
+        archive.summary = snap.summary.clone();
+    }
+    if archive.toc.is_empty() {
+        archive.toc = snap.toc.clone();
+    }
+    if archive.thumbhash.is_none() {
+        archive.thumbhash = snap.thumbhash.clone();
+    }
+    if archive.primary_source.is_none() {
+        archive.primary_source = snap.primary_source.clone();
+    }
+    archive.isnew = archive.isnew && snap.isnew;
+    if snap.lastreadtime > archive.lastreadtime && snap.lastreadpage > 0 {
+        archive.lastreadpage = snap.lastreadpage;
+        archive.lastreadtime = snap.lastreadtime;
+        archive.progress_pages = snap.progress_pages;
+        summary.progress = Some(snap.lastreadpage);
+    }
+    for stamp in &snap.stamps {
+        if !archive.stamp_ids.contains(&stamp.stamp_id) {
+            archive.stamp_ids.push(stamp.stamp_id.clone());
+        }
+    }
+    summary.stamps = snap.stamps.len();
+    summary.bookmarks = snap.bookmarks.len();
+    summary.categories = snap.categories.len();
+    summary.patch = entry.patch_file_name.is_some() && !archive.has_patch;
+    summary
 }
 
 #[derive(Clone)]
@@ -244,6 +351,29 @@ impl RecycleRepository {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.hexists(RECYCLE_BIN_KEY, id.as_str()).await?;
         Ok(exists)
+    }
+
+    /// 033 upgrade: entries recycled before tags were stored as JSON keep LANraragi's comma string
+    /// in their snapshot; rewrite it (and the entry's `meta.json`, best effort) so a restore reads
+    /// it. Returns how many entries changed.
+    pub async fn convert_comma_tags(&self, library: &Path) -> Result<usize> {
+        let mut converted = 0;
+        for mut entry in self.list().await? {
+            if !crate::repository::unreadable_tags(&entry.snapshot.tags) {
+                continue;
+            }
+            entry.snapshot.tags =
+                lanrurugi_core::entities::TagList::parse(&entry.snapshot.tags).to_stored();
+            self.put(&entry).await?;
+            let dir = entry_dir(library, &entry.id);
+            if dir.is_dir()
+                && let Err(e) = write_meta(&dir, &entry).await
+            {
+                tracing::warn!(id = %entry.id, error = %e, "could not rewrite a recycle entry's meta.json");
+            }
+            converted += 1;
+        }
+        Ok(converted)
     }
 
     pub async fn get_tank(&self, tank_id: &str) -> Result<Option<RecycleTank>> {
@@ -468,6 +598,7 @@ mod tests {
                 progress_pages: None,
                 corrupted_pages: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 version_history: vec![],
                 categories: vec![CategoryId("SET_1".into())],
                 bookmarks: vec![BookmarkSnapshot {
@@ -478,6 +609,87 @@ mod tests {
                 stamps: vec![],
             },
         }
+    }
+
+    fn live(tags: &str, title: &str) -> Archive {
+        Archive {
+            id: ArchiveId("a".repeat(40)),
+            name: "book".into(),
+            title: title.into(),
+            file: "/library/ab/book.zip".into(),
+            tags: lanrurugi_core::entities::TagList::parse(tags),
+            summary: String::new(),
+            arcsize: 1,
+            pagecount: 10,
+            isnew: true,
+            lastreadpage: 0,
+            lastreadtime: 0,
+            thumbhash: None,
+            toc: vec![],
+            stamp_ids: vec![],
+            heal_failed_at: None,
+            replaced_at: None,
+            corrupted_pages: vec![],
+            has_patch: false,
+            blake3: None,
+            primary_source: None,
+            progress_pages: None,
+        }
+    }
+
+    #[test]
+    fn merging_keeps_new_values_and_brings_back_what_only_the_old_record_had() {
+        let mut old = entry(&"a".repeat(40), 1, 5);
+        let mut old_tags = lanrurugi_core::entities::TagList::parse(
+            "artist:x,female:glasses,source:old.example/g/1,date_added:100",
+        );
+        old_tags.mark_manual("female:glasses");
+        old_tags.mark_manual("artist:x");
+        old.snapshot.tags = old_tags.to_stored();
+        old.title = "Old Title".into();
+
+        let mut archive = live("artist:x,source:new.example/g/1,date_added:200", "book");
+        let summary = merge_snapshot(&mut archive, &old);
+
+        assert_eq!(summary.tags_added, vec!["female:glasses".to_string()]);
+        assert_eq!(
+            summary.replaced_source.as_deref(),
+            Some("source:old.example/g/1")
+        );
+        assert!(archive.tags.contains("source:new.example/g/1"));
+        assert!(!archive.tags.contains("source:old.example/g/1"));
+        assert_eq!(
+            archive.date_added(),
+            Some(200),
+            "the new record's date stands"
+        );
+        assert_eq!(
+            archive.tags.manual_names(),
+            vec!["artist:x", "female:glasses"],
+            "marks travel with the tags"
+        );
+        assert_eq!(
+            summary.title.as_deref(),
+            Some("Old Title"),
+            "a file-name title gives way"
+        );
+        assert_eq!(archive.title, "Old Title");
+        assert_eq!(summary.progress, Some(3));
+        assert_eq!((archive.lastreadpage, archive.isnew), (3, false));
+        assert_eq!((summary.bookmarks, summary.categories), (1, 1));
+    }
+
+    #[test]
+    fn merging_keeps_a_real_new_title_and_an_old_source_when_the_new_record_has_none() {
+        let mut old = entry(&"a".repeat(40), 1, 5);
+        old.snapshot.tags =
+            lanrurugi_core::entities::TagList::parse("source:old.example/g/1").to_stored();
+        let mut archive = live("artist:y", "Plugin Title");
+        let summary = merge_snapshot(&mut archive, &old);
+        assert_eq!(archive.title, "Plugin Title");
+        assert!(summary.title.is_none());
+        assert!(archive.tags.contains("source:old.example/g/1"));
+        assert!(summary.replaced_source.is_none());
     }
 
     #[tokio::test]

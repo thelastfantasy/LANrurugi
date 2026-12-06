@@ -76,6 +76,9 @@ export function ActivityFilterCombobox({
       )
     }
     if (facet.kind === "anonymous") return t("activity.anonymousUser") ?? facet.display_name
+    if (facet.kind === "system" && facet.id) {
+      return t(`activity.systemActor.${facet.id}`, { defaultValue: facet.display_name })
+    }
     return facet.display_name
   }
 

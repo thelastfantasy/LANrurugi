@@ -1,7 +1,6 @@
-//! Library-open/bootstrap routine (User Story 1): verifies Redis is reachable and the archive
-//! folder exists, with no destructive step — pointing LANrurugi at an existing legacy library
-//! must never itself alter that library (constitution Principle I). The one write: a brand-new
-//! instance with no `LRR_CONFIG` at all gets the settings every reader requires.
+//! Library-open/bootstrap routine: verifies Redis is reachable and the archive folder exists. The one
+//! write: a brand-new instance with no `LRR_CONFIG` at all gets the settings every reader requires.
+//! A LANraragi library is brought in by importing its exported backup, not by opening its Redis.
 
 use std::path::Path;
 

@@ -161,6 +161,8 @@ pub mod action_types {
     pub const DATABASE_REBUILD_INDEX: &str = "database.rebuild_index";
     pub const DATABASE_BLAKE3_BACKFILL: &str = "database.blake3_backfill";
     pub const DATABASE_IMPORT_LEGACY: &str = "database.import_legacy";
+    /// The 033 start-up upgrade converted LANraragi-era data (after its own snapshot).
+    pub const DATABASE_UPGRADE: &str = "database.upgrade";
     /// specs/028: restoring/purging deletion-journal entries and managing automatic snapshots.
     /// Distinct from `DATABASE_RESTORE`/`ARCHIVE_RESTORE` because "one record came back from the
     /// journal" and "the whole library was rewritten from a snapshot" are very different events.
@@ -202,6 +204,10 @@ pub mod action_types {
     /// constant exists now so that feature's own write site can reuse this module's structure
     /// unchanged.
     pub const AUTO_DOWNLOAD: &str = "auto_download.fetch";
+    /// Automatic: an archive's scheduled update found a newer revision and queued it.
+    pub const AUTO_UPDATE_START: &str = "auto_update.start";
+    /// Automatic: that queued download ended, `outcome` saying how.
+    pub const AUTO_UPDATE_FINISH: &str = "auto_update.finish";
     pub const BOOKMARK_ADD: &str = "bookmark.add";
     pub const BOOKMARK_REMOVE: &str = "bookmark.remove";
     pub const BOOKMARK_RENAME: &str = "bookmark.rename";
@@ -958,6 +964,28 @@ impl ActivityRepository {
         }
         let _: () = conn.set(MARKER, "1").await?;
         Ok(moved)
+    }
+
+    /// Every recorded replacement still in the log: the archive that replaced an older revision,
+    /// and when.
+    pub async fn replacement_targets(&self) -> Result<Vec<(String, i64)>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn
+            .zrange(by_action_type_key(action_types::ARCHIVE_REPLACE), 0, -1)
+            .await?;
+        let mut out = Vec::new();
+        for chunk in ids.chunks(500) {
+            let keys: Vec<String> = chunk.iter().map(|id| entry_key(id)).collect();
+            let raws: Vec<Option<String>> = deadpool_redis::redis::cmd("MGET")
+                .arg(&keys)
+                .query_async(&mut conn)
+                .await?;
+            out.extend(raws.into_iter().filter_map(|raw| {
+                let entry = serde_json::from_str::<ActivityEntry>(&raw?).ok()?;
+                Some((entry.target.id?, entry.timestamp))
+            }));
+        }
+        Ok(out)
     }
 
     /// Bulk delete — a plain loop over [`delete`](Self::delete). Not pipelined: activity-record

@@ -12,7 +12,6 @@ import { FirstRunWizardGate } from "./FirstRunWizardGate"
 import { Layout } from "./Layout"
 import { Library } from "./pages/Library"
 import { Login } from "./pages/Login"
-import { RecycleBinPage } from "./pages/RecycleBin"
 import { RouteFallback } from "./RouteFallback"
 import { AllowGuest, RequireAuth, RequireGuest } from "./RouteGuards"
 
@@ -41,6 +40,9 @@ const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })
 const Plugins = lazy(() => import("./pages/Plugins").then((m) => ({ default: m.Plugins })))
 const PluginWizard = lazy(() =>
   import("./pages/PluginWizard").then((m) => ({ default: m.PluginWizard })),
+)
+const RecycleBinPage = lazy(() =>
+  import("./pages/RecycleBin").then((m) => ({ default: m.RecycleBinPage })),
 )
 const Reader = lazy(() => import("./pages/Reader/Reader").then((m) => ({ default: m.Reader })))
 const SharePage = lazy(() => import("./share/SharePage").then((m) => ({ default: m.SharePage })))

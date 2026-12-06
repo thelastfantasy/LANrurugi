@@ -1,12 +1,14 @@
 // The two number-field variants behind every numeric input in the app: both must render the same
 // affordance (a real `type="number"` with the native spinner suppressed and this project's own
 // stepper), and they must differ in exactly one way — whether "empty" is a value the field can hold.
-import "@/i18n"
-
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { NullableNumberInput, NumberInput } from "@/components/common-ui/Form/NumberInput"
+import { i18nReady } from "@/i18n"
+
+// The interface language is fetched as its own chunk.
+await i18nReady
 
 /** The stepper both variants render, with the icons that make it unmistakably ours rather than the
  *  browser's `::-webkit-inner-spin-button`. */

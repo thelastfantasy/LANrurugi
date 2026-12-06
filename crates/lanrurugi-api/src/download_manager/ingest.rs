@@ -253,7 +253,7 @@ pub async fn adopt_pending_conflict(
         DuplicatePolicy::Reject,
         true,
         false,
-        false,
+        Publication::Now,
     )
     .await
     {
@@ -299,13 +299,23 @@ pub(crate) async fn record_ingest_result(
         }
     };
     base.insert("filename".to_string(), json!(filename));
+    let scheduler = match auth {
+        None if source == "download" => {
+            started_by_scheduler(state, base.get("queue_item_id").and_then(Value::as_str)).await
+        }
+        _ => None,
+    };
+    let actor = || match scheduler {
+        Some(subsystem) => crate::activity::IngestActor::Automatic(subsystem),
+        None => crate::activity::IngestActor::Manual(auth),
+    };
     match &result {
         Ok(ingested) => {
             base.insert("archive_id".to_string(), json!(ingested.archive_id));
             base.insert("is_new".to_string(), json!(ingested.is_new));
             let entry = crate::activity::record_archive_ingest(
                 state,
-                crate::activity::IngestActor::Manual(auth),
+                actor(),
                 source,
                 filename,
                 Outcome::Success,
@@ -320,7 +330,7 @@ pub(crate) async fn record_ingest_result(
         Err(e) => {
             crate::activity::record_archive_ingest(
                 state,
-                crate::activity::IngestActor::Manual(auth),
+                actor(),
                 source,
                 filename,
                 Outcome::Failure {
@@ -333,6 +343,25 @@ pub(crate) async fn record_ingest_result(
         }
     }
     result
+}
+
+/// What started a download no one was logged in for: a subscription or an archive's auto-update.
+async fn started_by_scheduler(
+    state: &AppState,
+    queue_item_id: Option<&str>,
+) -> Option<&'static str> {
+    let item = state
+        .download_queue
+        .get(queue_item_id?)
+        .await
+        .ok()
+        .flatten()?;
+    if item.subscription_id.is_some() {
+        return Some("subscription");
+    }
+    crate::auto_update::is_pending_item(state, &item.id)
+        .await
+        .then_some("auto_update")
 }
 
 /// `overwrite: false` preserves this function's original behavior for a `ContentHash` collision
@@ -352,10 +381,57 @@ pub async fn ingest_downloaded_file(
     source_url: Option<&str>,
     queue_item_id: Option<&str>,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let ingested = ingest_staged_download(state, downloaded, overwrite, source_url, false).await?;
+    ingest_downloaded_file_as(
+        state,
+        downloaded,
+        overwrite,
+        source_url,
+        queue_item_id,
+        Publication::Now,
+    )
+    .await
+}
+
+/// [`ingest_downloaded_file`] that leaves the archive hidden after its metadata plugins have run:
+/// the caller still has work to finish before anyone may open it (moving the bookmarks and stamps
+/// of the revision it replaces, 031), and must [`crate::visibility::publish`] it on every path.
+pub async fn ingest_downloaded_file_held(
+    state: &AppState,
+    downloaded: &DownloadedFile,
+    overwrite: bool,
+    source_url: Option<&str>,
+    queue_item_id: Option<&str>,
+) -> Result<IngestedDownload, IngestDownloadError> {
+    ingest_downloaded_file_as(
+        state,
+        downloaded,
+        overwrite,
+        source_url,
+        queue_item_id,
+        Publication::ByCaller,
+    )
+    .await
+}
+
+async fn ingest_downloaded_file_as(
+    state: &AppState,
+    downloaded: &DownloadedFile,
+    overwrite: bool,
+    source_url: Option<&str>,
+    queue_item_id: Option<&str>,
+    publication: Publication,
+) -> Result<IngestedDownload, IngestDownloadError> {
+    let ingested =
+        ingest_staged_download(state, downloaded, overwrite, source_url, publication).await?;
     if let Some(item_id) = queue_item_id {
         let archive_id = lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone());
         crate::redownload_restore::apply(state, item_id, &archive_id).await;
+    }
+    if ingested.is_new {
+        let row = queue_item_id
+            .map(str::to_string)
+            .or_else(crate::ingest_clock::queue_item_id);
+        crate::recycle_merge::after_ingest(state, &ingested.archive_id, row.as_deref(), true).await;
     }
     Ok(ingested)
 }
@@ -368,7 +444,26 @@ pub async fn ingest_uploaded_file(
     downloaded: &DownloadedFile,
     overwrite: bool,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    ingest_staged_download(state, downloaded, overwrite, None, true).await
+    ingest_staged_download(
+        state,
+        downloaded,
+        overwrite,
+        None,
+        Publication::AfterUploadPass,
+    )
+    .await
+}
+
+/// When a newly catalogued archive becomes visible (spec 025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Publication {
+    /// Once its metadata plugins have run.
+    Now,
+    /// Plugins skipped and publication left to the caller: an upload runs its own pass after the
+    /// user's title and tags are saved.
+    AfterUploadPass,
+    /// Plugins run, publication left to the caller.
+    ByCaller,
 }
 
 async fn ingest_staged_download(
@@ -376,7 +471,7 @@ async fn ingest_staged_download(
     downloaded: &DownloadedFile,
     overwrite: bool,
     source_url: Option<&str>,
-    defer_publication: bool,
+    publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
     let staged = downloaded.path.clone();
     lanrurugi_core::concurrency::run_blocking(move || check_is_archive(&staged))
@@ -398,7 +493,7 @@ async fn ingest_staged_download(
         duplicate_policy,
         false,
         true,
-        defer_publication,
+        publication,
     )
     .await
 }
@@ -444,14 +539,14 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
                     // `set_tags(..., append=1)`: new tags after the existing ones, first occurrence
                     // wins — the same merge the plugin chain performs for a live result.
                     let mut seen = std::collections::HashSet::new();
-                    let merged: Vec<&str> = archive
-                        .tags
+                    let existing = archive.tags.as_string();
+                    let merged: Vec<&str> = existing
                         .split(',')
                         .chain(tags.split(','))
                         .map(str::trim)
                         .filter(|t| !t.is_empty() && seen.insert(*t))
                         .collect();
-                    archive.tags = merged.join(",");
+                    archive.tags.set_from(&merged.join(","));
                 }
                 if let Some(title) = &title {
                     archive.title = title.clone();
@@ -484,7 +579,7 @@ pub(crate) async fn catalogue_staged_file(
     duplicate_policy: DuplicatePolicy,
     keep_bytes_on_failure: bool,
     restore_staging_on_failure: bool,
-    defer_publication: bool,
+    publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
     if state.restore_gate.closed() {
         return Err(IngestDownloadError::RestoreInProgress(
@@ -754,12 +849,8 @@ pub(crate) async fn catalogue_staged_file(
                         // The URL this download actually came from is the one known to work.
                         archive.primary_source = Some(crate::plugins::trim_url(source_url));
                         let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
-                        if !archive.tags.split(',').any(|t| t.trim() == source_tag) {
-                            archive.tags = if archive.tags.is_empty() {
-                                source_tag
-                            } else {
-                                format!("{},{source_tag}", archive.tags)
-                            };
+                        if !archive.tags.contains(&source_tag) {
+                            archive.tags.merge_from(&source_tag);
                         }
                     }
                 },
@@ -793,22 +884,27 @@ pub(crate) async fn catalogue_staged_file(
     // before ever reaching here), so no extra `is_new` guard is needed. Runs *after* the source
     // tag above is saved, so a plugin like `mems.ts`/`ehentai.ts` that falls back to parsing
     // `existing_tags` for a `source:` tag actually finds the one just added.
-    // Skipped when the caller defers publication: that caller (the upload path) runs its own
-    // plugin pass *after* the user's own title/tags are saved — which is the pass whose results
-    // actually matter — so running one here as well made every upload pay for two full passes.
+    // Skipped for an upload (`AfterUploadPass`): it runs its own plugin pass *after* the user's own
+    // title/tags are saved — which is the pass whose results actually matter — so running one here
+    // as well made every upload pay for two full passes.
     // 029 US2/T014: the plugin chain is the publish step, marked on its own because it waits on
     // remote metadata APIs rather than on this host's disk. A no-op outside a download task (an
     // upload or share import has no job clock), and the phase is closed by the job's own finish.
     crate::ingest_clock::mark(lanrurugi_core::jobs::PHASE_PUBLISH).await;
-    if !defer_publication {
+    if publication != Publication::AfterUploadPass {
         // 029 US3: the download's start-time metadata fetch already asked one plugin; asking it
         // again here is a second round trip for an answer this row has been carrying all along.
         let preview = download_metadata_preview(state).await;
         let skip = preview
             .as_ref()
             .and_then(|item| item.metadata_preview_namespace.as_deref());
-        crate::plugins::run_enabled_metadata_plugins_on_archive(state, archive_id.as_str(), skip)
-            .await;
+        crate::plugins::run_enabled_metadata_plugins_on_archive(
+            state,
+            archive_id.as_str(),
+            skip,
+            false,
+        )
+        .await;
         if let (Some(_), Some(item)) = (skip, &preview)
             && let Some(preview_data) = item.metadata_preview.as_ref()
         {
@@ -817,8 +913,9 @@ pub(crate) async fn catalogue_staged_file(
     }
 
     // Published: the archive now carries whatever the plugins found (a failure inside the run is
-    // already non-fatal and logged there). An upload publishes after its own second plugin pass.
-    if defer_publication {
+    // already non-fatal and logged there). An upload publishes after its own second plugin pass, a
+    // download replacing an older revision once that revision's marks have moved over.
+    if publication != Publication::Now {
         pending.hand_over();
     } else {
         pending.publish().await;
@@ -1156,7 +1253,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");
@@ -1185,7 +1282,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await;
         assert!(
@@ -1204,7 +1301,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            true,
+            Publication::AfterUploadPass,
         )
         .await
         .expect("catalogued");
@@ -1281,7 +1378,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             true,
-            false,
+            Publication::Now,
         )
         .await;
 
@@ -1369,7 +1466,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await;
 
@@ -1416,7 +1513,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .unwrap();
@@ -1463,7 +1560,7 @@ mod tests {
             DuplicatePolicy::Reject,
             true,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .unwrap();
@@ -1503,7 +1600,7 @@ mod tests {
                 DuplicatePolicy::Reject,
                 false,
                 false,
-                false,
+                Publication::Now,
             ),
             catalogue_staged_file(
                 &state,
@@ -1514,7 +1611,7 @@ mod tests {
                 DuplicatePolicy::Reject,
                 false,
                 false,
-                false,
+                Publication::Now,
             ),
         );
 
@@ -1561,7 +1658,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("the download is catalogued");
@@ -1615,7 +1712,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("the title length is not the filename length");
@@ -1699,7 +1796,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");
@@ -1737,7 +1834,7 @@ mod tests {
             DuplicatePolicy::Reject,
             false,
             false,
-            false,
+            Publication::Now,
         )
         .await
         .expect("catalogued");
@@ -1749,7 +1846,8 @@ mod tests {
                 &lanrurugi_core::ids::ArchiveId(done.archive_id.clone()),
                 |archive| {
                     archive.title = "from-the-filename".to_string();
-                    archive.tags = "language:japanese,artist:existing".to_string();
+                    // Every stored archive keeps a `date_added:` (the repository adds one if missing).
+                    archive.tags = "date_added:1000,language:japanese,artist:existing".into();
                 },
             )
             .await
@@ -1771,8 +1869,8 @@ mod tests {
             .expect("the archive is still there");
         assert_eq!(record.title, "Plugin Title");
         assert_eq!(
-            record.tags,
-            "language:japanese,artist:existing,language:english"
+            record.tags.as_string(),
+            "date_added:1000,language:japanese,artist:existing,language:english"
         );
     }
 }
@@ -1823,14 +1921,10 @@ async fn stamp_source_tag(state: &AppState, archive_id: &str, source_url: Option
             &ArchiveId(archive_id.to_string()),
             |archive| {
                 archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                if archive.tags.split(',').any(|t| t.trim() == source_tag) {
+                if archive.tags.contains(&source_tag) {
                     return;
                 }
-                archive.tags = if archive.tags.is_empty() {
-                    source_tag
-                } else {
-                    format!("{},{source_tag}", archive.tags)
-                };
+                archive.tags.merge_from(&source_tag);
             },
             |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )

@@ -45,6 +45,34 @@
     "description_en": "Backfill the whole-file BLAKE3 fingerprint for archives catalogued before it was recorded: start and stop the background job."
   },
   {
+    "key": "page_identity_jobs",
+    "zh": "页面身份任务 API",
+    "en": "Page Identity Jobs API",
+    "description_zh": "031：补算各档案的页面指纹（文件名、大小、校验值）：启动与停止后台任务。",
+    "description_en": "031: backfill every archive's page fingerprints (entry name, size, checksum): start and stop the background job."
+  },
+  {
+    "key": "storage_warnings",
+    "zh": "存储提醒 API",
+    "en": "Storage Warnings API",
+    "description_zh": "034：容器里缓存目录没有挂载时，管理员确认不挂载、继续生成页面指纹。",
+    "description_en": "034: with the cache directory unmounted in a container, the administrator's go-ahead to generate page fingerprints anyway."
+  },
+  {
+    "key": "revision_check",
+    "zh": "新版本检查 API",
+    "en": "Revision Check API",
+    "description_zh": "问来源网站：库里的档案有没有更新的修订版本（由声明了 check_revisions 的下载插件回答）。",
+    "description_en": "Ask the source site whether archives in the library have a newer revision (answered by a download plugin declaring check_revisions)."
+  },
+  {
+    "key": "auto_update",
+    "zh": "自动更新 API",
+    "en": "Automatic Update API",
+    "description_zh": "给档案设置自动更新：按设置时区的时刻和间隔检查来源站点，有新版本就自动加入下载队列并开始。",
+    "description_en": "Automatic updates for an archive: checked against its source site at a set local time and interval, a newer revision is queued and started."
+  },
+  {
     "key": "integrity_scan",
     "zh": "损坏档案扫描 API",
     "en": "Integrity Scan API",

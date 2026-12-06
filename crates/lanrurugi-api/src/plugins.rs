@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use deadpool_redis::redis::AsyncCommands;
+use lanrurugi_core::entities::is_system_tag;
 use lanrurugi_plugin::protocol::{
     DownloadRequest as PluginDownloadRequest, DownloadResult as PluginDownloadResult, PluginError,
     PluginInfo,
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 use crate::common::error;
 use crate::download_manager::domain_rules::DomainRule;
-use crate::download_manager::ingest::ingest_downloaded_file;
+use crate::download_manager::ingest::ingest_downloaded_file_held;
 use crate::download_manager::settings::{merge, resolve_bundle_as_archive, resolve_domain_rules};
 use crate::download_manager::stream::{download_one, DownloadRequest as StreamDownloadRequest};
 use crate::download_manager::DownloadManager;
@@ -672,6 +673,10 @@ async fn canonicalize_sources_for(
 #[derive(Debug, Deserialize)]
 pub struct AutoPluginsQuery {
     id: String,
+    /// "Only overwrite the tags the plugins added": drop the stored automatic tags before the
+    /// chain merges its own, leaving hand-added ones untouched.
+    #[serde(default)]
+    replace_auto: bool,
 }
 
 /// `POST /plugins/auto?id=` — the archive editor's "auto scrape" for an archive no `source:` tag
@@ -694,7 +699,8 @@ async fn run_auto_plugins(
             )
         }
     };
-    let summary = run_enabled_metadata_plugins_on_archive(&state, &query.id, None).await;
+    let summary =
+        run_enabled_metadata_plugins_on_archive(&state, &query.id, None, query.replace_auto).await;
     crate::activity::record_manual(
         &state,
         auth.as_ref().map(|e| &e.0),
@@ -722,7 +728,8 @@ async fn run_auto_plugins(
             "declined": summary.declined,
             "added_tags": summary.added_tags,
             "title": archive.title,
-            "tags": archive.tags,
+            "tags": archive.tags.as_string(),
+            "manual_tags": crate::archives::current_manual_tags(&state, query.id.as_str()).await,
             "summary": archive.summary,
         }))
         .into_response(),
@@ -855,8 +862,8 @@ async fn classify_revision(
     let mut raw: Vec<String> = vec![source_url.to_string()];
     let mut owners: Vec<String> = Vec::new();
     for archive in &archives {
-        for tag in archive.tags.split(',') {
-            if let Some(source) = tag.trim().strip_prefix("source:") {
+        for tag in archive.tags.iter() {
+            if let Some(source) = tag.tag.strip_prefix("source:") {
                 raw.push(source.to_string());
                 owners.push(archive.id.to_string());
             }
@@ -1407,7 +1414,7 @@ pub struct UsePluginParams {
 }
 
 /// The small, deliberately narrow subset of `LRR_CONFIG` values a metadata plugin might need to
-/// consult (currently just `plugins/metadata/dateadded.ts`'s `usedateadded`/`usedatemodified`) —
+/// consult (currently just `plugins/metadata/dateadded.ts`'s `usedatemodified`) —
 /// passed to every metadata/download/script call under `args["settings"]` rather than the plugin
 /// making its own round trip back into `GET /settings`, and rather than handing over the *entire*
 /// settings hash (which includes things like `session_secret`/`password` a plugin has no
@@ -1421,7 +1428,6 @@ async fn get_plugin_relevant_settings(state: &AppState) -> Value {
 
 fn relevant_settings(fields: &std::collections::HashMap<String, String>) -> Value {
     json!({
-        "usedateadded": fields.get("usedateadded").map(|v| v != "0").unwrap_or(true),
         "usedatemodified": fields.get("usedatemodified").map(|v| v != "0").unwrap_or(false),
     })
 }
@@ -1510,7 +1516,7 @@ async fn host_argument(state: &AppState, name: &str, arg: Option<&str>) -> Optio
                 .get(&lanrurugi_core::ids::ArchiveId(other_id))
                 .await
             {
-                Ok(Some(archive)) => Some(json!(archive.tags)),
+                Ok(Some(archive)) => Some(json!(archive.tags.as_string())),
                 _ => None,
             }
         }
@@ -1520,7 +1526,7 @@ async fn host_argument(state: &AppState, name: &str, arg: Option<&str>) -> Optio
         "archives" => match state.repos.archives.list_all().await {
             Ok(archives) => Some(json!(archives
                 .into_iter()
-                .map(|a| json!({ "id": a.id, "tags": a.tags }))
+                .map(|a| json!({ "id": a.id, "tags": a.tags.as_string() }))
                 .collect::<Vec<_>>())),
             Err(_) => None,
         },
@@ -1614,7 +1620,7 @@ async fn script_tag_updates(state: &AppState, data: &Value) {
             .repos
             .archives
             .update(&lanrurugi_core::ids::ArchiveId(id.to_string()), |archive| {
-                archive.tags = tags.to_string();
+                archive.tags.set_from(tags);
             })
             .await;
     }
@@ -1733,10 +1739,30 @@ fn skip_metadata_plugin(namespace: &str, skip: Option<&str>) -> bool {
 /// `skip` names the one plugin that must not run: the metadata plugin whose output the queue item
 /// already carries from start time (spec 029 FR-005). Every other enabled plugin still runs —
 /// they cover different sites, and a different plugin may well describe this archive better.
+/// Namespaces the scanner owns rather than a plugin or a person (`source:` binds the archive to a
+/// site, the other two are scan stamps). "Only overwrite the automatic tags" must not take these
+/// away: without `source:` the archive can never be scraped again.
+#[cfg(test)]
+mod system_tag_tests {
+    use super::is_system_tag;
+
+    #[test]
+    fn scanner_owned_namespaces_are_system_tags() {
+        assert!(is_system_tag("source:e-hentai.org/g/1/a"));
+        assert!(is_system_tag("date_added:1700000000"));
+        assert!(is_system_tag(" timestamp:1700000000"));
+        assert!(is_system_tag("Source:x"), "namespace case must not matter");
+        assert!(!is_system_tag("female:stockings"));
+        assert!(!is_system_tag("sourcecode"));
+        assert!(!is_system_tag("source"));
+    }
+}
+
 pub async fn run_enabled_metadata_plugins_on_archive(
     state: &AppState,
     archive_id: &str,
     skip: Option<&str>,
+    replace_auto: bool,
 ) -> AutoPluginSummary {
     let mut summary = AutoPluginSummary {
         successes: 0,
@@ -1783,6 +1809,31 @@ pub async fn run_enabled_metadata_plugins_on_archive(
     // Likewise one config read for the whole loop rather than two `HGETALL`s per plugin.
     let config = PluginRunConfig::read(state).await;
 
+    // "Only overwrite the plugin-added tags": strip them once, before the chain runs, so every
+    // plugin in it starts from the same tag list and the run ends with exactly what they return.
+    // What survives is the record's own marks — the tags a person typed — plus the scanning facts
+    // (`source:`/`date_added:`/`timestamp:`) nobody types, which are protected by namespace.
+    if replace_auto {
+        let stripped = state
+            .repos
+            .archives
+            .update_then(
+                &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
+                |archive| {
+                    // A hand-typed tag is kept; plugin output goes, except the system namespaces,
+                    // which are never a plugin's to delete even though they are plugin-added.
+                    archive
+                        .tags
+                        .retain(|tag| tag.is_manual || is_system_tag(&tag.tag));
+                },
+                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
+            )
+            .await;
+        if let Err(e) = stripped {
+            tracing::warn!(%archive_id, error = %e, "failed to strip the archive's automatic tags");
+        }
+    }
+
     for (ns, info) in namespaces {
         if skip_metadata_plugin(&ns, skip) {
             tracing::debug!(%archive_id, plugin = %ns, "skipping the metadata plugin whose output the queue item already applied");
@@ -1811,7 +1862,11 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         args.insert("settings".to_string(), config.settings.clone());
         args.insert(
             "existing_tags".to_string(),
-            json!(archive.as_ref().map(|a| a.tags.clone()).unwrap_or_default()),
+            // Plugins read the comma string (`existing_tags?: string`), not the stored records.
+            json!(archive
+                .as_ref()
+                .map(|a| a.tags.as_string())
+                .unwrap_or_default()),
         );
         args.insert(
             "archive_title".to_string(),
@@ -1891,15 +1946,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                     // `set_tags($id, $newtags, 1)`'s append+dedupe semantics (`Utils/Database.pm`):
                     // new tags go after the existing ones, first occurrence wins.
                     if let Some(new_tags) = &new_tags {
-                        let mut seen = std::collections::HashSet::new();
-                        let merged: Vec<&str> = archive
-                            .tags
-                            .split(',')
-                            .chain(new_tags.split(','))
-                            .map(str::trim)
-                            .filter(|t| !t.is_empty() && seen.insert(*t))
-                            .collect();
-                        archive.tags = merged.join(",");
+                        archive.tags.merge_from(new_tags);
                     }
                     if let Some(title) = new_title {
                         archive.title = title.to_string();
@@ -1913,12 +1960,8 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                         }
                         // The mark points at a `source:` tag, so the tag has to exist.
                         let tag = format!("source:{primary}");
-                        if !archive.tags.split(',').any(|t| t.trim() == tag) {
-                            archive.tags = if archive.tags.is_empty() {
-                                tag
-                            } else {
-                                format!("{},{tag}", archive.tags)
-                            };
+                        if !archive.tags.contains(&tag) {
+                            archive.tags.merge_from(&tag);
                         }
                     }
                 },
@@ -1939,6 +1982,8 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             Ok(None) => summary.failures += 1,
             Ok(Some(archive)) => {
                 summary.successes += 1;
+                // Nothing to record: a plugin never marks what it adds, so every tag it
+                // contributes is automatic by construction.
                 if declared_primary.is_some() {
                     crate::download_sources::sync_sidecar_primary(state, &archive).await;
                 }
@@ -1979,7 +2024,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             let state = state.clone();
             let archive_id = archive_id.to_string();
             let title = archive.title.clone();
-            let tags = archive.tags.clone();
+            let tags = archive.tags.as_string();
             tokio::spawn(async move {
                 crate::artist_backfill::backfill_artist_tag(&state, &archive_id, &title, &tags)
                     .await;
@@ -2064,7 +2109,7 @@ async fn use_plugin_sync(
         "existing_tags".to_string(),
         json!(queried_archive
             .as_ref()
-            .map(|a| a.tags.clone())
+            .map(|a| a.tags.as_string())
             .unwrap_or_default()),
     );
     args.insert(
@@ -2254,8 +2299,8 @@ async fn newest_superseded_in_library(state: &AppState, new_ids: &[String]) -> V
     let mut held_by_source: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     for archive in &archives {
-        for tag in archive.tags.split(',') {
-            if let Some(source) = tag.trim().strip_prefix("source:") {
+        for tag in archive.tags.iter() {
+            if let Some(source) = tag.tag.strip_prefix("source:") {
                 held_by_source
                     .entry(source.trim().to_string())
                     .or_insert_with(|| archive.id.to_string());
@@ -3040,6 +3085,14 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                 };
                 match outcome {
                     Ok(ids) => {
+                        // Still hidden (`ingest_downloaded_file_held`). Published after the
+                        // superseded revisions below have handed over their bookmarks, stamps and
+                        // reading position, so nobody opens the new revision without them (031);
+                        // on any early exit, as these guards drop.
+                        let hidden: Vec<crate::visibility::PendingGuard> = ids
+                            .iter()
+                            .map(|id| crate::visibility::PendingGuard::new(&state_for_task, id))
+                            .collect();
                         // The revision chain this download came with, onto the archives it became —
                         // before the sweep below, which reads it from there. Every later "is this
                         // candidate an older revision of something we hold?" is then answerable
@@ -3113,7 +3166,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                     .and_then(|archive| {
                                         crate::subscriptions::api::archive_source(
                                             archive.primary_source.as_deref(),
-                                            &archive.tags,
+                                            &archive.tags.as_string(),
                                         )
                                     })
                                     .unwrap_or_else(|| source_url.to_string());
@@ -3142,7 +3195,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         "title": archive.title,
                                         "source": crate::subscriptions::api::archive_source(
                                             archive.primary_source.as_deref(),
-                                            &archive.tags,
+                                            &archive.tags.as_string(),
                                         ),
                                         "file": archive.file,
                                     })
@@ -3154,6 +3207,19 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                             )
                             .await;
+                            // The newer revision takes its tankoubon slots first: the delete
+                            // below would otherwise drop the member (or a tank it alone was in).
+                            if let Some(new_id) = ids.first() {
+                                crate::tank_members::replace_member(
+                                    &state_for_task,
+                                    &lanrurugi_core::ids::ArchiveId(superseded.clone()),
+                                    &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                )
+                                .await;
+                                // An automatic update follows the work to its newer revision.
+                                crate::auto_update::carry(&state_for_task, &superseded, new_id)
+                                    .await;
+                            }
                             // Full user-delete path (file, search index, thumbnails, ...), not a
                             // bare record removal.
                             match crate::archives::purge_one_archive(
@@ -3194,18 +3260,46 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         )
                                         .await;
                                     }
-                                    replaced.extend(retired);
+                                    let mut retired = retired;
                                     if let (Some(carryover), Some(new_id)) = (carryover, ids.first())
-                                    {
-                                        crate::revision_carryover::apply(
+                                        && let Some(report) = crate::revision_carryover::apply(
                                             &state_for_task,
                                             carryover,
                                             &lanrurugi_core::ids::ArchiveId(new_id.clone()),
                                         )
-                                        .await;
+                                        .await
+                                        && let Some(Value::Object(entry)) = retired.as_mut()
+                                    {
+                                        // What moved and what was dropped, readable from the
+                                        // replacement's activity record (#435).
+                                        entry.insert("carryover".into(), json!(report));
                                     }
+                                    replaced.extend(retired);
                                 }
                             }
+                        }
+                        // Marked for `is:updated` before it becomes visible, so the search agrees
+                        // with the replacement from the first moment the archive can be found.
+                        if !replaced.is_empty()
+                            && let Some(new_id) = ids.first()
+                        {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            if let Err(e) = state_for_task
+                                .repos
+                                .archives
+                                .update(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
+                                    a.replaced_at = Some(now)
+                                })
+                                .await
+                            {
+                                tracing::warn!(archive_id = %new_id, error = %e, "could not mark an archive as an update of an older revision");
+                            }
+                        }
+                        for guard in hidden {
+                            guard.publish().await;
                         }
                         // One "replaced" record rather than an ingest and an unrelated-looking
                         // delete: the retired revisions go onto the new revision's ingest entry.
@@ -3818,7 +3912,7 @@ pub(crate) async fn pick_redownload_source(
     state: &AppState,
     archive: &lanrurugi_core::entities::Archive,
 ) -> Option<(String, String)> {
-    let sources = source_urls(&archive.tags);
+    let sources = source_urls(&archive.tags.as_string());
     if sources.is_empty() {
         return None;
     }
@@ -4117,12 +4211,8 @@ pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, meta
             |archive| {
                 // `seen` starts from the archive's own tags and then absorbs each accepted input
                 // tag, so a duplicated value inside `metadata_tags` is written once, not twice.
-                let mut seen: std::collections::HashSet<String> = archive
-                    .tags
-                    .split(',')
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect();
+                let mut seen: std::collections::HashSet<String> =
+                    archive.tags.iter().map(|t| t.tag.clone()).collect();
                 let new_tags: Vec<&str> = metadata_tags
                     .split(',')
                     .map(|t| t.trim())
@@ -4131,11 +4221,9 @@ pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, meta
                 if new_tags.is_empty() {
                     return;
                 }
-                archive.tags = if archive.tags.is_empty() {
-                    new_tags.join(", ")
-                } else {
-                    format!("{}, {}", archive.tags, new_tags.join(", "))
-                };
+                for tag in &new_tags {
+                    archive.tags.merge_from(tag);
+                }
             },
             // Re-indexed under the lock, so the new tags are searchable immediately and in order.
             |old, new| crate::archives::reindex_title_and_tags(state, old, new),
@@ -4504,7 +4592,10 @@ async fn run_managed_downloads(
         .await;
     crate::diagnostics::download_trace::phase(&job_id, lanrurugi_core::jobs::PHASE_INGEST);
 
+    // Held hidden: the caller publishes once the revisions they replace have handed over their
+    // bookmarks and stamps (031). A failure before that publishes them as these guards drop.
     let mut archive_ids = Vec::new();
+    let mut held: Vec<crate::visibility::PendingGuard> = Vec::new();
     if should_bundle {
         let bundle_filename =
             crate::download_manager::bundle::bundle_archive_filename(&plugin_namespace);
@@ -4515,9 +4606,14 @@ async fn run_managed_downloads(
         )
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
-        let ingest_result =
-            ingest_downloaded_file(&state, &bundled, overwrite, Some(source_url), queue_item_id)
-                .await;
+        let ingest_result = ingest_downloaded_file_held(
+            &state,
+            &bundled,
+            overwrite,
+            Some(source_url),
+            queue_item_id,
+        )
+        .await;
         crate::download_queue::keep_failed_download(
             &state,
             queue_item_id,
@@ -4543,10 +4639,14 @@ async fn run_managed_downloads(
             let _ = crate::categories::add_archive_to_category(&state, catid, &ingested.archive_id)
                 .await;
         }
+        held.push(crate::visibility::PendingGuard::new(
+            &state,
+            &ingested.archive_id,
+        ));
         archive_ids.push(ingested.archive_id);
     } else {
         for downloaded_result in downloaded_files {
-            let ingest_result = ingest_downloaded_file(
+            let ingest_result = ingest_downloaded_file_held(
                 &state,
                 &downloaded_result,
                 overwrite,
@@ -4580,8 +4680,16 @@ async fn run_managed_downloads(
                     crate::categories::add_archive_to_category(&state, catid, &ingested.archive_id)
                         .await;
             }
+            held.push(crate::visibility::PendingGuard::new(
+                &state,
+                &ingested.archive_id,
+            ));
             archive_ids.push(ingested.archive_id);
         }
+    }
+    // Success: publication passes to the caller, which guards these ids again itself.
+    for guard in held {
+        guard.hand_over();
     }
     // Remember which archive this source URL produced, so re-adding the same URL is refused
     // before another whole download rather than discovered after hashing it (020 makes the bytes
@@ -5202,6 +5310,7 @@ pub(crate) mod tests {
             library: crate::LibraryPaths {
                 archive_dir: std::env::temp_dir(),
                 thumb_dir: std::env::temp_dir(),
+                cache_dir: std::env::temp_dir(),
                 temp_dir: std::env::temp_dir(),
                 log_dir: None,
             },

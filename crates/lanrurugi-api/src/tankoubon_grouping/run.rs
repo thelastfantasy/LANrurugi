@@ -409,7 +409,7 @@ async fn run_once(
         else {
             continue;
         };
-        tags_by_id.insert(id.clone(), archive.tags.clone());
+        tags_by_id.insert(id.clone(), archive.tags.as_string());
         titles_by_id.insert(id.clone(), archive.title.clone());
         match state.recommend_cache.get_vector(id).await {
             Ok(Some((cached_title, vector))) if cached_title == archive.title => {
@@ -443,7 +443,7 @@ async fn run_once(
             let member = member_id.as_str().to_string();
             tags_by_id
                 .entry(member.clone())
-                .or_insert_with(|| archive.tags.clone());
+                .or_insert_with(|| archive.tags.as_string());
             titles_by_id
                 .entry(member.clone())
                 .or_insert_with(|| archive.title.clone());

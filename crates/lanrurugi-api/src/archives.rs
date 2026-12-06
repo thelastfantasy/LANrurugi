@@ -97,7 +97,7 @@ pub(crate) fn effective_isnew(a: &lanrurugi_core::entities::Archive, mode: &str)
                 // Unknown mode — fall back to showing the badge rather than silently hiding it.
                 return true;
             };
-            let Some(added) = a.tags.split(',').find_map(|t| {
+            let Some(added) = a.tags.as_string().split(',').find_map(|t| {
                 t.trim()
                     .strip_prefix("date_added:")
                     .and_then(|v| v.parse::<u64>().ok())
@@ -184,7 +184,7 @@ impl From<&Archive> for ArchiveMetadataJson {
             arcid: a.id.to_string(),
             title: a.title.clone(),
             filename: a.name.clone(),
-            tags: a.tags.clone(),
+            tags: a.tags.as_string(),
             summary: (!a.summary.is_empty()).then(|| a.summary.clone()),
             isnew: a.isnew,
             extension: a.extension(),
@@ -222,7 +222,7 @@ impl From<Archive> for ArchiveMetadataJson {
             summary: (!a.summary.is_empty()).then_some(a.summary),
             title: a.title,
             filename: a.name,
-            tags: a.tags,
+            tags: a.tags.as_string(),
             toc: a
                 .toc
                 .into_iter()
@@ -318,7 +318,7 @@ async fn list_archives(State(state): State<AppState>) -> Response {
             // first — this is the one page in the app that reads `GET /archives` directly rather
             // than going through `/search`'s own `sortby` param (issue #63's own follow-on), so it
             // has to reproduce that ordering itself rather than getting it for free.
-            archives.sort_by_key(|a| std::cmp::Reverse(parse_date_added(&a.tags)));
+            archives.sort_by_key(|a| std::cmp::Reverse(parse_date_added(&a.tags.as_string())));
             let json: Vec<ArchiveMetadataJson> = archives.into_iter().map(Into::into).collect();
             axum::Json(json).into_response()
         }
@@ -337,7 +337,7 @@ async fn untagged_archives(State(state): State<AppState>) -> Response {
             let untagged: Vec<String> = archives
                 .into_iter()
                 .filter(|a| !pending.contains(a.id.as_str()))
-                .filter(|a| !has_meaningful_tags(&a.tags))
+                .filter(|a| !has_meaningful_tags(&a.tags.as_string()))
                 .map(|a| a.id.into_string())
                 .collect();
             axum::Json(untagged).into_response()
@@ -429,8 +429,49 @@ async fn get_archive_metadata(
         return not_found("get_archive_metadata", format!("{id} does not exist."));
     }
     match crate::search::resolve_search_entry(&state, id.as_str()).await {
-        Some(json) => axum::Json(json).into_response(),
+        Some(mut json) => {
+            // Which tags a person typed rather than a metadata plugin — the editor's "only
+            // overwrite the plugin-added tags" and its clear action both need this. The record
+            // stores the mark on each tag, while every other caller of this endpoint (and of the
+            // search entry behind it) still expects `tags` as the comma string, so the marks come
+            // back as this one extra field. A `TANK_` aggregate has no record of its own, so it
+            // never carries the field.
+            if !id.as_str().starts_with("TANK_")
+                && let Some(map) = json.as_object_mut()
+                && let Ok(Some(archive)) = state.repos.archives.get(&id).await
+            {
+                let mut names = archive.tags.manual_names();
+                names.sort_unstable();
+                map.insert(
+                    "manual_tags".to_string(),
+                    serde_json::Value::String(names.join(",")),
+                );
+            }
+            axum::Json(json).into_response()
+        }
         None => not_found("get_archive_metadata", format!("{id} does not exist.")),
+    }
+}
+
+/// An archive's hand-typed tags as they stand now, sorted and comma-joined — the `manual_tags`
+/// field of the auto-plugin response, `""` when nothing is marked.
+pub(crate) async fn current_manual_tags(state: &AppState, id: &str) -> String {
+    match state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(id.to_string()))
+        .await
+    {
+        Ok(Some(archive)) => {
+            let mut names = archive.tags.manual_names();
+            names.sort_unstable();
+            names.join(",")
+        }
+        Ok(None) => String::new(),
+        Err(e) => {
+            tracing::warn!(%id, error = %e, "failed to read the archive's manual tag marks");
+            String::new()
+        }
     }
 }
 
@@ -568,11 +609,22 @@ pub(crate) async fn purge_one_archive(
                 &state.equivalence,
                 id,
                 &archive.title,
-                &archive.tags,
+                &archive.tags.as_string(),
             )
             .await
             {
                 tracing::warn!(%id, error = %e, "failed to remove deleted archive from search index");
+            }
+            if !archive.summary.is_empty()
+                && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+                    &state.redis.search,
+                    &state.equivalence,
+                    id,
+                    &archive.summary,
+                )
+                .await
+            {
+                tracing::warn!(%id, error = %e, "failed to remove deleted archive summary search index");
             }
             if let Err(e) = state.recommend_cache.delete_for(id.as_str()).await {
                 tracing::warn!(%id, error = %e, "failed to remove deleted archive from recommendation cache");
@@ -705,6 +757,8 @@ pub(crate) async fn purge_one_archive(
                 }
                 let pages_dir = state.library.thumb_dir.join(shard).join(id.as_str());
                 let _ = tokio::fs::remove_dir_all(&pages_dir).await;
+                lanrurugi_scanner::fingerprints::FingerprintStore::new(&state.library.cache_dir)
+                    .remove(id.as_str());
             }
             DeleteOneOutcome::Deleted {
                 filename: archive.name,
@@ -1185,7 +1239,7 @@ pub(crate) async fn serve_archive_download(
         // build is started and the request waits for it, which a download manager sees as a slow
         // first response rather than an error it has to retry blindly.
         if range.is_some() {
-            begin_repack(cache.clone(), job);
+            drop(begin_repack(cache.clone(), job));
             if !wait_repack(&cache, REPACK_WAIT).await {
                 return repack_pending();
             }
@@ -1361,7 +1415,8 @@ impl Repack {
             key.push('\u{1e}');
         }
         if let Self::Tankoubon { tank, .. } = self {
-            key.insert_str(0, &format!("{tank}\u{1e}"));
+            // The naming version: bump it when entry names change, so a cached zip is rebuilt.
+            key.insert_str(0, &format!("{tank}\u{1e}names-2\u{1e}"));
         }
         let digest = blake3::hash(key.as_bytes());
         digest.to_hex().to_string()
@@ -1448,7 +1503,9 @@ pub(crate) async fn wait_repack(cache: &std::path::Path, limit: std::time::Durat
 }
 
 /// Answers with the staging file as it grows, so the first byte leaves before the archive is done.
-/// The staging file is renamed on completion, which is the signal that nothing more is coming.
+/// The staging file is renamed on completion, which is the signal that nothing more is coming. A
+/// build that ends without the finished file ends the body in an error, so the client sees a failed
+/// download rather than a truncated or empty file that looks complete.
 pub(crate) fn follow_repack(
     cache: std::path::PathBuf,
     job: Repack,
@@ -1456,73 +1513,102 @@ pub(crate) fn follow_repack(
     content_type: &'static str,
 ) -> Response {
     let staging = cache.with_extension("part");
-    begin_repack(cache.clone(), job);
+    let build = begin_repack(cache.clone(), job);
     struct Follow {
         staging: std::path::PathBuf,
         target: std::path::PathBuf,
         file: Option<tokio::fs::File>,
-        /// Bytes already handed to the client; the final file is read from here once the build
-        /// finishes, so bytes written between the last read and the rename are not lost.
+        /// Whether `file` is the finished file, so its end is the end of the download.
+        finished: bool,
+        /// Bytes already handed to the client; the finished file is read from here, so bytes
+        /// written between the last read and the rename are not lost.
         pos: u64,
         idle: u32,
+        done: bool,
+        build: tokio::task::JoinHandle<()>,
+    }
+    /// 60 s without a byte: the build is not coming.
+    const MAX_IDLE: u32 = 600;
+    fn give_up(
+        mut state: Follow,
+        why: &str,
+    ) -> Option<(Result<axum::body::Bytes, std::io::Error>, Follow)> {
+        tracing::warn!(cache = %state.target.display(), "repackaged download ended early: {why}");
+        state.done = true;
+        Some((Err(std::io::Error::other(why.to_string())), state))
+    }
+    async fn open_finished(target: &std::path::Path, pos: u64) -> Option<tokio::fs::File> {
+        use tokio::io::AsyncSeekExt;
+        let mut file = tokio::fs::File::open(target).await.ok()?;
+        file.seek(std::io::SeekFrom::Start(pos)).await.ok()?;
+        Some(file)
     }
     let state = Follow {
         staging,
         target: cache,
         file: None,
+        finished: false,
         pos: 0,
         idle: 0,
+        done: false,
+        build,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         use tokio::io::AsyncReadExt;
         loop {
+            if state.done {
+                return None;
+            }
             if state.file.is_none() {
-                match tokio::fs::File::open(&state.staging).await {
-                    Ok(file) => state.file = Some(file),
-                    Err(_) => {
-                        // Not created yet, or already renamed: both are "ask again shortly".
-                        if state.target.is_file() {
-                            return None;
-                        }
-                        state.idle += 1;
-                        if state.idle > 600 {
-                            return None;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                // A build that finished before the first look is read from the finished file.
+                if let Some(file) = open_finished(&state.target, state.pos).await {
+                    state.file = Some(file);
+                    state.finished = true;
+                } else if let Ok(file) = tokio::fs::File::open(&state.staging).await {
+                    state.file = Some(file);
+                } else if state.build.is_finished() {
+                    // Looked at once more: the build may have finished since the first look.
+                    if let Some(file) = open_finished(&state.target, state.pos).await {
+                        state.file = Some(file);
+                        state.finished = true;
                         continue;
                     }
+                    return give_up(state, "the build failed");
+                } else {
+                    state.idle += 1;
+                    if state.idle > MAX_IDLE {
+                        return give_up(state, "the build never started");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
                 }
             }
             let mut buffer = vec![0u8; 64 * 1024];
-            match state
+            let read = state
                 .file
                 .as_mut()
                 .expect("opened above")
                 .read(&mut buffer)
-                .await
-            {
+                .await;
+            match read {
+                Ok(0) if state.finished => return None,
                 Ok(0) => {
-                    if state.target.is_file() {
-                        use tokio::io::AsyncSeekExt;
-                        let mut file = tokio::fs::File::open(&state.target).await.ok()?;
-                        file.seek(std::io::SeekFrom::Start(state.pos)).await.ok()?;
-                        match file.read(&mut buffer).await {
-                            Ok(0) => return None,
-                            Ok(read) => {
-                                buffer.truncate(read);
-                                state.pos += read as u64;
-                                state.file = Some(file);
-                                return Some((
-                                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)),
-                                    state,
-                                ));
-                            }
-                            Err(_) => return None,
+                    if let Some(file) = open_finished(&state.target, state.pos).await {
+                        state.file = Some(file);
+                        state.finished = true;
+                        continue;
+                    }
+                    if state.build.is_finished() {
+                        if let Some(file) = open_finished(&state.target, state.pos).await {
+                            state.file = Some(file);
+                            state.finished = true;
+                            continue;
                         }
+                        return give_up(state, "the build failed");
                     }
                     state.idle += 1;
-                    if state.idle > 600 {
-                        return None;
+                    if state.idle > MAX_IDLE {
+                        return give_up(state, "the build stalled");
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
@@ -1530,12 +1616,9 @@ pub(crate) fn follow_repack(
                     buffer.truncate(read);
                     state.pos += read as u64;
                     state.idle = 0;
-                    return Some((
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)),
-                        state,
-                    ));
+                    return Some((Ok(axum::body::Bytes::from(buffer)), state));
                 }
-                Err(_) => return None,
+                Err(_) => return give_up(state, "reading the build failed"),
             }
         }
     });
@@ -1550,13 +1633,14 @@ pub(crate) fn follow_repack(
         .into_response()
 }
 
-/// Starts the build in the background, for a range request that cannot wait for it.
-pub(crate) fn begin_repack(cache: std::path::PathBuf, job: Repack) {
+/// Starts the build in the background, for a range request that cannot wait for it. The handle
+/// finishes when the build has, whether or not it succeeded.
+pub(crate) fn begin_repack(cache: std::path::PathBuf, job: Repack) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if !ensure_repack(&cache, job).await {
             tracing::warn!(cache = %cache.display(), "a repackaged download could not be built");
         }
-    });
+    })
 }
 
 /// The answer for a range request that arrived while its file is still being built. Download
@@ -1734,9 +1818,13 @@ async fn inline_pdf(archive: &Archive) -> Response {
 /// `filename*` form when both are present, so a title like this nHentai archive's own Japanese
 /// name still round-trips correctly instead of being discarded down to the ASCII fallback.
 /// The `filename`/`filename*` pair both of this module's `Content-Disposition` builders need —
-/// ASCII fallback first, then the RFC 5987 extended form carrying the real name.
+/// ASCII fallback first, then the RFC 5987 extended form carrying the real name, after
+/// [`lanrurugi_core::filename::safe_filename`].
 pub(crate) fn disposition_filename(name: &str) -> String {
     use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+
+    let name = lanrurugi_core::filename::safe_filename(name);
+    let name = name.as_str();
 
     // RFC 5987's own `attr-char` grammar excludes everything not explicitly listed as safe —
     // simplest to encode via its complement (this set) rather than enumerate the safe list.
@@ -1787,15 +1875,14 @@ fn content_disposition_for(archive: &Archive) -> String {
 
 /// The stem a downloaded file gets. 020 keeps the original filename in `name` and the cleaned
 /// title in `title`, and the title is what the user sees — so the download is named after the
-/// title, with the filename as the fallback for a record that never got one. Path separators are
-/// folded to `_`: a metadata title like `Fate/stay night` must not create a directory on save.
+/// title, with the filename as the fallback for a record that never got one. `disposition_filename`
+/// makes it saveable.
 fn download_filename_stem(archive: &Archive) -> String {
-    let raw = if archive.title.trim().is_empty() {
-        &archive.name
+    if archive.title.trim().is_empty() {
+        archive.name.clone()
     } else {
-        &archive.title
-    };
-    raw.replace(['/', '\\'], "_")
+        archive.title.clone()
+    }
 }
 
 /// Canonical extension for a served image `Content-Type`, or `None` for anything this module can't
@@ -2283,20 +2370,49 @@ pub(crate) async fn get_archive_thumbnail(
 /// would otherwise hash identically and look like a 100% visual match.
 /// The archive's cover thumbnail as already stored, in any format; never generates one. For work
 /// over the whole library (the duplicate scan) that must not decode thousands of archive pages.
-pub(crate) async fn stored_cover_thumbnail(state: &AppState, id: &str) -> Option<bytes::Bytes> {
-    use lanrurugi_scanner::thumbnail::ThumbFormat;
-    if !is_valid_archive_id(id) {
-        return None;
-    }
-    for format in [ThumbFormat::Webp, ThumbFormat::Jpeg, ThumbFormat::Jxl] {
-        let Some(path) = thumbnail_disk_path(state, id, 0, format) else {
-            continue;
-        };
+/// Takes the thumbnail directory alone, so a `job-worker` child can call it too. Also returns the
+/// file's stamp ([`stored_cover_stamp_in`]), so a cache built from these bytes can tell later
+/// whether the cover changed.
+pub(crate) async fn stored_cover_with_stamp_in(
+    thumb_dir: &std::path::Path,
+    id: &str,
+) -> Option<(bytes::Bytes, String)> {
+    for path in cover_paths_in(thumb_dir, id) {
         if let Ok(contents) = tokio::fs::read(&path).await {
-            return Some(bytes::Bytes::from(contents));
+            let stamp = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .map(|m| file_stamp(&m))?;
+            return Some((bytes::Bytes::from(contents), stamp));
         }
     }
     None
+}
+
+/// The stored cover's length and mtime as one string, from the same file
+/// [`stored_cover_with_stamp_in`] would read; `None` without one. Blocking.
+pub(crate) fn stored_cover_stamp_in(thumb_dir: &std::path::Path, id: &str) -> Option<String> {
+    cover_paths_in(thumb_dir, id)
+        .into_iter()
+        .find_map(|path| std::fs::metadata(path).ok())
+        .map(|m| file_stamp(&m))
+}
+
+fn cover_paths_in(thumb_dir: &std::path::Path, id: &str) -> Vec<std::path::PathBuf> {
+    use lanrurugi_scanner::thumbnail::ThumbFormat;
+    [ThumbFormat::Webp, ThumbFormat::Jpeg, ThumbFormat::Jxl]
+        .into_iter()
+        .filter_map(|format| thumbnail_path_in(thumb_dir, id, 0, format))
+        .collect()
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{}-{mtime}", meta.len())
 }
 
 pub(crate) fn is_placeholder_thumbnail(bytes: &[u8]) -> bool {
@@ -2374,20 +2490,26 @@ fn thumbnail_disk_path(
     page: u32,
     format: lanrurugi_scanner::thumbnail::ThumbFormat,
 ) -> Option<std::path::PathBuf> {
+    thumbnail_path_in(&state.library.thumb_dir, id, page, format)
+}
+
+/// Where a thumbnail lives under `thumb_dir`: page 0 is the cover.
+fn thumbnail_path_in(
+    thumb_dir: &std::path::Path,
+    id: &str,
+    page: u32,
+    format: lanrurugi_scanner::thumbnail::ThumbFormat,
+) -> Option<std::path::PathBuf> {
     if !is_valid_archive_id(id) {
         return None;
     }
     let shard = &id[0..2];
     Some(if page == 0 {
-        state
-            .library
-            .thumb_dir
+        thumb_dir
             .join(shard)
             .join(format!("{id}.{}", format.extension()))
     } else {
-        state
-            .library
-            .thumb_dir
+        thumb_dir
             .join(shard)
             .join(id)
             .join(format!("{page}.{}", format.extension()))
@@ -2816,17 +2938,6 @@ async fn regen_thumbs(
             )
         }
     };
-    let thumb_settings = match state.redis.config.get().await {
-        Ok(mut conn) => lanrurugi_scanner::thumbnail::read_settings(&mut conn).await,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "regen_thumbnails",
-                e.to_string(),
-            )
-        }
-    };
-
     // Recorded here (the manually-triggered `POST /regen_thumbs` entry point), not inside
     // `spawn_regen_thumbnails_job` itself — that function is shared with `settings::put_settings`'s
     // own `enablewebp`-change codepath, whose regeneration is a side effect of a `settings.update`
@@ -2846,7 +2957,7 @@ async fn regen_thumbs(
     )
     .await;
 
-    let job_id = spawn_regen_thumbnails_job(&state, archives, thumb_settings, params.force).await;
+    let job_id = spawn_regen_thumbnails_job(&state, params.force).await;
 
     axum::Json(json!({
         "operation": "regen_thumbnails",
@@ -2856,132 +2967,153 @@ async fn regen_thumbs(
     .into_response()
 }
 
-/// Shared regen-thumbnails job body: used by [`regen_thumbs`] and by `settings::put_settings`
-/// when `enablewebp` changes (a format switch must regenerate every thumbnail so the library
-/// stays in a single, uniform format rather than a jpg/webp mix). `force=true` regenerates every
-/// archive's thumbnail unconditionally, matching `regen_thumbs`'s own `force` query param; a
-/// format-switch caller always passes `true` since a fresh-format thumbnail never already exists
-/// at the new path the first time around.
-pub async fn spawn_regen_thumbnails_job(
-    state: &AppState,
-    archives: Vec<Archive>,
-    thumb_settings: lanrurugi_scanner::thumbnail::ThumbSettings,
-    force: bool,
-) -> String {
-    let thumb_dir = state.library.thumb_dir.clone();
-    let jobs = state.jobs.clone();
-    let job_id = jobs.create("regen_thumbnails").await;
-    let job_id_for_task = job_id.clone();
-    let archive_repo = state.repos.archives.clone();
-    let state_for_failures = state.clone();
-
+/// Shared regen-thumbnails job: used by [`regen_thumbs`] and by `settings::put_settings` when
+/// `enablewebp` changes (a format switch must regenerate every thumbnail so the library stays in a
+/// single format). `force=true` regenerates every archive's thumbnail unconditionally. The work runs
+/// in a `job-worker` child (032), which reads the archive list and thumbnail settings itself.
+pub async fn spawn_regen_thumbnails_job(state: &AppState, force: bool) -> String {
+    let job_id = state.jobs.create("regen_thumbnails").await;
+    let job = job_id.clone();
+    let state = state.clone();
     tokio::spawn(async move {
-        jobs.mark_active(&job_id_for_task).await;
-        let total = archives.len().max(1);
-
-        // This job *is* the admin's "try everything again": an archive blacklisted for a file
-        // that has since been fixed would otherwise stay invisible forever, since the blacklist's
-        // own invalidation (a changed size/mtime) only triggers on the next read attempt.
-        crate::thumbnail_failures::clear_all(&state_for_failures).await;
-
-        // Which archives actually need a freshly generated cover (force, or the file for the
-        // *current* format doesn't exist yet) — only these pay the CPU-heavy decode/resize/encode
-        // cost below. `regen_jobs` keeps each one's index into `archives` so results can be
-        // zipped back in the sequential pass afterward; every other archive is a no-op there.
-        let mut regen_jobs: Vec<(usize, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
-        for (i, archive) in archives.iter().enumerate() {
-            let shard = &archive.id[0..2.min(archive.id.len())];
-            let output = thumb_dir.join(shard).join(format!(
-                "{}.{}",
-                archive.id,
-                thumb_settings.format.extension()
-            ));
-            if force || !output.exists() {
-                regen_jobs.push((i, std::path::PathBuf::from(&archive.file), output));
-            }
+        state.jobs.mark_active(&job).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let report = crate::job_worker::job_progress(&state, &job);
+        let in_process_report = report.clone();
+        let params = json!({ "force": force });
+        let in_process_params = params.clone();
+        let cancel_ref = &cancel;
+        let result = crate::job_worker::run_job(
+            &state,
+            crate::job_worker::JobKind::ThumbnailRegen,
+            params,
+            &cancel,
+            crate::job_worker::on_progress(report),
+            |ctx| async move {
+                regen_thumbnails_job(&ctx, cancel_ref, in_process_report, in_process_params).await
+            },
+        )
+        .await;
+        match result {
+            Ok(result) => state.jobs.finish(&job, result).await,
+            Err(e) => state.jobs.fail(&job, e).await,
         }
+        lanrurugi_core::memory::release_free_heap_soon("thumbnail regeneration finished");
+    });
+    job_id
+}
 
-        // Decode/resize/encode every needed cover in one batch, spread across rayon's whole
-        // thread pool, instead of one `spawn_blocking` round-trip per archive run sequentially —
-        // this job runs library-wide (every automatic `enablewebp` toggle triggers it), so this is
-        // the highest-impact place in the codebase for constitution Principle III's "off the
-        // async reactor" requirement to also mean genuine parallelism, not just serialized
-        // off-reactor dispatch.
-        let job_inputs: Vec<(std::path::PathBuf, usize, std::path::PathBuf)> = regen_jobs
+/// How many archives one rendering batch covers: large enough to keep the worker pool busy, small
+/// enough that progress moves and a stop is noticed.
+const REGEN_BATCH: usize = 128;
+
+/// The regen-thumbnails job body, run in a `job-worker` child or in this process.
+pub(crate) async fn regen_thumbnails_job(
+    ctx: &crate::job_worker::JobContext,
+    cancel: &tokio_util::sync::CancellationToken,
+    progress: impl Fn(usize, usize),
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let force = params
+        .get("force")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let archives = ctx
+        .repos
+        .archives
+        .list_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    let thumb_settings = {
+        let mut conn = ctx.redis.config.get().await.map_err(|e| e.to_string())?;
+        lanrurugi_scanner::thumbnail::read_settings(&mut conn).await
+    };
+    let thumb_dir = &ctx.library.thumb_dir;
+    let total = archives.len();
+
+    // This job *is* the admin's "try everything again": an archive blacklisted for a file that has
+    // since been fixed would otherwise stay invisible, since the blacklist's own invalidation (a
+    // changed size/mtime) only triggers on the next read attempt.
+    crate::thumbnail_failures::clear_all(&ctx.redis.config).await;
+
+    let mut done = 0;
+    for batch in archives.chunks(REGEN_BATCH) {
+        if cancel.is_cancelled() {
+            return Err("thumbnail regeneration stopped".to_string());
+        }
+        // Only archives that need a fresh cover (force, or none in the current format yet) pay the
+        // decode/resize/encode cost; the batch is spread across the capped worker pool.
+        let needed: Vec<(&Archive, std::path::PathBuf)> = batch
             .iter()
-            .map(|(_, path, output)| (path.clone(), 1, output.clone()))
+            .filter_map(|archive| {
+                let shard = &archive.id[0..2.min(archive.id.len())];
+                let output = thumb_dir.join(shard).join(format!(
+                    "{}.{}",
+                    archive.id,
+                    thumb_settings.format.extension()
+                ));
+                (force || !output.exists()).then_some((archive, output))
+            })
             .collect();
-        let results = match lanrurugi_scanner::thumbnail::generate_batch(
-            job_inputs,
+        let inputs: Vec<(std::path::PathBuf, usize, std::path::PathBuf)> = needed
+            .iter()
+            .map(|(archive, output)| (std::path::PathBuf::from(&archive.file), 1, output.clone()))
+            .collect();
+        let results = lanrurugi_scanner::thumbnail::generate_batch(
+            inputs,
             thumb_settings.format,
             thumb_settings.quality,
         )
         .await
-        {
-            Ok(results) => results,
-            Err(e) => {
-                jobs.fail(&job_id_for_task, e.to_string()).await;
-                return;
-            }
-        };
-        let mut results_by_index: std::collections::HashMap<usize, _> = regen_jobs
-            .into_iter()
-            .map(|(i, ..)| i)
-            .zip(results)
-            .collect();
+        .map_err(|e| e.to_string())?;
 
-        for (i, archive) in archives.into_iter().enumerate() {
-            if let Some(result) = results_by_index.remove(&i) {
-                let shard = archive.id[0..2.min(archive.id.len())].to_string();
-                match result {
-                    Ok(thumbhash) => {
-                        // Only the hash: `archives` was listed before a library-wide render, and
-                        // writing those copies back would undo every edit made meanwhile.
-                        if let Err(e) = archive_repo
-                            .update(&archive.id, |a| a.thumbhash = thumbhash)
-                            .await
-                        {
-                            tracing::warn!(id = %archive.id, error = %e, "failed to persist regenerated thumbhash");
-                        }
-                        // Clean up sibling files left over in the *other* thumbnail format —
-                        // otherwise a stale jpg (or webp) from before a format switch lingers
-                        // forever and get_archive_thumbnail's probe order arbitrarily picks it.
-                        for other in lanrurugi_scanner::thumbnail::ThumbFormat::ALL {
-                            if other == thumb_settings.format {
-                                continue;
-                            }
-                            let stale = thumb_dir.join(&shard).join(format!(
-                                "{}.{}",
-                                archive.id,
-                                other.extension()
-                            ));
-                            let _ = tokio::fs::remove_file(stale).await;
-                        }
+        for ((archive, _), result) in needed.into_iter().zip(results) {
+            let shard = &archive.id[0..2.min(archive.id.len())];
+            match result {
+                Ok(thumbhash) => {
+                    // Only the hash: `archives` was listed before a library-wide render, and
+                    // writing those copies back would undo every edit made meanwhile.
+                    if let Err(e) = ctx
+                        .repos
+                        .archives
+                        .update(&archive.id, |a| a.thumbhash = thumbhash)
+                        .await
+                    {
+                        tracing::warn!(id = %archive.id, error = %e, "failed to persist regenerated thumbhash");
                     }
-                    Err(e) => {
-                        tracing::warn!(id = %archive.id, error = %e, "regen_thumbs failed for archive");
-                        // Same two-layer memory the on-demand path writes: a file that is broken
-                        // should not send every subsequent page load back through this parse.
-                        crate::thumbnail_failures::note_failure(
-                            &state_for_failures,
-                            &archive.id,
-                            0,
-                            std::path::Path::new(&archive.file),
-                            &e,
-                        )
-                        .await;
+                    // A stale cover in another format would otherwise linger and be picked by
+                    // the thumbnail probe order.
+                    for other in lanrurugi_scanner::thumbnail::ThumbFormat::ALL {
+                        if other == thumb_settings.format {
+                            continue;
+                        }
+                        let stale = thumb_dir.join(shard).join(format!(
+                            "{}.{}",
+                            archive.id,
+                            other.extension()
+                        ));
+                        let _ = tokio::fs::remove_file(stale).await;
                     }
                 }
+                Err(e) => {
+                    tracing::warn!(id = %archive.id, error = %e, "regen_thumbs failed for archive");
+                    // Same memory the on-demand path writes: a broken file should not send every
+                    // later page load back through this parse.
+                    crate::thumbnail_failures::note_failure_in(
+                        &ctx.redis.config,
+                        &archive.id,
+                        0,
+                        std::path::Path::new(&archive.file),
+                        &e,
+                    )
+                    .await;
+                }
             }
-            jobs.set_progress(&job_id_for_task, (i + 1) as f32 / total as f32)
-                .await;
         }
-        jobs.finish(&job_id_for_task, json!({ "regenerated": total }))
-            .await;
-        lanrurugi_core::memory::release_free_heap_soon("thumbnail regeneration finished");
-    });
-
-    job_id
+        done += batch.len();
+        progress(done, total);
+    }
+    Ok(json!({ "regenerated": total }))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -2989,6 +3121,23 @@ pub struct UpdateMetadataParams {
     title: Option<String>,
     tags: Option<String>,
     summary: Option<String>,
+    /// The tags a person typed, comma-separated. Clamped to what the record ends up carrying;
+    /// omitted keeps the stored marks wherever their tag still exists. Every other tag is
+    /// automatic.
+    manual_tags: Option<String>,
+    /// `tags` as a JSON array of strings, so a tag may hold a comma; wins over `tags`.
+    tag_list: Option<String>,
+    /// `manual_tags` as a JSON array of strings; wins over `manual_tags`.
+    manual_tag_list: Option<String>,
+}
+
+/// One of the `*_list` parameters: a JSON array of strings, or an error message naming it.
+fn parse_tag_list(name: &str, raw: Option<String>) -> Result<Option<Vec<String>>, String> {
+    raw.map(|raw| {
+        serde_json::from_str::<Vec<String>>(&raw)
+            .map_err(|_| format!("{name} must be a JSON array of strings"))
+    })
+    .transpose()
 }
 
 /// `PUT /archives/{id}/metadata` (US3): overwrites title/tags/summary and keeps the search
@@ -3015,13 +3164,25 @@ pub(crate) async fn reindex_title_and_tags(
     {
         tracing::warn!(%id, error = %e, "failed to update title search index");
     }
+    if old.summary != new.summary
+        && let Err(e) = lanrurugi_search::indexer::update_summary_index(
+            &state.redis.search,
+            &state.equivalence,
+            id,
+            &old.summary,
+            &new.summary,
+        )
+        .await
+    {
+        tracing::warn!(%id, error = %e, "failed to update summary search index");
+    }
     if old.tags != new.tags
         && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
             &state.redis.search,
             &state.equivalence,
             id,
-            &old.tags,
-            &new.tags,
+            &old.tags.as_string(),
+            &new.tags.as_string(),
         )
         .await
     {
@@ -3035,6 +3196,38 @@ async fn update_archive_metadata(
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<UpdateMetadataParams>,
 ) -> Response {
+    let UpdateMetadataParams {
+        title,
+        tags,
+        summary,
+        manual_tags,
+        tag_list,
+        manual_tag_list,
+    } = params;
+    // Both shapes become one list per field: a `*_list` as given, else the comma string split.
+    let split = |raw: Option<String>| {
+        raw.map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    let (tags, manual_tags) = match (
+        parse_tag_list("tag_list", tag_list),
+        parse_tag_list("manual_tag_list", manual_tag_list),
+    ) {
+        (Ok(list), Ok(manual_list)) => (
+            list.or_else(|| split(tags)),
+            manual_list.or_else(|| split(manual_tags)),
+        ),
+        (Err(message), _) | (_, Err(message)) => {
+            return error(StatusCode::BAD_REQUEST, "update_metadata", message);
+        }
+    };
+    let tags_given = tags.is_some();
+    let manual_given = manual_tags.is_some();
     // The values it replaced are read under the record's lock along with the change, so the tag
     // diff and the index updates below describe exactly this write.
     let mut before: Option<(String, String, String)> = None;
@@ -3049,27 +3242,50 @@ async fn update_archive_metadata(
             |archive| {
                 before = Some((
                     archive.title.clone(),
-                    archive.tags.clone(),
+                    archive.tags.as_string(),
                     archive.summary.clone(),
                 ));
-                if let Some(title) = params.title.filter(|t| !t.is_empty()) {
+                if let Some(title) = title.filter(|t| !t.is_empty()) {
                     archive.title = title;
                 }
-                if let Some(tags) = params.tags {
-                    archive.tags = tags;
+                if let Some(tags) = &tags {
+                    // `set_names` keeps the mark of every tag that survives the edit, so a plain
+                    // text edit cannot silently turn hand-typed tags back into plugin output.
+                    archive.tags.set_names(tags.clone());
                     // A hand-typed (or plugin-supplied) `source:` tag is the archive's origin, and
                     // the record's `primary_source` plus its sidecar copy are where a rebuild reads
                     // that from. Removing the tag deliberately does *not* clear `primary_source`:
                     // where an archive came from is history, not a live tag.
-                    if let Some(source) = crate::download_sources::source_tag_value(&archive.tags)
+                    if let Some(source) =
+                        crate::download_sources::source_tag_value(&archive.tags.as_string())
                         && archive.primary_source.as_deref() != Some(source.as_str())
                     {
                         archive.primary_source = Some(source);
                         source_changed = true;
                     }
                 }
-                if let Some(summary) = params.summary {
+                if let Some(summary) = summary {
                     archive.summary = summary;
+                }
+                // Where each tag came from: an explicit set from the client wins (it is the side
+                // that knows what a person typed), otherwise the marks already on the record
+                // stand — including for tags this edit did not touch. Both are clamped to the tags
+                // the record actually carries, so a deleted tag cannot keep counting as manual.
+                if tags_given || manual_given {
+                    let marked: std::collections::HashSet<String> = match &manual_tags {
+                        Some(explicit) => explicit
+                            .iter()
+                            .map(|t| t.trim().to_owned())
+                            .filter(|t| !t.is_empty())
+                            .collect(),
+                        None => archive
+                            .tags
+                            .manual_names()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    };
+                    archive.tags.set_marks_of(&marked);
                 }
             },
             |old, new| reindex_title_and_tags(&state, old, new),
@@ -3092,8 +3308,8 @@ async fn update_archive_metadata(
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .collect();
-            let new_tag_set: std::collections::HashSet<&str> = archive
-                .tags
+            let new_tags_string = archive.tags.as_string();
+            let new_tag_set: std::collections::HashSet<&str> = new_tags_string
                 .split(',')
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
@@ -5335,7 +5551,8 @@ async fn generate_page_thumbnails(
 /// Returns paginated page-metadata so the overview grid can load incrementally
 /// instead of rendering every cell at once (issue #71). Each entry carries the
 /// resolved `arcId` + `localPage` so the frontend can build the correct thumbnail
-/// URL even for a Tankoubon whose pages span multiple member archives.
+/// URL even for a Tankoubon whose pages span multiple member archives, and the page's entry `name`
+/// in its archive (patch pages included) for the overview's file-name view.
 #[derive(Debug, Deserialize)]
 struct PageThumbnailsQuery {
     from: Option<u32>,
@@ -5367,7 +5584,7 @@ async fn get_page_thumbnails(
         };
 
         let mut total = 0u32;
-        let mut member_page_counts: Vec<(ArchiveId, u32)> = Vec::new();
+        let mut member_page_counts: Vec<(ArchiveId, u32, Archive)> = Vec::new();
         for member_id in &tank.archives {
             // A Tankoubon can contain a mix of guest-visible and admin-only members; a guest must
             // not get thumbnails (or even a page-count contribution) for the hidden ones.
@@ -5376,7 +5593,7 @@ async fn get_page_thumbnails(
             }
             if let Ok(Some(archive)) = state.repos.archives.get(member_id).await {
                 let pc = archive.pagecount;
-                member_page_counts.push((member_id.clone(), pc));
+                member_page_counts.push((member_id.clone(), pc, archive));
                 total += pc;
             }
         }
@@ -5386,7 +5603,7 @@ async fn get_page_thumbnails(
         let mut pages: Vec<serde_json::Value> = Vec::new();
         let end = (from + count - 1).min(total);
         let mut global = 1u32;
-        for (arc_id, pc) in &member_page_counts {
+        for (arc_id, pc, archive) in &member_page_counts {
             let member_start = global;
             let member_end = global + pc - 1;
             global += pc;
@@ -5396,12 +5613,14 @@ async fn get_page_thumbnails(
             if overlap_start > overlap_end {
                 continue;
             }
+            let names = effective_page_names(archive).await.unwrap_or_default();
             for gp in overlap_start..=overlap_end {
                 let local_page = gp - member_start + 1;
                 pages.push(serde_json::json!({
                     "page": gp,
                     "arcId": arc_id,
                     "localPage": local_page,
+                    "name": names.get(local_page as usize - 1),
                 }));
                 if pages.len() >= count as usize {
                     break;
@@ -5446,20 +5665,10 @@ async fn get_page_thumbnails(
     // exists, leaving the overview grid unable to scroll to the patched-in pages at all. Real
     // disk I/O (`list_pages` + the patch-existence check), so run off the async reactor like every
     // other archive-format read in this file.
-    let archive_file = archive.file.clone();
-    let blake3 = archive.blake3.clone();
-    let total = match lanrurugi_core::concurrency::run_blocking(move || {
-        let path = std::path::Path::new(&archive_file);
-        let original = lanrurugi_scanner::archive_format::list_pages(path)?;
-        Ok::<usize, lanrurugi_scanner::archive_format::ArchiveFormatError>(
-            lanrurugi_scanner::patch::effective_pages(path, &original, blake3.as_deref()).len(),
-        )
-    })
-    .await
-    {
-        Ok(Ok(n)) => n as u32,
-        _ => archive.pagecount,
-    };
+    let names = effective_page_names(&archive).await;
+    let total = names
+        .as_ref()
+        .map_or(archive.pagecount, |names| names.len() as u32);
     let end = (from + count - 1).min(total);
     let pages: Vec<serde_json::Value> = (from..=end)
         .map(|p| {
@@ -5467,6 +5676,7 @@ async fn get_page_thumbnails(
                 "page": p,
                 "arcId": archive_id.0,
                 "localPage": p,
+                "name": names.as_ref().and_then(|names| names.get(p as usize - 1)),
             })
         })
         .collect();
@@ -5474,9 +5684,100 @@ async fn get_page_thumbnails(
     axum::Json(serde_json::json!({ "pages": pages, "total": total })).into_response()
 }
 
+/// Gives every archive stored without a `date_added:` one (its file's modification time), with the
+/// search index brought along. Runs on each start: every write fills it in by itself
+/// (`ArchiveRepository`), so this only meets records written by an older version or another client.
+pub async fn fill_missing_date_added(state: &AppState) {
+    let archives = match state.repos.archives.list_all().await {
+        Ok(archives) => archives,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list archives to fill in date_added");
+            return;
+        }
+    };
+    let mut filled = 0usize;
+    for archive in archives.iter().filter(|a| !a.tags.has_date_added()) {
+        let updated = state
+            .repos
+            .archives
+            .update_then(
+                &archive.id,
+                |_| {},
+                |old, new| reindex_title_and_tags(state, old, new),
+            )
+            .await;
+        if matches!(updated, Ok(Some(_))) {
+            filled += 1;
+        }
+    }
+    if filled > 0 {
+        tracing::info!(filled, "gave archives without a date_added one");
+    }
+}
+
+/// The archive's pages as the reader shows them — patch pages included — by entry name; `None`
+/// when the file cannot be listed.
+async fn effective_page_names(archive: &Archive) -> Option<Vec<String>> {
+    let archive_file = archive.file.clone();
+    let blake3 = archive.blake3.clone();
+    lanrurugi_core::concurrency::run_blocking(move || {
+        let path = std::path::Path::new(&archive_file);
+        let original = lanrurugi_scanner::archive_format::list_pages(path).ok()?;
+        Some(
+            lanrurugi_scanner::patch::effective_pages(path, &original, blake3.as_deref())
+                .iter()
+                .map(|page| page.entry_name().to_string())
+                .collect(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_followed_repack_delivers_the_whole_finished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.cbz");
+        std::fs::write(&member, vec![7u8; 300 * 1024]).unwrap();
+        let cache = dir.path().join("tankoubon-ok.zip");
+        let job = Repack::Tankoubon {
+            tank: "TANK_follow_ok".into(),
+            members: vec![crate::tankoubon_zip::MemberSource::File {
+                title: "one".into(),
+                path: member,
+            }],
+        };
+        let response = follow_repack(cache.clone(), job, "attachment".into(), "application/zip");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a complete body");
+        assert_eq!(body.as_ref(), std::fs::read(&cache).unwrap().as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_failed_repack_ends_the_body_in_an_error_not_an_empty_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("merged-broken.zip");
+        let job = Repack::Merged {
+            archive: dir.path().join("missing.zip"),
+            blake3: None,
+            patch: dir.path().join("missing.patch.zip"),
+        };
+        let started = std::time::Instant::now();
+        let response = follow_repack(cache.clone(), job, "attachment".into(), "application/zip");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+        assert!(
+            body.is_err(),
+            "a failed build must not look like a finished download"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!cache.exists());
+    }
 
     #[test]
     fn a_thumbnail_etag_is_stable_quoted_and_payload_dependent() {
@@ -5645,7 +5946,7 @@ mod tests {
             name: name.to_string(),
             title: title.to_string(),
             file: file.to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 0,
             pagecount: 0,
@@ -5656,6 +5957,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,

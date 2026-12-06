@@ -168,7 +168,7 @@ export function DiagnosticsPanel() {
           <label className="diag-field">
             <span>{t("diagnostics.maxBytes")}</span>
             <NumberInput
-              value={settings?.diagnostics_max_bytes ?? 536870912}
+              value={settings?.diagnostics_max_bytes ?? 67108864}
               min={1048576}
               onValueChange={(value) => update({ diagnostics_max_bytes: value })}
             />

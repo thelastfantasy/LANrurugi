@@ -7,6 +7,7 @@
 pub mod compare_cache;
 pub mod cover;
 pub mod decisions;
+pub mod deep;
 pub mod detect;
 pub mod model;
 pub mod patching;
@@ -22,7 +23,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use deadpool_redis::redis::AsyncCommands;
 use futures_util::StreamExt;
@@ -36,15 +37,14 @@ use crate::AppState;
 use model::{ArchiveMeta, DecisionRecord, GroupRecord};
 
 const GROUPS_KEY: &str = "LANRURUGI_DUP_GROUPS";
-const LEGACY_GROUPS_KEY: &str = "LRR_DUPLICATE_GROUPS";
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/database/duplicates", delete(clear_duplicates))
         .route(
-            "/database/duplicates",
-            get(get_duplicates).delete(clear_duplicates),
+            "/database/duplicates/scan",
+            post(scan_duplicates).delete(stop_duplicates),
         )
-        .route("/database/duplicates/scan", post(scan_duplicates))
         .route("/database/duplicates/events", get(scan_events))
         .route("/database/duplicates/groups", get(list_groups))
         .route("/database/duplicates/groups/{key}", get(group_detail))
@@ -63,6 +63,8 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize, Default)]
 struct ScanParams {
     threshold: Option<u32>,
+    /// `cover` (default) or `deep` (034).
+    mode: Option<scan::ScanMode>,
 }
 
 async fn scan_duplicates(
@@ -77,7 +79,15 @@ async fn scan_duplicates(
             "threshold must be between 0 and 7",
         );
     }
-    let Some(job_id) = scan::start_scan(&state, threshold).await else {
+    let mode = params.mode.unwrap_or_default();
+    if mode == scan::ScanMode::Deep && crate::storage_warnings::cache_work_held() {
+        return error(
+            StatusCode::CONFLICT,
+            "find_duplicates",
+            "the cache directory is not mounted; mount it or choose to go ahead first",
+        );
+    }
+    let Some(job_id) = scan::start_scan(&state, threshold, mode).await else {
         return error(
             StatusCode::CONFLICT,
             "find_duplicates",
@@ -88,13 +98,72 @@ async fn scan_duplicates(
     axum::Json(json!({"operation": "find_duplicates", "success": 1, "job": job_id})).into_response()
 }
 
-pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Result<usize, String> {
+/// `DELETE /database/duplicates/scan` — stops the running scan between covers; the groups stored so
+/// far stay.
+async fn stop_duplicates() -> Response {
+    axum::Json(
+        json!({ "operation": "find_duplicates_stop", "success": 1, "stopped": scan::stop_scan() }),
+    )
+    .into_response()
+}
+
+/// The message a scan stopped by its caller ends with; the server turns it into "cancelled" (or,
+/// when a restore was the reason, the restore message).
+pub(crate) const SCAN_CANCELLED: &str = "duplicate scan stopped";
+
+/// [`run_scan`] as a `job-worker` job: `params` carries the threshold and the mode.
+pub(crate) async fn scan_job(
+    ctx: &crate::job_worker::JobContext,
+    cancel: &tokio_util::sync::CancellationToken,
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let threshold = params
+        .get("threshold")
+        .and_then(|t| t.as_u64())
+        .map(|t| t as u32)
+        .unwrap_or(detect::DEFAULT_THRESHOLD);
+    let mode = params
+        .get("mode")
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let found = run_scan(ctx, threshold, mode, cancel, report).await?;
+    Ok(json!({ "groups_found": found }))
+}
+
+/// What a scan reports while it runs: a fraction for the Jobs page, its phase for the duplicates
+/// page, and a notice whenever the stored groups (`groups`) or anything else on that page
+/// (`changed`) changed. The server turns these into its own progress and page events.
+fn phase(
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
+    phase: scan::ScanPhase,
+    done: usize,
+    total: usize,
+) {
+    let phase = serde_json::to_value(phase)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    report(crate::job_worker::Message::Phase { phase, done, total });
+}
+
+fn notice(report: &(dyn Fn(crate::job_worker::Message) + Send + Sync), what: &str) {
+    report(crate::job_worker::Message::Notice(what.to_string()));
+}
+
+pub(crate) async fn run_scan(
+    ctx: &crate::job_worker::JobContext,
+    threshold: u32,
+    mode: scan::ScanMode,
+    cancel: &tokio_util::sync::CancellationToken,
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
+) -> Result<usize, String> {
     // A restore replaces the keyspace; stop before hashing covers into records that may not exist
     // afterwards.
-    if state.restore_gate.closed() {
-        return Err(lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE.to_string());
+    if cancel.is_cancelled() {
+        return Err(SCAN_CANCELLED.to_string());
     }
-    let archives = state
+    let archives = ctx
         .repos
         .archives
         .list_all()
@@ -103,7 +172,7 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
     // Only catalogued archives with a real file are candidates; an unfinished ingest has no cover,
     // and one still in its metadata run is not offered for deletion (spec 025). A record whose
     // `file` is a directory (seen on a real library: empty name, path ending in `/`) has no file.
-    let pending = crate::visibility::pending_ids(state).await;
+    let pending = crate::visibility::pending_ids_in(&ctx.redis.archive).await;
     let mut metas: Vec<ArchiveMeta> = archives
         .iter()
         .filter(|a| has_archive_file(&a.file) && a.pagecount > 0)
@@ -111,7 +180,7 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
         .map(|a| ArchiveMeta {
             id: a.id.as_str().to_string(),
             title: a.title.clone(),
-            tags: split_tags(&a.tags),
+            tags: split_tags(&a.tags.as_string()),
             pages: a.pagecount,
             size: a.arcsize,
         })
@@ -162,57 +231,92 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
             meta.pages += patch.pages;
         }
     }
-    state.jobs.set_progress(job, 0.05).await;
+    report(crate::job_worker::Message::Fraction(0.05));
 
     let ids: Vec<String> = metas.iter().map(|m| m.id.clone()).collect();
-    let rejects = decisions::load_rejects(state).await;
+    let rejects = decisions::load_rejects(ctx).await;
     // Cached covers first, then the rest one by one. The groups found so far are published as they
     // grow, so the page can show them while the scan runs (it warns they may still change).
-    let mut hashes = cover::cached(state, &ids).await;
+    let mut hashes = cover::cached(ctx, &ids).await;
     let missing: Vec<&String> = ids.iter().filter(|id| !hashes.contains_key(*id)).collect();
     let mut published: Option<Vec<String>> = None;
-    scan::set_progress(scan::ScanPhase::Covers, 0, missing.len());
-    publish_partial(state, &metas, &hashes, threshold, &rejects, &mut published).await?;
+    phase(report, scan::ScanPhase::Covers, 0, missing.len());
+    publish_partial(
+        ctx,
+        report,
+        &metas,
+        &hashes,
+        threshold,
+        &rejects,
+        &mut published,
+    )
+    .await?;
     let mut last_tick = Instant::now();
     let mut last_publish = Instant::now();
     let mut no_cover = 0usize;
+    let deep = mode == scan::ScanMode::Deep;
+    // A deep scan leaves room in the job's fraction for its two page phases.
+    let cover_span = if deep { 0.3 } else { 0.55 };
     for (done, id) in missing.iter().enumerate() {
-        if done.is_multiple_of(200) && state.restore_gate.closed() {
-            return Err(lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE.to_string());
+        if cancel.is_cancelled() {
+            return Err(SCAN_CANCELLED.to_string());
         }
-        match cover::hash_and_store(state, id).await {
+        match cover::hash_and_store(ctx, id).await {
             Some(bytes) => {
                 hashes.insert((*id).clone(), bytes);
             }
             None => no_cover += 1,
         }
         if last_tick.elapsed() >= PROGRESS_INTERVAL {
-            scan::set_progress(scan::ScanPhase::Covers, done + 1, missing.len());
+            phase(report, scan::ScanPhase::Covers, done + 1, missing.len());
             let fraction = (done + 1) as f32 / missing.len() as f32;
-            state.jobs.set_progress(job, 0.05 + 0.55 * fraction).await;
+            report(crate::job_worker::Message::Fraction(
+                0.05 + cover_span * fraction,
+            ));
             if last_publish.elapsed() >= PARTIAL_PUBLISH_INTERVAL {
-                publish_partial(state, &metas, &hashes, threshold, &rejects, &mut published)
-                    .await?;
+                publish_partial(
+                    ctx,
+                    report,
+                    &metas,
+                    &hashes,
+                    threshold,
+                    &rejects,
+                    &mut published,
+                )
+                .await?;
                 last_publish = Instant::now();
             }
-            notify_changed();
+            notice(report, "changed");
             last_tick = Instant::now();
         }
     }
-    scan::store_no_cover(state, no_cover).await;
+    scan::store_no_cover(ctx, no_cover).await;
     if no_cover > 0 {
         tracing::info!(
             no_cover,
             "duplicate scan skipped archives without a cover thumbnail"
         );
     }
-    state.jobs.set_progress(job, 0.6).await;
+    let deep_found = if deep {
+        deep_pass(ctx, &metas, &files, &rejects, cancel, report).await?
+    } else {
+        deep::Verified::default()
+    };
+    report(crate::job_worker::Message::Fraction(0.6));
 
-    scan::set_progress(scan::ScanPhase::Grouping, 0, 0);
-    notify_changed();
+    phase(report, scan::ScanPhase::Grouping, 0, 0);
+    notice(report, "changed");
     let metas_for_task = metas.clone();
     let hashes_for_task = hashes.clone();
-    let rejects_for_task = rejects.clone();
+    // A pair its pages show to be containment is never a duplicate edge, however alike the covers.
+    let mut rejects_for_task = rejects.clone();
+    rejects_for_task.extend(
+        deep_found
+            .containment
+            .iter()
+            .map(|p| detect_ordered(&p.a, &p.b)),
+    );
+    let page_pairs = deep_found.duplicates.clone();
     let mut groups = lanrurugi_core::concurrency::run_blocking(move || {
         detect::build_groups(
             &metas_for_task,
@@ -220,6 +324,7 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
             threshold,
             now_secs(),
             &rejects_for_task,
+            &page_pairs,
         )
     })
     .await
@@ -229,42 +334,147 @@ pub(crate) async fn run_scan(state: &AppState, threshold: u32, job: &str) -> Res
         .iter()
         .flat_map(|group| detect::regroup_by_pairs(group, &hashes_for_regroup))
         .collect();
-    scan::set_progress(scan::ScanPhase::Patches, 0, 0);
-    notify_changed();
+    let containment: Vec<_> = deep_found
+        .containment
+        .iter()
+        .filter(|p| !rejects.contains(&detect_ordered(&p.a, &p.b)))
+        .cloned()
+        .collect();
+    groups.extend(deep::containment_groups(&containment, now_secs()));
+    phase(report, scan::ScanPhase::Patches, 0, 0);
+    notice(report, "changed");
     attach_patch_info(&mut groups, &mut patch_states, &files, &blake3s).await?;
 
-    store_groups(state, &groups).await?;
-    notify_changed();
+    store_groups(ctx, &groups).await?;
+    notice(report, "groups");
+    notice(report, "changed");
     // Semantic review: one model call per group without a cached verdict. `ensure_with` reuses one
     // loaded map for the whole pass and stores both the content-keyed verdict and the group-keyed
     // copy the read endpoints use.
-    let mut reviews = review::load_all(state).await;
+    let mut reviews = review::load_all(ctx).await;
     for (done, group) in groups.iter().enumerate() {
-        if done.is_multiple_of(200) && state.restore_gate.closed() {
-            return Err(lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE.to_string());
+        if cancel.is_cancelled() {
+            return Err(SCAN_CANCELLED.to_string());
         }
         if last_tick.elapsed() >= PROGRESS_INTERVAL {
-            scan::set_progress(scan::ScanPhase::Reviewing, done, groups.len());
-            state
-                .jobs
-                .set_progress(job, 0.6 + 0.35 * done as f32 / groups.len() as f32)
-                .await;
-            notify_changed();
+            phase(report, scan::ScanPhase::Reviewing, done, groups.len());
+            report(crate::job_worker::Message::Fraction(
+                0.6 + 0.35 * done as f32 / groups.len() as f32,
+            ));
+            notice(report, "changed");
             last_tick = Instant::now();
         }
+        // Containment is not a duplicate: nothing to keep or discard.
+        if group.containment {
+            continue;
+        }
         if group.patch_links.is_empty() {
-            review::ensure_with(state, group, &metas, &mut reviews).await;
+            review::ensure_with(ctx, group, &metas, &mut reviews).await;
         } else {
-            review::store_patched_verdict(state, group, &mut reviews).await;
+            review::store_patched_verdict(ctx, group, &mut reviews).await;
         }
     }
 
-    scan::set_progress(scan::ScanPhase::Cleanup, 0, 0);
-    notify_changed();
-    scan::prune(state, &library_ids, &groups, &metas).await;
+    phase(report, scan::ScanPhase::Cleanup, 0, 0);
+    notice(report, "changed");
+    scan::prune(ctx, &library_ids, &groups, &metas).await;
 
-    state.jobs.set_progress(job, 1.0).await;
+    report(crate::job_worker::Message::Fraction(1.0));
     Ok(groups.len())
+}
+
+fn detect_ordered(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// The deep scan's page phases (034): fingerprints for every archive with a file, candidate pairs
+/// from identical page files and sampled pictures, then a page-by-page check of each candidate.
+async fn deep_pass(
+    ctx: &crate::job_worker::JobContext,
+    metas: &[ArchiveMeta],
+    files: &HashMap<String, String>,
+    rejects: &HashSet<(String, String)>,
+    cancel: &tokio_util::sync::CancellationToken,
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
+) -> Result<deep::Verified, String> {
+    let store = lanrurugi_scanner::fingerprints::FingerprintStore::new(&ctx.library.cache_dir);
+    let inputs: HashMap<String, deep::DeepInput> = metas
+        .iter()
+        .filter_map(|m| {
+            let file = files.get(&m.id)?;
+            Some((
+                m.id.clone(),
+                deep::DeepInput {
+                    id: m.id.clone(),
+                    path: file.into(),
+                },
+            ))
+        })
+        .collect();
+    let mut ordered_inputs: Vec<deep::DeepInput> = inputs.values().cloned().collect();
+    ordered_inputs.sort_by(|a, b| a.id.cmp(&b.id));
+
+    phase(
+        report,
+        scan::ScanPhase::Fingerprints,
+        0,
+        ordered_inputs.len(),
+    );
+    notice(report, "changed");
+    let started = Instant::now();
+    let tick = |phase_name: scan::ScanPhase, base: f32, span: f32| {
+        move |done: usize, total: usize| {
+            phase(report, phase_name, done, total);
+            report(crate::job_worker::Message::Fraction(
+                base + span * done as f32 / total.max(1) as f32,
+            ));
+            notice(report, "changed");
+        }
+    };
+    let prepared = deep::prepare(
+        &store,
+        ordered_inputs,
+        cancel,
+        &tick(scan::ScanPhase::Fingerprints, 0.35, 0.15),
+    )
+    .await?;
+
+    let mut candidates: HashSet<(String, String)> =
+        deep::identical_page_candidates(&prepared.files);
+    let identical = candidates.len();
+    candidates.extend(deep::sampled_candidates(&prepared.samples));
+    candidates.retain(|pair| !rejects.contains(pair));
+    let mut candidates: Vec<(String, String)> = candidates.into_iter().collect();
+    candidates.sort();
+
+    phase(report, scan::ScanPhase::Verify, 0, candidates.len());
+    notice(report, "changed");
+    let candidate_count = candidates.len();
+    let verified = deep::verify(
+        &store,
+        candidates,
+        &inputs,
+        cancel,
+        &tick(scan::ScanPhase::Verify, 0.5, 0.1),
+    )
+    .await?;
+    tracing::info!(
+        archives = inputs.len(),
+        skipped = prepared.skipped,
+        candidates = candidate_count,
+        identical_file_candidates = identical,
+        duplicates = verified.duplicates.len(),
+        containment = verified.containment.len(),
+        decoded_for_samples = prepared.decoded,
+        decoded_for_verify = verified.decoded,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "deep duplicate scan: page phases done"
+    );
+    Ok(verified)
 }
 
 /// Whether an archive record points at a file: not empty, and not a directory path (a damaged
@@ -283,7 +493,8 @@ const PARTIAL_PUBLISH_INTERVAL: Duration = Duration::from_secs(2);
 /// Groups the covers hashed so far and stores them, without the patch links or model reviews the
 /// final pass adds.
 async fn publish_partial(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
+    report: &(dyn Fn(crate::job_worker::Message) + Send + Sync),
     metas: &[ArchiveMeta],
     hashes: &HashMap<String, [u8; 8]>,
     threshold: u32,
@@ -294,7 +505,7 @@ async fn publish_partial(
     let hashes = hashes.clone();
     let rejects = rejects.clone();
     let groups = lanrurugi_core::concurrency::run_blocking(move || {
-        detect::build_groups(&metas, &hashes, threshold, now_secs(), &rejects)
+        detect::build_groups(&metas, &hashes, threshold, now_secs(), &rejects, &[])
             .iter()
             .flat_map(|group| detect::regroup_by_pairs(group, &hashes))
             .collect::<Vec<_>>()
@@ -308,40 +519,57 @@ async fn publish_partial(
     if published.as_ref() == Some(&keys) {
         return Ok(());
     }
-    store_groups(state, &groups).await?;
+    store_groups(ctx, &groups).await?;
     *published = Some(keys);
-    notify_changed();
+    notice(report, "groups");
     Ok(())
 }
 
-/// Replaces the stored groups (ours and legacy's) in one transaction, so a reader never sees the
+/// Replaces the stored groups in one transaction, so a reader never sees the
 /// set half-written.
-async fn store_groups(state: &AppState, groups: &[GroupRecord]) -> Result<(), String> {
-    let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
+async fn store_groups(
+    ctx: &crate::job_worker::JobContext,
+    groups: &[GroupRecord],
+) -> Result<(), String> {
+    let mut conn = ctx.redis.config.get().await.map_err(|e| e.to_string())?;
     let mut pipe = deadpool_redis::redis::pipe();
-    pipe.atomic().del(GROUPS_KEY).del(LEGACY_GROUPS_KEY);
+    pipe.atomic().del(GROUPS_KEY);
     for group in groups {
         pipe.hset(
             GROUPS_KEY,
             group_key(&group.members),
             serde_json::to_string(group).unwrap_or_default(),
         );
-        pipe.hset(
-            LEGACY_GROUPS_KEY,
-            format!("dupgp_{}", legacy_composite(&group.members)),
-            serde_json::to_string(&group.members).unwrap_or_default(),
-        );
     }
     pipe.query_async::<()>(&mut conn)
         .await
         .map_err(|e| e.to_string())?;
-    GROUPS_REVISION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
 /// Bumped whenever the stored groups are replaced or cleared, so the page refetches them only when
-/// they changed rather than on every progress update.
+/// they changed rather than on every progress update. A scan's replacements arrive as a `groups`
+/// notice ([`scan_event`]), since the scan may run in a `job-worker` child.
 static GROUPS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Turns one message from a running scan into this process's page state.
+pub(crate) fn scan_event(message: crate::job_worker::Message) {
+    use crate::job_worker::Message;
+    match message {
+        Message::Phase { phase, done, total } => {
+            if let Ok(phase) = serde_json::from_value::<scan::ScanPhase>(json!(phase)) {
+                scan::set_progress(phase, done, total);
+            }
+        }
+        Message::Notice(what) => {
+            if what == "groups" {
+                GROUPS_REVISION.fetch_add(1, Ordering::Relaxed);
+            }
+            notify_changed();
+        }
+        _ => {}
+    }
+}
 
 /// Wakes `GET /database/duplicates/events` subscribers whenever the stored groups or the scan's
 /// state change.
@@ -510,12 +738,6 @@ pub fn group_key(members: &[String]) -> String {
     sorted.join(",")
 }
 
-fn legacy_composite(members: &[String]) -> String {
-    let mut sorted = members.to_vec();
-    sorted.sort();
-    sorted.iter().map(|id| &id[..10.min(id.len())]).collect()
-}
-
 async fn load_groups(state: &AppState) -> Vec<GroupRecord> {
     let Ok(mut conn) = state.redis.config.get().await else {
         return Vec::new();
@@ -532,7 +754,7 @@ async fn load_groups(state: &AppState) -> Vec<GroupRecord> {
 async fn list_groups(State(state): State<AppState>) -> Response {
     let groups = load_groups(&state).await;
     let decisions = decisions::load_all(&state).await;
-    let reviews = review::load_all(&state).await;
+    let reviews = review::load_all(&crate::job_worker::JobContext::from_state(&state)).await;
     let mut views = Vec::with_capacity(groups.len());
     for group in &groups {
         let key = group_key(&group.members);
@@ -584,7 +806,7 @@ async fn group_view(
             "pages": pages,
             "patch_pages": patch_pages,
             "cover": format!("/api/archives/{id}/thumbnail"),
-            "tags": split_tags(&archive.tags),
+            "tags": split_tags(&archive.tags.as_string()),
             "decision": decision.state(id),
             "recommended": recommended,
         }));
@@ -607,9 +829,13 @@ async fn group_view(
         "pairs": group.pairs.iter().map(|p| json!({
             "a": p.a, "b": p.b, "similarity": p.similarity,
             "distance": p.distance, "title_similarity": p.title_similarity,
+            "method": p.method, "pages_matched": p.pages_matched,
+            "coverage_a": p.coverage_a, "coverage_b": p.coverage_b, "contains": p.contains,
         })).collect::<Vec<_>>(),
-        "review": review,
+        "review": if group.containment { None } else { review },
         "patch_links": group.patch_links,
+        "containment": group.containment,
+        "threshold": group.threshold,
     })
 }
 
@@ -623,7 +849,10 @@ async fn group_detail(State(state): State<AppState>, Path(key): Path<String>) ->
         .get(&key)
         .cloned()
         .unwrap_or_default();
-    let review = review::load_all(&state).await.get(&key).cloned();
+    let review = review::load_all(&crate::job_worker::JobContext::from_state(&state))
+        .await
+        .get(&key)
+        .cloned();
     let mut view = group_view(&state, &group, &key, &decision, review).await;
 
     let matrix: Vec<Vec<f64>> = group
@@ -777,61 +1006,6 @@ async fn put_decisions(
     axum::Json(json!({"operation": "duplicate_decisions", "success": 1})).into_response()
 }
 
-/// Legacy read endpoint: unchanged shape, still fed by `LRR_DUPLICATE_GROUPS`.
-async fn get_duplicates(State(state): State<AppState>) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "get_duplicates",
-                e.to_string(),
-            )
-        }
-    };
-    let raw_groups: HashMap<String, String> =
-        conn.hgetall(LEGACY_GROUPS_KEY).await.unwrap_or_default();
-    let mut result = Vec::new();
-    for (key, json_ids) in raw_groups {
-        let Ok(ids) = serde_json::from_str::<Vec<String>>(&json_ids) else {
-            continue;
-        };
-        let mut surviving = Vec::new();
-        let mut archives = Vec::new();
-        for id in &ids {
-            match state
-                .repos
-                .archives
-                .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
-                .await
-            {
-                Ok(Some(archive)) => {
-                    surviving.push(id.clone());
-                    archives.push(json!({
-                        "arcid": archive.id,
-                        "title": archive.title,
-                        "tags": archive.tags,
-                        "size": archive.arcsize,
-                        "extension": archive.extension(),
-                        "group_key": key,
-                    }));
-                }
-                _ => continue,
-            }
-        }
-        if surviving.len() < 2 {
-            let _: Result<(), _> = conn.hdel(LEGACY_GROUPS_KEY, &key).await;
-            continue;
-        }
-        if surviving.len() != ids.len() {
-            let value = serde_json::to_string(&surviving).unwrap_or_default();
-            let _: Result<(), _> = conn.hset(LEGACY_GROUPS_KEY, &key, value).await;
-        }
-        result.push(archives);
-    }
-    axum::Json(result).into_response()
-}
-
 async fn clear_duplicates(State(state): State<AppState>) -> Response {
     let Ok(mut conn) = state.redis.config.get().await else {
         return error(
@@ -842,7 +1016,6 @@ async fn clear_duplicates(State(state): State<AppState>) -> Response {
     };
     for key in [
         GROUPS_KEY,
-        LEGACY_GROUPS_KEY,
         cover::COVER_HASH_KEY,
         decisions::DECISIONS_KEY,
         review::REVIEW_KEY,
@@ -879,14 +1052,5 @@ mod tests {
         let b = vec!["a".to_string(), "b".to_string()];
         assert_eq!(group_key(&a), "a,b");
         assert_eq!(group_key(&a), group_key(&b));
-    }
-
-    #[test]
-    fn legacy_composite_uses_first_ten_chars() {
-        let members = vec!["a".repeat(12), "b".repeat(12)];
-        assert_eq!(
-            legacy_composite(&members),
-            format!("{}{}", "a".repeat(10), "b".repeat(10))
-        );
     }
 }

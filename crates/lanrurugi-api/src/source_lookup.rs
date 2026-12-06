@@ -292,7 +292,7 @@ async fn revision_matches(
                 .map(|(_, posted)| posted.clone());
             let held_source = crate::subscriptions::api::archive_source(
                 archive.primary_source.as_deref(),
-                &archive.tags,
+                &archive.tags.as_string(),
             );
             let held_posted = held_source.as_deref().and_then(|source| {
                 let key = revision_source_key(source);

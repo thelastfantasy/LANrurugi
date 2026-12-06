@@ -11,6 +11,7 @@
 pub mod alerts;
 pub mod api;
 pub mod gpu;
+pub mod heap_profile;
 pub mod memory;
 pub mod model;
 pub mod models;

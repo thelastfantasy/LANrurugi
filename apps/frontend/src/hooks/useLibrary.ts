@@ -24,16 +24,22 @@ import {
 import type { ArchiveMetadata } from "@/api/types";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
-import {
-  NEW_ONLY,
-  NO_SOURCE_ONLY,
-  PAGE_SIZE,
-  SOURCE_ONLY,
-  TANKOUBON_ONLY,
-  UNTAGGED_ONLY,
-} from "@/lib/constants";
+import { PAGE_SIZE } from "@/lib/constants";
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive";
+import {
+  appliedFilterFrom,
+  builtinFilterFor,
+  librarySearchContext,
+  librarySearchOptions,
+  orderFrom,
+  pageFrom,
+  sortbyFrom,
+  storedGroupbyTanks,
+  storedHideCompleted,
+  syncLibraryCookie,
+} from "@/lib/librarySearch";
 import { routes } from "@/lib/routes";
+import { cleanSearchQuery } from "@/lib/searchQuery";
 import {
   appendToken,
   phraseSuggestions,
@@ -75,10 +81,10 @@ import { useDocumentTitle } from "./useDocumentTitle";
 let defaultPasswordToastShownThisPageLoad = false;
 let storageWarningToastShownThisPageLoad = false;
 
-/** A trailing `\` escapes nothing (usually a slip next to Enter), so it is dropped from the URL,
- *  the input and the history alike, as the server's lexer already ignores it. */
+/** What the URL, the input and the history keep of a query: without the symbols the server ignores
+ *  (see `cleanSearchQuery`). */
 function cleanFilter(filter: string): string {
-  return filter.replace(/[\s\\]+$/, "");
+  return cleanSearchQuery(filter);
 }
 
 export function useLibrary() {
@@ -112,7 +118,7 @@ const { t } = useTranslation();
   const [filterInputOverride, setFilterInputOverride] = useState<string | null>(
     null,
   );
-  const appliedFilter = cleanFilter(urlParams.get("q") ?? "");
+  const appliedFilter = appliedFilterFrom(urlParams);
   const filterInput = filterInputOverride ?? appliedFilter;
   useDocumentTitle(appliedFilter || undefined);
 
@@ -140,22 +146,8 @@ const { t } = useTranslation();
   const selectedCategory = urlParams.get("c") ?? "";
   const [autocompleteOpen, setAutocompleteOpen] = useState(false);
 
-  const sortby =
-    urlParams.get("sort") ??
-    preferences.data?.library_sortby ??
-    localStorage.getItem(INDEX_SORT_KEY) ??
-    DEFAULT_INDEX_SORT;
-  const order: "asc" | "desc" = (() => {
-    const fromUrl = urlParams.get("sortdir");
-    if (fromUrl === "asc" || fromUrl === "desc") return fromUrl;
-    const fromPreferences = preferences.data?.library_sortdir;
-    if (fromPreferences === "asc" || fromPreferences === "desc") {
-      return fromPreferences;
-    }
-    return (
-      (localStorage.getItem(INDEX_ORDER_KEY) as "asc" | "desc" | null) ?? DEFAULT_INDEX_ORDER
-    );
-  })();
+  const sortby = sortbyFrom(urlParams, preferences.data?.library_sortby);
+  const order = orderFrom(urlParams, preferences.data?.library_sortdir);
   // Every field being changed must go through a single call, since `buildSearch()` reads
   // un-overridden fields from stale closure values — two separate calls would clobber each other.
   /** The account's recent searches, from the server so one account has one history rather than one
@@ -226,6 +218,7 @@ const { t } = useTranslation();
     }
     if (overrides.order !== undefined || overrides.sortby !== undefined) {
       localStorage.setItem(INDEX_ORDER_KEY, nextOrder);
+      syncLibraryCookie();
     }
     if (
       loggedIn &&
@@ -262,19 +255,17 @@ const { t } = useTranslation();
     setCropThumbsState(v);
     localStorage.setItem(CROP_THUMBS_KEY, String(v));
   }
-  const [hideCompleted, setHideCompletedState] = useState(
-    () => localStorage.getItem(HIDE_COMPLETED_KEY) === "true",
-  );
+  const [hideCompleted, setHideCompletedState] = useState(storedHideCompleted);
   function setHideCompleted(v: boolean) {
     setHideCompletedState(v);
     localStorage.setItem(HIDE_COMPLETED_KEY, String(v));
+    syncLibraryCookie();
   }
-  const [groupbyTanks, setGroupbyTanksState] = useState(
-    () => localStorage.getItem(GROUP_TANKS_KEY) !== "false",
-  );
+  const [groupbyTanks, setGroupbyTanksState] = useState(storedGroupbyTanks);
   function setGroupbyTanks(v: boolean) {
     setGroupbyTanksState(v);
     localStorage.setItem(GROUP_TANKS_KEY, String(v));
+    syncLibraryCookie();
   }
   const [columns, setColumnsState] = useState(() => {
     const stored = localStorage.getItem(COLUMN_COUNT_KEY);
@@ -287,10 +278,7 @@ const { t } = useTranslation();
     setColumnsState(value);
     localStorage.setItem(COLUMN_COUNT_KEY, String(value));
   };
-  const page = (() => {
-    const fromUrl = Number(urlParams.get("p"));
-    return Number.isInteger(fromUrl) && fromUrl > 0 ? fromUrl - 1 : 0;
-  })();
+  const page = pageFrom(urlParams);
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   // The "select everything the filter matches" walk can take several requests on a big library.
@@ -366,38 +354,24 @@ const { t } = useTranslation();
     return listenShortcutKeys(document, onKeyDown);
   }, []);
 
-  const isBuiltinSelector =
-    selectedCategory === NEW_ONLY ||
-    selectedCategory === UNTAGGED_ONLY ||
-    selectedCategory === TANKOUBON_ONLY ||
-    selectedCategory === SOURCE_ONLY ||
-    selectedCategory === NO_SOURCE_ONLY;
-  // The two source filters are search-syntax atoms rather than Redis-backed flags: `has:source`
-  // reads a maintained membership set, and `-has:source` is ordinary negation of the same atom.
-  const builtinFilter =
-    selectedCategory === SOURCE_ONLY
-      ? "has:source"
-      : selectedCategory === NO_SOURCE_ONLY
-        ? "-has:source"
-        : "";
-  /** The filters every search-shaped request shares — the applied search *and* the autocomplete's
-   *  own hit counts, so a candidate's stated count is the number the page will actually show. */
-  const searchContext = {
-    filter: [appliedFilter, builtinFilter].filter(Boolean).join(" "),
-    category:
-      !isBuiltinSelector && selectedCategory ? selectedCategory : undefined,
-    newonly: selectedCategory === NEW_ONLY,
-    untaggedonly: selectedCategory === UNTAGGED_ONLY,
-    tankonly: selectedCategory === TANKOUBON_ONLY,
-    hidecompleted: hideCompleted,
+  const builtinFilter = builtinFilterFor(selectedCategory);
+  const searchContext = librarySearchContext({
+    appliedFilter,
+    selectedCategory,
+    hideCompleted,
     groupbyTanks,
-  };
-  const search = useSearch({
-    sortby,
-    order: effectiveSortDir(sortby, order),
-    start: page * PAGE_SIZE,
-    ...searchContext,
   });
+  const search = useSearch(
+    librarySearchOptions({
+      appliedFilter,
+      selectedCategory,
+      hideCompleted,
+      groupbyTanks,
+      sortby,
+      order,
+      page,
+    }),
+  );
 
   const shown = search.data?.data ?? [];
   const totalFiltered = search.data?.recordsFiltered ?? 0;

@@ -1,13 +1,16 @@
 import { useSettings } from "@/api/hooks"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
 import { isPlainLinkClick } from "@/components/common-ui/Link"
+import { useSupportsHover } from "@/hooks/useSupportsHover"
 import {
   BARE_TAG_NAMESPACE,
   displayNamespace,
   formatTagValue,
   getTagSearchURL,
+  isProtectedTag,
   splitTagsByNamespace,
   tagValueForSearch,
+  tagValueTitle,
 } from "@/lib/tagFormat"
 import { parseRating } from "@/lib/utils/rating"
 
@@ -15,11 +18,15 @@ import { parseRating } from "@/lib/utils/rating"
  * Plain flex layout (not legacy's flexbox-hostile `<table class="itg">`); chip classes still match. */
 export function TagTable({
   tags,
+  manualTags,
   onSearchTag,
   links = true,
   loadSettings = true,
 }: {
   tags: string
+  /** Names of the tags a person typed, so they can be marked. Omitted where the payload has no
+   *  marks at all (a plugin's metadata preview), which renders every chip plain. */
+  manualTags?: ReadonlySet<string>
   onSearchTag?: (namespace: string, value: string) => void
   /** Whether each value links to a search for it. Off in read-only contexts (the subscription
    *  preview's tag tooltip), where a list of searchable namespaces is not what the reader wants —
@@ -31,6 +38,7 @@ export function TagTable({
 }) {
   const settings = useSettings({ enabled: loadSettings })
   const timezone = settings.data?.timezone ?? ""
+  const withTime = !useSupportsHover()
   const byNamespace = splitTagsByNamespace(tags)
   const namespaces = Object.keys(byNamespace).sort()
   if (namespaces.length === 0) return null
@@ -75,12 +83,16 @@ export function TagTable({
                 </a>
               </div>
             ) : (
-              byNamespace[namespace].map((value, i) => (
+              byNamespace[namespace].map((value, i) => {
+                const full = namespace === BARE_TAG_NAMESPACE ? value : `${namespace}:${value}`
+                const marksManual =
+                  manualTags !== undefined && manualTags.has(full) && !isProtectedTag(full)
+                return (
                 <div
                   key={i}
                   // `gt-single` (index.css) keeps CJK and Latin chips the same height; URLs are left
                   // out so they can still wrap.
-                  className={isUrlTag ? "gt" : "gt gt-single"}
+                  className={`${isUrlTag ? "gt" : "gt gt-single"}${marksManual ? " tag-manual" : ""}`}
                   style={{ maxWidth: "100%", whiteSpace: "normal", overflow: "visible", textOverflow: "clip" }}
                 >
                   {!links ? (
@@ -88,9 +100,9 @@ export function TagTable({
                     // span is visually identical to the anchor it replaces.
                     <span
                       style={{ wordBreak: "break-all" }}
-                      title={isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
+                      title={isUrlTag ? value : tagValueTitle(displayKey, value, timezone)}
                     >
-                      {isUrlTag ? value : formatTagValue(displayKey, value, timezone)}
+                      {isUrlTag ? value : formatTagValue(displayKey, value, timezone, withTime)}
                     </span>
                   ) : isUrlTag ? (
                     <a
@@ -113,13 +125,14 @@ export function TagTable({
                         onSearchTag(displayKey, tagValueForSearch(displayKey, value, timezone))
                       }}
                       style={{ wordBreak: "break-all", cursor: onSearchTag ? "pointer" : undefined }}
-                      title={formatTagValue(displayKey, value, timezone)}
+                      title={tagValueTitle(displayKey, value, timezone)}
                     >
-                      {formatTagValue(displayKey, value, timezone)}
+                      {formatTagValue(displayKey, value, timezone, withTime)}
                     </a>
                   )}
                 </div>
-              ))
+                )
+              })
             )}
           </div>
         </div>

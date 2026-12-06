@@ -32,7 +32,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -68,6 +68,7 @@ tokio-stream = "0.1"
 rayon = "1.12"
 axum = { version = "0.8", features = ["multipart"] }
 bytes = "1.12"
+backtrace = "0.3"
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "fs"] }
 semver = "1"
@@ -84,7 +85,10 @@ chardetng = "1.0"
 encoding_rs = "0.8"
 libc = "0.2"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-mimalloc = { version = "0.1.52", features = ["no_thp"] }
+# `override`: the C libraries linked into the server (libarchive, libwebp, OpenSSL, libxml2, ...)
+# allocate through mimalloc too, so its purge and collect also cover them. glibc kept their freed
+# memory in dozens of per-thread arenas nothing ever trimmed.
+mimalloc = { version = "0.1.52", features = ["no_thp", "override"] }
 # Per-record write locks (#302): one read-modify-write at a time per archive/subscription/category.
 lockable = { version = "0.2.0", default-features = false }
 # Frontend API types generated from the Rust structs the API returns (#284); test-time only.
@@ -186,6 +190,7 @@ cosmic-text = "0.19"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 unicode-normalization = "0.1"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 wana_kana = "5.0"
 ferrous-opencc = { version = "0.4", default-features = false, features = ["t2s-conversion", "japanese-conversion"] }
 # `chrono` + `chrono-tz`: only used for `date_added` date-range search/display math (converting a

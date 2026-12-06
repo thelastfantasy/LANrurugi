@@ -156,7 +156,7 @@ export function DeletionJournal({
                     </div>
                   )}
                   <SupersededReason entry={entry} />
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: "8.5pt", opacity: 0.8, marginTop: 4 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: "11.33px", opacity: 0.8, marginTop: 4 }}>
                     <span>{sourceLabel(entry.source)}</span>
                     <span title={absoluteTimestamp(iso, i18n.language)}>
                       {formatRelativeTime(iso, t, i18n.language)}
@@ -239,7 +239,7 @@ function SupersededReason({ entry }: { entry: DeletionEntry }) {
   if (entry.source !== "superseded") return null
   const by = entry.replaced_by
   return (
-    <div style={{ fontSize: "8.5pt", opacity: 0.8, marginTop: 2 }}>
+    <div style={{ fontSize: "11.33px", opacity: 0.8, marginTop: 2 }}>
       {by ? (
         <>
           {t("recycleBin.supersededBy")}{" "}

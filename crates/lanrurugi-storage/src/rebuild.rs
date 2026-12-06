@@ -10,7 +10,7 @@
 //! sibling file only gets (re)discovered by a fresh filesystem scan afterward — that's
 //! `lanrurugi-scanner`'s job (it can't live here: `lanrurugi-storage` doesn't depend on the
 //! scanner crate), orchestrated together by whichever caller drives the full rebuild
-//! (`lanrurugi-server`'s `rebuild-index` CLI subcommand and `POST /database/rebuild-index`).
+//! (the LANraragi import's rebuild sequence and `lanrurugi-server`'s 033 upgrade).
 
 use std::path::Path;
 
@@ -18,6 +18,7 @@ use lanrurugi_core::concurrency::parallel_map;
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_core::jobs::JobRegistry;
 
+use crate::bookmarks::BookmarksRepository;
 use crate::id::size_aware_id;
 use crate::repository::{
     ArchiveRepository, CategoryRepository, GroupingRepository, RepositoryError, StampRepository,
@@ -28,6 +29,8 @@ pub struct RekeySummary {
     pub unchanged: usize,
     pub rekeyed: Vec<(ArchiveId, ArchiveId)>,
     pub missing_file: usize,
+    /// The new ID already belonged to another record; this one was left under its old ID.
+    pub taken: Vec<(ArchiveId, ArchiveId)>,
     /// The archive was deleted (e.g. by a concurrent user action) between this pass listing it
     /// and attempting to rename it — not an error, just a record that's no longer there to fix.
     pub concurrently_deleted: usize,
@@ -38,13 +41,11 @@ pub struct RekeySummary {
 /// `ArchiveRepository::rename_id` handles the archive hash's own key; this function additionally
 /// walks every Category/Grouping and rewrites their archive-ID-list membership.
 pub async fn rekey_all(
-    archives: &ArchiveRepository,
-    categories: &CategoryRepository,
-    groupings: &GroupingRepository,
-    stamps: &StampRepository,
+    refs: &RekeyRefs<'_>,
     jobs: &JobRegistry,
     job_id: &str,
 ) -> Result<RekeySummary, RepositoryError> {
+    let archives = refs.archives;
     let all = archives.list_all().await?;
     let total = all.len().max(1);
     let mut summary = RekeySummary::default();
@@ -70,35 +71,63 @@ pub async fn rekey_all(
             summary.unchanged += 1;
             continue;
         }
-        if archives.get(&new_id).await?.is_some() {
-            // Another tracked archive already owns this exact content (a genuine, already-known
-            // duplicate) — nothing to do for *this* record; leave it alone rather than clobber
-            // the existing one.
-            continue;
+        match rekey_one(refs, &archive.id, &new_id, &archive.stamp_ids).await? {
+            Rekeyed::Done => summary.rekeyed.push((archive.id.clone(), new_id)),
+            Rekeyed::Taken => summary.taken.push((archive.id.clone(), new_id)),
+            Rekeyed::Gone => summary.concurrently_deleted += 1,
         }
-
-        if let Err(e) = archives.rename_id(&archive.id, &new_id).await {
-            if e.to_string().contains("no such key") {
-                // The source was deleted out from under us since `list_all()` — the rename is
-                // simply moot now, not a failure worth aborting the whole rebuild for.
-                summary.concurrently_deleted += 1;
-                continue;
-            }
-            return Err(e);
-        }
-        update_references(
-            categories,
-            groupings,
-            stamps,
-            &archive.id,
-            &new_id,
-            &archive.stamp_ids,
-        )
-        .await?;
-        summary.rekeyed.push((archive.id.clone(), new_id));
     }
 
     Ok(summary)
+}
+
+/// The repositories that hold a reference to an archive ID.
+pub struct RekeyRefs<'a> {
+    pub archives: &'a ArchiveRepository,
+    pub categories: &'a CategoryRepository,
+    pub groupings: &'a GroupingRepository,
+    pub stamps: &'a StampRepository,
+    pub bookmarks: &'a BookmarksRepository,
+}
+
+pub enum Rekeyed {
+    Done,
+    /// Another record already has the new ID (both files' contents match): left as it is.
+    Taken,
+    /// The record was deleted meanwhile.
+    Gone,
+}
+
+/// Moves one record from `old_id` to `new_id` with every reference to it.
+pub async fn rekey_one(
+    refs: &RekeyRefs<'_>,
+    old_id: &ArchiveId,
+    new_id: &ArchiveId,
+    stamp_ids: &[lanrurugi_core::ids::StampId],
+) -> Result<Rekeyed, RepositoryError> {
+    if refs.archives.get(new_id).await?.is_some() {
+        return Ok(Rekeyed::Taken);
+    }
+    if let Err(e) = refs.archives.rename_id(old_id, new_id).await {
+        if e.to_string().contains("no such key") {
+            return Ok(Rekeyed::Gone);
+        }
+        return Err(e);
+    }
+    update_references(
+        refs.categories,
+        refs.groupings,
+        refs.stamps,
+        old_id,
+        new_id,
+        stamp_ids,
+    )
+    .await?;
+    refs.bookmarks
+        .rename_archive(old_id.as_str(), new_id.as_str())
+        .await
+        .map_err(|e| RepositoryError::Bookmarks(e.to_string()))?;
+    Ok(Rekeyed::Done)
 }
 
 /// Issue #67: re-derives the `archive_id -> [category_id]`/`archive_id -> [tankoubon_id]` reverse
@@ -116,7 +145,7 @@ pub async fn rekey_all(
 /// happens. That's exactly the case this backfill exists to fix, so it can't route through `save`'s
 /// diff at all. Safe to run repeatedly (each `SADD` on an already-indexed archive is a harmless
 /// no-op) and cheap on an index that's already fully backfilled. Wired into
-/// `POST /database/rebuild-index`/`lanrurugi rebuild-index`, run unconditionally alongside the
+/// the LANraragi import's rebuild sequence, run unconditionally alongside the
 /// archive re-keying pass (not gated behind "did anything actually get rekeyed") so a fresh deploy
 /// of this feature is fully backfilled on the very next rebuild regardless of whether any archive
 /// ID happened to change.
@@ -221,6 +250,7 @@ mod tests {
         let categories = CategoryRepository::new(pool.clone());
         let groupings = GroupingRepository::new(pool.clone());
         let stamps = StampRepository::new(pool.clone());
+        let bookmarks = BookmarksRepository::new(pool.clone());
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.zip");
@@ -256,6 +286,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![stamp_id.clone()],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,
@@ -299,14 +330,38 @@ mod tests {
 
         let jobs = JobRegistry::new();
         let job_id = jobs.create("rebuild").await;
-        let summary = rekey_all(&archives, &categories, &groupings, &stamps, &jobs, &job_id)
+        bookmarks
+            .add(legacy_id.as_str(), 3, 1_700_000_000)
             .await
             .unwrap();
+        let refs = RekeyRefs {
+            archives: &archives,
+            categories: &categories,
+            groupings: &groupings,
+            stamps: &stamps,
+            bookmarks: &bookmarks,
+        };
+        let summary = rekey_all(&refs, &jobs, &job_id).await.unwrap();
+        // The bookmark moves with the record.
+        let marks = bookmarks.list_for_archive(new_id.as_str()).await.unwrap();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(bookmarks
+            .list_for_archive(legacy_id.as_str())
+            .await
+            .unwrap()
+            .is_empty());
 
         assert_eq!(summary.rekeyed, vec![(legacy_id.clone(), new_id.clone())]);
         assert!(archives.get(&legacy_id).await.unwrap().is_none());
         let rekeyed_archive = archives.get(&new_id).await.unwrap().unwrap();
-        assert_eq!(rekeyed_archive.tags, "artist:jane");
+        assert_eq!(
+            rekeyed_archive
+                .tags
+                .names()
+                .filter(|t| !t.starts_with("date_added:"))
+                .collect::<Vec<_>>(),
+            vec!["artist:jane"]
+        );
         assert_eq!(rekeyed_archive.lastreadpage, 3);
 
         let updated_category = categories.get(&catid).await.unwrap().unwrap();

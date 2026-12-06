@@ -902,7 +902,11 @@ impl<'a> Scorer<'a> {
         let per_row: Vec<Vec<(u32, f32)>> = if cancelled() {
             vec![Vec::new(); n]
         } else if budget > 1 {
-            match rayon::ThreadPoolBuilder::new().num_threads(budget).build() {
+            match rayon::ThreadPoolBuilder::new()
+                .num_threads(budget)
+                .exit_handler(|_| lanrurugi_core::concurrency::release_this_thread())
+                .build()
+            {
                 Ok(pool) => {
                     let done = AtomicU64::new(0);
                     pool.install(|| {

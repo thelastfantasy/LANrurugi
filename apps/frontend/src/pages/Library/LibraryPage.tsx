@@ -3,11 +3,14 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useArchiveMetadata } from "@/api/hooks";
 import { Link } from "@/components/common-ui/Link";
+import { ArchiveUpdatesProvider } from "@/components/Display";
 import { useLibrary } from "@/hooks/useLibrary";
+import { useProgressiveList } from "@/hooks/useProgressiveList";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { sourceTagFrom } from "@/lib/deleteArchive";
 import { routes } from "@/lib/routes";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
+import { useSession } from "@/session/SessionProvider";
 
 import { AiSmartTankoubonDrawer } from "./AiSmartTankoubonDrawer";
 import { ArchiveCard } from "./ArchiveCard";
@@ -20,12 +23,17 @@ import { PagePeek } from "./PagePeek";
 import { RecentlyAddedCarousel } from "./RecentlyAddedCarousel";
 import { ResultInfoAndPager } from "./ResultInfoAndPager";
 import { SearchBar } from "./SearchBar";
-import { SelectionDrawer, SelectionFab } from "./SelectionDrawer";
 import { SettingsMenu } from "./SettingsMenu";
 import { SortBySelector } from "./SortBySelector";
+import { TagLineEnvironmentProvider } from "./TagLine";
 
 // Loaded only when someone shares, keeping the share dialog and QR code out of the entry chunk.
 const ShareDialog = lazy(() => import("@/share/ShareDialog").then((m) => ({ default: m.ShareDialog })));
+/** More than a desktop screen of cards; a phone shows far fewer. */
+const FIRST_DRAWN = 24;
+// Multi-select only; the drawer's drag-to-reorder list is a library of its own.
+const SelectionDrawer = lazy(() => import("./SelectionDrawer").then((m) => ({ default: m.SelectionDrawer })));
+const SelectionFab = lazy(() => import("./SelectionDrawer").then((m) => ({ default: m.SelectionFab })));
 
 /** The archive's `source:` tag, read from the already-loaded list rather than fetched again. Absent
  *  for a hand-uploaded file, which is how the delete dialog knows not to offer the subscription
@@ -38,8 +46,21 @@ function sourceOf(
 }
 
 export function Library() {
+  return (
+    <TagLineEnvironmentProvider>
+      <LibraryContent />
+    </TagLineEnvironmentProvider>
+  );
+}
+
+function LibraryContent() {
   const lib = useLibrary();
   const deleteTarget = lib.deleteTarget;
+  // The cards a first screen needs, then the rest of the page (see `useProgressiveList`).
+  const drawn = useProgressiveList(lib.shown, FIRST_DRAWN);
+  const { isAuthenticated } = useSession();
+  // The whole page, not the progressively drawn part, so the page asks once.
+  const updateCheckIds = lib.shown.map((a) => a.arcid).filter((id) => !isTankoubonId(id));
   // A selection outlives the page it was picked on, so the archive being deleted may not be among
   // the cards on screen; its own metadata then supplies the source the dialog checks subscriptions for.
   const shownSource = deleteTarget ? sourceOf(lib.shown, deleteTarget.id) : undefined;
@@ -270,36 +291,41 @@ export function Library() {
             ?
           </h1>
         </div>
-      ) : lib.viewMode === "compact" ? (
-        <CompactTable
-          shown={lib.shown}
-          columns={lib.columns}
-          selectedIds={lib.selectedIds}
-          multiSelect={lib.multiSelect}
-          sortby={lib.sortby}
-          order={lib.order}
-          onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
-          onSearchTag={lib.applyTagSearch}
-          onToggleSelected={lib.toggleSelected}
-          onOpen={lib.handleOpenArchive}
-          onContextMenu={lib.handleContextMenu}
-        />
       ) : (
-        <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
-          {lib.shown.map((a) => (
-            <ArchiveCard
-              key={a.arcid}
-              archive={a}
+        // One check per page of results for a newer revision on each archive's source site.
+        <ArchiveUpdatesProvider ids={updateCheckIds} enabled={isAuthenticated}>
+          {lib.viewMode === "compact" ? (
+            <CompactTable
+              shown={drawn}
+              columns={lib.columns}
+              selectedIds={lib.selectedIds}
               multiSelect={lib.multiSelect}
-              selected={lib.selectedIds.includes(a.arcid)}
-              cropThumbs={lib.cropThumbs}
-              onToggleSelect={lib.toggleSelected}
-              onContextMenu={lib.handleContextMenu}
-              onOpen={lib.handleOpenArchive}
+              sortby={lib.sortby}
+              order={lib.order}
+              onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
               onSearchTag={lib.applyTagSearch}
+              onToggleSelected={lib.toggleSelected}
+              onOpen={lib.handleOpenArchive}
+              onContextMenu={lib.handleContextMenu}
             />
-          ))}
-        </div>
+          ) : (
+            <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
+              {drawn.map((a) => (
+                <ArchiveCard
+                  key={a.arcid}
+                  archive={a}
+                  multiSelect={lib.multiSelect}
+                  selected={lib.selectedIds.includes(a.arcid)}
+                  cropThumbs={lib.cropThumbs}
+                  onToggleSelect={lib.toggleSelected}
+                  onContextMenu={lib.handleContextMenu}
+                  onOpen={lib.handleOpenArchive}
+                  onSearchTag={lib.applyTagSearch}
+                />
+              ))}
+            </div>
+          )}
+        </ArchiveUpdatesProvider>
       )}
 
       {lib.shown.length > 0 && lib.pageCount > 1 && (
@@ -370,7 +396,7 @@ export function Library() {
       )}
 
       {lib.multiSelect && (
-        <>
+        <Suspense fallback={null}>
           <SelectionDrawer
             open={selectionDrawerOpen}
             selectedIds={lib.selectedIds}
@@ -403,7 +429,7 @@ export function Library() {
           {!selectionDrawerOpen && (
             <SelectionFab count={lib.selectedIds.length} onOpen={() => setSelectionDrawerOpen(true)} />
           )}
-        </>
+        </Suspense>
       )}
 
       <AiSmartTankoubonDrawer open={aiTankoubonDrawerOpen} onClose={() => setAiTankoubonDrawerOpen(false)} />

@@ -96,7 +96,7 @@ Fields added to the existing settings hash (`LRR_CONFIG`), all administrator-onl
 | `diagnostics_include_private_data` | on | keeps archive names and paths; credentials are removed either way |
 | `diagnostics_retention_days` | 7 | |
 | `diagnostics_max_events` | 50000 | |
-| `diagnostics_max_bytes` | 536870912 | 512 MB |
+| `diagnostics_max_bytes` | 67108864 | 64 MB（2026-12-03 起；原为 512 MB，实际部署中一条重复警告就占满 250 MB） |
 | `diagnostics_tracker_dsn` | empty | empty means "never forward" |
 | `diagnostics_window_deadline` | 0 | unix ms; 0 means closed |
 

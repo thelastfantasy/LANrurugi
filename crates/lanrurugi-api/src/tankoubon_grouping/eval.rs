@@ -139,7 +139,7 @@ pub async fn evaluate(
         match (archive, vector) {
             (Some(a), Some((_, v))) => {
                 titles.insert(id.clone(), a.title);
-                tags.insert(id.clone(), a.tags);
+                tags.insert(id.clone(), a.tags.as_string());
                 vectors.insert(id.clone(), v);
             }
             _ => skipped += 1,

@@ -27,6 +27,11 @@ export interface ArchiveMetadata {
   /** Only present on a synthetic Tankoubon entry (`arcid` starting with `TANK_`); `null`
    * otherwise. */
   archive_count: number | null
+  /** LANrurugi-only: the hand-typed tags, comma-separated — every other tag on the record is
+   * plugin output (or scanner bookkeeping). `GET /archives/{id}/metadata` fills it, and so do
+   * list/search entries (so a card's tooltip can mark them); a synthetic Tankoubon has no record
+   * of its own, and an entry with no hand-typed tag leaves it out entirely. */
+  manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
   /** LANrurugi-only: names the current cover file; `null` while there is none. See `coverUrl`. */
@@ -213,7 +218,6 @@ export interface Settings {
   thumbnail_format: "jxl" | "webp" | "jpeg"
   replacedupe: boolean
   tagruleson: boolean
-  usedateadded: boolean
   usedatemodified: boolean
   replacetitles: boolean
   /** The first-run wizard has been finished or skipped on this instance; see
@@ -341,17 +345,6 @@ export interface ShinobuStatus {
   /** Automatic recoveries since it was last started. */
   recoveries?: number
 }
-
-export interface DuplicateArchive {
-  arcid: string
-  title: string
-  tags: string
-  size: number
-  extension: string
-  group_key: string
-}
-
-export type DuplicateGroup = DuplicateArchive[]
 
 export interface PluginInfo {
   namespace: string
@@ -720,7 +713,7 @@ export interface HistoryEntry {
   /** When the library's own archive for this source entered the library (its `date_added:`).
    *  Present for every row the library still holds — a row the queue also reports on included,
    *  since a finished download is not when the work was catalogued. Absent when the work is gone
-   *  from the library, or its archive was stamped without one (`usedateadded` off). */
+   *  from the library. */
   added_at?: number | null
   /** This subscription queued the work for download. The accepted tab's membership predicate, kept
    *  on the subscription's own record so a row only ever leaves that tab by expiring. */
@@ -1141,7 +1134,31 @@ export interface DownloadQueueItem {
    *  needs "actually transferring right now" (the per-group count in the queue header) reads this,
    *  not the state alone. */
   transferring?: boolean
+  /** The recycle bin still held this same file's record when it was catalogued: a download folds
+   *  it in by itself (`restored`), an upload offers it on the row (`offered`). */
+  recycle_match?: RecycleMatch | null
   created_at: number
+}
+
+export interface RecycleMatch {
+  archive_id: string
+  state: "offered" | "restored" | "dismissed"
+  summary: RecycleMergeSummary
+}
+
+/** What folding a recycled record into the library's copy of the same file brings back. */
+export interface RecycleMergeSummary {
+  deleted_at: number
+  tags_added: string[]
+  /** The old title, when it replaces one that was only the file name. */
+  title?: string
+  /** The old record's `source:` tag when the new record names a different one (the new one stays). */
+  replaced_source?: string
+  bookmarks: number
+  categories: number
+  stamps: number
+  progress?: number
+  patch: boolean
 }
 
 /** Why an item is parked in `awaiting_revision_confirmation`. */
@@ -1153,6 +1170,50 @@ export interface PendingRevisionConfirmation {
 
 export interface DownloadQueueListResponse {
   items: DownloadQueueItem[]
+}
+
+/** `POST /archives/check_updates`: what the source site says about one archive's revisions. */
+export interface ArchiveUpdate {
+  /** `unknown`: the site could not answer, which is never "up to date". */
+  state: "current" | "outdated" | "newer_in_library" | "unknown"
+  checked_source: string
+  /** The download plugin that answered; what a queued download of `newest.url` goes through. */
+  plugin: string
+  newest?: { source: string; url: string; posted_at?: string | null; title?: string | null }
+  /** The library archive already holding `newest`, for `newer_in_library`. */
+  newer_archive?: string
+}
+
+/** An archive's automatic update (`/archives/{id}/auto-update`, `/auto-updates`). */
+export interface AutoUpdate {
+  archive_id: string
+  /** Only in the list. */
+  title?: string | null
+  /** Local `HH:MM` in the settings' timezone. */
+  at: string
+  every_hours: number
+  /** Unix seconds. */
+  next_run: number | null
+  last_checked_at: number | null
+  last_state: ArchiveUpdate["state"] | "missing" | null
+  last_queued: string | null
+  last_queued_at: number | null
+  last_error: string | null
+  /** The queued update is still downloading. */
+  pending: boolean
+  /** Recent runs, newest first (at most 10). */
+  history: AutoUpdateHistoryItem[]
+}
+
+export interface AutoUpdateHistoryItem {
+  /** Unix seconds; for folded repeated checks, the latest. */
+  at: number
+  kind: "checked" | "missing" | "queued" | "queue_failed" | "done" | "failed" | "cancelled"
+  /** The check's state, the queued revision's title, or why queueing failed. */
+  detail?: string
+  error?: QueueError
+  /** Identical checks in a row are one item. */
+  count: number
 }
 
 export interface AddToQueueItem {
@@ -1225,6 +1286,7 @@ export interface SearchResponse {
 export type StorageWarning =
   | "library_unmounted"
   | "thumbnails_unmounted"
+  | "cache_unmounted"
   | "database_unmounted"
   | "library_missing"
 
@@ -1238,6 +1300,9 @@ export interface LoginStatus {
   /** Start-up storage problems (unmounted volumes, a library whose files are all gone); empty for
    *  anyone but a logged-in admin. Optional so a cached payload from an older server still reads. */
   storage_warnings?: StorageWarning[]
+  /** The cache directory is unmounted and the administrator has not said to go ahead: no page
+   *  fingerprints are computed (`POST /storage/cache-unmounted` releases it). */
+  cache_work_held?: boolean
   /** Whether guest mode is on; doesn't alone guarantee a guest sees anything (needs a
    *  `visible_to_guest` category too). */
   guest_mode_enabled: boolean
@@ -1666,6 +1731,8 @@ export interface RecycleEntry {
   remaining_seconds: number | null
   restorable: boolean
   conflict: RecycleConflict | null
+  /** The library holds this same file again, so the record can be folded into it. */
+  mergeable: boolean
   has_thumbnail: boolean
 }
 
@@ -1726,6 +1793,14 @@ export interface DuplicatePairEvidence {
   similarity: number
   distance: number
   title_similarity: number
+  /** Found through the covers, or proven page by page by a deep scan. */
+  method?: "cover" | "pages"
+  pages_matched?: number | null
+  /** `pages_matched` over each side's page count. */
+  coverage_a?: number | null
+  coverage_b?: number | null
+  /** Containment: the archive holding (nearly) all of the other's pages. */
+  contains?: string | null
 }
 
 export interface DuplicateReview {
@@ -1751,6 +1826,10 @@ export interface DuplicateGroupView {
   matrix?: number[][]
   /** `target`'s patch was built from `source` (matched by the source file's CRC32). */
   patch_links?: { target: string; source: string }[]
+  /** One member holds the other's pages: not a duplicate, nothing to delete. */
+  containment?: boolean
+  /** The cover-distance threshold the scan that built this group used. */
+  threshold?: number
 }
 
 /** A duplicate scan's state, from `GET /database/duplicates/events` and the groups listing. */
@@ -1761,7 +1840,16 @@ export interface DuplicateScanStatus {
   progress: number
   /** Changes whenever the stored groups do; the page refetches them only then. */
   revision: number
-  phase: "preparing" | "covers" | "grouping" | "patches" | "reviewing" | "cleanup" | null
+  phase:
+    | "preparing"
+    | "covers"
+    | "fingerprints"
+    | "verify"
+    | "grouping"
+    | "patches"
+    | "reviewing"
+    | "cleanup"
+    | null
   /** Covers hashed / groups reviewed so far, and of how many; both 0 in phases that do not count. */
   done: number
   total: number

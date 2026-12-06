@@ -121,6 +121,12 @@ p, token_admin, /api/diagnostics/*, *, deny
 p, token_admin, /api/resources, *, deny
 p, token_admin, /api/resources/*, *, deny
 p, token_guest, /api/resources, *, deny
+# Automatic updates queue downloads on their own and list the library's sources: admins only.
+p, token_guest, /api/auto-updates, *, deny
+p, token_guest, /api/archives/:id/revisions, *, deny
+p, token_guest, /api/archives/:id/auto-update, *, deny
+p, guest_visitor, /api/auto-updates, *, deny
+p, guest_visitor, /api/archives/:id/auto-update, *, deny
 p, token_guest, /api/resources/*, *, deny
 p, guest_visitor, /api/resources, *, deny
 p, guest_visitor, /api/resources/*, *, deny
@@ -142,6 +148,8 @@ p, token_admin, /api/sessions/:family_id, DELETE, deny
 p, token_admin, /api/recycle-bin, GET, deny
 p, token_admin, /api/recycle-bin/:id/thumbnail, GET, deny
 p, token_admin, /api/recycle-bin/:id/restore, POST, deny
+p, token_admin, /api/recycle-bin/:id/merge, POST, deny
+p, token_admin, /api/recycle-bin/:id/merge/dismiss, POST, deny
 p, token_admin, /api/recycle-bin/:id, DELETE, deny
 p, token_admin, /api/recycle-bin, DELETE, deny
 # 028 deletion safety net: the deletion journal and automatic backups can restore or destroy the
@@ -178,7 +186,6 @@ p, token_admin, /api/database/restore, POST, deny
 p, token_admin, /api/database/clean, POST, deny
 p, token_admin, /api/database/isnew, DELETE, deny
 p, token_admin, /api/database/tidy-tags, POST, deny
-p, token_admin, /api/database/rebuild-index, POST, deny
 p, token_admin, /api/database/scripts/:name, POST, deny
 p, token_admin, /api/safety-password/reset, POST, deny
 p, token_admin, /api/tokens, GET, deny
@@ -200,9 +207,9 @@ p, token_guest, /api/archives, DELETE, deny
 p, token_guest, /api/database/drop, POST, deny
 # Duplicate review groups archives across the whole library, so it is not a guest surface even
 # though every call is a GET.
-p, token_guest, /api/database/duplicates, GET, deny
 p, token_guest, /api/database/duplicates, DELETE, deny
 p, token_guest, /api/database/duplicates/scan, POST, deny
+p, token_guest, /api/database/duplicates/scan, DELETE, deny
 p, token_guest, /api/database/duplicates/events, GET, deny
 p, token_guest, /api/database/duplicates/groups, GET, deny
 p, token_guest, /api/database/duplicates/groups/:key, GET, deny
@@ -211,6 +218,11 @@ p, token_guest, /api/database/duplicates/compare/progress, GET, deny
 p, token_guest, /api/database/duplicates/patch, POST, deny
 p, token_guest, /api/database/blake3-backfill, POST, deny
 p, token_guest, /api/database/blake3-backfill, DELETE, deny
+p, token_guest, /api/database/fingerprint-backfill, POST, deny
+p, token_guest, /api/database/fingerprint-backfill, DELETE, deny
+p, token_admin, /api/storage/cache-unmounted, *, deny
+p, token_guest, /api/storage/cache-unmounted, *, deny
+p, guest_visitor, /api/storage/cache-unmounted, *, deny
 p, token_guest, /api/database/integrity-scan, GET, deny
 p, token_guest, /api/database/integrity-scan, POST, deny
 p, token_guest, /api/database/integrity-scan, DELETE, deny
@@ -229,6 +241,8 @@ p, token_guest, /api/sessions/:family_id, DELETE, deny
 p, token_guest, /api/recycle-bin, GET, deny
 p, token_guest, /api/recycle-bin/:id/thumbnail, GET, deny
 p, token_guest, /api/recycle-bin/:id/restore, POST, deny
+p, token_guest, /api/recycle-bin/:id/merge, POST, deny
+p, token_guest, /api/recycle-bin/:id/merge/dismiss, POST, deny
 p, token_guest, /api/recycle-bin/:id, DELETE, deny
 p, token_guest, /api/recycle-bin, DELETE, deny
 p, token_guest, /api/deletions, GET, deny
@@ -263,7 +277,6 @@ p, token_guest, /api/database/restore, POST, deny
 p, token_guest, /api/database/clean, POST, deny
 p, token_guest, /api/database/isnew, DELETE, deny
 p, token_guest, /api/database/tidy-tags, POST, deny
-p, token_guest, /api/database/rebuild-index, POST, deny
 p, token_guest, /api/database/scripts/:name, POST, deny
 p, token_guest, /api/tokens, GET, deny
 p, token_guest, /api/tokens, POST, deny

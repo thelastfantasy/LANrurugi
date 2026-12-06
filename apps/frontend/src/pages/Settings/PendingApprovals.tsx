@@ -7,6 +7,7 @@ import { Tooltip } from "@/components/common-ui/Display"
 import { Checkbox } from "@/components/common-ui/Form"
 import { TagTable } from "@/components/Display/TagTable"
 import { useLanguageOrder } from "@/i18n/useLanguageOrder"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { toast } from "@/toast"
 
 import { ICON_BUTTON_STYLE } from "../Upload/shared"
@@ -226,7 +227,7 @@ export function PendingApprovals({
                   <RatingCell rating={seen?.rating} />
                   <span className="preview-verdict">
                     {t("subscriptions.verdictAwaitingApproval")}
-                    <span className="history-when">{new Date(p.created_at * 1000).toLocaleString()}</span>
+                    <span className="history-when">{formatDateTime(fromSeconds(p.created_at))}</span>
                     <span className="preview-row-actions">
                       {/* Icons, like the other tabs' row actions; the tooltip carries the word. */}
                       <Tooltip label={t("subscriptions.approve") ?? ""} zIndex={9700}>

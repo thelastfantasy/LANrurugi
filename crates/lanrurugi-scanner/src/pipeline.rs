@@ -459,7 +459,6 @@ pub async fn ingest_file_with_policy(
 
 #[derive(Debug, Clone, Copy)]
 struct DateAddedSettings {
-    enabled: bool,
     use_last_modified: bool,
 }
 
@@ -502,17 +501,15 @@ struct CatalogueSettings {
     defer_file_path: bool,
 }
 
-/// Reads the live `usedateadded`/`usedatemodified` values from the same `LRR_CONFIG` hash
-/// `lanrurugi-api::settings` reads/writes — mirrors `crate::thumbnail::read_settings`'s own
-/// pattern. Matches `Model/Config.pm::enable_dateadded`/`use_lastmodified`'s real defaults
-/// (`"1"`/`"0"` respectively).
+/// Reads the live `usedatemodified` value from the same `LRR_CONFIG` hash `lanrurugi-api::settings`
+/// reads/writes — mirrors `crate::thumbnail::read_settings`'s own pattern. There is no switch for
+/// the tag itself: `date_added:` is when the archive arrived, and every archive has one.
 async fn read_date_added_settings(conn: &mut deadpool_redis::Connection) -> DateAddedSettings {
     use deadpool_redis::redis::AsyncCommands;
     use lanrurugi_storage::keys::CONFIG_KEY;
     let fields: std::collections::HashMap<String, String> =
         conn.hgetall(CONFIG_KEY).await.unwrap_or_default();
     DateAddedSettings {
-        enabled: fields.get("usedateadded").map(|v| v != "0").unwrap_or(true),
         use_last_modified: fields
             .get("usedatemodified")
             .map(|v| v != "0")
@@ -569,9 +566,20 @@ async fn delete_existing_archive(
         equivalence,
         existing.id.as_str(),
         &existing.title,
-        &existing.tags,
+        &existing.tags.as_string(),
     )
     .await
+    {
+        tracing::warn!(error = %e, "failed to remove replaced archive from search index");
+    }
+    if !existing.summary.is_empty()
+        && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+            search_pool,
+            equivalence,
+            existing.id.as_str(),
+            &existing.summary,
+        )
+        .await
     {
         tracing::warn!(id = %existing.id, error = %e, "failed to remove overwritten archive from search index");
     }
@@ -662,21 +670,17 @@ async fn catalogue_new_archive(
     // catalogued — mirrored here so every ingestion path (watcher, full scan, upload, download)
     // gets the same tag for free via this one shared function, same as legacy's own two call
     // sites both just delegate to one shared helper.
-    let tags = if date_added_settings.enabled {
-        let timestamp = if date_added_settings.use_last_modified {
-            std::fs::metadata(path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or_else(now_unix)
-        } else {
-            now_unix()
-        };
-        format!("date_added:{timestamp}")
+    let timestamp = if date_added_settings.use_last_modified {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(now_unix)
     } else {
-        String::new()
+        now_unix()
     };
+    let tags = format!("date_added:{timestamp}");
 
     // A sidecar `.patch.zip` (issue #77's own follow-on design) may already sit next to this file
     // at first-scan time — e.g. a user drops both a manually-authored patch and its target archive
@@ -698,7 +702,7 @@ async fn catalogue_new_archive(
         } else {
             path.to_string_lossy().to_string()
         },
-        tags,
+        tags: lanrurugi_core::entities::TagList::parse(&tags),
         summary: String::new(),
         arcsize,
         pagecount,
@@ -709,6 +713,7 @@ async fn catalogue_new_archive(
         toc,
         stamp_ids: Vec::new(),
         heal_failed_at: None,
+        replaced_at: None,
         corrupted_pages: Vec::new(),
         has_patch,
         blake3: Some(blake3.to_string()),
@@ -787,7 +792,7 @@ async fn catalogue_new_archive(
         equivalence,
         id.as_str(),
         "",
-        &archive.tags,
+        &archive.tags.as_string(),
     )
     .await
     {
@@ -819,6 +824,18 @@ async fn catalogue_new_archive(
                 tracing::warn!(%id, error = %e, "thumbnail generation failed for new archive")
             }
         }
+    }
+
+    // The directory-only layer of the page fingerprints (031). Detached: nothing in ingest waits
+    // on it, and a later reader computes it on demand anyway.
+    if let Some(store) = crate::fingerprints::FingerprintStore::configured() {
+        let fp_id = id.as_str().to_string();
+        let fp_path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = store.layer1(&fp_id, &fp_path) {
+                tracing::debug!(id = %fp_id, error = %e, "could not record page fingerprints for new archive");
+            }
+        });
     }
 
     Ok(())

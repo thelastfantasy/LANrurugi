@@ -26,6 +26,7 @@ const ACTION_TYPE_NAMESPACE_ORDER = [
   "scanner",
   "metadata_plugin",
   "auto_download",
+  "auto_update",
   // `specs/004-ocr-manga-translation` (FR-023): glossary capture/edit/delete, font-pattern reset,
   // and backend/target-language changes. Placed last as an optional feature's own namespace —
   // a user who never enables translation never sees these at all.
@@ -236,7 +237,6 @@ const SETTINGS_FIELD_SECTIONS: Record<string, string> = {
   excludednamespaces: "tags-thumbnails",
   tagruleson: "tags-thumbnails",
   tagrules: "tags-thumbnails",
-  usedateadded: "tags-thumbnails",
   usedatemodified: "tags-thumbnails",
   timezone: "tags-thumbnails",
 }

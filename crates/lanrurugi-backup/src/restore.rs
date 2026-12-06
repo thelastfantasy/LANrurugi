@@ -17,6 +17,9 @@ fn map_bookmarks_error(e: lanrurugi_storage::bookmarks::BookmarksError) -> Repos
     match e {
         lanrurugi_storage::bookmarks::BookmarksError::Redis(e) => RepositoryError::Redis(e),
         lanrurugi_storage::bookmarks::BookmarksError::Pool(e) => RepositoryError::Pool(e),
+        lanrurugi_storage::bookmarks::BookmarksError::Corrupt(field) => {
+            RepositoryError::NotFound("readable bookmark", field)
+        }
     }
 }
 
@@ -74,7 +77,18 @@ pub async fn restore_with_progress(
         let restored = archives
             .update(&ArchiveId(backup_archive.arcid.clone()), |archive| {
                 archive.title = backup_archive.title.clone();
-                archive.tags = backup_archive.tags.clone();
+                // A backup document carries the comma-joined list, its manual marks alongside.
+                archive.tags = lanrurugi_core::entities::TagList::parse(&backup_archive.tags);
+                if !backup_archive.manual_tags.is_empty() {
+                    let manual: std::collections::HashSet<String> = backup_archive
+                        .manual_tags
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|tag| !tag.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    archive.tags.set_marks_of(&manual);
+                }
                 archive.summary = backup_archive.summary.clone().unwrap_or_default();
                 // A backup without one keeps the hash already here.
                 if backup_archive.thumbhash.is_some() {
@@ -152,6 +166,7 @@ pub async fn restore_with_progress(
                 archive_id: ArchiveId(backup_stamp.archive_id.clone()),
                 icon: backup_stamp.icon.clone(),
                 rect: backup_stamp.rect.clone(),
+                anchor: None,
             })
             .await?;
         summary.stamps_restored += 1;
@@ -166,28 +181,15 @@ pub async fn restore_with_progress(
         // `archive_id:page` hash, not a foreign key), so restoring it is harmless even if that
         // archive never gets re-ingested; it simply never surfaces anywhere until it does.
         bookmarks
-            .add(
+            .put(
                 &backup_bookmark.archive_id,
                 backup_bookmark.page,
                 backup_bookmark.bookmarked_at,
+                backup_bookmark.name.as_deref(),
+                None,
             )
             .await
             .map_err(map_bookmarks_error)?;
-        // Only written when the backup actually carries a name — `set_name(None)` would be a
-        // harmless no-op either way (`BookmarksRepository::set_name`'s own docs), but skipping the
-        // call entirely for an un-named backup entry avoids a wasted Redis round trip on the
-        // overwhelmingly common case (backups exported before this feature existed, or a bookmark
-        // that was simply never named).
-        if backup_bookmark.name.is_some() {
-            bookmarks
-                .set_name(
-                    &backup_bookmark.archive_id,
-                    backup_bookmark.page,
-                    backup_bookmark.name.as_deref(),
-                )
-                .await
-                .map_err(map_bookmarks_error)?;
-        }
         summary.bookmarks_restored += 1;
     }
 
@@ -222,6 +224,15 @@ pub async fn relink_stamp_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tags as the assertions compare them: every archive also carries a `date_added:` the
+    /// repository fills in, which these tests are not about.
+    fn without_date_added(tags: &str) -> String {
+        tags.split(',')
+            .filter(|t| !t.trim().starts_with("date_added:"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use crate::build::{self, BackupArchive};
     use lanrurugi_core::entities::Archive;
 
@@ -251,7 +262,7 @@ mod tests {
                 name: "n".into(),
                 title: "n".into(),
                 file: "/x.zip".into(),
-                tags: String::new(),
+                tags: lanrurugi_core::entities::TagList::default(),
                 summary: String::new(),
                 arcsize: 1,
                 pagecount: 1,
@@ -262,6 +273,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,
@@ -276,6 +288,7 @@ mod tests {
                 arcid: id.to_string(),
                 title: "Restored Title".into(),
                 tags: "artist:restored".into(),
+                manual_tags: String::new(),
                 summary: Some("restored summary".into()),
                 thumbhash: Some("deadbeef".into()),
                 filename: "n".into(),
@@ -305,7 +318,14 @@ mod tests {
 
         let restored = archives.get(&id).await.unwrap().unwrap();
         assert_eq!(restored.title, "Restored Title");
-        assert_eq!(restored.tags, "artist:restored");
+        assert_eq!(
+            without_date_added(&restored.tags.as_string()),
+            "artist:restored"
+        );
+        assert!(
+            restored.date_added().is_some(),
+            "every archive keeps a date_added"
+        );
         assert_eq!(restored.summary, "restored summary");
         assert_eq!(restored.thumbhash.as_deref(), Some("deadbeef"));
 
@@ -329,6 +349,7 @@ mod tests {
                 arcid: "0".repeat(40),
                 title: "Ghost".into(),
                 tags: String::new(),
+                manual_tags: String::new(),
                 summary: None,
                 thumbhash: None,
                 filename: "ghost".into(),

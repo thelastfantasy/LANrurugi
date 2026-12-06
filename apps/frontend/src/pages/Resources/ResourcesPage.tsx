@@ -795,12 +795,22 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
                   value={bytes(allocator.in_use_bytes)}
                   hint={t("settings.resources.allocatorInUseHint")}
                 />
-                <Row
-                  label={t("settings.resources.allocatorFree")}
-                  value={`${bytes(allocator.free_bytes)} · ${percent(retained) ?? missing}`}
-                  hint={t(mimalloc ? "settings.resources.allocatorFreeHintMimalloc" : "settings.resources.allocatorFreeHint")}
-                  level={levelFor(retained, 50, 75)}
-                />
+                {/* Under mimalloc the C libraries allocate through it too, and the program's own counter
+                    cannot see them: the rest of its regions is their memory plus free pages. */}
+                {mimalloc ? (
+                  <Row
+                    label={t("settings.resources.allocatorOtherMimalloc")}
+                    value={bytes(allocator.free_bytes)}
+                    hint={t("settings.resources.allocatorOtherMimallocHint")}
+                  />
+                ) : (
+                  <Row
+                    label={t("settings.resources.allocatorFree")}
+                    value={`${bytes(allocator.free_bytes)} · ${percent(retained) ?? missing}`}
+                    hint={t("settings.resources.allocatorFreeHint")}
+                    level={levelFor(retained, 50, 75)}
+                  />
+                )}
                 {/* glibc-only readings: mimalloc has no separate large-block count and no arenas. */}
                 {!mimalloc && (
                   <>
@@ -846,6 +856,21 @@ function ServerMemoryGroups({ reason }: { reason: (raw: string | null | undefine
                 hint={t("settings.resources.regionArenasHint")}
               />
             )}
+            {mimalloc && (
+              <Row
+                label={t("settings.resources.regionAllocator")}
+                value={bytes(regions.allocator_bytes ?? null)}
+                hint={t("settings.resources.regionAllocatorHint")}
+              />
+            )}
+            <Row
+              label={t("settings.resources.regionThreadStacks")}
+              value={t("settings.resources.regionThreadStacksValue", {
+                bytes: bytes(regions.thread_stack_bytes ?? null),
+                count: regions.thread_stacks ?? 0,
+              })}
+              hint={t("settings.resources.regionThreadStacksHint")}
+            />
             <Row
               label={t("settings.resources.regionOtherAnon")}
               value={bytes(regions.other_anon_bytes)}

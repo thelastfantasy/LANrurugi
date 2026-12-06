@@ -37,6 +37,12 @@ pub enum RepositoryError {
     },
     #[error("{0} {1:?} not found")]
     NotFound(&'static str, String),
+    /// The record's stored `tags` value is not the JSON this version writes (written by something
+    /// else); replacing it would lose a value nobody has read. Fix or clear the field first.
+    #[error("archive {0:?} has an unreadable stored tags value; it was not overwritten")]
+    UnreadableTags(String),
+    #[error("bookmarks: {0}")]
+    Bookmarks(String),
     #[error("parallel hashing task failed: {0}")]
     Concurrency(#[from] lanrurugi_core::concurrency::BlockingTaskError),
     /// A field this codebase now requires on every record (added by a schema change) is absent —
@@ -75,25 +81,15 @@ where
 }
 
 /// 40 lowercase-hex-char pattern, matching legacy `$redis->keys('????????????????????????????????????????')`.
-const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
+pub(crate) const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
 
 /// A library archive that claims a subscription source. `added_at` is its own `date_added:` —
-/// when it entered the library — and is absent when the tag was never stamped (`usedateadded` off,
-/// or an archive catalogued by something that skipped it).
+/// when it entered the library. Every archive carries one; `None` only for a record whose stored
+/// tags were never rewritten since an older version wrote it without one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldSource {
     pub archive_id: String,
     pub added_at: Option<u64>,
-}
-
-/// The `date_added:<unix_seconds>` value out of a raw `tags` string, matching
-/// [`lanrurugi_core::entities::Archive::date_added`]'s tolerance for a missing or malformed one.
-fn date_added_of(tags: &str) -> Option<u64> {
-    tags.split(',').find_map(|t| {
-        t.trim()
-            .strip_prefix("date_added:")
-            .and_then(|v| v.trim().parse().ok())
-    })
 }
 
 /// How a revision-chain source is keyed in [`crate::keys::REVISION_SOURCES_KEY`]: no `source:`
@@ -235,9 +231,14 @@ impl ArchiveRepository {
             let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
             for (id, tags) in chunk.iter().zip(tags) {
                 let Some(tags) = tags else { continue };
-                let added_at = date_added_of(&tags);
-                for tag in tags.split(',') {
-                    let Some(source) = tag.trim().strip_prefix("source:") else {
+                let tags = lanrurugi_core::entities::TagList::from_stored(&tags);
+                let added_at = tags.iter().find_map(|tag| {
+                    tag.tag
+                        .strip_prefix("date_added:")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                });
+                for tag in tags.names() {
+                    let Some(source) = tag.strip_prefix("source:") else {
                         continue;
                     };
                     let source = source.trim();
@@ -343,7 +344,7 @@ impl ArchiveRepository {
             ("name", Some(archive.name.clone())),
             ("title", Some(archive.title.clone())),
             ("file", Some(archive.file.clone())),
-            ("tags", Some(archive.tags.clone())),
+            ("tags", Some(archive.tags.to_stored())),
             ("summary", Some(archive.summary.clone())),
             ("arcsize", Some(archive.arcsize.to_string())),
             ("pagecount", Some(archive.pagecount.to_string())),
@@ -380,6 +381,7 @@ impl ArchiveRepository {
                 "heal_failed_at",
                 archive.heal_failed_at.map(|ts| ts.to_string()),
             ),
+            ("replaced_at", archive.replaced_at.map(|ts| ts.to_string())),
         ])
     }
 
@@ -393,6 +395,18 @@ impl ArchiveRepository {
     /// had just recorded). Progress is protected here as well, since the reader writes it on its
     /// own at any moment.
     pub async fn create_or_replace(&self, archive: &Archive) -> Result<()> {
+        {
+            let mut conn = self.pool.get().await?;
+            let raw: Option<String> = conn.hget(archive.id.as_str(), "tags").await?;
+            if raw.as_deref().is_some_and(unreadable_tags) {
+                return Err(RepositoryError::UnreadableTags(archive.id.to_string()));
+            }
+        }
+        let mut archive = std::borrow::Cow::Borrowed(archive);
+        if !archive.tags.has_date_added() {
+            archive.to_mut().ensure_date_added();
+        }
+        let archive = archive.as_ref();
         let key = archive.id.as_str();
         // One round trip: a catalogue pass saves thousands of these.
         let mut pipe = deadpool_redis::redis::pipe();
@@ -404,7 +418,11 @@ impl ArchiveRepository {
                 (_, Some(value)) => {
                     pipe.hset(key, field, value).ignore();
                 }
-                ("blake3" | "thumbhash" | "primary_source" | "progress_pages", None) => {}
+                // `replaced_at` survives a whole-record rewrite (rekey, restore): it is history.
+                (
+                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at",
+                    None,
+                ) => {}
                 // `heal_failed_at`: a fresh catalogue must not inherit an old failure marker.
                 (_, None) => {
                     pipe.hdel(key, field).ignore();
@@ -449,6 +467,8 @@ impl ArchiveRepository {
         };
         let mut archive = before.clone();
         change(&mut archive);
+        // Only the record being written gets the date, so a stored one without it is filled in.
+        archive.ensure_date_added();
         let old = Self::stored_fields(&before)?;
         let new = Self::stored_fields(&archive)?;
         let mut set: Vec<String> = Vec::new();
@@ -469,9 +489,15 @@ impl ArchiveRepository {
             return Ok(Some(archive));
         }
         // Only a record that still exists: one deleted meanwhile must not come back as a hash of
-        // just these fields.
+        // just these fields. A `tags` value this version cannot read is never replaced (-1).
         const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end \
             local n = tonumber(ARGV[1]) \
+            for i = 2, 2 * n, 2 do \
+              if ARGV[i] == 'tags' then \
+                local cur = redis.call('HGET', KEYS[1], 'tags') \
+                if cur and string.find(cur, '^%s*[^%s%[]') then return -1 end \
+              end \
+            end \
             for i = 2, 2 * n, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end \
             for i = 2 * n + 2, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end \
             return 1";
@@ -490,8 +516,112 @@ impl ArchiveRepository {
         if written == 0 {
             return Ok(None);
         }
+        if written < 0 {
+            return Err(RepositoryError::UnreadableTags(id.to_string()));
+        }
         then(before, archive.clone()).await;
         Ok(Some(archive))
+    }
+
+    /// Every archive's `file` field, by id, without loading the records.
+    pub async fn stored_files(&self) -> Result<Vec<(ArchiveId, String)>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGET").arg(id).arg("file");
+            }
+            let files: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, file) in chunk.iter().zip(files) {
+                if let Some(file) = file {
+                    out.push((ArchiveId(id.clone()), file));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every archive's `tags` field exactly as stored, by id: one `KEYS` plus pipelined `HGET`s.
+    pub async fn stored_tags(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(500) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGET").arg(id).arg("tags");
+            }
+            let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, tags) in chunk.iter().zip(tags) {
+                if let Some(tags) = tags {
+                    out.insert(id.clone(), tags);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes `tags` back in the form [`TagList`] keeps, when the stored text still carries what the
+    /// one-value rule drops on every read (a second `date_added:` written by an older version).
+    /// [`Self::update`] cannot: before and after read the same. Returns the stored and the kept
+    /// tags as comma strings, for the search index; `None` when there was nothing to rewrite.
+    /// 033 upgrade: rewrites a `tags` field still in LANraragi's comma shape as the JSON this
+    /// version reads, under the record's lock, by the same rules a comma list gets anywhere else.
+    /// `auto` is the record's entry in the pre-object `LANRURUGI_AUTO_TAGS` hash: tags it does not
+    /// name were typed by a person. `None` when the field is already JSON (or gone); otherwise how
+    /// many stored values the rules dropped or merged.
+    pub async fn convert_comma_tags(
+        &self,
+        id: &ArchiveId,
+        auto: Option<&str>,
+    ) -> Result<Option<usize>> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "tags").await?;
+        let Some(raw) = raw.filter(|raw| unreadable_tags(raw)) else {
+            return Ok(None);
+        };
+        let mut tags = lanrurugi_core::entities::TagList::parse(&raw);
+        if let Some(auto) = auto {
+            let auto: std::collections::HashSet<&str> = auto
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect();
+            let manual: std::collections::HashSet<String> = tags
+                .names()
+                .filter(|tag| !auto.contains(tag) && !lanrurugi_core::entities::is_system_tag(tag))
+                .map(str::to_owned)
+                .collect();
+            tags.set_marks_of(&manual);
+        }
+        let stored_count = raw.split(',').filter(|t| !t.trim().is_empty()).count();
+        let _: () = conn.hset(id.as_str(), "tags", tags.to_stored()).await?;
+        Ok(Some(stored_count.saturating_sub(tags.iter().count())))
+    }
+
+    pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "tags").await?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let kept = lanrurugi_core::entities::TagList::from_stored(&raw);
+        let stored = lanrurugi_core::entities::TagList::stored_names(&raw).join(",");
+        if stored == kept.as_string() {
+            return Ok(None);
+        }
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'tags', ARGV[1]) return 1 end return 0";
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(id.as_str())
+            .arg(kept.to_stored())
+            .invoke_async(&mut conn)
+            .await?;
+        Ok((written == 1).then(|| (stored, kept.as_string())))
     }
 
     /// Writes only the `isnew` flag, of a record that still exists; `false` when it does not.
@@ -774,6 +904,12 @@ impl ArchiveRepository {
     }
 }
 
+/// A stored `tags` value that is neither empty nor the JSON array this version writes.
+pub fn unreadable_tags(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    !trimmed.is_empty() && !trimmed.starts_with('[')
+}
+
 fn toc_to_legacy_map(toc: &[TocEntry]) -> std::collections::BTreeMap<String, String> {
     toc.iter()
         .map(|e| (e.page.to_string(), e.name.clone()))
@@ -826,7 +962,14 @@ fn archive_from_fields(
         name,
         title,
         file: fields.remove("file").unwrap_or_default(),
-        tags: fields.remove("tags").unwrap_or_default(),
+        tags: {
+            let raw = fields.remove("tags").unwrap_or_default();
+            lanrurugi_core::entities::TagList::try_from_stored(&raw).unwrap_or_else(|e| {
+                // An error-level event reaches the diagnostics capture with the archive named.
+                tracing::error!(archive = %id, error = %e, "unreadable stored tags; shown as none, kept as stored");
+                lanrurugi_core::entities::TagList::default()
+            })
+        },
         summary: fields.remove("summary").unwrap_or_default(),
         arcsize: arcsize.parse().unwrap_or(0),
         pagecount: pagecount.parse().unwrap_or(0),
@@ -840,6 +983,7 @@ fn archive_from_fields(
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
+        replaced_at: fields.remove("replaced_at").and_then(|s| s.parse().ok()),
         corrupted_pages,
         has_patch,
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
@@ -1258,7 +1402,9 @@ impl GroupingRepository {
     /// approach as `CategoryRepository::create_or_replace`, see that method's own docs for the reasoning.
     pub async fn create_or_replace(&self, grouping: &Grouping) -> Result<()> {
         let _guard = crate::record_lock::lock(&format!("tankoubon:{}", grouping.tankid)).await;
-        self.write(grouping).await
+        let mut grouping = grouping.clone();
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
+        self.write(&grouping).await
     }
 
     /// Changes an existing tankoubon under its lock (#302): reads it as it is now, applies
@@ -1289,6 +1435,8 @@ impl GroupingRepository {
         };
         let before = grouping.clone();
         change(&mut grouping);
+        // Only on the copy being written, so one stored with them is cleaned by any update.
+        grouping.tags = lanrurugi_core::entities::without_single_valued_tags(&grouping.tags);
         if grouping != before {
             self.write(&grouping).await?;
             then(before, grouping.clone()).await;
@@ -1518,7 +1666,34 @@ impl StampRepository {
             archive_id: ArchiveId(fields.get("archive_id").cloned().unwrap_or_default()),
             icon: fields.get("icon").cloned().unwrap_or_default(),
             rect: fields.get("rect").cloned().unwrap_or_default(),
+            // An unreadable value is treated as never recorded: relocation re-reads the page.
+            anchor: fields
+                .get("anchor")
+                .and_then(|raw| serde_json::from_str(raw).ok()),
         }))
+    }
+
+    /// Records which page a stamp sits on (031). Only a stamp that still exists: one deleted
+    /// meanwhile must not come back as a hash holding nothing but this field.
+    pub async fn set_anchor(
+        &self,
+        stamp_id: &StampId,
+        anchor: &lanrurugi_core::entities::PageIdentity,
+    ) -> Result<bool> {
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'anchor', ARGV[1]) return 1 end return 0";
+        let json = serde_json::to_string(anchor).map_err(|e| RepositoryError::Json {
+            key: stamp_id.to_string(),
+            field: "anchor",
+            source: e,
+        })?;
+        let mut conn = self.pool.get().await?;
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(stamp_id.as_str())
+            .arg(json)
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(written == 1)
     }
 
     /// Writes a stamp hash verbatim under its own (already-known) key, without touching the
@@ -1527,13 +1702,20 @@ impl StampRepository {
     /// `create`'s incremental read-modify-write per stamp.
     pub async fn restore_raw(&self, stamp: &Stamp) -> Result<()> {
         let mut conn = self.pool.get().await?;
-        let fields: Vec<(&str, &str)> = vec![
+        let anchor = stamp
+            .anchor
+            .as_ref()
+            .and_then(|a| serde_json::to_string(a).ok());
+        let mut fields: Vec<(&str, &str)> = vec![
             ("content", &stamp.content),
             ("position", &stamp.position),
             ("archive_id", stamp.archive_id.as_str()),
             ("icon", &stamp.icon),
             ("rect", &stamp.rect),
         ];
+        if let Some(anchor) = &anchor {
+            fields.push(("anchor", anchor));
+        }
         let _: () = conn.hset_multiple(stamp.stamp_id.as_str(), &fields).await?;
         Ok(())
     }
@@ -1715,7 +1897,9 @@ mod tests {
             name: "some manga v1".to_string(),
             title: "Some Manga Vol. 1".to_string(),
             file: "/library/some manga v1.zip".to_string(),
-            tags: "artist:jane,language:english".to_string(),
+            tags: "date_added:1793928516,artist:jane,language:english"
+                .to_string()
+                .into(),
             summary: "a summary".to_string(),
             arcsize: 123456,
             pagecount: 20,
@@ -1729,6 +1913,7 @@ mod tests {
             }],
             stamp_ids: vec![],
             heal_failed_at: Some(1_700_000_500),
+            replaced_at: None,
             corrupted_pages: vec!["page03.jpg".to_string(), "page07.jpg".to_string()],
             has_patch: true,
             blake3: None,
@@ -1745,8 +1930,8 @@ mod tests {
     }
 
     /// The subscription history reads this to answer "when did it enter the library", so the archive
-    /// id and its own `date_added:` both have to survive the scan — and an archive stamped without
-    /// one (`usedateadded` off) must still be found, just without a time.
+    /// id and its own `date_added:` both have to survive the scan — and an archive stored without
+    /// one gets one on the way in.
     #[tokio::test]
     async fn held_sources_reports_the_archive_and_when_it_entered() {
         let Some(pool) = test_pool().await else {
@@ -1757,9 +1942,11 @@ mod tests {
         let dated = ArchiveId("5".repeat(40));
         let undated = ArchiveId("6".repeat(40));
         let mut dated_archive = minimal_archive(&dated, 1);
-        dated_archive.tags = "source:e-hentai.org/g/1/abc,date_added:1793928516".to_string();
+        dated_archive.tags = "source:e-hentai.org/g/1/abc,date_added:1793928516"
+            .to_string()
+            .into();
         let mut undated_archive = minimal_archive(&undated, 1);
-        undated_archive.tags = "source:e-hentai.org/g/2/def,artist:x".to_string();
+        undated_archive.tags = "source:e-hentai.org/g/2/def,artist:x".to_string().into();
         repo.create_or_replace(&dated_archive).await.unwrap();
         repo.create_or_replace(&undated_archive).await.unwrap();
 
@@ -1771,10 +1958,10 @@ mod tests {
                 added_at: Some(1_793_928_516),
             })
         );
-        assert_eq!(
-            held.get("e-hentai.org/g/2/def").map(|h| h.added_at),
-            Some(None)
-        );
+        // Stored without one, the archive was given a `date_added:` on the way in.
+        assert!(held
+            .get("e-hentai.org/g/2/def")
+            .is_some_and(|h| h.added_at.is_some()));
 
         repo.delete(&dated).await.unwrap();
         repo.delete(&undated).await.unwrap();
@@ -1795,7 +1982,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/x.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -1806,6 +1993,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -1854,7 +2042,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/x.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -1865,6 +2053,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: Some(5),
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -1881,11 +2070,7 @@ mod tests {
             let id = id.clone();
             tokio::spawn(async move {
                 repo.update(&id, |a| {
-                    a.tags = if a.tags.is_empty() {
-                        format!("t{i}")
-                    } else {
-                        format!("{},t{i}", a.tags)
-                    };
+                    a.tags.merge_from(&format!("t{i}"));
                 })
                 .await
                 .unwrap()
@@ -1900,7 +2085,8 @@ mod tests {
             .unwrap();
         repo.update(&id, |a| a.heal_failed_at = None).await.unwrap();
         let after = repo.get(&id).await.unwrap().unwrap();
-        assert_eq!(after.tags.split(',').count(), 20);
+        // The 20 written by the racing updates, plus the `date_added:` every record carries.
+        assert_eq!(after.tags.as_string().split(',').count(), 21);
         assert_eq!((after.lastreadpage, after.lastreadtime), (3, 1_794_797_658));
         assert_eq!(after.heal_failed_at, None);
         let mut conn = pool.get().await.unwrap();
@@ -1974,7 +2160,7 @@ mod tests {
             name: "n".into(),
             title: "t".into(),
             file: "/library/n.zip".into(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 1,
@@ -1985,6 +2171,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2192,7 +2379,7 @@ mod tests {
             name: "n".to_string(),
             title: "t".to_string(),
             file: "/x.zip".to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -2203,6 +2390,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2275,7 +2463,7 @@ mod tests {
             name: "n".to_string(),
             title: "t".to_string(),
             file: "/x.zip".to_string(),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount: 10,
@@ -2286,6 +2474,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2332,7 +2521,7 @@ mod tests {
             name: id.as_str().to_string(),
             title: id.as_str().to_string(),
             file: format!("/x/{}.zip", id.as_str()),
-            tags: String::new(),
+            tags: lanrurugi_core::entities::TagList::default(),
             summary: String::new(),
             arcsize: 1,
             pagecount,
@@ -2343,6 +2532,7 @@ mod tests {
             toc: vec![],
             stamp_ids: vec![],
             heal_failed_at: None,
+            replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
             blake3: None,
@@ -2521,5 +2711,52 @@ mod tests {
         archives_repo.delete(&a3_unscanned).await.unwrap();
         archives_repo.delete(&a4).await.unwrap();
         archives_repo.delete(&not_a_member).await.unwrap();
+    }
+
+    /// 033: a `tags` value this version cannot read (LANraragi's comma string written by
+    /// something else) is shown as none and never silently replaced by an edit.
+    #[tokio::test]
+    async fn a_tag_value_this_version_cannot_read_is_never_overwritten() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ArchiveRepository::new(pool.clone());
+        let id = ArchiveId("0335".repeat(10));
+        let mut conn = pool.get().await.unwrap();
+        let _: () = conn
+            .hset_multiple(
+                id.as_str(),
+                &[("title", "T"), ("file", "/nowhere"), ("tags", "a,b")],
+            )
+            .await
+            .unwrap();
+
+        let read = repo.get(&id).await.unwrap().unwrap();
+        assert_eq!(read.tags.iter().count(), 0);
+
+        let edit = repo
+            .update(&id, |a| {
+                a.tags = lanrurugi_core::entities::TagList::parse("c")
+            })
+            .await;
+        assert!(
+            matches!(edit, Err(RepositoryError::UnreadableTags(_))),
+            "{edit:?}"
+        );
+        // Any edit would also write the `date_added` the unreadable list lacks: refused as well,
+        // until the field is fixed.
+        assert!(matches!(
+            repo.update(&id, |a| a.title = "T2".to_string()).await,
+            Err(RepositoryError::UnreadableTags(_))
+        ));
+        let raw: String = conn.hget(id.as_str(), "tags").await.unwrap();
+        assert_eq!(raw, "a,b");
+        assert!(matches!(
+            repo.create_or_replace(&read).await,
+            Err(RepositoryError::UnreadableTags(_))
+        ));
+
+        let _: () = conn.del(id.as_str()).await.unwrap();
     }
 }

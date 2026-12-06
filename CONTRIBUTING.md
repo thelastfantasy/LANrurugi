@@ -27,8 +27,8 @@ LANrurugi 的后端是 Rust（`crates/` 下的 Cargo workspace），前端是 Re
 
 - **后端**：Rust（Tokio 异步运行时、Axum Web 框架、Rayon 用于 CPU 密集型并行计算），一个位于
   `crates/` 下的 Cargo workspace，产出单一二进制文件 `lanrurugi-server`，带有
-  `serve` / `rebuild-index` / `bench` / `formats` 四个子命令。
-- **数据存储**：Redis，键结构沿用旧版（五个逻辑数据库——见
+  `serve` / `bench` / `formats` / `snapshots` 等子命令。
+- **数据存储**：Redis，键名起初沿用 LANraragi（五个逻辑数据库——见
   `crates/lanrurugi-storage/src/redis.rs`）。LANrurugi 用自己的数据库目录，LANraragi 的元数据通过其备份 JSON
   导入。
 - **前端**：React 19 + TypeScript + Vite + Tailwind + Zustand + TanStack Query，位于
@@ -67,6 +67,7 @@ docker build -t lanrurugi .
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
   -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
+  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
   -v /path/to/database:/home/koyomi/lanrurugi/database \
   lanrurugi
 ```
@@ -82,8 +83,6 @@ bcrypt 哈希对应的明文，与旧版 `Model/Config.pm::get_password` 的默�
 ### CLI 子命令
 
 - `lanrurugi serve`——在同一进程中运行 HTTP API、静态前端、文件监视器和插件池。
-- `lanrurugi rebuild-index`——用大小感知算法重新计算每个归档文件的 ID，并发现任何曾被历史误判合并隐藏的
-  文件（用户故事 6）。
 - `lanrurugi bench`——生成一个合成库，并针对一个已运行的旧版实例执行并发/吞吐量对比测试（用户故事 8；
   参见 `specs/001-lanrurugi-full-rewrite/quickstart.md` 第 8 节）。
 - `lanrurugi formats`——只读普查库里实际存在的页面格式，并按"所有浏览器都能显示 / 取决于客户端能力 /

@@ -11,8 +11,8 @@ use deadpool_redis::redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::model::{ArchiveMeta, GroupRecord};
-use super::{cover, decisions, group_key, notify_changed, review, run_scan};
+use super::model::{ArchiveMeta, DecisionRecord, GroupRecord};
+use super::{cover, decisions, group_key, notify_changed, review};
 use crate::AppState;
 
 /// Present while a scan runs: `{threshold, attempts}`. Left behind by a restart mid-scan, which is
@@ -25,11 +25,15 @@ const MAX_RESUME_ATTEMPTS: u32 = 2;
 /// A leftover patch temp file is only removed once it is this old, so a write in flight is safe.
 const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPhase {
     Preparing,
     Covers,
+    /// Deep scan: page fingerprints for candidates.
+    Fingerprints,
+    /// Deep scan: page-by-page checks of candidate pairs.
+    Verify,
     Grouping,
     Patches,
     Reviewing,
@@ -59,25 +63,44 @@ fn clear_progress() {
     *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// How much a scan compares: covers only, or covers then pages (034).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanMode {
+    #[default]
+    Cover,
+    Deep,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct ScanMarker {
     threshold: u32,
     attempts: u32,
+    #[serde(default)]
+    mode: ScanMode,
 }
 
 /// Starts a scan in the background unless one is already queued or running (`None` then).
-pub async fn start_scan(state: &AppState, threshold: u32) -> Option<String> {
-    start_scan_attempt(state, threshold, 0).await
+pub async fn start_scan(state: &AppState, threshold: u32, mode: ScanMode) -> Option<String> {
+    start_scan_attempt(state, threshold, mode, 0).await
 }
 
-async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> Option<String> {
-    if state
+async fn running(state: &AppState) -> bool {
+    state
         .jobs
         .by_name("find_duplicates")
         .await
         .iter()
         .any(|job| !job.state.is_terminal())
-    {
+}
+
+async fn start_scan_attempt(
+    state: &AppState,
+    threshold: u32,
+    mode: ScanMode,
+    attempts: u32,
+) -> Option<String> {
+    if running(state).await {
         return None;
     }
     let job_id = state.jobs.create("find_duplicates").await;
@@ -86,23 +109,103 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
         &ScanMarker {
             threshold,
             attempts,
+            mode,
         },
     )
     .await;
     let state = state.clone();
     let job = job_id.clone();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
     tokio::spawn(async move {
         state.jobs.mark_active(&job).await;
         set_progress(ScanPhase::Preparing, 0, 0);
         notify_changed();
-        let result = run_scan(&state, threshold, &job).await;
-        // Cleared on failure too: a scan that fails is reported, not retried on the next start.
-        clear_marker(&state).await;
+        // A restore replaces the keyspace: stop the scan before it hashes covers into records that
+        // may not exist afterwards. The scan may be in a child, so this process watches the gate.
+        let restore_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            state.restore_gate.closed(),
+        ));
+        if restore_stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            cancel.cancel();
+        }
+        let watcher = {
+            let state = state.clone();
+            let cancel = cancel.clone();
+            let restore_stopped = restore_stopped.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if state.restore_gate.closed() {
+                        restore_stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            })
+        };
+        let jobs = state.jobs.clone();
+        let progress_job = job.clone();
+        let on_event = move |message: crate::job_worker::Message| match message {
+            crate::job_worker::Message::Fraction(fraction) => {
+                let jobs = jobs.clone();
+                let job = progress_job.clone();
+                tokio::spawn(async move { jobs.set_progress(&job, fraction).await });
+            }
+            other => super::scan_event(other),
+        };
+        let in_process_event = on_event.clone();
+        let cancel_for_run = cancel.clone();
+        let result = crate::job_worker::run_job(
+            &state,
+            crate::job_worker::JobKind::DuplicateScan,
+            json!({ "threshold": threshold, "mode": mode }),
+            &cancel,
+            on_event,
+            |ctx| async move {
+                let report = |message: crate::job_worker::Message| in_process_event(message);
+                super::scan_job(
+                    &ctx,
+                    &cancel_for_run,
+                    &report,
+                    json!({ "threshold": threshold, "mode": mode }),
+                )
+                .await
+            },
+        )
+        .await;
+        watcher.abort();
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let stopped = matches!(&result, Err(m) if m == super::SCAN_CANCELLED)
+            && !restore_stopped.load(std::sync::atomic::Ordering::Relaxed);
+        if stopped {
+            // Stopped by the user: the stored groups are partial, so the page keeps saying the
+            // scan was interrupted, but it is not restarted on the next start.
+            write_marker(
+                &state,
+                &ScanMarker {
+                    threshold,
+                    attempts: MAX_RESUME_ATTEMPTS,
+                    mode,
+                },
+            )
+            .await;
+        } else {
+            // Cleared on failure too: a scan that fails is reported, not retried on the next start.
+            clear_marker(&state).await;
+        }
         match result {
-            Ok(found) => {
+            Ok(found) => state.jobs.finish(&job, found).await,
+            Err(_) if restore_stopped.load(std::sync::atomic::Ordering::Relaxed) => {
                 state
                     .jobs
-                    .finish(&job, json!({ "groups_found": found }))
+                    .fail(&job, lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE)
+                    .await
+            }
+            Err(message) if message == super::SCAN_CANCELLED => {
+                state
+                    .jobs
+                    .finish(&job, json!({ "groups_found": null, "cancelled": true }))
                     .await
             }
             Err(message) => state.jobs.fail(&job, message).await,
@@ -113,25 +216,45 @@ async fn start_scan_attempt(state: &AppState, threshold: u32, attempts: u32) -> 
     Some(job_id)
 }
 
+/// The running scan's stop signal, if one runs.
+static RUNNING: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>> =
+    std::sync::Mutex::new(None);
+
+/// Asks the running scan to stop; `false` when none runs. It stops between covers.
+pub fn stop_scan() -> bool {
+    match RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(cancel) => {
+            cancel.cancel();
+            true
+        }
+        None => false,
+    }
+}
+
 /// On startup: starts again a scan the last run of the server did not finish. The cover hashes it
 /// had already computed are cached, so this picks up roughly where it stopped.
 pub async fn resume_interrupted(state: &AppState) {
     let Some(marker) = read_marker(state).await else {
         return;
     };
+    // A scan started since boot wrote this marker itself: nothing was interrupted.
+    if running(state).await {
+        return;
+    }
     if marker.attempts >= MAX_RESUME_ATTEMPTS {
         tracing::warn!(
             attempts = marker.attempts,
-            "an interrupted duplicate scan kept failing to finish; not restarting it"
+            "an interrupted duplicate scan was stopped or kept failing to finish; not restarting it"
         );
         clear_marker(state).await;
         return;
     }
     tracing::info!(
         threshold = marker.threshold,
+        mode = ?marker.mode,
         "restarting an interrupted duplicate scan"
     );
-    start_scan_attempt(state, marker.threshold, marker.attempts + 1).await;
+    start_scan_attempt(state, marker.threshold, marker.mode, marker.attempts + 1).await;
 }
 
 /// A scan was cut short and has not been started again yet: the stored groups are incomplete.
@@ -158,8 +281,8 @@ async fn clear_marker(state: &AppState) {
     }
 }
 
-pub async fn store_no_cover(state: &AppState, count: usize) {
-    if let Ok(mut conn) = state.redis.config.get().await {
+pub async fn store_no_cover(ctx: &crate::job_worker::JobContext, count: usize) {
+    if let Ok(mut conn) = ctx.redis.config.get().await {
         let _: Result<(), _> = conn.set(NO_COVER_KEY, count).await;
     }
 }
@@ -179,12 +302,12 @@ pub async fn no_cover(state: &AppState) -> usize {
 /// reviews and keep/discard choices of groups that no longer exist. "Not a duplicate" marks are
 /// per pair and stay.
 pub async fn prune(
-    state: &AppState,
+    ctx: &crate::job_worker::JobContext,
     library_ids: &HashSet<String>,
     groups: &[GroupRecord],
     metas: &[ArchiveMeta],
 ) {
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(mut conn) = ctx.redis.config.get().await else {
         return;
     };
     let group_keys: HashSet<String> = groups.iter().map(|g| group_key(&g.members)).collect();
@@ -192,6 +315,8 @@ pub async fn prune(
         .iter()
         .flat_map(|g| review::keys_for(g, metas))
         .collect();
+
+    inherit_decisions(&mut conn, groups, &group_keys).await;
 
     let mut removed = 0usize;
     for (key, keep) in [
@@ -209,6 +334,59 @@ pub async fn prune(
     if removed > 0 {
         tracing::info!(removed, "duplicate scan pruned stale cached entries");
     }
+}
+
+/// Gives each group without a decision record the keep/discard choices its members had in the
+/// records about to be pruned (034): a decision is about an archive, not the member list it was
+/// made in, so a group that gained or lost a member keeps what the user already chose.
+async fn inherit_decisions(
+    conn: &mut deadpool_redis::Connection,
+    groups: &[GroupRecord],
+    group_keys: &HashSet<String>,
+) {
+    let raw: HashMap<String, String> = conn
+        .hgetall(decisions::DECISIONS_KEY)
+        .await
+        .unwrap_or_default();
+    let stale: Vec<DecisionRecord> = raw
+        .iter()
+        .filter(|(key, _)| !group_keys.contains(*key))
+        .filter_map(|(_, value)| serde_json::from_str(value).ok())
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    for group in groups {
+        let key = group_key(&group.members);
+        if raw.contains_key(&key) {
+            continue;
+        }
+        let Some(record) = inherited_decisions(&group.members, &stale) else {
+            continue;
+        };
+        if let Ok(value) = serde_json::to_string(&record) {
+            let _: Result<(), _> = conn.hset(decisions::DECISIONS_KEY, &key, value).await;
+        }
+    }
+}
+
+/// The decisions `members` carry in `records`, the most recently updated record winning where two
+/// disagree; `None` when none of them was decided.
+pub fn inherited_decisions(
+    members: &[String],
+    records: &[DecisionRecord],
+) -> Option<DecisionRecord> {
+    let mut newest_first: Vec<&DecisionRecord> = records.iter().collect();
+    newest_first.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+    let mut out = DecisionRecord::default();
+    for id in members {
+        if let Some(record) = newest_first.iter().find(|r| r.decisions.contains_key(id)) {
+            out.decisions
+                .insert(id.clone(), record.decisions[id].clone());
+            out.updated_at = out.updated_at.max(record.updated_at);
+        }
+    }
+    (!out.decisions.is_empty()).then_some(out)
 }
 
 /// Removes patch temp files (`.<name>.<pid>.tmp`) a restart left beside archives. Only another
@@ -256,6 +434,39 @@ fn is_patch_temp_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(at: i64, pairs: &[(&str, &str)]) -> DecisionRecord {
+        DecisionRecord {
+            decisions: pairs
+                .iter()
+                .map(|(id, d)| (id.to_string(), d.to_string()))
+                .collect(),
+            updated_at: at,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_regrouped_member_keeps_its_decision_and_a_newcomer_has_none() {
+        let old = record(10, &[("a", "keep"), ("b", "discard")]);
+        let members: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let got = inherited_decisions(&members, &[old]).expect("decided members");
+        assert_eq!(got.state("a"), "keep");
+        assert_eq!(got.decisions.get("b").map(String::as_str), Some("discard"));
+        assert!(!got.decisions.contains_key("c"));
+        // A newcomer means the group is not "all kept": it shows up again.
+        assert!(!got.keeps_all(&members));
+    }
+
+    #[test]
+    fn the_newest_record_wins_and_nothing_decided_gives_nothing() {
+        let older = record(10, &[("a", "discard")]);
+        let newer = record(20, &[("a", "keep")]);
+        let members = vec!["a".to_string(), "x".to_string()];
+        let got = inherited_decisions(&members, &[older, newer]).unwrap();
+        assert_eq!(got.decisions["a"], "keep");
+        assert!(inherited_decisions(&["z".to_string()], &[record(1, &[("a", "keep")])]).is_none());
+    }
 
     #[test]
     fn patch_temp_names_are_recognised() {

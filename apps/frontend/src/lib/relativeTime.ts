@@ -5,61 +5,23 @@
  */
 import type { TFunction } from "i18next"
 
+import { formatDateTime } from "@/lib/dateFormat"
+
 const SECOND = 1000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 const WEEK = 7 * DAY
 
-/** Locale-aware parts, falling back to English for a tag `Intl` refuses. */
-function partsOf(date: Date, locale: string, options: Intl.DateTimeFormatOptions) {
-  try {
-    return new Intl.DateTimeFormat(locale, options).formatToParts(date)
-  } catch {
-    return new Intl.DateTimeFormat("en", options).formatToParts(date)
-  }
+/** Once it is a week old (or in the future): the app's standard date and time, without seconds. */
+function shortAbsolute(date: Date): string {
+  return formatDateTime(date, { seconds: false })
 }
 
-function pick(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
-  return parts.find((part) => part.type === type)?.value ?? ""
-}
-
-/** `MM/DD HH:MM`, carrying the year only once it stops being the current one — the same rule the
- *  schedule labels on this page follow. Used for anything older than a week. */
-function shortAbsolute(date: Date, locale: string, now: Date): string {
-  const parts = partsOf(date, locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  })
-  const sameYear = date.getFullYear() === now.getFullYear()
-  const day = sameYear
-    ? `${pick(parts, "month")}/${pick(parts, "day")}`
-    : `${pick(parts, "year")}/${pick(parts, "month")}/${pick(parts, "day")}`
-  return `${day} ${pick(parts, "hour")}:${pick(parts, "minute")}`
-}
-
-/** The full stamp an element carries in its `title`, so a relative label stays checkable:
- *  `YYYY/MM/DD HH:MM:SS`. */
-export function absoluteTimestamp(iso: string, locale: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  const parts = partsOf(date, locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  })
-  return (
-    `${pick(parts, "year")}/${pick(parts, "month")}/${pick(parts, "day")} ` +
-    `${pick(parts, "hour")}:${pick(parts, "minute")}:${pick(parts, "second")}`
-  )
+/** The full stamp an element carries in its `title`, so a relative label stays checkable. `locale`
+ *  is unused: dates follow the interface language (`@/lib/dateFormat`). */
+export function absoluteTimestamp(iso: string, _locale?: string): string {
+  return formatDateTime(iso) || iso
 }
 
 /**
@@ -69,7 +31,7 @@ export function absoluteTimestamp(iso: string, locale: string): string {
 export function formatRelativeTime(
   iso: string,
   t: TFunction,
-  locale: string,
+  _locale: string,
   now: Date = new Date(),
 ): string {
   const date = new Date(iso)
@@ -78,7 +40,7 @@ export function formatRelativeTime(
 
   const elapsed = now.getTime() - date.getTime()
   // Future instants (clock skew, a timestamp used for "next run") read better as an absolute time.
-  if (elapsed < 0) return shortAbsolute(date, locale, now)
+  if (elapsed < 0) return shortAbsolute(date)
 
   if (elapsed < MINUTE) return t("time.justNow")
   if (elapsed < HOUR) {
@@ -93,5 +55,5 @@ export function formatRelativeTime(
     const days = Math.floor(elapsed / DAY)
     return t("time.daysAgo", { count: days, n: days })
   }
-  return shortAbsolute(date, locale, now)
+  return shortAbsolute(date)
 }

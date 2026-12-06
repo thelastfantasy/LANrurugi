@@ -54,6 +54,7 @@ podman run -d --replace \
   --restart unless-stopped \
   -v ./data/manga:/home/koyomi/lanrurugi/content \
   -v ./data/thumb:/home/koyomi/lanrurugi/thumb \
+  -v ./data/cache:/home/koyomi/lanrurugi/cache \
   -v ./data/database:/home/koyomi/lanrurugi/database \
   -v ./data/models:/home/koyomi/lanrurugi/models \
   -v lrr-dev-log:/log \
@@ -73,6 +74,9 @@ podman run -d --replace \
   -e LANRURUGI_TRACES_SAMPLE_RATE="${LANRURUGI_TRACES_SAMPLE_RATE:-}" \
   -e LANRURUGI_TRACKER_LOG_LEVEL="${LANRURUGI_TRACKER_LOG_LEVEL:-}" \
   -e LANRURUGI_ENVIRONMENT="${LANRURUGI_ENVIRONMENT:-development}" \
+  -e LANRURUGI_JOB_WORKER="${LANRURUGI_JOB_WORKER:-}" \
+  -e LANRURUGI_HEAP_PROFILE="${LANRURUGI_HEAP_PROFILE:-}" \
+  -e LANRURUGI_HEAP_PROFILE_EVERY_SECS="${LANRURUGI_HEAP_PROFILE_EVERY_SECS:-}" \
   -e LANRURUGI_GEOIP_LICENSE_KEY="${LANRURUGI_GEOIP_LICENSE_KEY:-}" \
   --health-cmd "curl -fsS http://127.0.0.1:3001/health" \
   --health-interval 15s \

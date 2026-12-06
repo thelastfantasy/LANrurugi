@@ -481,7 +481,7 @@ export function Reader() {
   useDocumentTitle(metadata.data?.title);
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
-  const { isAuthenticated: loggedIn } = useSession();
+  const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
@@ -527,14 +527,27 @@ export function Reader() {
   // resolve the real archive a page belongs to synchronously, during render, rather than needing
   // an effect to sync it a render late (react-hooks' `set-state-in-effect` correctly flags that
   // pattern when the value is actually available synchronously, as it is here).
-  const currentPage = clamp(
-    pageOverride ??
-      (readerSettings.ignoreProgress
-        ? 1
-        : Math.max(localReaderProgress || metadata.data?.progress || 1, 1)),
-    1,
-    totalPages || 1,
-  );
+  // The saved page is read once, after everything it depends on has settled: who is logged in,
+  // where progress lives, and a fresh `/metadata` rather than a cached one from an earlier visit.
+  // Reading it live made the reader hop from page to page as each answer arrived, saving every
+  // stop as progress on the way.
+  const progressFetching = isTank ? tankFull.isFetching : singleMetadata.isFetching;
+  const startSettled =
+    readerSettings.ignoreProgress ||
+    (!sessionPending &&
+      (!loggedIn || settings.data !== undefined || settings.isError) &&
+      !progressFetching &&
+      metadata.data !== undefined);
+  if (pageOverride === null && startSettled && totalPages > 0) {
+    setPageOverride(
+      clamp(
+        readerSettings.ignoreProgress ? 1 : Math.max(localReaderProgress || metadata.data?.progress || 1, 1),
+        1,
+        totalPages,
+      ),
+    );
+  }
+  const currentPage = clamp(pageOverride ?? 1, 1, totalPages || 1);
   // The archive the currently-displayed left page actually belongs to, for scoping the translation
   // enabled switch. A single-archive read is immediate (`archiveId` already *is* the real archive).
   // Tankoubon reading resolves through `getArchiveForPage` (global page → real member archive) —
@@ -670,6 +683,14 @@ export function Reader() {
     }
     return marks;
   }, [bookmarks.data, stampedPages, t]);
+  // Named bookmarks by page, for the scrubber's page preview.
+  const bookmarkNameByPage = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const bookmark of bookmarks.data ?? []) {
+      if (bookmark.name) names.set(bookmark.page, bookmark.name);
+    }
+    return names;
+  }, [bookmarks.data]);
   // The chapter a page belongs to: the last entry starting at or before it.
   const chapterOfPage = useCallback(
     (page: number) => {
@@ -777,6 +798,9 @@ export function Reader() {
   // Headless only: the file line (name/size/format) normally lives in the toolbar, which headless
   // hides. Tab brings it back over the artwork's top-left corner, on demand.
   const [showHeadlessFileInfo, setShowHeadlessFileInfo] = useState(false);
+  // Tab while the overview is open: every thumbnail shows its file name and chapter. Kept across
+  // openings, so the overview comes back the way it was left.
+  const [overviewPageLabels, setOverviewPageLabels] = useState(false);
   // The chapter OSD's own scroll container, so opening it can centre the current chapter.
   const chapterOsdRef = useRef<HTMLDivElement | null>(null);
   // The go-to OSD's page field, and the page its scrubber is being dragged to (null when idle):
@@ -1256,6 +1280,7 @@ export function Reader() {
 
   if (
     infiniteScrollResumePageRef.current === null &&
+    pageOverride !== null &&
     !metadata.isLoading &&
     !pages.isLoading
   ) {
@@ -1709,7 +1734,7 @@ export function Reader() {
   }, [spread.left, spread.right, pageStreamUrl, pages.data, readerSettings.infiniteScroll, infiniteLoadView?.centre]);
 
   useEffect(() => {
-    if (!archiveId || totalPages === 0) return;
+    if (!archiveId || totalPages === 0 || pageOverride === null) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {
@@ -1718,7 +1743,7 @@ export function Reader() {
       updateProgress.mutate({ page: currentPage, pages: totalPages });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archiveId, currentPage, totalPages]);
+  }, [archiveId, currentPage, totalPages, pageOverride === null]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;
@@ -2882,6 +2907,16 @@ export function Reader() {
           setHelpOverOverview(true);
           return;
         }
+        // Shift+Tab still moves focus backwards; plain Tab is the file-name/chapter view.
+        if (
+          e.key === "Tab" &&
+          !e.shiftKey &&
+          !(e.target as HTMLElement)?.closest?.('textarea, [contenteditable="true"]')
+        ) {
+          e.preventDefault();
+          setOverviewPageLabels((prev) => !prev);
+          return;
+        }
       }
       if (overlay !== null) {
         const toggleKey = { archive: "q", settings: "o", help: "?", goto: "g" }[overlay];
@@ -3434,7 +3469,7 @@ export function Reader() {
     infiniteScrollResumeReady,
   ]);
 
-  if (metadata.isLoading || pages.isLoading) {
+  if (metadata.isLoading || pages.isLoading || (pageOverride === null && totalPages > 0 && !metadata.isError && !pages.isError)) {
     return (
       <div className="loading">
         <div className="loading-overlay">
@@ -3813,6 +3848,12 @@ export function Reader() {
                 <Key>Tab</Key>
               </span>
               <span>{t("reader.tabTogglesFileInfo")}</span>
+            </li>
+            <li>
+              <span className="reader-help-keys">
+                <Key>Tab</Key>
+              </span>
+              <span>{t("reader.tabOverviewPageLabels")}</span>
             </li>
             <li>
               <span className="reader-help-keys">
@@ -4911,6 +4952,10 @@ export function Reader() {
               <a
                 id="imgLink"
                 href={leftUrl}
+                // An anchor with an href is a native drag source, and the stamp layer lives inside
+                // this one: dragging a stamp started a link drag instead, so Chrome fired
+                // `pointercancel` on the marker and the stamp never moved.
+                draggable={false}
                 onClick={(e) => {
                   if (!isPlainLinkClick(e)) return
                   const x = e.clientX;
@@ -5218,6 +5263,7 @@ export function Reader() {
             tankPages={isTank ? pages.data.pages : undefined}
             hasTankSplitCandidates={tankSplitCandidates.length > 0}
             onOpenTankSplit={() => setShowTankSplit(true)}
+            showPageLabels={overviewPageLabels}
             headless={headless}
             pinnedPages={pinnedPages}
             onPinnedPagesChange={setPinnedPages}
@@ -5362,6 +5408,7 @@ export function Reader() {
                         ? { arcId: archiveId, localPage: page }
                         : null;
                     const chapter = chapterOfPage(page);
+                    const bookmarkName = bookmarkNameByPage.get(page);
                     return (
                       <span className="reader-goto-preview">
                         {target && (
@@ -5375,6 +5422,11 @@ export function Reader() {
                           {page} / {totalPages}
                         </span>
                         {chapter && <span className="reader-goto-preview-chapter">{chapter}</span>}
+                        {bookmarkName && (
+                          <span className="reader-goto-preview-bookmark">
+                            <i className="fas fa-bookmark" aria-hidden="true" /> {bookmarkName}
+                          </span>
+                        )}
                       </span>
                     );
                   }}

@@ -42,6 +42,13 @@ function midnightSecondsFor(year: number, month: number, day: number, timezone: 
   return Math.floor((guessUtc - offsetMs) / 1000)
 }
 
+/** Unix seconds of the midnight `days` days before today, "today" being today in `timezone`. */
+export function midnightDaysAgo(days: number, timezone: string): number {
+  const { year, month, day } = nowPartsInTimezone(timezone)
+  const date = new Date(Date.UTC(year, month - 1, day - days))
+  return midnightSecondsFor(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), timezone)
+}
+
 export type TimeRangePreset = "last_hour" | "today" | "this_week" | "this_month"
 
 /** `[start, end)` Unix-seconds bounds for `preset`. `this_week` starts Monday. */

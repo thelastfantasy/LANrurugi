@@ -21,6 +21,10 @@ pub struct BackupArchive {
     pub arcid: String,
     pub title: String,
     pub tags: String,
+    /// The `tags` a person typed; the rest came from a plugin. Empty means "all plugin output",
+    /// which is also how a backup written before marks existed restores.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manual_tags: String,
     pub summary: Option<String>,
     pub thumbhash: Option<String>,
     pub filename: String,
@@ -156,6 +160,9 @@ pub async fn build(
     let bookmark_list = bookmarks.list_all().await.map_err(|e| match e {
         lanrurugi_storage::bookmarks::BookmarksError::Redis(e) => RepositoryError::Redis(e),
         lanrurugi_storage::bookmarks::BookmarksError::Pool(e) => RepositoryError::Pool(e),
+        lanrurugi_storage::bookmarks::BookmarksError::Corrupt(field) => {
+            RepositoryError::NotFound("readable bookmark", field)
+        }
     })?;
 
     let mut stamp_docs = Vec::new();
@@ -173,7 +180,8 @@ pub async fn build(
             .map(|a| BackupArchive {
                 arcid: a.id.into_string(),
                 title: a.title,
-                tags: a.tags,
+                tags: a.tags.as_string(),
+                manual_tags: a.tags.manual_names().join(","),
                 summary: (!a.summary.is_empty()).then_some(a.summary),
                 thumbhash: a.thumbhash,
                 filename: a.name,
@@ -299,6 +307,15 @@ pub(crate) fn to_backup_stamp(s: Stamp) -> BackupStamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tags as the assertions compare them: every archive also carries a `date_added:` the
+    /// repository fills in, which these tests are not about.
+    fn without_date_added(tags: &str) -> String {
+        tags.split(',')
+            .filter(|t| !t.trim().starts_with("date_added:"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     use lanrurugi_core::entities::Archive;
 
     async fn test_pool() -> Option<deadpool_redis::Pool> {
@@ -337,6 +354,7 @@ mod tests {
                 toc: vec![],
                 stamp_ids: vec![],
                 heal_failed_at: None,
+                replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
                 blake3: None,
@@ -360,7 +378,7 @@ mod tests {
             .find(|a| a.arcid == id.as_str())
             .unwrap();
         assert_eq!(entry.title, "My Title");
-        assert_eq!(entry.tags, "artist:jane");
+        assert_eq!(without_date_added(&entry.tags), "artist:jane");
         assert_eq!(entry.thumbhash.as_deref(), Some("abc123"));
         assert!(doc.stamps.iter().any(|s| s.stamp_id == stamp_id.as_str()));
         assert!(doc

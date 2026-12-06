@@ -98,6 +98,32 @@ impl sentry::Transport for LocalTransport {
 
 static CAPTURE_GUARD: OnceLock<sentry::ClientInitGuard> = OnceLock::new();
 
+/// `AttachStacktraceIntegration`, for errors only.
+struct ErrorStacktraceIntegration;
+
+impl sentry::Integration for ErrorStacktraceIntegration {
+    fn name(&self) -> &'static str {
+        "attach-stacktrace"
+    }
+
+    fn process_event(
+        &self,
+        mut event: sentry::protocol::Event<'static>,
+        _options: &sentry::ClientOptions,
+    ) -> Option<sentry::protocol::Event<'static>> {
+        let has_stacktrace = event.stacktrace.is_some()
+            || event.exception.iter().any(|e| e.stacktrace.is_some())
+            || event.threads.iter().any(|t| t.stacktrace.is_some());
+        if matches!(event.level, sentry::Level::Error | sentry::Level::Fatal) && !has_stacktrace {
+            let thread = sentry::integrations::backtrace::current_thread(true);
+            if thread.stacktrace.is_some() {
+                event.threads.values.push(thread);
+            }
+        }
+        Some(event)
+    }
+}
+
 /// The installed [`report::Reporter`]; `report::Silent` until `init_server_capture` runs.
 pub(crate) static REPORTER: OnceLock<&'static dyn report::Reporter> = OnceLock::new();
 
@@ -116,7 +142,26 @@ pub fn init_server_capture() {
     options.release = release.clone().map(Into::into);
     options.environment = Some(environment.clone().into());
     options.transport = Some(std::sync::Arc::new(LocalTransport));
+    // The SDK's defaults in their own order, with the stack attachment limited to errors: a
+    // warning's stack was ~47 KB of a ~50 KB stored event and says little its message and `tracing`
+    // location do not, and resolving it is what loads the symbol tables.
+    options.default_integrations = false;
     options.attach_stacktrace = true;
+    options.integrations = vec![
+        std::sync::Arc::new(ErrorStacktraceIntegration),
+        std::sync::Arc::new(sentry::integrations::contexts::ContextIntegration::default()),
+        std::sync::Arc::new(sentry::integrations::panic::PanicIntegration::new()),
+        std::sync::Arc::new(sentry::integrations::backtrace::ProcessStacktraceIntegration),
+    ];
+    options.before_send = Some(std::sync::Arc::new(
+        |event: sentry::protocol::Event<'static>| {
+            // Resolving a stack parses the binary's symbol tables (all of its debug info in a debug
+            // build) and `backtrace` keeps them for good: half a gigabyte in a development build,
+            // the largest single holder of the server's memory. Events are rare; parse again.
+            backtrace::clear_symbol_cache();
+            Some(event)
+        },
+    ));
     // Performance: 1% by default. Enough for a p95 on a self-hosted instance, nowhere near enough
     // to become the bulk of what is stored.
     let trace_rate = std::env::var("LANRURUGI_TRACES_SAMPLE_RATE")
@@ -210,6 +255,21 @@ pub fn start_writer(state: AppState) {
         return;
     }
     tokio::spawn(async move {
+        // Once: a store written before sizes counted the envelope and before the per-issue cap.
+        match state.repos.diagnostics.repair_once().await {
+            Ok(Some(removed)) => {
+                tracing::info!(
+                    removed,
+                    "diagnostics: store recounted and trimmed per issue"
+                );
+                let limits = crate::diagnostics_settings::load(&state).await.retention();
+                if let Err(e) = state.repos.diagnostics.evict(limits, now_ms()).await {
+                    tracing::warn!(error = %e, "diagnostics: eviction failed");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "diagnostics: store repair failed"),
+        }
         while let Some(event) = rx.recv().await {
             if let Err(e) = state.repos.diagnostics.save_event(&event).await {
                 tracing::warn!(error = %e, "diagnostics: could not store an event");
@@ -1677,5 +1737,40 @@ mod tests {
         assert_eq!(transaction_rate("GET /health", 1.0), 0.0);
         assert_eq!(transaction_rate("GET /api/archives", 1.0), 1.0);
         assert_eq!(transaction_rate("GET /api/archives", 0.01), 0.01);
+    }
+}
+
+#[cfg(test)]
+mod stacktrace_tests {
+    use sentry::Integration;
+
+    use super::ErrorStacktraceIntegration;
+
+    fn processed(level: sentry::Level) -> sentry::protocol::Event<'static> {
+        let event = sentry::protocol::Event {
+            level,
+            ..Default::default()
+        };
+        ErrorStacktraceIntegration
+            .process_event(event, &sentry::ClientOptions::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn errors_get_a_stack_and_warnings_do_not() {
+        let error = processed(sentry::Level::Error);
+        assert!(error.threads.values.iter().any(|t| t.stacktrace.is_some()));
+        assert!(processed(sentry::Level::Warning).threads.values.is_empty());
+        assert!(processed(sentry::Level::Info).threads.values.is_empty());
+    }
+
+    #[test]
+    fn an_event_with_its_own_stack_is_left_alone() {
+        let mut event = processed(sentry::Level::Error);
+        let before = event.threads.values.len();
+        event = ErrorStacktraceIntegration
+            .process_event(event, &sentry::ClientOptions::default())
+            .unwrap();
+        assert_eq!(event.threads.values.len(), before);
     }
 }

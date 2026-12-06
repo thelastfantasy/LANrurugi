@@ -5,6 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::resources::heap_profile;
 use crate::resources::model::{AllocatorStats, MemoryRegions, ServerMemory};
 
 /// Bytes the program holds through [`TrackedMimalloc`]. Zero means the binary uses another global
@@ -22,6 +23,7 @@ unsafe impl GlobalAlloc for TrackedMimalloc {
         let ptr = unsafe { mimalloc::MiMalloc.alloc(layout) };
         if !ptr.is_null() {
             IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(ptr, layout.size());
         }
         ptr
     }
@@ -30,20 +32,26 @@ unsafe impl GlobalAlloc for TrackedMimalloc {
         let ptr = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
         if !ptr.is_null() {
             IN_USE.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(ptr, layout.size());
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the memory goes back: another thread could otherwise be handed the same address
+        // and have its own sample forgotten here.
+        heap_profile::on_free(ptr);
         unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) };
         IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        heap_profile::on_free(ptr);
         let new = unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             IN_USE.fetch_add(new_size as u64, Ordering::Relaxed);
             IN_USE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
+            heap_profile::on_alloc(new, new_size);
         }
         new
     }
@@ -60,6 +68,62 @@ pub fn disable_huge_pages() {
     }
 }
 
+/// `mi_option_purge_delay` (index 15 in mimalloc 3's `mi_option_t`; the Rust bindings name only the
+/// v2 options, which number it the same).
+const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+
+/// Makes mimalloc return a freed page to the system as soon as it is free, instead of after a
+/// delay that is only acted on when a later free happens to look. Measured on the dev build: a
+/// thumbnail regeneration left ~300 MB resident but unused that neither the job's end nor a forced
+/// collect could reach, because the pages sat with the blocking-pool threads that did the work.
+pub fn return_memory_promptly() {
+    if mimalloc_active() {
+        // SAFETY: sets one of mimalloc's own runtime options; no pointers involved.
+        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+    }
+}
+
+/// Hands memory the allocator holds but nothing uses back to the system, now. mimalloc returns
+/// freed pages only after a delay, and only when a later page free happens to look; an idle server
+/// after a large job (2 GB at its peak, 404 MB still held an hour later) never gets that far.
+pub fn release_free_memory() {
+    if mimalloc_active() {
+        // SAFETY: takes no pointers; mimalloc is the global allocator when this runs.
+        unsafe { libmimalloc_sys::mi_collect(true) };
+    }
+}
+
+/// Hands back what *the calling thread* holds unused. mimalloc keeps freed pages with the thread
+/// that used them, and no other thread's collect reaches those; so each thread is asked to do it
+/// itself — when it goes idle, before it exits, and on the shared pool after a job.
+pub fn release_thread_memory(force: bool) {
+    if mimalloc_active() {
+        // SAFETY: takes no pointers; acts on the calling thread's own heap.
+        unsafe { libmimalloc_sys::mi_collect(force) };
+    }
+}
+
+/// [`release_thread_memory`] at most once a second per thread, for hooks that fire on every idle
+/// moment (a busy runtime worker parks many times a second).
+pub fn release_thread_memory_throttled() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    thread_local!(static LAST: Cell<Option<Instant>> = const { Cell::new(None) });
+    let now = Instant::now();
+    let due = LAST.with(|last| {
+        let due = last
+            .get()
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1));
+        if due {
+            last.set(Some(now));
+        }
+        due
+    });
+    if due {
+        release_thread_memory(false);
+    }
+}
+
 /// Bytes the program currently has allocated, when the server's counting allocator is installed.
 pub fn in_use_bytes() -> Option<u64> {
     mimalloc_active().then(|| IN_USE.load(Ordering::Relaxed))
@@ -68,6 +132,9 @@ pub fn in_use_bytes() -> Option<u64> {
 fn mimalloc_active() -> bool {
     IN_USE.load(Ordering::Relaxed) > 0
 }
+
+/// Smallest reservation counted as a thread's stack rather than its signal stack.
+const THREAD_STACK_MIN_BYTES: u64 = 256 * 1024;
 
 /// glibc gives every arena but the main one a heap of this size, aligned to it (`HEAP_MAX_SIZE` on
 /// 64-bit), which is what makes those heaps recognisable in `smaps`.
@@ -87,9 +154,15 @@ pub fn read(at: i64) -> ServerMemory {
         && stats.name == "mimalloc"
     {
         // mimalloc's commit counter does not fall when it purges, so it overstates what is held;
-        // the anonymous resident set does not.
-        stats.free_bytes = (regions.heap_bytes + regions.arena_bytes + regions.other_anon_bytes)
-            .saturating_sub(stats.in_use_bytes);
+        // the resident size of its own regions does not. `in_use_bytes` counts the program's own
+        // allocations only, so what is left holds the C libraries' (they allocate through mimalloc
+        // too) along with mimalloc's free pages. Thread stacks are not part of it.
+        let allocator_resident = if regions.allocator_bytes > 0 {
+            regions.allocator_bytes
+        } else {
+            regions.heap_bytes + regions.arena_bytes + regions.other_anon_bytes
+        };
+        stats.free_bytes = allocator_resident.saturating_sub(stats.in_use_bytes);
     }
     ServerMemory {
         at,
@@ -124,9 +197,22 @@ pub fn classify_smaps(text: &str, exe: &str, glibc_arenas: bool) -> MemoryRegion
     let exe = exe.trim_end_matches(" (deleted)");
     let mut regions = MemoryRegions::default();
     let mut current: Option<(u64, u64, String)> = None;
+    // A thread's stack is mapped read-write right above a one-page inaccessible guard; the
+    // previous header says whether this mapping is one.
+    let mut previous: Option<Header> = None;
+    let mut is_thread_stack = false;
     for line in text.lines() {
-        if let Some(header) = parse_header(line) {
-            current = Some(header);
+        if let Some(header) = parse_header_full(line) {
+            is_thread_stack = header.path.is_empty()
+                && header.perms.starts_with("rw")
+                && previous.as_ref().is_some_and(|guard| {
+                    guard.path.is_empty()
+                        && guard.perms.starts_with("---")
+                        && guard.end == header.start
+                        && guard.end - guard.start <= 64 * 1024
+                });
+            current = Some((header.start, header.end - header.start, header.path.clone()));
+            previous = Some(header);
             continue;
         }
         let Some(rest) = line.strip_prefix("Rss:") else {
@@ -150,6 +236,15 @@ pub fn classify_smaps(text: &str, exe: &str, glibc_arenas: bool) -> MemoryRegion
         match path {
             "[heap]" => regions.heap_bytes += rss,
             "[stack]" => regions.stack_bytes += rss,
+            _ if path.starts_with("[anon:mimalloc") => regions.allocator_bytes += rss,
+            "" if is_thread_stack => {
+                regions.thread_stack_bytes += rss;
+                // Every Rust thread also has a small signal stack behind its own guard page; only a
+                // real stack (megabytes reserved) counts as a thread.
+                if *size >= THREAD_STACK_MIN_BYTES {
+                    regions.thread_stacks += 1;
+                }
+            }
             "" if glibc_arenas && start % ARENA_HEAP_BYTES == 0 && *size <= ARENA_HEAP_BYTES => {
                 regions.arena_bytes += rss;
                 regions.arena_regions += 1;
@@ -164,14 +259,28 @@ pub fn classify_smaps(text: &str, exe: &str, glibc_arenas: bool) -> MemoryRegion
     regions
 }
 
-/// `start-end perms offset dev inode [path]` → `(start, size, path)`; `None` for the field lines.
-fn parse_header(line: &str) -> Option<(u64, u64, String)> {
+/// One mapping's header line: `start-end perms offset dev inode [path]`.
+struct Header {
+    start: u64,
+    end: u64,
+    perms: String,
+    path: String,
+}
+
+/// `None` for the field lines that follow a header.
+fn parse_header_full(line: &str) -> Option<Header> {
     let mut fields = line.split_whitespace();
     let (start, end) = fields.next()?.split_once('-')?;
     let start = u64::from_str_radix(start, 16).ok()?;
-    let end = u64::from_str_radix(end, 16).ok()?;
-    let path = fields.skip(4).collect::<Vec<_>>().join(" ");
-    Some((start, end.saturating_sub(start), path))
+    let end = u64::from_str_radix(end, 16).ok()?.max(start);
+    let perms = fields.next()?.to_string();
+    let path = fields.skip(3).collect::<Vec<_>>().join(" ");
+    Some(Header {
+        start,
+        end,
+        perms,
+        path,
+    })
 }
 
 /// Number of `<heap nr=…>` elements in `malloc_info`'s XML: one per arena.
@@ -346,6 +455,31 @@ Rss:                  24 kB
     }
 
     #[test]
+    fn mimalloc_regions_and_thread_stacks_get_their_own_buckets() {
+        let text = "\
+7f0000000000-7f0040000000 rw-p 00000000 00:00 0 [anon:mimalloc]
+Rss:              5000 kB
+7f1000000000-7f1000001000 ---p 00000000 00:00 0
+Rss:                 0 kB
+7f1000001000-7f1000801000 rw-p 00000000 00:00 0
+Rss:               900 kB
+7f1100000000-7f1100001000 ---p 00000000 00:00 0
+Rss:                 0 kB
+7f1100001000-7f1100006000 rw-p 00000000 00:00 0
+Rss:                 8 kB
+7f2000000000-7f2000300000 rw-p 00000000 00:00 0
+Rss:               300 kB
+";
+        let regions = classify_smaps(text, "", false);
+        assert_eq!(regions.allocator_bytes, 5000 * 1024);
+        // The small region after the second guard is that thread's signal stack: its bytes count,
+        // it is not another thread.
+        assert_eq!(regions.thread_stack_bytes, (900 + 8) * 1024);
+        assert_eq!(regions.thread_stacks, 1);
+        assert_eq!(regions.other_anon_bytes, 300 * 1024);
+    }
+
+    #[test]
     fn under_mimalloc_aligned_regions_are_not_called_arenas() {
         let regions = classify_smaps(SMAPS, "/usr/local/bin/lanrurugi-server", false);
         assert_eq!(regions.arena_bytes, 0);
@@ -400,9 +534,14 @@ Rss:                 16 kB
     #[test]
     fn this_process_reports_its_allocator_and_regions() {
         let memory = read(0);
-        let allocator = memory.allocator.expect("glibc stats");
-        assert!(allocator.in_use_bytes > 0);
-        assert!(allocator.arenas.is_some_and(|n| n >= 1));
-        assert!(memory.regions.expect("smaps").total_bytes > 0);
+        assert!(memory.allocator.is_some());
+        let regions = memory.regions.expect("smaps");
+        assert!(regions.total_bytes > 0);
+        // Built with mimalloc's `override`, even a test binary's `malloc` is mimalloc: its regions
+        // are where the memory is, and glibc's own counters stay near zero.
+        assert!(
+            regions.allocator_bytes > 0,
+            "malloc is not served by mimalloc"
+        );
     }
 }

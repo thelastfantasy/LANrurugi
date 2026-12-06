@@ -30,9 +30,10 @@ pub struct Archive {
     pub title: String,
     /// Absolute path on disk. Legacy field `file`.
     pub file: String,
-    /// Comma-separated `namespace:value` tag string, kept flat (not normalized) to match legacy
-    /// storage; namespace:tag parsing is a read-time concern for `lanrurugi-search`.
-    pub tags: String,
+    /// `namespace:value` tags, in stored order, each carrying its own origin mark (see [`Tag`]).
+    /// Flat rather than normalized, matching legacy storage's own shape; namespace parsing stays a
+    /// read-time concern for `lanrurugi-search`.
+    pub tags: TagList,
     pub summary: String,
     /// File size in bytes at last scan/update. Legacy field `arcsize`.
     pub arcsize: u64,
@@ -57,6 +58,11 @@ pub struct Archive {
     /// archive ID (e.g. re-downloading and overwriting it), never by another heal attempt itself.
     #[serde(default)]
     pub heal_failed_at: Option<u64>,
+    /// Unix seconds of the last time this archive replaced an older revision of itself
+    /// (`always_overwrite`), with that revision's bookmarks, stamps and progress carried over.
+    /// Read by the `is:updated` search; kept across whole-record rewrites.
+    #[serde(default)]
+    pub replaced_at: Option<u64>,
     /// Entry names (matching `archive_format::list_pages`'s own output, and `GET .../page`'s own
     /// `path` query param — e.g. `"page03.jpg"`) whose image bytes were found to be undecodable —
     /// the reader serves a placeholder image for these instead of retrying decode on every request
@@ -114,11 +120,409 @@ impl Archive {
     /// this method — it never has a full `Archive` in hand, just the bare tags string). Tolerates
     /// a malformed/missing value (`None`) rather than erroring.
     pub fn date_added(&self) -> Option<u64> {
-        self.tags.split(',').find_map(|t| {
-            t.trim()
+        self.tags.iter().find_map(|t| {
+            t.tag
+                .trim()
                 .strip_prefix("date_added:")
                 .and_then(|v| v.trim().parse().ok())
         })
+    }
+
+    /// Gives the archive the `date_added:` every archive carries, when it has none: the file's
+    /// modification time (the closest thing to "when it arrived" a record without one has), else
+    /// now. The repository calls this on every write, so no path can store an archive without one.
+    pub fn ensure_date_added(&mut self) {
+        if self.tags.has_date_added() {
+            return;
+        }
+        let since_epoch = |t: std::time::SystemTime| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .ok()
+        };
+        let secs = std::fs::metadata(&self.file)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(since_epoch)
+            .or_else(|| since_epoch(std::time::SystemTime::now()))
+            .unwrap_or(0);
+        self.tags
+            .0
+            .insert(0, Tag::automatic(format!("date_added:{secs}")));
+    }
+}
+
+/// Tag namespaces the scanner itself writes: where the archive came from, when it was imported,
+/// and when a plugin last scraped it. They are always automatic and always refused by the
+/// eraser's "only" modes, so nothing may mark them manual.
+pub const SYSTEM_TAG_NAMESPACES: [&str; 3] = ["date_added", "source", "timestamp"];
+
+/// System namespaces an archive carries at most once: when it was added, and when a plugin last
+/// scraped it. [`TagList`] enforces this itself, so no write path can leave two values behind.
+pub const SINGLE_VALUED_NAMESPACES: [&str; 2] = ["date_added", "timestamp"];
+
+/// The single-valued namespace `tag` sits in, lower-cased; `None` for any other tag.
+fn single_valued_namespace(tag: &str) -> Option<String> {
+    let (namespace, _) = tag.split_once(':')?;
+    let namespace = namespace.trim().to_ascii_lowercase();
+    SINGLE_VALUED_NAMESPACES
+        .contains(&namespace.as_str())
+        .then_some(namespace)
+}
+
+/// Keeps one tag per single-valued namespace, at the first one's position: the newest (largest)
+/// number, the same choice the tag clean-up has always made for `date_added`. One with no value
+/// (`date_added:`) is no value at all and is dropped.
+fn keep_one_per_namespace(tags: Vec<Tag>) -> Vec<Tag> {
+    let tags: Vec<Tag> = tags
+        .into_iter()
+        .filter(|tag| {
+            single_valued_namespace(&tag.tag).is_none()
+                || tag
+                    .tag
+                    .split_once(':')
+                    .is_some_and(|(_, value)| !value.trim().is_empty())
+        })
+        .collect();
+    let number = |tag: &Tag| {
+        tag.tag
+            .split_once(':')
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+    };
+    let mut winners: std::collections::HashMap<String, Tag> = std::collections::HashMap::new();
+    for tag in &tags {
+        let Some(namespace) = single_valued_namespace(&tag.tag) else {
+            continue;
+        };
+        match winners.get(&namespace) {
+            Some(kept) if number(kept) >= number(tag) => {}
+            _ => {
+                winners.insert(namespace, tag.clone());
+            }
+        }
+    }
+    if winners.is_empty() {
+        return tags;
+    }
+    tags.into_iter()
+        .filter_map(|tag| match single_valued_namespace(&tag.tag) {
+            Some(namespace) => winners.remove(&namespace),
+            None => Some(tag),
+        })
+        .collect()
+}
+
+impl Grouping {
+    /// When the tankoubon arrived: its creation time, else the timestamp its id was made from
+    /// (`TANK_<unix seconds>`). What a `date_added` sort orders it by and what it shows as its
+    /// `date_added:`.
+    pub fn added_at(&self) -> Option<u64> {
+        self.created_at.or_else(|| {
+            self.tankid
+                .as_str()
+                .strip_prefix("TANK_")
+                .and_then(|rest| rest.parse().ok())
+        })
+    }
+}
+
+/// `tags` (a comma string) without its [`SINGLE_VALUED_NAMESPACES`] tags. A tankoubon's own tags
+/// carry neither: when it arrived is its creation time, and a `date_added:` copied in from a member
+/// (an archive split into one, a shared one imported) only contradicted it.
+pub fn without_single_valued_tags(tags: &str) -> String {
+    if !tags
+        .split(',')
+        .any(|tag| single_valued_namespace(tag.trim()).is_some())
+    {
+        return tags.to_string();
+    }
+    tags.split(',')
+        .filter(|tag| single_valued_namespace(tag.trim()).is_none())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether `tag` sits in one of [`SYSTEM_TAG_NAMESPACES`].
+pub fn is_system_tag(tag: &str) -> bool {
+    tag.split_once(':').is_some_and(|(namespace, _)| {
+        SYSTEM_TAG_NAMESPACES.contains(&namespace.trim().to_ascii_lowercase().as_str())
+    })
+}
+
+/// One tag of an archive, and where it came from.
+///
+/// `is_manual` is marked, not inferred: a person typing a tag sets it, and nothing else ever
+/// does. A tag a metadata plugin contributes is automatic by construction, and so are the
+/// scanning facts (`source:`, `date_added:`, `timestamp:`) nobody types. A record written before
+/// this bookkeeping existed parses as all-automatic, which is exactly the intended reading of
+/// "nobody marked it".
+///
+/// This is the per-record half of the tag model; the library-wide half (equivalence groups,
+/// aliases, favourite marks — issues #356/#361/#405) keys on the `namespace:value` text and lives
+/// in its own store, so the two never have to agree on a shape. New per-record facts belong here
+/// as `#[serde(default)]` fields: a record written before the field existed still parses, and
+/// nothing outside this module may depend on the exact set of fields (the HTTP API deliberately
+/// keeps reporting `tags` as a comma string plus `manual_tags`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    /// The whole `namespace:value` string, as stored.
+    pub tag: String,
+    /// Typed by a person rather than contributed by a plugin or the scanner.
+    #[serde(default)]
+    pub is_manual: bool,
+}
+
+impl Tag {
+    pub fn automatic(tag: impl Into<String>) -> Self {
+        Self {
+            tag: tag.into(),
+            is_manual: false,
+        }
+    }
+
+    pub fn manual(tag: impl Into<String>) -> Self {
+        Self {
+            tag: tag.into(),
+            is_manual: true,
+        }
+    }
+}
+
+/// An archive's tags, each carrying its own mark, serialized to Redis as a JSON array.
+///
+/// Legacy LANraragi stored this field as one comma-separated string; [`TagList::from_stored`]
+/// still reads that shape (every tag arriving as automatic), so an archive, sidecar or backup
+/// written by an older version — or by the legacy system itself — loads unchanged.
+///
+/// Every way in keeps [`SINGLE_VALUED_NAMESPACES`] to one value; [`TagList::merge_from`] replaces
+/// an existing one rather than adding a second. A `date_added:` is never removed, only replaced:
+/// a list rewritten without one (an edit, a plugin's eraser) keeps the one it had, since when an
+/// archive arrived is history, not a tag someone chose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TagList(Vec<Tag>);
+
+impl<'de> Deserialize<'de> for TagList {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<Tag>::deserialize(deserializer).map(Self::new)
+    }
+}
+
+impl TagList {
+    pub fn new(tags: Vec<Tag>) -> Self {
+        Self(keep_one_per_namespace(tags))
+    }
+
+    /// Parse a comma-separated list (API input, LANraragi's stored shape). Every tag is automatic.
+    pub fn parse(tags: &str) -> Self {
+        Self::new(
+            tags.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(Tag::automatic)
+                .collect(),
+        )
+    }
+
+    /// The tag names exactly as `raw` stores them, before the one-value rule: how the clean-up
+    /// tells a stored record that still carries two `date_added:` values. Empty when unreadable.
+    pub fn stored_names(raw: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<Tag>>(raw)
+            .map(|tags| tags.into_iter().map(|t| t.tag).collect())
+            .unwrap_or_default()
+    }
+
+    /// The stored field, which is the JSON array this version writes; an empty field is an empty
+    /// list. The comma string LANraragi stored is converted once at start-up (033) and is an
+    /// error here.
+    pub fn try_from_stored(raw: &str) -> Result<Self, serde_json::Error> {
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_str(raw)
+    }
+
+    /// [`Self::try_from_stored`], an unreadable value logged and read as no tags.
+    pub fn from_stored(raw: &str) -> Self {
+        Self::try_from_stored(raw).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "unreadable stored tags; read as none");
+            Self::default()
+        })
+    }
+
+    /// The JSON array this version stores.
+    pub fn to_stored(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// The legacy comma-separated rendering (API responses third-party clients read).
+    pub fn as_string(&self) -> String {
+        self.iter()
+            .map(|t| t.tag.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Tag> {
+        self.0.iter()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|t| t.tag.as_str())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains(&self, tag: &str) -> bool {
+        self.0.iter().any(|t| t.tag == tag)
+    }
+
+    pub fn manual_names(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|t| t.is_manual)
+            .map(|t| t.tag.as_str())
+            .collect()
+    }
+
+    /// Replace the whole list from the legacy shape, keeping the mark of every tag that survives
+    /// — a save that only rewrites the tag string must not silently demote hand-typed tags.
+    pub fn set_from(&mut self, tags: &str) {
+        self.set_names(Self::parse(tags).0.into_iter().map(|t| t.tag).collect());
+    }
+
+    /// [`Self::set_from`] for tags already split, so a tag with a comma in it stays one tag. Blank
+    /// entries are dropped and the rest trimmed.
+    pub fn set_names(&mut self, names: Vec<String>) {
+        let date_added = self.date_added_tag().cloned();
+        let marks: std::collections::HashSet<String> = self
+            .0
+            .iter()
+            .filter(|t| t.is_manual)
+            .map(|t| t.tag.clone())
+            .collect();
+        self.0 = keep_one_per_namespace(
+            names
+                .into_iter()
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .map(|name| Tag {
+                    is_manual: marks.contains(&name),
+                    tag: name,
+                })
+                .collect(),
+        );
+        self.restore_date_added(date_added);
+    }
+
+    /// Whether the list carries a `date_added:`.
+    pub fn has_date_added(&self) -> bool {
+        self.date_added_tag().is_some()
+    }
+
+    /// The `date_added:` tag, if the list has one.
+    fn date_added_tag(&self) -> Option<&Tag> {
+        self.0
+            .iter()
+            .find(|t| single_valued_namespace(&t.tag).as_deref() == Some("date_added"))
+    }
+
+    /// Puts back the `date_added:` a rewrite dropped, in front where the scanner writes it.
+    fn restore_date_added(&mut self, previous: Option<Tag>) {
+        if let Some(previous) = previous
+            && self.date_added_tag().is_none()
+        {
+            self.0.insert(0, previous);
+        }
+    }
+
+    /// Replace the whole list from the object shape, keeping the caller's marks as given.
+    pub fn set_marks(&mut self, tags: Vec<Tag>) {
+        let date_added = self.date_added_tag().cloned();
+        self.0 = keep_one_per_namespace(tags);
+        self.restore_date_added(date_added);
+    }
+
+    /// Append tags from the legacy shape as automatic ones, skipping any already present
+    /// (legacy `set_tags(..., append=1)` semantics; a tag that is already manual stays manual).
+    /// A single-valued tag (`date_added:`, `timestamp:`) replaces the one already there: running
+    /// the timestamp plugin means "set the date", not "add another".
+    pub fn merge_from(&mut self, tags: &str) {
+        self.merge(Self::parse(tags).0);
+    }
+
+    /// [`Self::merge_from`] for tags already split, so a tag with a comma in it stays one tag.
+    pub fn merge(&mut self, tags: Vec<Tag>) {
+        for tag in keep_one_per_namespace(tags) {
+            if let Some(namespace) = single_valued_namespace(&tag.tag)
+                && let Some(existing) = self.0.iter_mut().find(|t| {
+                    single_valued_namespace(&t.tag).as_deref() == Some(namespace.as_str())
+                })
+            {
+                *existing = tag;
+                continue;
+            }
+            if !self.contains(&tag.tag) {
+                self.0.push(tag);
+            }
+        }
+    }
+
+    /// Sets the manual mark of every tag from an explicit set of names: a name in `marked` makes
+    /// its tag manual, and every other tag — including ones the set does not mention — automatic.
+    pub fn set_marks_of(&mut self, marked: &std::collections::HashSet<String>) {
+        for tag in &mut self.0 {
+            tag.is_manual = marked.contains(&tag.tag);
+        }
+    }
+
+    /// Keeps only the tags the predicate accepts, marks included.
+    pub fn retain<F: FnMut(&Tag) -> bool>(&mut self, mut keep: F) {
+        let date_added = self.date_added_tag().cloned();
+        self.0.retain(|tag| keep(tag));
+        self.restore_date_added(date_added);
+    }
+
+    /// Drop every automatic tag, keeping the marked ones.
+    pub fn retain_manual(&mut self) {
+        self.retain(|t| t.is_manual);
+    }
+
+    /// Mark an existing tag as typed by a person (no-op when absent).
+    pub fn mark_manual(&mut self, tag: &str) {
+        if let Some(t) = self.0.iter_mut().find(|t| t.tag == tag) {
+            t.is_manual = true;
+        }
+    }
+}
+
+impl std::fmt::Display for TagList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.as_string())
+    }
+}
+
+impl From<&str> for TagList {
+    fn from(tags: &str) -> Self {
+        Self::parse(tags)
+    }
+}
+
+impl From<String> for TagList {
+    fn from(tags: String) -> Self {
+        Self::parse(&tags)
+    }
+}
+
+impl From<Vec<Tag>> for TagList {
+    fn from(tags: Vec<Tag>) -> Self {
+        Self::new(tags)
     }
 }
 
@@ -252,6 +656,27 @@ pub struct Stamp {
     /// no rectangle, which is how every stamp existed before this field was added.
     #[serde(default)]
     pub rect: String,
+    /// Which page this stamp sits on, for following it to a later revision of the archive (031).
+    /// `None` until recorded; relocation then reads the page from the old file instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<PageIdentity>,
+}
+
+/// What a bookmark or stamp records about the page it is on, so a later revision of the archive
+/// can find that page again (031 / #435): the entry name, and for a page stored in the archive
+/// itself its uncompressed size, SHA-1 and perceptual hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageIdentity {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    /// Lower-case hex of the page's 64-bit perceptual hash, for finding it again after a re-encode
+    /// at another resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phash: Option<String>,
 }
 
 impl Stamp {
@@ -295,4 +720,141 @@ pub struct Extension {
     /// Capability grants declared up front (e.g. allowed network hosts), passed to Deno as
     /// `--allow-net=<hosts>` etc. New in LANrurugi — legacy Perl plugins had no permission model.
     pub declared_permissions: Vec<String>,
+}
+
+#[cfg(test)]
+mod tag_list_tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_list_keeps_the_newest_date_added_where_the_first_was() {
+        let tags = TagList::parse("artist:a,date_added:100,female:b,date_added:300,Date_Added:200");
+        assert_eq!(tags.as_string(), "artist:a,date_added:300,female:b");
+    }
+
+    #[test]
+    fn the_json_shape_is_held_to_one_value_too() {
+        let raw = r#"[{"tag":"timestamp:5","is_manual":false},{"tag":"timestamp:9"},{"tag":"x"}]"#;
+        assert_eq!(TagList::from_stored(raw).as_string(), "timestamp:9,x");
+        assert_eq!(
+            TagList::stored_names(raw),
+            vec!["timestamp:5", "timestamp:9", "x"]
+        );
+    }
+
+    #[test]
+    fn merging_a_date_replaces_the_one_already_there() {
+        let mut tags = TagList::parse("date_added:300,artist:a");
+        tags.merge_from("date_added:100,female:b");
+        assert_eq!(tags.as_string(), "date_added:100,artist:a,female:b");
+    }
+
+    #[test]
+    fn a_merged_list_keeps_a_comma_inside_one_tag() {
+        let mut tags = TagList::parse("date_added:5");
+        tags.merge(vec![
+            Tag::automatic("parody:a, b"),
+            Tag::automatic("date_added:9"),
+        ]);
+        assert_eq!(
+            tags.names().collect::<Vec<_>>(),
+            vec!["date_added:9", "parody:a, b"]
+        );
+    }
+
+    #[test]
+    fn date_added_is_replaced_but_never_removed() {
+        let mut tags = TagList::parse("date_added:5,artist:a");
+        tags.set_from("artist:b");
+        assert_eq!(tags.as_string(), "date_added:5,artist:b");
+        tags.set_from("artist:b,date_added:9");
+        assert_eq!(tags.as_string(), "artist:b,date_added:9");
+        tags.retain_manual();
+        assert_eq!(tags.as_string(), "date_added:9");
+        // An empty value is no date: dropped, and the stored one stays.
+        tags.set_from("date_added:,artist:c");
+        assert_eq!(tags.as_string(), "date_added:9,artist:c");
+        assert_eq!(TagList::parse("date_added: ,x").as_string(), "x");
+    }
+
+    #[test]
+    fn an_archive_without_a_date_gets_one() {
+        let mut archive = Archive {
+            id: ArchiveId("a".repeat(40)),
+            name: "x".into(),
+            title: "x".into(),
+            file: "/nonexistent/x.zip".into(),
+            tags: TagList::parse("artist:a"),
+            summary: String::new(),
+            arcsize: 1,
+            pagecount: 1,
+            isnew: false,
+            lastreadpage: 0,
+            lastreadtime: 0,
+            thumbhash: None,
+            toc: vec![],
+            stamp_ids: vec![],
+            heal_failed_at: None,
+            replaced_at: None,
+            corrupted_pages: vec![],
+            has_patch: false,
+            blake3: None,
+            primary_source: None,
+            progress_pages: None,
+        };
+        archive.ensure_date_added();
+        assert!(archive.date_added().is_some_and(|secs| secs > 0));
+        assert_eq!(
+            archive
+                .tags
+                .names()
+                .next()
+                .map(|t| t.starts_with("date_added:")),
+            Some(true)
+        );
+        let before = archive.tags.clone();
+        archive.ensure_date_added();
+        assert_eq!(archive.tags, before, "an existing date is never touched");
+    }
+
+    #[test]
+    fn a_tankoubon_arrived_when_it_was_made() {
+        let grouping = Grouping {
+            tankid: TankId("TANK_1786092638".into()),
+            name: "x".into(),
+            summary: String::new(),
+            tags: String::new(),
+            progress: 0,
+            lastreadtime: None,
+            archives: vec![],
+            thumbnail_manual: false,
+            thumbnail_source_archive: None,
+            thumbnail_source_page: None,
+            chapter_names: vec![],
+            created_at: None,
+            updated_at: None,
+        };
+        assert_eq!(grouping.added_at(), Some(1786092638));
+        let made = Grouping {
+            created_at: Some(5),
+            ..grouping
+        };
+        assert_eq!(made.added_at(), Some(5));
+    }
+
+    #[test]
+    fn a_tankoubon_keeps_no_date_tags() {
+        assert_eq!(
+            without_single_valued_tags("artist:a,date_added:5,Timestamp:9,female:b"),
+            "artist:a,female:b"
+        );
+        assert_eq!(without_single_valued_tags("artist:a"), "artist:a");
+    }
+
+    #[test]
+    fn other_namespaces_still_hold_many_values() {
+        let mut tags = TagList::parse("artist:a");
+        tags.merge_from("artist:b,artist:a");
+        assert_eq!(tags.as_string(), "artist:a,artist:b");
+    }
 }

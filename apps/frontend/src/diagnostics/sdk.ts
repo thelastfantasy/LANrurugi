@@ -6,7 +6,7 @@
  * without a custom transport. Nothing is initialised at all when the instance disabled capture.
  */
 
-import * as Sentry from "@sentry/react"
+import type * as SentryModule from "@sentry/react"
 
 import type { ForwardWindow } from "./api"
 import { diagnosticsDeviceId } from "./device"
@@ -39,6 +39,10 @@ export function isIngestRequest(url: string): boolean {
   return url.replace(/^https?:\/\/[^/]+/, "").startsWith(INGEST_PATH)
 }
 
+/** The SDK, loaded only once the instance turns capture on: it is a large share of the first page
+ *  load otherwise, and until `init` runs every call below is a no-op anyway. */
+let Sentry: typeof SentryModule | null = null
+
 /** The SDK is initialised; later calls only refresh the scope. */
 let started = false
 /** An init is in flight, so concurrent callers share it. */
@@ -46,7 +50,7 @@ let starting: Promise<void> | null = null
 
 /** An envelope as the protocol writes it: a header line, then one header + payload line per item. */
 /** What the SDK hands a transport; derived from the SDK's own option type so it stays in sync. */
-type BrowserTransportFactory = NonNullable<NonNullable<Parameters<typeof Sentry.init>[0]>["transport"]>
+type BrowserTransportFactory = NonNullable<NonNullable<Parameters<typeof SentryModule.init>[0]>["transport"]>
 type BrowserTransport = ReturnType<BrowserTransportFactory>
 type TransportRequest = Parameters<BrowserTransport["send"]>[0]
 
@@ -111,7 +115,7 @@ function listenForClicks() {
         element.textContent?.trim().slice(0, 80) ??
         element.tagName.toLowerCase()
       // No form values, no file names: the label is the whole breadcrumb.
-      Sentry.addBreadcrumb({
+      Sentry?.addBreadcrumb({
         category: "interaction",
         level: "info",
         message: `click ${label}`,
@@ -126,7 +130,7 @@ function listenForNavigation() {
   const report = () => {
     const next = window.location.pathname + window.location.search
     if (next === last) return
-    Sentry.addBreadcrumb({ category: "navigation", level: "info", message: `to ${next}` })
+    Sentry?.addBreadcrumb({ category: "navigation", level: "info", message: `to ${next}` })
     last = next
   }
   window.addEventListener("popstate", report)
@@ -151,14 +155,14 @@ function listenForRequests() {
     if (isIngestRequest(clean)) return response
     const duration = Math.round(performance.now() - started)
     if (!response.ok && response.status >= 400) {
-      Sentry.addBreadcrumb({
+      Sentry?.addBreadcrumb({
         category: "request",
         level: response.status >= 500 ? "error" : "warning",
         message: `${args[1]?.method ?? "GET"} ${clean} → ${response.status} (${duration} ms)`,
         data: { status: response.status, duration },
       })
     } else if (duration > 1_000) {
-      Sentry.addBreadcrumb({
+      Sentry?.addBreadcrumb({
         category: "request",
         level: "info",
         message: `slow ${clean} (${duration} ms)`,
@@ -201,11 +205,19 @@ async function init(): Promise<void> {
     return
   }
   if (!config.enabled) return
+  let sdk: typeof SentryModule
+  try {
+    sdk = await import("@sentry/react")
+  } catch {
+    // The chunk failed to load (an upgrade replaced it, the network dropped): no capture this time.
+    return
+  }
+  Sentry = sdk
 
   // The DSN exists only to satisfy the SDK (it needs one to enable a client); every envelope goes
   // through `localTransport`, so the numeric project id here is never used to build a URL.
   const dsn = `http://lanrurugi@${window.location.host}/1`
-  Sentry.init({
+  sdk.init({
     dsn,
     transport: () => localTransport(),
     release: config.release,
@@ -221,7 +233,7 @@ async function init(): Promise<void> {
     tracesSampleRate: config.window.open ? 1.0 : 0.01,
     integrations: (defaults) => [
       ...defaults,
-      Sentry.browserTracingIntegration({
+      sdk.browserTracingIntegration({
         instrumentNavigation: true,
         shouldCreateSpanForRequest: (url) => !isIngestRequest(url),
       }),
@@ -246,6 +258,7 @@ async function init(): Promise<void> {
  * session's tag.
  */
 function applyScope() {
+  if (!Sentry) return
   Sentry.getCurrentScope().setTag("app", "lanrurugi")
   // Which browser this is. The forwarding window is instance-wide, so without an id every admin
   // device's events look alike in the tracker; `display` covers the size differences an id can't
@@ -263,7 +276,7 @@ function applyScope() {
 
 /** Reports a render failure caught by the React error boundary. */
 export function captureRenderError(error: unknown): void {
-  Sentry.captureException(error)
+  Sentry?.captureException(error)
 }
 
 /** The ingest URL the SDK derives from {@link diagnosticsDsn}, exported for tests. */
@@ -273,27 +286,28 @@ export function ingestUrl(host: string): string {
 
 /** Reports a handled failure — one the UI recovered from but still wants to know about. */
 export function reportError(error: unknown, context?: Record<string, string>): void {
-  Sentry.withScope((scope) => {
+  const sdk = Sentry
+  sdk?.withScope((scope) => {
     for (const [key, value] of Object.entries(context ?? {})) scope.setTag(key, value)
-    Sentry.captureException(error)
+    sdk.captureException(error)
   })
 }
 
 /** A handled, non-fatal condition worth seeing in the report window on its own (not just as a
  * breadcrumb attached to some later error). */
 export function reportWarning(message: string, data?: Record<string, unknown>): void {
-  Sentry.captureMessage(message, { level: "warning", extra: data })
+  Sentry?.captureMessage(message, { level: "warning", extra: data })
 }
 
 /** The resource sample the panel is currently showing, so an error reported while it is open carries
  * the machine's state at that moment (specs/030 FR-016). `null` clears it again on unmount. */
 export function setResourceContext(sample: Record<string, unknown> | null): void {
-  Sentry.getCurrentScope().setContext("resources", sample ?? {})
+  Sentry?.getCurrentScope().setContext("resources", sample ?? {})
 }
 
 /** A breadcrumb for something worth knowing before an error, without an error of its own. */
 export function note(message: string, data?: Record<string, unknown>): void {
-  Sentry.addBreadcrumb({ category: "app", level: "info", message, data })
+  Sentry?.addBreadcrumb({ category: "app", level: "info", message, data })
 }
 
 /** Wraps a user action so a failure inside it is reported with the action's name. */

@@ -1,6 +1,7 @@
 /** Pure formatting/shape helpers for the `/stats` dashboard — kept out of the components so they
  *  can be unit-tested without a DOM or a real backend (see `tests/unit/statsFormat.test.ts`). */
 
+import { formatDate, fromSeconds } from "@/lib/dateFormat"
 import { formatBytes } from "@/lib/formatBytes"
 
 export { formatBytes }
@@ -60,7 +61,7 @@ export function timelineUnitKey(unit: "day" | "week" | "month"): string {
  *  clock, unlike the backend's UTC calendar-day strings above). */
 export function formatTimestamp(seconds: number): string {
   if (!seconds) return "-"
-  return new Date(seconds * 1000).toLocaleDateString()
+  return formatDate(fromSeconds(seconds))
 }
 
 /** `page / pages` with a percentage, or a bare page count when the archive's page count is

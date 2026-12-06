@@ -1864,3 +1864,22 @@ textarea {
   background-color: rgba(237, 37, 83, 0.32);
   box-shadow: inset 3px 0 0 rgb(237, 37, 83);
 }
+
+/* LANrurugi-only: a tag a person typed by hand, as opposed to one a metadata plugin added
+ * (`div.gt.tag-auto` gets no extra rule). Carried by a tinted fill plus the accent border, not by
+ * `font-weight`/`color`: every theme's own `div.gt` is already `bold`, and `modern_red` forces the
+ * anchor colour with `!important` — a weight or colour rule here is invisible at best, and at
+ * `600` actually thins the text. The tint is this theme's own `.msm-selected` accent hue. */
+/* The edit page's chips are the `<li>`'s own `<a>` (the `li` is a transparent flex box), so the
+   fill/border belong on that anchor; the reader overview's chip element is the `div.gt` itself. */
+.tagger > ul > li.tag-manual > a,
+div.gt.tag-manual {
+    background-color: rgba(237, 37, 83, 0.30);
+    border-color: #ed2553;
+    font-weight: bold;
+}
+.tagger > ul > li.tag-manual > a,
+div.gt.tag-manual a,
+div.gt.tag-manual:hover {
+    color: #ed2553;
+}

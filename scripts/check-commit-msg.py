@@ -13,7 +13,7 @@ import re
 import sys
 
 TYPES = ("feat", "fix", "perf", "refactor", "docs", "test", "bench", "ci", "build", "chore", "revert")
-CHANGELOG_TYPES = ("feat", "fix", "perf", "refactor")
+CHANGELOG_TYPES = ("upgrade", "feat", "fix", "perf", "refactor")
 SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]*)\))?!?: \S")
 SCOPE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 #: A spec number (`029`) names a document, not a part of the program a user would recognise; it is

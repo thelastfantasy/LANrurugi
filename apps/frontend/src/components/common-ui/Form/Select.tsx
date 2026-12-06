@@ -10,6 +10,8 @@ const SELECT_SIZES = {
   sm: { fontSize: FONT_SIZE_SM, height: 21 },
   md: { fontSize: FONT_SIZE_MD, height: 25 },
   lg: { fontSize: "1.25rem", height: 30 },
+  /** A bottom sheet's controls: 48px tall and 16px text, like its buttons and fields. */
+  sheet: { fontSize: 16, height: 48 },
 } as const
 
 /** Site-wide `.favtag-btn`-styled select, built on Base UI's `Select`. Popup styled via
@@ -19,12 +21,14 @@ export function Select<Value extends string>({
   onValueChange,
   items,
   ariaLabel,
+  placeholder,
   variant = "favtag-btn",
   showItemIndicator = true,
   style,
   size,
   align,
   popupZIndex,
+  popupMatchesTrigger = false,
   ...rootProps
 }: {
   value: Value
@@ -41,6 +45,9 @@ export function Select<Value extends string>({
     itemStyle?: React.CSSProperties
   }[]
   ariaLabel?: string
+  /** Trigger text for the "nothing selected" state: a controlled `value` no item matches renders
+   *  this instead of an empty trigger. */
+  placeholder?: ReactNode
   /** Pick `"stdbtn"` to match a neighboring `.stdbtn`'s height exactly. */
   variant?: "stdbtn" | "favtag-btn"
   /** Whether each popup item reserves a leading column for a checkmark on the selected item. */
@@ -56,6 +63,8 @@ export function Select<Value extends string>({
   /** The popup is portalled to `body`, so a Select inside a dialog needs a z-index above that
    * dialog's own (`Z_OVERLAY_ABOVE_LEGACY_MODAL`) or its menu opens behind it. */
   popupZIndex?: number
+  /** The popup is at least as wide as the trigger, as a full-width form field's should be. */
+  popupMatchesTrigger?: boolean
 } & Omit<ComponentProps<typeof BaseSelect.Root>, "value" | "onValueChange" | "items" | "children">) {
   const palette = useMenuPalette()
   const sizeStyle = size ? SELECT_SIZES[size] : undefined
@@ -85,7 +94,7 @@ export function Select<Value extends string>({
         <BaseSelect.Value>
           {(value: Value | null) => {
             const selected = items.find((item) => item.value === value)
-            return selected ? selected.label : String(value ?? "")
+            return selected ? selected.label : (placeholder ?? String(value ?? ""))
           }}
         </BaseSelect.Value>
         <BaseSelect.Icon style={{ display: "flex", alignItems: "center" }}>
@@ -114,6 +123,8 @@ export function Select<Value extends string>({
               // A caller's item label can be arbitrarily long; without a cap the popup grows past
               // the viewport, and on mobile that makes the page itself scroll sideways.
               maxWidth: "min(28rem, calc(100vw - 2rem))",
+              // Base UI sets `--anchor-width` to the trigger's width on the positioner.
+              ...(popupMatchesTrigger ? { minWidth: "var(--anchor-width)" } : {}),
               overflowY: "auto",
               overflowX: "hidden",
             }}

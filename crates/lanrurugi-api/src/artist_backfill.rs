@@ -405,6 +405,7 @@ pub async fn backfill_artist_tag(state: &AppState, archive_id: &str, title: &str
                     let ns = new_tag.split(':').next().unwrap_or(new_tag);
                     archive
                         .tags
+                        .as_string()
                         .split(',')
                         .map(str::trim)
                         .any(|t| t.starts_with(&format!("{ns}:")))
@@ -415,6 +416,7 @@ pub async fn backfill_artist_tag(state: &AppState, archive_id: &str, title: &str
                 let mut seen = std::collections::HashSet::new();
                 let merged: Vec<String> = archive
                     .tags
+                    .as_string()
                     .split(',')
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
@@ -422,7 +424,7 @@ pub async fn backfill_artist_tag(state: &AppState, archive_id: &str, title: &str
                     .filter(|t| seen.insert(t.to_string()))
                     .map(str::to_string)
                     .collect();
-                archive.tags = merged.join(",");
+                archive.tags.set_from(&merged.join(","));
             },
             |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
@@ -475,7 +477,13 @@ pub async fn spawn_full_backfill_job(state: &AppState, reason: &str) -> String {
         }
 
         for (i, archive) in archives.iter().enumerate() {
-            backfill_artist_tag(&state, archive.id.as_str(), &archive.title, &archive.tags).await;
+            backfill_artist_tag(
+                &state,
+                archive.id.as_str(),
+                &archive.title,
+                &archive.tags.as_string(),
+            )
+            .await;
             jobs.set_progress(&job_id_for_task, (i + 1) as f32 / total as f32)
                 .await;
         }

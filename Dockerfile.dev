@@ -114,6 +114,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY scripts/fetch-pdfium.sh /tmp/fetch-pdfium.sh
 RUN sh /tmp/fetch-pdfium.sh "${TARGETARCH:-amd64}" /opt/pdfium
 
+# ONNX Runtime, the CPU build and the CUDA 13 build (see the runtime stage for why both). Version and
+# checksums are pinned in scripts/fetch-onnxruntime.sh: upstream's release URLs answer 404 since
+# 2026-11, and a mirror is only safe with the checksum check.
+FROM debian:bookworm-slim AS onnxruntime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-onnxruntime.sh /tmp/fetch-onnxruntime.sh
+RUN sh /tmp/fetch-onnxruntime.sh linux-x86_64 /opt/ort-cpu \
+    && sh /tmp/fetch-onnxruntime.sh linux-x86_64-cuda13 /opt/ort-gpu
+
 FROM docker.io/library/redis:${REDIS_VERSION}-bookworm AS redis-bin
 
 # Same rationale as the production `Dockerfile`'s own `deno-bin` stage — plugins (Deno-executed
@@ -193,27 +203,16 @@ ENV LANRURUGI_PDFIUM_LIB=/usr/local/lib/libpdfium.so
 # `ORT_DYLIB_PATH` (see `ENV` block near the bottom of this file) — no reliance on whichever
 # happened to be `ldconfig`'d most recently.
 #
-# CPU build: same official GitHub release tarball layout `lanrurugi-recommend` has always used.
-# The release host is tried first and an npmmirror binary mirror second: in 2026-11 the upstream
-# `microsoft/onnxruntime` GitHub repository (and with it every release asset) started answering
-# 404, which breaks the image build for reasons that have nothing to do with this project.
-ARG ORT_VERSION=1.27.0
-RUN mkdir -p /usr/local/lib/ort-cpu \
-    && (curl -fsSL -o /tmp/ort-cpu.tgz https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz \
-        || curl -fsSL -o /tmp/ort-cpu.tgz https://registry.npmmirror.com/-/binary/onnxruntime/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz) \
-    && tar xzf /tmp/ort-cpu.tgz -C /tmp onnxruntime-linux-x64-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} \
-    && cp /tmp/onnxruntime-linux-x64-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} /usr/local/lib/ort-cpu/ \
-    && ln -sf libonnxruntime.so.${ORT_VERSION} /usr/local/lib/ort-cpu/libonnxruntime.so.1 \
-    && ln -sf libonnxruntime.so.1 /usr/local/lib/ort-cpu/libonnxruntime.so \
-    && rm -rf /tmp/ort-cpu.tgz /tmp/onnxruntime-linux-x64-${ORT_VERSION}
+# CPU build: fetched and checksum-verified in the `onnxruntime` stage.
+COPY --from=onnxruntime /opt/ort-cpu/lib/ /usr/local/lib/ort-cpu/
 #
 # GPU (CUDA13) build, for `lanrurugi-gpu-worker` only — Microsoft's official `gpu_cuda13` release
-# asset, same pinned `ORT_VERSION`. `gpu_cuda13` specifically (not `gpu_cuda12`, which this same
+# asset, same pinned version (fetched and checksum-verified in the `onnxruntime` stage). `gpu_cuda13` specifically (not `gpu_cuda12`, which this same
 # release also publishes) because RTX 5060 is Blackwell (`sm_120`) — frame-forge's own
 # `gpu_compat.rs` module comment documents that the standard CUDA12 ORT asset has no SASS/PTX
 # kernels for `sm_120` at all, only the CUDA13 asset does.
 #
-# This is a genuine dynamic-`.so` build (`libonnxruntime.so.${ORT_VERSION}` + symlinks, same shape
+# This is a genuine dynamic-`.so` build (`libonnxruntime.so.<version>` + symlinks, same shape
 # as the CPU build above) — verified by actually downloading and listing this exact tarball's
 # contents before writing this step, not assumed. This matters because it's NOT true of every
 # CUDA-capable ORT source: pyke's own CDN-hosted `cuda13,tensorrt,nvrtx` build turned out, on
@@ -228,20 +227,8 @@ RUN mkdir -p /usr/local/lib/ort-cpu \
 # when a session actually registers CUDA (standard ORT provider-plugin architecture), not something
 # baked into the core `.so` itself. `_tensorrt.so` (also in this tarball) is NOT extracted — this
 # phase is explicitly CUDA-only, TensorRT is out of scope.
-RUN mkdir -p /usr/local/lib/ort-gpu \
-    && (curl -fsSL -o /tmp/ort-gpu.tgz https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}.tgz \
-        || curl -fsSL -o /tmp/ort-gpu.tgz https://registry.npmmirror.com/-/binary/onnxruntime/v${ORT_VERSION}/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}.tgz) \
-    && tar xzf /tmp/ort-gpu.tgz -C /tmp \
-        onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} \
-        onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime_providers_cuda.so \
-        onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime_providers_shared.so \
-    && cp /tmp/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION} /usr/local/lib/ort-gpu/ \
-    && cp /tmp/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime_providers_cuda.so /usr/local/lib/ort-gpu/ \
-    && cp /tmp/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION}/lib/libonnxruntime_providers_shared.so /usr/local/lib/ort-gpu/ \
-    && ln -sf libonnxruntime.so.${ORT_VERSION} /usr/local/lib/ort-gpu/libonnxruntime.so.1 \
-    && ln -sf libonnxruntime.so.1 /usr/local/lib/ort-gpu/libonnxruntime.so \
-    && rm -rf /tmp/ort-gpu.tgz /tmp/onnxruntime-linux-x64-gpu_cuda13-${ORT_VERSION} \
-    && ldconfig
+COPY --from=onnxruntime /opt/ort-gpu/lib/ /usr/local/lib/ort-gpu/
+RUN ldconfig
 
 # OpenVINO build, for `lanrurugi-gpu-worker` only, Intel GPUs (Arc etc.) — see `gpu_worker_client`'s
 # own module doc for why this exists at all (issue #103's OpenVINO-EP-hang finding: Microsoft's
@@ -318,11 +305,12 @@ COPY plugins /usr/local/share/lanrurugi/plugins
 COPY redis.conf /etc/lanrurugi/redis.conf
 COPY scripts/docker-entrypoint.dev.sh /usr/local/bin/docker-entrypoint.dev.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.dev.sh \
-    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/database
+    && mkdir -p /home/koyomi/lanrurugi/content /home/koyomi/lanrurugi/thumb /home/koyomi/lanrurugi/cache /home/koyomi/lanrurugi/database
 
 ENV LANRURUGI_PLUGINS_DIR=/usr/local/share/lanrurugi/plugins
 ENV LANRURUGI_LIBRARY_PATH=/home/koyomi/lanrurugi/content
 ENV LANRURUGI_THUMB_DIR=/home/koyomi/lanrurugi/thumb
+ENV LANRURUGI_CACHE_DIR=/home/koyomi/lanrurugi/cache
 # The mounted `/temp` volume is otherwise dead weight: `--temp-dir` defaults to `./temp` under the
 # working directory, i.e. the container's own writable layer, which a container recreate discards —
 # taking the resize/animation conversion cache (and upload staging) with it.

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
@@ -21,6 +21,8 @@ import {
   useSetArchiveThumbnail,
   useSetTankoubonThumbnail,
   useSettings,
+  useStats,
+  useUpdateArchiveMetadata,
   useUpdateTankoubon,
 } from "@/api/hooks"
 import type {
@@ -31,6 +33,7 @@ import type {
 } from "@/api/types"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
+import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
 import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
@@ -276,6 +279,7 @@ export function ArchiveOverviewOverlay({
   headless = false,
   pinnedPages,
   onPinnedPagesChange,
+  showPageLabels = false,
 }: {
   archive: ArchiveMetadata
   categories: CategoryMetadata[] | undefined
@@ -306,6 +310,8 @@ export function ArchiveOverviewOverlay({
    *  reopening it brings them back where they were. */
   pinnedPages: PinnedPage[]
   onPinnedPagesChange: (update: (pins: PinnedPage[]) => PinnedPage[]) => void
+  /** Tab in the reader: every thumbnail shows its file name and the chapter it belongs to. */
+  showPageLabels?: boolean
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -372,6 +378,24 @@ export function ArchiveOverviewOverlay({
   }
   const chapterNameByPage = chapterNamesByPage
 
+  /** The chapter each page belongs to, for the Tab view: the last volume start (a Tankoubon's
+   * synthetic entry) and the last chapter start at or before it. */
+  const sortedChapters = [...(chapters ?? [])].sort((a, b) => a.page - b.page)
+  function owningChapterNames(page: number): string[] {
+    let volume: (typeof sortedChapters)[number] | undefined
+    let chapter: (typeof sortedChapters)[number] | undefined
+    for (const entry of sortedChapters) {
+      if (entry.page > page) break
+      if (entry.synthetic) {
+        volume = entry
+        chapter = undefined
+      } else {
+        chapter = entry
+      }
+    }
+    return [volume, chapter].filter((c) => c !== undefined).map((c) => displayTocName(c.name, t))
+  }
+
   const setThumbnail = useSetArchiveThumbnail(isTank ? "" : archive.arcid)
   const setTankoubonThumbnail = useSetTankoubonThumbnail(archive.arcid)
   const addTocEntry = useAddTocEntry(isTank ? "" : archive.arcid)
@@ -404,6 +428,21 @@ export function ArchiveOverviewOverlay({
   const [splitTotal, setSplitTotal] = useState<number | null>(null)
   const [splitCreated, setSplitCreated] = useState<number | null>(null)
   const updateTankoubon = useUpdateTankoubon(archive.arcid)
+  const updateMetadata = useUpdateArchiveMetadata(archive.arcid)
+  // Tag completion for each row's "+": the same `/database/stats` source the edit page's tag field
+  // uses, so a value the library already has is one arrow-key away.
+  const tagStats = useStats(2)
+  const manualTagSet = useMemo(
+    () =>
+      new Set(
+        (archive.manual_tags ?? "")
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean),
+      ),
+    [archive.manual_tags],
+  )
+  const tagSuggestions = (tagStats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
   const [thumbnailVersion, setThumbnailVersion] = useState(0)
 
@@ -506,6 +545,22 @@ export function ArchiveOverviewOverlay({
   async function addToCategory(categoryId: string) {
     await fetch(`/api/categories/${categoryId}/${archive.arcid}`, { method: "PUT" })
     await queryClient.invalidateQueries({ queryKey: ["categories"] })
+  }
+
+  /** Appends one tag to the archive (or the Tankoubon's own metadata) and saves it. */
+  function addTag(tag: string) {
+    const current = archive.tags.split(",").map((s) => s.trim()).filter(Boolean)
+    if (current.some((t) => t.toLowerCase() === tag.toLowerCase())) return
+    const next = [...current, tag].join(", ")
+    // Typing a tag here is a person's contribution, so it joins the manual set — otherwise the
+    // next scrape would treat it as plugin output and overwrite it.
+    const manual = [
+      ...(archive.manual_tags?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
+      tag,
+    ].join(", ")
+    const onError = () => toast({ text: t("reader.errorUpdatingTags") ?? undefined, icon: "error" })
+    if (isTank) updateTankoubon.mutate({ metadata: { tags: next } }, { onError })
+    else updateMetadata.mutate({ tags: next, manual_tags: manual }, { onError })
   }
 
   async function handleNewCategory() {
@@ -687,6 +742,7 @@ export function ArchiveOverviewOverlay({
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
         </div>
+        {loggedIn && !isTank && <RevisionUpdateNotice archiveId={archive.arcid} />}
 
         <div id="tagContainer" className="caption caption-tags caption-reader" style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}>
           <br />
@@ -1219,7 +1275,24 @@ export function ArchiveOverviewOverlay({
             )}
           </div>
 
-          <TagsTable tags={archive.tags} />
+          <TagsTable
+            tags={archive.tags}
+            canEdit={loggedIn}
+            suggestions={tagSuggestions}
+            manualTags={archive.manual_tags === undefined ? undefined : manualTagSet}
+            onAddTag={addTag}
+          />
+
+          {/* The edit page has always shown the summary; the overview skipped it, so checking what
+              a work says about itself meant leaving the reader. */}
+          {archive.summary && (
+            <div style={{ marginTop: 12 }}>
+              <h2>{t("reader.summary")}</h2>
+              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
+                {archive.summary}
+              </div>
+            </div>
+          )}
         </div>
 
         <br />
@@ -1344,6 +1417,9 @@ export function ArchiveOverviewOverlay({
                   isTank={isTank}
                   isPatch={patchPageSet?.has(page) ?? false}
                   chapterNames={chapterNameByPage.get(page)}
+                  pageLabels={
+                    showPageLabels ? { fileName: meta.name ?? undefined, chapters: owningChapterNames(page) } : undefined
+                  }
                   toc={archive.toc}
                   cornerButtons={supportsHover}
                 />

@@ -168,7 +168,6 @@ pub fn run(merged: &Merged, policy: &Policy) -> Result<()> {
 pub fn report(
     merged: &Merged,
     policy: &Policy,
-    legacy_prefix: &str,
     sidecar_files: usize,
     access_note_routes: usize,
     quiet: bool,
@@ -184,30 +183,13 @@ pub fn report(
         "  routes internal:       {} (described and gated, deliberately not published)",
         c.routes_hidden
     );
-    for source in ["legacy", "sidecar", "none"] {
+    for source in ["sidecar", "none"] {
         let count = c.by_source.get(source).copied().unwrap_or(0);
         let label = match source {
-            "legacy" => "from the vendored upstream document",
             "sidecar" => "hand-written in docs/api/sidecar",
             _ => "listed without schema detail (the backlog)",
         };
         println!("  {source:<8} {count:>5}  {label}");
-    }
-    println!(
-        "  upstream paths not served here: {} (prefix `{legacy_prefix}`)",
-        c.upstream_only_paths.len()
-    );
-    for path in &c.upstream_only_paths {
-        println!("      {path}");
-    }
-    if !c.upstream_only_operations.is_empty() {
-        println!(
-            "  upstream operations not served here: {}",
-            c.upstream_only_operations.len()
-        );
-        for op in &c.upstream_only_operations {
-            println!("      {op}");
-        }
     }
     if !c.unreferenced_factories.is_empty() {
         println!(

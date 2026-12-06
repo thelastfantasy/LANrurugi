@@ -34,6 +34,9 @@ from dataclasses import dataclass
 #: Type prefix -> (Chinese heading, English heading), in display order. Unknown types fall into the
 #: last group so nothing is silently dropped.
 GROUPS: list[tuple[tuple[str, ...], str, str]] = [
+    # Only from `Changelog: upgrade` lines: what an administrator has to do when upgrading (a new
+    # mount, a one-way data conversion). First, so it is read before anything else.
+    (("upgrade",), "升级须知", "Before You Upgrade"),
     (("feat",), "新功能", "Features"),
     (("fix",), "问题修复", "Bug Fixes"),
     (("perf",), "性能优化", "Performance"),
@@ -47,7 +50,7 @@ OTHER = ("其它", "Other")
 
 #: The only commit types that describe the program itself; dependency bumps, version bumps,
 #: toolchain, docs, tests and CI stay out.
-SHOWN_TYPES = {"feat", "fix", "perf", "refactor"}
+SHOWN_TYPES = {"upgrade", "feat", "fix", "perf", "refactor"}
 
 #: Scopes naming the build and release pipeline rather than a part of the program.
 PIPELINE_SCOPES = {"release", "ci", "docker", "build", "deps", "rust", "license"}

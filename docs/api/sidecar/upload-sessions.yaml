@@ -225,7 +225,18 @@ components:
           type: string
           pattern: ^[a-fA-F0-9]{40}$
           description: SHA-1 of the whole archive, validated before ingest.
-        catid: { type: string, description: Category to file the archive into. }
+        category_id:
+          type: string
+          description: Category to file the archive into. `catid` is accepted too; `category_id` wins.
+        catid: { type: string, description: Older name of `category_id`. }
         title: { type: string }
         summary: { type: string }
-        tags: { type: string }
+        tags:
+          type: string
+          description: |
+            Tags to add, comma-separated. Added to the server's own `date_added:`/`source:`, never
+            in place of them.
+        tag_list:
+          type: array
+          items: { type: string }
+          description: The tags to add as a list, one string per tag (a tag may contain a comma). Wins over `tags`.

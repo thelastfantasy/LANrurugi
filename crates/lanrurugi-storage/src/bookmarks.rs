@@ -6,16 +6,18 @@
 //! number of independent bookmarks, one per page, deliberately finer-grained than "this whole
 //! book is bookmarked" (that's what a Category is for).
 //!
-//! Structural template: [`crate::ignored_group_suggestions`] (single Redis Hash on the
-//! **`config`** logical DB, `thiserror` with only `Redis`/`Pool` variants since nothing here
-//! round-trips through `serde_json`) — but keyed by `"{archive_id}:{page}"` instead of a
-//! suggestion fingerprint, and the value is a bare Unix-seconds timestamp string rather than a
-//! JSON blob, since there's nothing else worth storing per bookmark.
+//! One Hash field per bookmark, keyed `"{archive_id}:{page}"`, whose value is a self-contained
+//! record `{"at","name"?,"anchor"?}` (031 / #435): the anchor says which page this was, so a later
+//! revision of the archive can find it again by content. Every write goes through
+//! [`UPSERT_SCRIPT`], so a rename can never overwrite a concurrent move, across processes as well
+//! as within one. Pre-031 data (a bare timestamp, the name in a separate Hash) is converted by the 033
+//! start-up upgrade ([`BookmarksRepository::convert_pre031`]) before anything reads it.
 
 use std::collections::HashMap;
 
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -24,19 +26,16 @@ pub enum BookmarksError {
     Redis(#[from] deadpool_redis::redis::RedisError),
     #[error("failed to get a pooled Redis connection: {0}")]
     Pool(#[from] deadpool_redis::PoolError),
+    /// A stored value that is neither a timestamp nor a record (only manual tampering does this).
+    #[error("bookmark {0} holds an unreadable value")]
+    Corrupt(String),
 }
 
 type Result<T> = std::result::Result<T, BookmarksError>;
 
 const HASH_KEY: &str = "LANRURUGI_BOOKMARKS";
-/// Separate Hash, `"{archive_id}:{page}" → name` — a bookmark's optional user-given name. Kept
-/// out of `HASH_KEY`'s own value (which is just a bare timestamp) rather than folding the name
-/// into that value's own encoding, so existing data (every bookmark saved before this field
-/// existed) needs no migration at all: a field simply absent from this Hash reads back as `None`,
-/// identical to a real bookmark that was never given a name. A field here is deleted (not left as
-/// an empty string) the moment a name is cleared or its bookmark is removed — same "absent means
-/// nothing to say" posture `UPDATED_AT_HASH_KEY`'s own per-archive field takes once an archive's
-/// last bookmark is gone.
+/// Pre-031 names, `"{archive_id}:{page}" → name`; folded into the records and deleted by
+/// [`BookmarksRepository::convert_pre031`].
 const NAMES_HASH_KEY: &str = "LANRURUGI_BOOKMARK_NAMES";
 /// Single Redis String — the user's saved preference for how `BookmarkHoverGrid` orders pages
 /// within its own popup (one of the four `HoverGridPageOrder` variants the frontend defines, e.g.
@@ -61,12 +60,46 @@ const ONLY_MATCHING_BOOKMARKS_KEY: &str = "LANRURUGI_BOOKMARK_HOVER_ONLY_MATCHIN
 /// param's own name, kept as-is for API back-compat — see `bookmarks.rs` in `lanrurugi-api`).
 const UPDATED_AT_HASH_KEY: &str = "LANRURUGI_BOOKMARKS_UPDATED_AT";
 
+/// Read-modify-write of one bookmark. KEYS: bookmarks. ARGV: field, a JSON object of keys to set
+/// (`null` deletes the key), `'1'` when the bookmark must already exist.
+/// Returns 1 written, 0 absent (nothing written), -1 unreadable value.
+/// cjson keeps 14 significant digits: enough for `at` and a page's byte size.
+const UPSERT_SCRIPT: &str = r#"
+local v = redis.call('HGET', KEYS[1], ARGV[1])
+local rec
+if not v then
+  if ARGV[3] == '1' then return 0 end
+  rec = {}
+else
+  local ok, decoded = pcall(cjson.decode, v)
+  if not ok or type(decoded) ~= 'table' then return -1 end
+  rec = decoded
+end
+for k, val in pairs(cjson.decode(ARGV[2])) do
+  if val == cjson.null then rec[k] = nil else rec[k] = val end
+end
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(rec))
+return 1
+"#;
+
+pub use lanrurugi_core::entities::PageIdentity;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bookmark {
     pub archive_id: String,
     pub page: u32,
     pub bookmarked_at: u64,
     pub name: Option<String>,
+    pub anchor: Option<PageIdentity>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<PageIdentity>,
 }
 
 fn field(archive_id: &str, page: u32) -> String {
@@ -81,6 +114,16 @@ fn parse_field(raw: &str) -> Option<(String, u32)> {
     Some((archive_id.to_string(), page.parse().ok()?))
 }
 
+/// What the startup conversion did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LegacyMigration {
+    pub converted: usize,
+    /// Names folded in from the pre-031 names Hash.
+    pub names_folded: usize,
+    /// Neither a timestamp nor a record; left as they are (only manual tampering makes these).
+    pub unreadable: usize,
+}
+
 #[derive(Clone)]
 pub struct BookmarksRepository {
     pool: Pool,
@@ -91,26 +134,45 @@ impl BookmarksRepository {
         Self { pool }
     }
 
+    async fn upsert(
+        &self,
+        archive_id: &str,
+        page: u32,
+        patch: serde_json::Value,
+        must_exist: bool,
+    ) -> Result<bool> {
+        let mut conn = self.pool.get().await?;
+        let written: i64 = deadpool_redis::redis::Script::new(UPSERT_SCRIPT)
+            .key(HASH_KEY)
+            .arg(field(archive_id, page))
+            .arg(patch.to_string())
+            .arg(if must_exist { "1" } else { "0" })
+            .invoke_async(&mut conn)
+            .await?;
+        match written {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(BookmarksError::Corrupt(field(archive_id, page))),
+        }
+    }
+
     /// Every bookmark across every archive — malformed individual entries (should never happen
     /// outside manual Redis tampering) are skipped rather than failing the whole read, same
-    /// posture as `ignored_group_suggestions::list_all`. `name` is a second Hash read
-    /// (`NAMES_HASH_KEY`) joined in by the same `"{archive_id}:{page}"` field — a bookmark with no
-    /// entry there (every bookmark saved before names existed, or one never given a name) gets
-    /// `name: None`, not an error.
+    /// posture as `ignored_group_suggestions::list_all`.
     pub async fn list_all(&self) -> Result<Vec<Bookmark>> {
         let mut conn = self.pool.get().await?;
         let raw: HashMap<String, String> = conn.hgetall(HASH_KEY).await?;
-        let names: HashMap<String, String> = conn.hgetall(NAMES_HASH_KEY).await?;
         Ok(raw
             .into_iter()
             .filter_map(|(f, v)| {
                 let (archive_id, page) = parse_field(&f)?;
-                let bookmarked_at = v.parse().ok()?;
+                let record: Record = serde_json::from_str(&v).ok()?;
                 Some(Bookmark {
-                    name: names.get(&f).cloned(),
                     archive_id,
                     page,
-                    bookmarked_at,
+                    bookmarked_at: record.at,
+                    name: record.name,
+                    anchor: record.anchor,
                 })
             })
             .collect())
@@ -134,8 +196,8 @@ impl BookmarksRepository {
             .collect())
     }
 
-    /// Drops every bookmark belonging to `archive_id` — its `"{id}:{page}"` fields in both the
-    /// timestamp and name Hashes, plus its own `UPDATED_AT_HASH_KEY` field (issue #102).
+    /// Drops every bookmark belonging to `archive_id`, plus its own `UPDATED_AT_HASH_KEY` field
+    /// (issue #102).
     ///
     /// Bookmarks live in standalone Hashes, not inside the archive's own record, so deleting an
     /// archive leaves them behind as dead cards pointing at something that no longer exists. Called
@@ -145,6 +207,34 @@ impl BookmarksRepository {
     /// Returns the number of bookmarks removed. Scans the Hash's own fields rather than probing
     /// page-by-page: page numbers aren't contiguous and the archive's page count isn't knowable
     /// here (its record is typically already gone by this point).
+    /// Moves every bookmark of `old` to `new` (an archive re-keyed by the 033 upgrade or after a
+    /// LANraragi import). Returns how many moved.
+    pub async fn rename_archive(&self, old: &str, new: &str) -> Result<u32> {
+        let mut conn = self.pool.get().await?;
+        let prefix = format!("{old}:");
+        let all: HashMap<String, String> = conn.hgetall(HASH_KEY).await?;
+        let moved: Vec<(String, String, String)> = all
+            .into_iter()
+            .filter_map(|(field, value)| {
+                let page = field.strip_prefix(&prefix)?.to_string();
+                Some((field, format!("{new}:{page}"), value))
+            })
+            .collect();
+        let updated: Option<String> = conn.hget(UPDATED_AT_HASH_KEY, old).await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.atomic();
+        for (old_field, new_field, value) in &moved {
+            pipe.hset(HASH_KEY, new_field, value).ignore();
+            pipe.hdel(HASH_KEY, old_field).ignore();
+        }
+        if let Some(updated) = updated {
+            pipe.hset(UPDATED_AT_HASH_KEY, new, updated).ignore();
+            pipe.hdel(UPDATED_AT_HASH_KEY, old).ignore();
+        }
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(moved.len() as u32)
+    }
+
     pub async fn remove_all_for_archive(&self, archive_id: &str) -> Result<u32> {
         let mut conn = self.pool.get().await?;
         let prefix = format!("{archive_id}:");
@@ -155,9 +245,6 @@ impl BookmarksRepository {
             .collect();
         if !mine.is_empty() {
             let _: () = conn.hdel(HASH_KEY, &mine).await?;
-            // Names are optional, so this Hash holds a subset of the same field names — deleting
-            // an absent field is a no-op, which is why it needs no filtering of its own.
-            let _: () = conn.hdel(NAMES_HASH_KEY, &mine).await?;
         }
         let _: () = conn.hdel(UPDATED_AT_HASH_KEY, archive_id).await?;
         Ok(mine.len() as u32)
@@ -177,15 +264,48 @@ impl BookmarksRepository {
             .collect())
     }
 
+    /// Bookmarks a page, or re-stamps an existing bookmark's time (keeping its name and anchor).
     pub async fn add(&self, archive_id: &str, page: u32, bookmarked_at: u64) -> Result<()> {
-        let mut conn = self.pool.get().await?;
-        let _: () = conn
-            .hset(HASH_KEY, field(archive_id, page), bookmarked_at.to_string())
-            .await?;
-        let _: () = conn
-            .hset(UPDATED_AT_HASH_KEY, archive_id, bookmarked_at.to_string())
-            .await?;
-        Ok(())
+        self.upsert(
+            archive_id,
+            page,
+            serde_json::json!({ "at": bookmarked_at }),
+            false,
+        )
+        .await?;
+        self.touch_updated_at(archive_id, bookmarked_at).await
+    }
+
+    /// Writes a whole bookmark in one step — a revision carry-over's new field with the new page's
+    /// anchor (#435 acceptance 14). A `None` name leaves any name already on that page alone.
+    pub async fn put(
+        &self,
+        archive_id: &str,
+        page: u32,
+        bookmarked_at: u64,
+        name: Option<&str>,
+        anchor: Option<&PageIdentity>,
+    ) -> Result<()> {
+        let mut patch = serde_json::json!({ "at": bookmarked_at });
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            patch["name"] = name.into();
+        }
+        if let Some(anchor) = anchor {
+            patch["anchor"] = serde_json::to_value(anchor).unwrap_or_default();
+        }
+        self.upsert(archive_id, page, patch, false).await?;
+        self.touch_updated_at(archive_id, bookmarked_at).await
+    }
+
+    /// Records which page a bookmark is on. `false` when the bookmark is gone (nothing written).
+    pub async fn set_anchor(
+        &self,
+        archive_id: &str,
+        page: u32,
+        anchor: &PageIdentity,
+    ) -> Result<bool> {
+        let patch = serde_json::json!({ "anchor": anchor });
+        self.upsert(archive_id, page, patch, true).await
     }
 
     /// Idempotent — un-bookmarking a page that isn't currently bookmarked is a no-op, not an
@@ -205,10 +325,6 @@ impl BookmarksRepository {
     pub async fn remove(&self, archive_id: &str, page: u32, removed_at: u64) -> Result<()> {
         let mut conn = self.pool.get().await?;
         let _: () = conn.hdel(HASH_KEY, field(archive_id, page)).await?;
-        // Same field as `HASH_KEY`'s own — deleted unconditionally, not just when the bookmark
-        // turns out to have had a name (`HDEL` on a nonexistent field is already a no-op), so a
-        // removed-then-re-added bookmark never resurrects a stale name from before.
-        let _: () = conn.hdel(NAMES_HASH_KEY, field(archive_id, page)).await?;
         if self.list_for_archive(archive_id).await?.is_empty() {
             let _: () = conn.hdel(UPDATED_AT_HASH_KEY, archive_id).await?;
         } else {
@@ -235,25 +351,65 @@ impl BookmarksRepository {
         Ok(())
     }
 
-    /// Sets or clears this bookmark's own name — `name: None` (or an empty/whitespace-only
-    /// string, already trimmed by the caller, `bookmarks.rs` in `lanrurugi-api`) deletes the
-    /// field from `NAMES_HASH_KEY` entirely rather than storing an empty string there, keeping
-    /// "no name" indistinguishable in storage from "never named at all" — a bookmark's own
-    /// existence isn't checked here (the caller, `crate::bookmarks::rename_bookmark`, already does
-    /// that and returns `404` before ever reaching this method).
-    pub async fn set_name(&self, archive_id: &str, page: u32, name: Option<&str>) -> Result<()> {
+    /// Sets or clears this bookmark's own name — `name: None` (or an empty string, the caller
+    /// having trimmed it) removes the name key rather than storing an empty string. An atomic
+    /// read-modify-write: `false`, and nothing written, when the bookmark is gone — a move may
+    /// have taken it between the caller's existence check and this call.
+    pub async fn set_name(&self, archive_id: &str, page: u32, name: Option<&str>) -> Result<bool> {
+        let value = match name {
+            Some(name) if !name.is_empty() => serde_json::Value::from(name),
+            _ => serde_json::Value::Null,
+        };
+        self.upsert(archive_id, page, serde_json::json!({ "name": value }), true)
+            .await
+    }
+
+    /// Whether any pre-031 data is left: a bare-timestamp value or the names Hash.
+    pub async fn has_pre031(&self) -> Result<bool> {
         let mut conn = self.pool.get().await?;
-        match name {
-            Some(name) if !name.is_empty() => {
-                let _: () = conn
-                    .hset(NAMES_HASH_KEY, field(archive_id, page), name)
-                    .await?;
-            }
-            _ => {
-                let _: () = conn.hdel(NAMES_HASH_KEY, field(archive_id, page)).await?;
+        let names: bool = conn.exists(NAMES_HASH_KEY).await?;
+        if names {
+            return Ok(true);
+        }
+        let values: Vec<String> = conn.hvals(HASH_KEY).await?;
+        Ok(values.iter().any(|v| v.parse::<u64>().is_ok()))
+    }
+
+    /// 033 upgrade: pre-031 bare-timestamp values become records carrying their name from
+    /// [`NAMES_HASH_KEY`], which is then deleted. The upgrade's snapshot is the backup. A no-op once
+    /// nothing is left to convert. Anchors are not added here; that needs the archive files.
+    pub async fn convert_pre031(&self) -> Result<LegacyMigration> {
+        let mut conn = self.pool.get().await?;
+        let raw: HashMap<String, String> = conn.hgetall(HASH_KEY).await?;
+        let names: HashMap<String, String> = conn.hgetall(NAMES_HASH_KEY).await?;
+        let mut out = LegacyMigration::default();
+        let mut converted: Vec<(String, String)> = Vec::new();
+        for (f, v) in &raw {
+            if let Ok(at) = v.parse::<u64>() {
+                let record = Record {
+                    at,
+                    name: names.get(f).filter(|n| !n.is_empty()).cloned(),
+                    anchor: None,
+                };
+                let json = serde_json::to_string(&record).expect("a record always serializes");
+                converted.push((f.clone(), json));
+            } else if serde_json::from_str::<Record>(v).is_err() {
+                out.unreadable += 1;
             }
         }
-        Ok(())
+        if converted.is_empty() && names.is_empty() {
+            return Ok(out);
+        }
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.atomic();
+        if !converted.is_empty() {
+            pipe.hset_multiple(HASH_KEY, &converted).ignore();
+        }
+        pipe.del(NAMES_HASH_KEY).ignore();
+        let _: () = pipe.query_async(&mut conn).await?;
+        out.converted = converted.len();
+        out.names_folded = names.len();
+        Ok(out)
     }
 
     /// `None` when never set — the frontend's own `useHoverGridPageOrder` falls back to its
@@ -607,14 +763,115 @@ mod tests {
             .unwrap();
         repo.remove("archive-h", 1, 1_700_000_100).await.unwrap();
 
-        // Re-adding the same (archive_id, page) after a `remove` must not resurrect the old name
-        // — this is the actual bug `remove`'s own unconditional `NAMES_HASH_KEY` cleanup fixes
-        // (without it, a stale name from a previous, unrelated bookmark on this exact page would
-        // silently reappear the moment the page was bookmarked again).
+        // Re-adding the same (archive_id, page) after a `remove` must not resurrect the old name:
+        // it lives in the record `remove` deletes.
         repo.add("archive-h", 1, 1_700_000_200).await.unwrap();
         let resurrected = repo.list_for_archive("archive-h").await.unwrap();
         assert_eq!(resurrected[0].name, None);
 
         repo.remove("archive-h", 1, 1_700_000_300).await.unwrap();
+    }
+
+    /// Writes a pre-031 bookmark: a bare timestamp, with its name in the legacy Hash.
+    async fn write_legacy(pool: &Pool, archive_id: &str, page: u32, at: u64, name: Option<&str>) {
+        let mut conn = pool.get().await.unwrap();
+        let _: () = conn
+            .hset(HASH_KEY, field(archive_id, page), at.to_string())
+            .await
+            .unwrap();
+        if let Some(name) = name {
+            let _: () = conn
+                .hset(NAMES_HASH_KEY, field(archive_id, page), name)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn raw_record(pool: &Pool, archive_id: &str, page: u32) -> Option<serde_json::Value> {
+        let mut conn = pool.get().await.unwrap();
+        let raw: Option<String> = conn.hget(HASH_KEY, field(archive_id, page)).await.unwrap();
+        raw.map(|r| serde_json::from_str(&r).unwrap())
+    }
+
+    /// #435 acceptance 15: renaming a bookmark that is gone writes nothing at all.
+    #[tokio::test]
+    async fn set_name_on_a_missing_bookmark_writes_nothing() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = BookmarksRepository::new(pool.clone());
+        clear_test_archives(&pool, &["gone-a"], &[("gone-a", 3)]).await;
+        assert!(!repo.set_name("gone-a", 3, Some("x")).await.unwrap());
+        assert_eq!(raw_record(&pool, "gone-a", 3).await, None);
+    }
+
+    /// A rename keeps the anchor; an unnamed record has no name key at all; re-adding keeps both.
+    #[tokio::test]
+    async fn records_keep_their_fields_across_writes() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = BookmarksRepository::new(pool.clone());
+        clear_test_archives(&pool, &["rec-a"], &[("rec-a", 2)]).await;
+        let anchor = PageIdentity {
+            name: "2.jpg".into(),
+            size: Some(9),
+            sha1: Some("cd".repeat(20)),
+            phash: None,
+        };
+        repo.put("rec-a", 2, 1_700_000_000, None, Some(&anchor))
+            .await
+            .unwrap();
+        let record = raw_record(&pool, "rec-a", 2).await.unwrap();
+        assert!(record.get("name").is_none(), "{record}");
+
+        repo.set_name("rec-a", 2, Some("名")).await.unwrap();
+        repo.add("rec-a", 2, 1_700_000_500).await.unwrap();
+        let read = repo.list_for_archive("rec-a").await.unwrap();
+        assert_eq!(read[0].bookmarked_at, 1_700_000_500);
+        assert_eq!(read[0].name.as_deref(), Some("名"));
+        assert_eq!(read[0].anchor.as_ref(), Some(&anchor));
+
+        repo.set_name("rec-a", 2, None).await.unwrap();
+        let record = raw_record(&pool, "rec-a", 2).await.unwrap();
+        assert!(record.get("name").is_none(), "cleared, not empty: {record}");
+
+        repo.remove("rec-a", 2, 1_700_000_600).await.unwrap();
+    }
+
+    /// #435 acceptance 12: one conversion turns every timestamp into a record with its name,
+    /// deletes the names Hash, and then has nothing left to do.
+    #[tokio::test]
+    async fn convert_pre031_converts_everything_once() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = BookmarksRepository::new(pool.clone());
+        let pages = [("up-a", 1), ("up-a", 2)];
+        clear_test_archives(&pool, &["up-a"], &pages).await;
+        write_legacy(&pool, "up-a", 1, 1_700_000_001, Some("有名")).await;
+        write_legacy(&pool, "up-a", 2, 1_700_000_002, None).await;
+        let mut conn = pool.get().await.unwrap();
+
+        let report = repo.convert_pre031().await.unwrap();
+        assert!(report.converted >= 2, "{report:?}");
+        assert!(report.names_folded >= 1, "{report:?}");
+
+        let named = raw_record(&pool, "up-a", 1).await.unwrap();
+        assert_eq!(named["at"], 1_700_000_001u64);
+        assert_eq!(named["name"], "有名");
+        let unnamed = raw_record(&pool, "up-a", 2).await.unwrap();
+        assert!(unnamed.get("name").is_none(), "{unnamed}");
+        let names_left: bool = conn.exists(NAMES_HASH_KEY).await.unwrap();
+        assert!(!names_left);
+
+        let before = raw_record(&pool, "up-a", 1).await;
+        assert_eq!(repo.convert_pre031().await.unwrap().converted, 0);
+        assert_eq!(raw_record(&pool, "up-a", 1).await, before, "idempotent");
+
+        repo.remove_all_for_archive("up-a").await.unwrap();
     }
 }

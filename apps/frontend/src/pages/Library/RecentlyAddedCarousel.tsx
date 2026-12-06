@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import Lenis from "lenis";
+import type Lenis from "lenis";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { IconType } from "react-icons";
@@ -156,17 +156,21 @@ export function RecentlyAddedCarousel({
       setLenisInstance(null);
       return;
     }
-    setLenisInstance(
-      new Lenis({
-        wrapper: el,
-        content: el,
-        orientation: "horizontal",
-        gestureOrientation: "both",
-        wheelMultiplier: 4.5,
-        lerp: 0.1,
-        autoRaf: true,
-      }),
-    );
+    // Lenis is fetched with the first open carousel rather than with the page.
+    void import("lenis").then(({ default: LenisClass }) => {
+      if (carouselRef.current !== el) return;
+      setLenisInstance(
+        new LenisClass({
+          wrapper: el,
+          content: el,
+          orientation: "horizontal",
+          gestureOrientation: "both",
+          wheelMultiplier: 4.5,
+          lerp: 0.1,
+          autoRaf: true,
+        }),
+      );
+    });
   }, [lenisRef, setLenisInstance]);
   const stepSlide = useCallback(() => {
     const firstChild = carouselRef.current

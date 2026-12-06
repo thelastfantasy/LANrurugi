@@ -41,7 +41,7 @@ impl ShareHost for AppState {
                 title: archive.title.clone(),
                 name: archive.name.clone(),
                 file: std::path::PathBuf::from(archive.file),
-                tags: archive.tags.clone(),
+                tags: archive.tags.as_string(),
                 summary: archive.summary.clone(),
                 pagecount: archive.pagecount,
                 arcsize: archive.arcsize,
@@ -188,7 +188,7 @@ impl ImportHost for AppState {
                 policy,
                 false,
                 false,
-                false,
+                crate::download_manager::ingest::Publication::Now,
             )
             .await
             {
@@ -255,7 +255,7 @@ impl ImportHost for AppState {
                 .archives
                 .update_then(
                     &id,
-                    |archive| archive.tags = tags,
+                    |archive| archive.tags.set_from(&tags),
                     |old, new| crate::archives::reindex_title_and_tags(self, old, new),
                 )
                 .await;

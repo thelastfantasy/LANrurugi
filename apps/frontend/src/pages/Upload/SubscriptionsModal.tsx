@@ -26,6 +26,7 @@ import { TagTable } from "@/components/Display/TagTable"
 import { QueueErrorText } from "@/components/Layout"
 import { useIsNarrowViewport } from "@/hooks"
 import { useLanguageOrder } from "@/i18n/useLanguageOrder"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { routes } from "@/lib/routes"
 import { FONT_SIZE_XS } from "@/theme"
 import { toast } from "@/toast"
@@ -701,7 +702,7 @@ export function SubscriptionsModal({
                     {e.deleted ? (
                       <Tooltip
                         label={t("subscriptions.outcomeDeletedHint", {
-                          when: new Date(e.deleted.at * 1000).toLocaleString(),
+                          when: formatDateTime(fromSeconds(e.deleted.at)),
                         })}
                         zIndex={9700}
                       >
@@ -749,7 +750,7 @@ export function SubscriptionsModal({
                     <Verdict record={e.candidate} />
                   )}
                 <span className="history-when" title={t(happenedWhat)}>
-                  {new Date(happenedAt * 1000).toLocaleString()}
+                  {formatDateTime(fromSeconds(happenedAt))}
                 </span>
                 {/* Both directions from the row itself. The history cannot mark a blocked work by
                     itself — in it, a blocked work reads exactly like any other seen one — so the

@@ -1948,7 +1948,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -2314,7 +2314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2903,9 +2903,9 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0690f8c81dfeca8987d8518cf1c861d7b58d43ad0cedae9184d41af236effb9c"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -3598,9 +3598,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ipnetwork"
@@ -3822,7 +3822,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4101,9 +4101,10 @@ checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
 
 [[package]]
 name = "lanrurugi-api"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "axum",
+ "backtrace",
  "bao-tree",
  "blake3",
  "bytes",
@@ -4178,12 +4179,12 @@ dependencies = [
  "url",
  "uuid",
  "woothee",
- "zip 9.8.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "lanrurugi-api-docgen"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -4196,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-backup"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "deadpool-redis",
  "lanrurugi-core",
@@ -4214,7 +4215,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-bench"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4235,12 +4236,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "zip 9.8.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "lanrurugi-book"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -4251,7 +4252,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-book-worker"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "base64 0.23.1",
  "chardetng",
@@ -4269,12 +4270,12 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "webpx",
- "zip 9.8.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "lanrurugi-core"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "base64 0.23.1",
  "bcrypt",
@@ -4297,14 +4298,14 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-egress"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "lanrurugi-embed-ipc"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "serde",
  "tarpc",
@@ -4313,7 +4314,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-embed-worker"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "futures",
  "lanrurugi-embed-ipc",
@@ -4327,7 +4328,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-equivalence"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "ferrous-opencc",
  "serde",
@@ -4339,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-fontcache"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "deadpool-redis",
  "image",
@@ -4354,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-gpu-ipc"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "bincode 2.0.1",
  "serde",
@@ -4364,7 +4365,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-gpu-worker"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "futures",
  "image",
@@ -4379,7 +4380,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-imgcompare"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "image",
  "image_hasher",
@@ -4391,12 +4392,12 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
- "zip 9.8.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "lanrurugi-inpaint"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "image",
  "imageproc",
@@ -4409,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-llm"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "axum",
  "chrono",
@@ -4427,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-ocr"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "image",
  "imageproc",
@@ -4446,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-plugin"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "lanrurugi-core",
  "lanrurugi-storage",
@@ -4462,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-plugin-converter"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "anyhow",
  "axum",
@@ -4476,7 +4477,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-recommend"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "futures-util",
  "lanrurugi-core",
@@ -4495,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-scanner"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "avif-decode",
  "bytes",
@@ -4530,12 +4531,12 @@ dependencies = [
  "tracing",
  "uuid",
  "webpx",
- "zip 9.8.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
 name = "lanrurugi-search"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4550,11 +4551,12 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-properties",
 ]
 
 [[package]]
 name = "lanrurugi-server"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "anyhow",
  "axum",
@@ -4565,6 +4567,7 @@ dependencies = [
  "chrono",
  "clap",
  "deadpool-redis",
+ "futures",
  "iroh",
  "lanrurugi-api",
  "lanrurugi-backup",
@@ -4579,6 +4582,7 @@ dependencies = [
  "lanrurugi-search",
  "lanrurugi-share-proto",
  "lanrurugi-storage",
+ "percent-encoding",
  "pkarr",
  "rand 0.10.4",
  "reqwest",
@@ -4593,12 +4597,13 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
 [[package]]
 name = "lanrurugi-share"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "bao-tree",
  "blake3",
@@ -4640,7 +4645,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-share-proto"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -4658,7 +4663,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-storage"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "blake3",
  "chrono",
@@ -4683,13 +4688,13 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-translate"
-version = "1.0.0-beta.14"
+version = "1.0.0-beta.15"
 dependencies = [
  "ab_glyph",
  "chrono",
  "chrono-tz",
  "deadpool-redis",
- "harfrust 0.16.1",
+ "harfrust 0.16.2",
  "icu_segmenter",
  "image",
  "lanrurugi-core",
@@ -6990,7 +6995,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7601,7 +7606,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7694,7 +7699,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8081,9 +8086,9 @@ checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -8590,9 +8595,9 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
-version = "0.40.4"
+version = "0.40.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e80749408e2d8bec0ffa303012cf4e1b3b355f4a09087b4fdf7473680f6a2de"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
 dependencies = [
  "libc",
  "memchr",
@@ -8678,10 +8683,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9850,7 +9855,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10443,9 +10448,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "aes 0.9.3",
  "bzip2",

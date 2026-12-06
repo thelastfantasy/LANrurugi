@@ -3,16 +3,9 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 
 import {
-  useConfirmOlderRevision,
-  useDeferQueueItem,
-  useDeleteQueueItem,
-  useFetchQueueItemMetadata,
-  useForceDownloadQueueItem,
+  useDismissBinMerge,
   useJobProgressOverride,
-  usePauseQueueItem,
-  useReingestQueueItem,
-  useStartQueueItem,
-  useStopQueueItem,
+  useMergeFromBin,
   useSubscriptions,
   useUpdateQueueItem,
 } from "@/api/hooks";
@@ -20,6 +13,7 @@ import type {
   DownloadQueueItem,
   JobRecord,
   PluginInfo,
+  RecycleMatch,
 } from "@/api/types";
 import { Tooltip } from "@/components/common-ui/Display"
 ;
@@ -33,30 +27,22 @@ import {
   JobProgressBar,
   STATE_COLOR,
 } from "@/components/Display";
+import { RecycleMergeSummaryList } from "@/components/Display/RecycleMergeSummary";
 import { QueueErrorText } from "@/components/Layout";
+import { confirmDialog, infoDialog } from "@/dialog";
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport";
+import { formatDateTime, formatTime, isToday } from "@/lib/dateFormat";
 import { routes } from "@/lib/routes";
 import { FONT_SIZE_SM, FONT_SIZE_XS, Z_OVERLAY_TOOLTIP } from "@/theme";
-import { toast } from "@/toast";
 
 import { foldPhases, ingestingNow } from "./queuePhases";
+import { SELECTABLE_STATES, useQueueRowActions } from "./queueRowActions";
+import { RowActionButtons, RowContextMenu } from "./RowActions";
 import {
-  ICON_BUTTON_STYLE,
   LOCAL_UPLOAD_NAMESPACE,
   TooltipIfPresent,
   TruncatedFilename,
 } from "./shared";
-
-/** Whether `ms` falls on today's own calendar day. */
-function isToday(ms: number): boolean {
-  const then = new Date(ms)
-  const now = new Date()
-  return (
-    then.getFullYear() === now.getFullYear() &&
-    then.getMonth() === now.getMonth() &&
-    then.getDate() === now.getDate()
-  )
-}
 
 /** When a download started, how long it has been running, how fast on average, and how big.
  *
@@ -194,20 +180,8 @@ export function RowStats({
   // were the difference between two lines and three, and a queue row never needs them.
   const startedLabel = startedMs
     ? isToday(startedMs)
-      ? t("upload.statStartedToday", {
-          time: new Date(startedMs).toLocaleTimeString(
-            undefined,
-            narrow ? { hour: "2-digit", minute: "2-digit" } : undefined,
-          ),
-        })
-      : t("upload.statStarted", {
-          time: new Date(startedMs).toLocaleString(
-            undefined,
-            narrow
-              ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }
-              : undefined,
-          ),
-        })
+      ? t("upload.statStartedToday", { time: formatTime(startedMs, { seconds: !narrow }) })
+      : t("upload.statStarted", { time: formatDateTime(startedMs, { seconds: !narrow }) })
     : null
   const startedParts = [startedLabel].filter(Boolean) as string[]
   // Where the time went, when the server reports a timeline: shown only as the elapsed figure's
@@ -456,6 +430,296 @@ function RateLimitedProgressBar({
   );
 }
 
+type BodyProps = {
+  item: DownloadQueueItem;
+  job: JobRecord | undefined;
+};
+
+/** The title line every state but "done" starts with. */
+function RowTitle({ item, block = false }: { item: DownloadQueueItem; block?: boolean }) {
+  return (
+    <span
+      style={{
+        fontSize: FONT_SIZE_SM,
+        ...(block ? { wordBreak: "break-all", display: "block" } : { display: "flex" }),
+        ...(!item.title && { userSelect: "all" }),
+      }}
+      title={item.metadata_preview ? undefined : item.url}
+    >
+      <TruncatedFilename text={item.title ?? item.url} isFilename={!item.title} />
+    </span>
+  );
+}
+
+/** `starting`, `waiting` and `downloading`: the title and where the transfer is. */
+function ActiveBody({ item, job, ingesting }: BodyProps & { ingesting: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <span
+        style={{
+          fontSize: FONT_SIZE_SM,
+          wordBreak: "break-all",
+          display: "block",
+          ...(!item.title && { userSelect: "all" }),
+        }}
+        title={item.metadata_preview ? undefined : item.url}
+      >
+        {item.title ?? item.url}
+      </span>
+      {ingesting ? (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.85 }}>{t("upload.ingestingHint")}</div>
+      ) : null}
+      {item.state === "waiting" ? (
+        <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>{t("upload.waiting")}</div>
+      ) : job && job.state === "active" && job.downloaded_bytes == null ? (
+        // Nothing has arrived yet — either the plugin is still resolving the download URL or the
+        // server has not sent its first byte (an E-Hentai archive can take minutes to be built).
+        // A 0% bar here reads as stalled; `progress` is still 0.
+        <JobProgressBar
+          job={job}
+          pendingLabel={t(item.state === "starting" ? "upload.starting" : "upload.waitingForServer")}
+          inlineLabel
+        />
+      ) : job ? (
+        job.rate_limit_bytes_per_sec != null && job.rate_limit_bytes_per_sec > 0 ? (
+          <RateLimitedProgressBar job={job} pluginNamespace={item.plugin_namespace} />
+        ) : (
+          <JobProgressBar
+            job={job}
+            inlineLabel
+            readingLabel={ingesting ? t("upload.ingesting") : undefined}
+          />
+        )
+      ) : (
+        <span style={{ fontSize: FONT_SIZE_SM }}>{t("upload.starting")}</span>
+      )}
+    </>
+  );
+}
+
+/** `done`: a green bar that opens the archive. */
+function DoneBody({ item, job }: BodyProps) {
+  const navigate = useNavigate();
+  const archiveId =
+    item.archive_ids?.[0] ?? (job?.result as { archive_ids?: string[] } | null)?.archive_ids?.[0];
+  const fileSize = item.file_size ?? job?.total_bytes;
+  return (
+    <div
+      style={{
+        position: "relative",
+        height: 18,
+        borderRadius: 4,
+        overflow: "hidden",
+        background: STATE_COLOR.active,
+      }}
+    >
+      <a
+        href={archiveId ? routes.reader(archiveId) : undefined}
+        onClick={(e) => {
+          if (!isPlainLinkClick(e)) return;
+          if (!archiveId) return;
+          e.preventDefault();
+          navigate(routes.reader(archiveId));
+        }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          display: "flex",
+          alignItems: "center",
+          padding: "0 6px",
+          fontSize: FONT_SIZE_SM,
+          color: "#fff",
+          textShadow: "0 1px 2px rgba(0,0,0,0.6)",
+          cursor: archiveId ? "pointer" : "default",
+        }}
+      >
+        <TruncatedFilename
+          text={item.title ?? item.url}
+          isFilename={!item.title}
+          style={{ minWidth: 0, flexShrink: 1 }}
+        />
+        {fileSize != null && (
+          <span style={{ marginLeft: 6, opacity: 0.85, flexShrink: 0 }}>({formatBytes(fileSize)})</span>
+        )}
+      </a>
+    </div>
+  );
+}
+
+/** A local upload still being catalogued: an indeterminate bar. */
+function ProcessingUploadBody({ item }: BodyProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <RowTitle item={item} block />
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div
+          style={{
+            flex: 1,
+            height: 8,
+            background: "rgba(128,128,128,0.25)",
+            borderRadius: 4,
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              width: "30%",
+              height: "100%",
+              background: STATE_COLOR.active,
+              borderRadius: 4,
+              animation: "lrr-indeterminate-bar 1.2s ease-in-out infinite",
+            }}
+          />
+        </div>
+        <span style={{ fontSize: FONT_SIZE_XS, whiteSpace: "nowrap" }}>{t("upload.processing")}</span>
+      </div>
+    </>
+  );
+}
+
+/** `paused`: where the transfer stopped. */
+function PausedBody({ item, job }: BodyProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <RowTitle item={item} />
+      <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>{t("upload.paused")}</div>
+      {/* The job that was cancelled by the pause still holds its last byte counts, so the row can
+          keep showing where the transfer stopped (until a server restart drops the in-memory job).
+          Only a known total gets a bar: the indeterminate variant would keep animating, which reads
+          as "still downloading". */}
+      {job && job.downloaded_bytes != null && job.total_bytes != null ? (
+        <JobProgressBar job={job} inlineLabel />
+      ) : null}
+    </>
+  );
+}
+
+/** Lines under the stats that only some states have: no resume support, the error, a cancel, an
+ *  older revision waiting for an answer. */
+function RowNotes({ item }: { item: DownloadQueueItem }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const newerRevisionId = item.pending_revision_confirmation?.newer_archive_id;
+  return (
+    <>
+      {item.resume_support === false &&
+        (item.state === "downloading" ||
+          item.state === "starting" ||
+          item.state === "waiting" ||
+          item.state === "paused") && (
+          <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>{t("upload.noResumeSupport")}</div>
+        )}
+      {item.state === "error" && item.error && (
+        <div
+          style={{
+            fontSize: FONT_SIZE_XS,
+            color: item.error.kind === "already_patched" ? "#c79121" : STATE_COLOR.failed,
+          }}
+        >
+          <QueueErrorText error={item.error} />
+        </div>
+      )}
+      {item.state === "cancelled" && (
+        <div style={{ fontSize: FONT_SIZE_XS, color: STATE_COLOR.failed }}>{t("upload.cancelled")}</div>
+      )}
+      {item.state === "awaiting_revision_confirmation" && newerRevisionId && (
+        <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
+          {t("upload.olderRevisionWarning")}{" "}
+          <a
+            href={routes.reader(newerRevisionId)}
+            onClick={(e) => {
+              if (!isPlainLinkClick(e)) return;
+              e.preventDefault();
+              navigate(routes.reader(newerRevisionId));
+            }}
+            style={{ color: "inherit" }}
+          >
+            {newerRevisionId}
+          </a>
+        </div>
+      )}
+      {item.recycle_match && item.recycle_match.state !== "dismissed" && (
+        <RecycleMatchNote item={item} note={item.recycle_match} />
+      )}
+    </>
+  );
+}
+
+/** The recycle bin still had this file's record: a download already folded it in, an upload asks. */
+function RecycleMatchNote({ item, note }: { item: DownloadQueueItem; note: RecycleMatch }) {
+  const { t } = useTranslation();
+  const merge = useMergeFromBin();
+  const dismiss = useDismissBinMerge();
+  const details = <RecycleMergeSummaryList summary={note.summary} />;
+  const linkStyle = { color: "inherit", marginLeft: 6 };
+  if (note.state === "restored") {
+    return (
+      <div style={{ fontSize: FONT_SIZE_XS }}>
+        <i className="fa fa-undo" aria-hidden="true"></i> {t("recycleMerge.restoredNote")}
+        <a href="#" style={linkStyle} onClick={(e) => { e.preventDefault(); void infoDialog(details); }}>
+          {t("recycleMerge.details")}
+        </a>
+      </div>
+    );
+  }
+  const accept = async () => {
+    const message = (
+      <>
+        {t("recycleMerge.confirm")}
+        <br />
+        <br />
+        {details}
+      </>
+    );
+    if (!(await confirmDialog(message))) return;
+    merge.mutate(
+      { id: note.archive_id, queueItemId: item.id },
+      { onError: (e) => void infoDialog(t("recycleMerge.failed", { reason: e instanceof Error ? e.message : String(e) })) },
+    );
+  };
+  return (
+    <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
+      {t("recycleMerge.offeredNote")}
+      <a href="#" style={linkStyle} onClick={(e) => { e.preventDefault(); if (!merge.isPending) void accept(); }}>
+        {t("recycleMerge.restore")}
+      </a>
+      <a
+        href="#"
+        style={linkStyle}
+        onClick={(e) => {
+          e.preventDefault();
+          dismiss.mutate({ id: note.archive_id, queueItemId: item.id });
+        }}
+      >
+        {t("recycleMerge.keep")}
+      </a>
+    </div>
+  );
+}
+
+function RowBody({ item, job, ingesting }: BodyProps & { ingesting: boolean }) {
+  switch (item.state) {
+    case "downloading":
+    case "starting":
+    case "waiting":
+      return <ActiveBody item={item} job={job} ingesting={ingesting} />;
+    case "done":
+      return <DoneBody item={item} job={job} />;
+    case "paused":
+      return <PausedBody item={item} job={job} />;
+    case "queued":
+      if (item.plugin_namespace === LOCAL_UPLOAD_NAMESPACE) {
+        return <ProcessingUploadBody item={item} job={job} />;
+      }
+      return <RowTitle item={item} />;
+    default:
+      return <RowTitle item={item} />;
+  }
+}
+
 export function QueueItemRow({
   item,
   job,
@@ -477,555 +741,89 @@ export function QueueItemRow({
     item.state === "downloading" &&
     ingestingNow(job?.phases?.length ? job.phases : item.phases, item.transferring);
   const update = useUpdateQueueItem();
-  const fetchMetadata = useFetchQueueItemMetadata();
-  const start = useStartQueueItem();
-  const forceStart = useForceDownloadQueueItem();
-  const reingest = useReingestQueueItem();
-  // A failed cataloguing attempt keeps the downloaded file: retrying then means re-ingesting those
-  // bytes, not downloading the archive again.
-  const needsReingest = item.error?.kind === "ingest_failed" && !!item.staged;
-  const sourceBlocked =
-    item.error?.kind === "source_already_imported" ||
-    item.error?.kind === "source_download_in_progress";
-  const stop = useStopQueueItem();
-  const pause = usePauseQueueItem();
-  const defer = useDeferQueueItem();
-  const confirmOlder = useConfirmOlderRevision();
-  const del = useDeleteQueueItem();
+  const { actions, primary } = useQueueRowActions({ item, metadataPlugin, selected, onToggleSelect });
   // Shared with the subscriptions page's own list (same query key), so a queue of a dozen rows
   // still costs one request.
   const subscriptions = useSubscriptions();
   const subscriptionName = item.subscription_id
     ? subscriptions.data?.find((s) => s.id === item.subscription_id)?.name
     : undefined;
-  const archiveId =
-    item.archive_ids?.[0] ??
-    (job?.result as { archive_ids?: string[] } | null)?.archive_ids?.[0];
-  const wasCancelled = item.state === "cancelled";
-  const newerRevisionId = item.pending_revision_confirmation?.newer_archive_id;
   const isLocalUpload = item.plugin_namespace === LOCAL_UPLOAD_NAMESPACE;
-  const fileSize = item.file_size ?? job?.total_bytes;
-
-  function handleFetchMetadata() {
-    if (!metadataPlugin) return;
-    fetchMetadata.mutate(item.id);
-  }
 
   return (
-    <>
-      <div
-        className="queue-item-row"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          padding: "4px 2px",
-          borderTop: "1px solid rgba(128,128,128,0.2)",
-          flexWrap: "wrap",
-        }}
+    <RowContextMenu
+      actions={actions}
+      title={item.title ?? item.url}
+      className="queue-item-row"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 4,
+        padding: "4px 2px",
+        borderTop: "1px solid rgba(128,128,128,0.2)",
+        flexWrap: "wrap",
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={selected}
+        disabled={!SELECTABLE_STATES.has(item.state)}
+        onChange={onToggleSelect}
+      />
+
+      <TooltipIfPresent
+        preview={item.metadata_preview}
+        url={item.url}
+        // A smaller basis than the old 180px: on a phone the sum of the row's items just exceeded
+        // the line, so the icon buttons wrapped to a line of their own and every row doubled in
+        // height for 26px of content (reported 2026-11-04). The title still grows to fill a
+        // desktop row.
+        wrapperStyle={{ flex: "1 1 110px", minWidth: 0 }}
       >
-        <input
-          type="checkbox"
-          checked={selected}
-          disabled={
-            item.state !== "queued" &&
-            item.state !== "error" &&
-            item.state !== "cancelled" &&
-            item.state !== "paused"
-          }
-          onChange={onToggleSelect}
-        />
-
-        <TooltipIfPresent
-          preview={item.metadata_preview}
-          url={item.url}
-          // A smaller basis than the old 180px: on a phone the sum of the row's items just
-          // exceeded the line, so the two icon buttons wrapped to a line of their own and every
-          // row doubled in height for 26px of content (reported 2026-11-04). The title still
-          // grows to fill a desktop row.
-          wrapperStyle={{ flex: "1 1 110px", minWidth: 0 }}
-        >
-          <div
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              border: "1px solid rgba(128,128,128,0.3)",
-              borderRadius: 4,
-              padding: "2px 6px",
-            }}
-          >
-            {item.state === "downloading" ||
-            item.state === "starting" ||
-            item.state === "waiting" ? (
-              <>
-                <span
-                  style={{
-                    fontSize: FONT_SIZE_SM,
-                    wordBreak: "break-all",
-                    display: "block",
-                    ...(!item.title && { userSelect: "all" }),
-                  }}
-                  title={item.metadata_preview ? undefined : item.url}
-                >
-                  {item.title ?? item.url}
-                </span>
-                {ingesting ? (
-                  <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.85 }}>
-                    {t("upload.ingestingHint")}
-                  </div>
-                ) : null}
-                {item.state === "waiting" ? (
-                  <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
-                    {t("upload.waiting")}
-                  </div>
-                ) : job &&
-                  job.state === "active" &&
-                  job.downloaded_bytes == null ? (
-                  // Nothing has arrived yet — either the plugin is still resolving the download
-                  // URL or the server has not sent its first byte (an E-Hentai archive can take
-                  // minutes to be built). A 0% bar here reads as stalled; `progress` is still 0.
-                  <JobProgressBar
-                    job={job}
-                    pendingLabel={t(
-                      item.state === "starting"
-                        ? "upload.starting"
-                        : "upload.waitingForServer",
-                    )}
-                    inlineLabel
-                  />
-                ) : job ? (
-                  job.rate_limit_bytes_per_sec != null &&
-                  job.rate_limit_bytes_per_sec > 0 ? (
-                    <RateLimitedProgressBar
-                      job={job}
-                      pluginNamespace={item.plugin_namespace}
-                    />
-                  ) : (
-                    <JobProgressBar
-                      job={job}
-                      inlineLabel
-                      readingLabel={ingesting ? t("upload.ingesting") : undefined}
-                    />
-                  )
-                ) : (
-                  <span style={{ fontSize: FONT_SIZE_SM }}>
-                    {t("upload.starting")}
-                  </span>
-                )}
-              </>
-            ) : item.state === "done" ? (
-              <div
-                style={{
-                  position: "relative",
-                  height: 18,
-                  borderRadius: 4,
-                  overflow: "hidden",
-                  background: STATE_COLOR.active,
-                }}
-              >
-                <a
-                  href={archiveId ? routes.reader(archiveId) : undefined}
-                  onClick={(e) => {
-                    if (!isPlainLinkClick(e)) return
-                    if (!archiveId) return;
-                    e.preventDefault();
-                    navigate(routes.reader(archiveId));
-                  }}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    display: "flex",
-                    alignItems: "center",
-                    padding: "0 6px",
-                    fontSize: FONT_SIZE_SM,
-                    color: "#fff",
-                    textShadow: "0 1px 2px rgba(0,0,0,0.6)",
-                    cursor: archiveId ? "pointer" : "default",
-                  }}
-                >
-                  <TruncatedFilename
-                    text={item.title ?? item.url}
-                    isFilename={!item.title}
-                    style={{ minWidth: 0, flexShrink: 1 }}
-                  />
-                  {fileSize != null && (
-                    <span
-                      style={{ marginLeft: 6, opacity: 0.85, flexShrink: 0 }}
-                    >
-                      ({formatBytes(fileSize)})
-                    </span>
-                  )}
-                </a>
-              </div>
-            ) : isLocalUpload && item.state === "queued" ? (
-              <>
-                <span
-                  style={{
-                    fontSize: FONT_SIZE_SM,
-                    wordBreak: "break-all",
-                    display: "block",
-                    ...(!item.title && { userSelect: "all" }),
-                  }}
-                  title={item.metadata_preview ? undefined : item.url}
-                >
-                  <TruncatedFilename
-                    text={item.title ?? item.url}
-                    isFilename={!item.title}
-                  />
-                </span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: 8,
-                      background: "rgba(128,128,128,0.25)",
-                      borderRadius: 4,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: "30%",
-                        height: "100%",
-                        background: STATE_COLOR.active,
-                        borderRadius: 4,
-                        animation: "lrr-indeterminate-bar 1.2s ease-in-out infinite",
-                      }}
-                    />
-                  </div>
-                  <span style={{ fontSize: FONT_SIZE_XS, whiteSpace: "nowrap" }}>
-                    {t("upload.processing")}
-                  </span>
-                </div>
-              </>
-            ) : item.state === "paused" ? (
-              <>
-                <span
-                  style={{
-                    fontSize: FONT_SIZE_SM,
-                    display: "flex",
-                    ...(!item.title && { userSelect: "all" }),
-                  }}
-                  title={item.metadata_preview ? undefined : item.url}
-                >
-                  <TruncatedFilename
-                    text={item.title ?? item.url}
-                    isFilename={!item.title}
-                  />
-                </span>
-                <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
-                  {t("upload.paused")}
-                </div>
-                {/* The job that was cancelled by the pause still holds its last byte counts, so
-                    the row can keep showing where the transfer stopped (until a server restart
-                    drops the in-memory job). Only a known total gets a bar: the indeterminate
-                    variant would keep animating, which reads as "still downloading". */}
-                {job && job.downloaded_bytes != null && job.total_bytes != null ? (
-                  <JobProgressBar job={job} inlineLabel />
-                ) : null}
-              </>
-            ) : (
-              <span
-                style={{
-                  fontSize: FONT_SIZE_SM,
-                  display: "flex",
-                  ...(!item.title && { userSelect: "all" }),
-                }}
-                title={item.metadata_preview ? undefined : item.url}
-              >
-                <TruncatedFilename
-                  text={item.title ?? item.url}
-                  isFilename={!item.title}
-                />
-              </span>
-            )}
-            {/* One line of numbers where the subscription used to be written out: what the row is
-                doing (started at, how long, how fast, how big) is what a queue row is read for, and
-                the rule behind it is one hover away on the icon. */}
-            <RowStats
-              item={item}
-              job={job}
-              subscriptionName={subscriptionName}
-              onOpenSubscriptions={() => navigate(routes.settings("subscriptions"))}
-            />
-            {item.resume_support === false &&
-              (item.state === "downloading" ||
-                item.state === "starting" ||
-                item.state === "waiting" ||
-                item.state === "paused") && (
-                <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
-                  {t("upload.noResumeSupport")}
-                </div>
-              )}
-            {item.state === "error" && item.error && (
-              <div
-                style={{ fontSize: FONT_SIZE_XS, color: item.error.kind === "already_patched" ? "#c79121" : STATE_COLOR.failed }}
-              >
-                <QueueErrorText error={item.error} />
-              </div>
-            )}
-            {wasCancelled && (
-              <div
-                style={{ fontSize: FONT_SIZE_XS, color: STATE_COLOR.failed }}
-              >
-                {t("upload.cancelled")}
-              </div>
-            )}
-            {item.state === "awaiting_revision_confirmation" &&
-              newerRevisionId && (
-                <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
-                  {t("upload.olderRevisionWarning")}{" "}
-                  <a
-                    href={routes.reader(newerRevisionId)}
-                    onClick={(e) => {
-                      if (!isPlainLinkClick(e)) return
-                      e.preventDefault()
-                      navigate(routes.reader(newerRevisionId))
-                    }}
-                    style={{ color: "inherit" }}
-                  >
-                    {newerRevisionId}
-                  </a>
-                </div>
-              )}
-          </div>
-        </TooltipIfPresent>
-
-        {!isLocalUpload && (
-          <>
-            <Tooltip label={t("upload.autoFetchMetadata") ?? ""}>
-              <input
-                className="queue-item-flag"
-                type="checkbox"
-                checked={item.auto_fetch_metadata}
-                disabled={item.state !== "queued"}
-                onChange={(e) =>
-                  void update.mutateAsync({
-                    id: item.id,
-                    auto_fetch_metadata: e.target.checked,
-                  })
-                }
-              />
-            </Tooltip>
-
-            {/* `overwrite_on_duplicate` is gone from the UI: since 020 an archive is addressed by
-                its content id, so identical bytes are always reported as already present and a
-                filename collision cannot happen. The field survives in the API for older clients. */}
-          </>
-        )}
-
-        {/* Fixed width so a row whose state needs two buttons (pause + stop) does not narrow its
-            card relative to one that needs only one: every download row's card then ends at the
-            same x. 56px = two 26px tooltip-wrapped icon buttons plus their 4px gap — the width
-            has to match the *two*-button content exactly, or a `flex-basis` below it is overridden
-            by the content's minimum size and the cards drift apart again. */}
         <div
           style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 4,
-            flex: "0 0 56px",
+            width: "100%",
+            boxSizing: "border-box",
+            border: "1px solid rgba(128,128,128,0.3)",
+            borderRadius: 4,
+            padding: "2px 6px",
           }}
         >
-        {item.state === "awaiting_revision_confirmation" ? (
-          <>
-            <Tooltip label={t("upload.downloadAnyway") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                disabled={confirmOlder.isPending}
-                onClick={() =>
-                  void confirmOlder.mutateAsync({ id: item.id, proceed: true })
-                }
-              >
-                <i className="fa fa-download" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-            <Tooltip label={t("upload.abandonDownload") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                disabled={confirmOlder.isPending}
-                onClick={() =>
-                  void confirmOlder.mutateAsync({ id: item.id, proceed: false })
-                }
-              >
-                <i className="fa fa-ban" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-          </>
-        ) : isLocalUpload ? null : item.state === "starting" || item.state === "waiting" ? (
-          // Not transferring yet, so there is nothing to pause: the choices are to let the jobs
-          // behind it go first, or to drop it (kept on the list as cancelled, restartable).
-          <>
-            <Tooltip label={t("upload.defer") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                aria-label={t("upload.defer") ?? "Defer"}
-                disabled={item.state !== "waiting" || defer.isPending}
-                onClick={() =>
-                  void defer
-                    .mutateAsync(item.id)
-                    .then(() => toast({ text: t("upload.deferred") ?? undefined, icon: "info" }))
-                    .catch(() => toast({ text: t("upload.deferTooLate") ?? undefined, icon: "warning" }))
-                }
-              >
-                <i className="fa fa-angles-down" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-            <Tooltip label={t("upload.cancelDownload") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                aria-label={t("upload.cancelDownload") ?? "Cancel"}
-                disabled={stop.isPending}
-                onClick={() => void stop.mutateAsync(item.id)}
-              >
-                <i className="fa fa-ban" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-          </>
-        ) : item.state === "downloading" ? (
-          <>
-            <Tooltip label={t("upload.pause") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                disabled={pause.isPending}
-                onClick={() => void pause.mutateAsync(item.id)}
-              >
-                <i className="fa fa-pause" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-            <Tooltip label={t("upload.stop") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                disabled={stop.isPending}
-                onClick={() => void stop.mutateAsync(item.id)}
-              >
-                <i className="fa fa-stop" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-          </>
-        ) : (
-          <>
-          {item.state === "error" && sourceBlocked && (
-            <Tooltip label={t("upload.forceDownload") ?? ""}>
-              <button
-                type="button"
-                className="stdbtn"
-                style={ICON_BUTTON_STYLE}
-                disabled={forceStart.isPending}
-                onClick={() => void forceStart.mutateAsync(item.id)}
-              >
-                <i className="fa fa-download" aria-hidden="true"></i>
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip
-            label={
-              (needsReingest
-                ? t("upload.reingest")
-                : item.state === "error" || wasCancelled
-                  ? t("upload.retry")
-                  : item.state === "paused"
-                    ? t("upload.resume")
-                    : t("library.download")) ?? ""
-            }
-          >
-            <button
-              type="button"
-              className="stdbtn"
-              style={ICON_BUTTON_STYLE}
-              disabled={
-                (item.state !== "queued" &&
-                  item.state !== "error" &&
-                  item.state !== "cancelled" &&
-                  item.state !== "paused") ||
-                (needsReingest ? reingest.isPending : start.isPending)
-              }
-              onClick={() => {
-                // `mutate`, not `mutateAsync`: a refused start is shown by the row itself (the
-                // hook refetches the queue on error), so there is no rejection left to handle.
-                if (needsReingest) {
-                  reingest.mutate(item.id);
-                } else {
-                  start.mutate(item.id);
-                }
-              }}
-            >
-              <i
-                className={`fa ${
-                  needsReingest
-                    ? "fa-file-import"
-                    : item.state === "paused"
-                      ? "fa-play"
-                      : item.state === "error" || wasCancelled
-                        ? "fa-redo"
-                        : "fa-download"
-                }`}
-                aria-hidden="true"
-              ></i>
-            </button>
-          </Tooltip>
-          </>
-        )}
+          <RowBody item={item} job={job} ingesting={ingesting} />
+          {/* One line of numbers where the subscription used to be written out: what the row is
+              doing (started at, how long, how fast, how big) is what a queue row is read for, and
+              the rule behind it is one hover away on the icon. */}
+          <RowStats
+            item={item}
+            job={job}
+            subscriptionName={subscriptionName}
+            onOpenSubscriptions={() => navigate(routes.settings("subscriptions"))}
+          />
+          <RowNotes item={item} />
         </div>
+      </TooltipIfPresent>
 
-        {!isLocalUpload && (
-          <Tooltip
-            label={
-              metadataPlugin
-                ? `${t("upload.fetchMetadata")} (${metadataPlugin.name})`
-                : (t("upload.fetchMetadata") ?? "")
+      {/* `overwrite_on_duplicate` is gone from the UI: since 020 an archive is addressed by its
+          content id, so identical bytes are always reported as already present and a filename
+          collision cannot happen. The field survives in the API for older clients. */}
+      {!isLocalUpload && (
+        <Tooltip label={t("upload.autoFetchMetadata") ?? ""}>
+          <input
+            className="queue-item-flag"
+            type="checkbox"
+            checked={item.auto_fetch_metadata}
+            disabled={item.state !== "queued"}
+            onChange={(e) =>
+              void update.mutateAsync({
+                id: item.id,
+                auto_fetch_metadata: e.target.checked,
+              })
             }
-          >
-            <button
-              type="button"
-              className="stdbtn"
-              style={ICON_BUTTON_STYLE}
-              disabled={!metadataPlugin || fetchMetadata.isPending}
-              onClick={() => void handleFetchMetadata()}
-            >
-              <i
-                className={`fa ${fetchMetadata.isPending ? "fa-spinner fa-spin" : "fa-tags"}`}
-                aria-hidden="true"
-              ></i>
-            </button>
-          </Tooltip>
-        )}
-
-        <Tooltip
-          label={(item.state === "done" ? t("pluginOptions.remove") : t("common.delete")) ?? ""}
-        >
-          <button
-            type="button"
-            className="stdbtn"
-            style={ICON_BUTTON_STYLE}
-            disabled={
-              del.isPending ||
-              item.state === "starting" ||
-              item.state === "waiting" ||
-              item.state === "downloading"
-            }
-            onClick={() => void del.mutateAsync(item.id)}
-          >
-            <i
-              className={`fa ${item.state === "done" ? "fa-eraser" : "fa-times"}`}
-              aria-hidden="true"
-            ></i>
-          </button>
+          />
         </Tooltip>
-      </div>
-    </>
+      )}
+
+      <RowActionButtons actions={actions} primary={primary} title={item.title ?? item.url} />
+    </RowContextMenu>
   );
 }

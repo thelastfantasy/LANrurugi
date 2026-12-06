@@ -28,6 +28,10 @@ pub mod key {
     pub const EVENT: &str = "LANRURUGI_DIAGNOSTIC_EVENT:";
     pub const EVENTS: &str = "LANRURUGI_DIAGNOSTICS_EVENTS";
     pub const EVENT_ISSUE: &str = "LANRURUGI_DIAGNOSTIC_EVENT_ISSUE:";
+    /// Sorted set per issue, `event id → at`: which stored events belong to it, oldest first.
+    pub const ISSUE_EVENTS: &str = "LANRURUGI_DIAGNOSTIC_ISSUE_EVENTS:";
+    /// Set once the store has been recounted and trimmed under the per-issue cap.
+    pub const REPAIRED: &str = "LANRURUGI_DIAGNOSTICS_REPAIRED_V2";
     pub const ISSUE: &str = "LANRURUGI_DIAGNOSTIC_ISSUE:";
     pub const ISSUES: &str = "LANRURUGI_DIAGNOSTICS_ISSUES";
     pub const BYTES: &str = "LANRURUGI_DIAGNOSTICS_BYTES";
@@ -302,6 +306,10 @@ pub struct Drops {
     pub store_error: u64,
 }
 
+/// Full events kept per issue: the issue keeps counting every occurrence, but one more copy of the
+/// same warning tells nobody anything (5 381 copies of one warning once filled 250 MB).
+pub const MAX_EVENTS_PER_ISSUE: usize = 20;
+
 #[derive(Clone)]
 pub struct DiagnosticsRepo {
     pool: Pool,
@@ -320,7 +328,9 @@ impl DiagnosticsRepo {
         let record_key = format!("{}{}", key::EVENT, event.id);
         let issue_key = format!("{}{}", key::ISSUE, event.fingerprint);
         let link_key = format!("{}{}", key::EVENT_ISSUE, event.id);
-        let size = body.len() as u64 + record_key.len() as u64;
+        let index_key = format!("{}{}", key::ISSUE_EVENTS, event.fingerprint);
+        // The envelope is most of the record, so it counts toward the quota too.
+        let size = body.len() as u64 + event.envelope.len() as u64 + record_key.len() as u64;
 
         let mut pipe = deadpool_redis::redis::pipe();
         pipe.cmd("HSET")
@@ -346,6 +356,11 @@ impl DiagnosticsRepo {
             .arg(&link_key)
             .arg(event.fingerprint.as_str())
             .ignore()
+            .cmd("ZADD")
+            .arg(&index_key)
+            .arg(event.at)
+            .arg(event.id.as_str())
+            .ignore()
             .cmd("INCRBY")
             .arg(key::BYTES)
             .arg(size)
@@ -353,7 +368,7 @@ impl DiagnosticsRepo {
         let _: () = pipe.query_async(&mut conn).await?;
 
         let existing: Option<Vec<u8>> = conn.hget(&issue_key, "json").await?;
-        let issue = match existing {
+        let mut issue = match existing {
             Some(raw) => {
                 let mut issue: DiagnosticIssue = serde_json::from_slice(&raw)
                     .map_err(|e| DiagnosticsStorageError::Json(issue_key.clone(), e))?;
@@ -362,6 +377,14 @@ impl DiagnosticsRepo {
             }
             None => DiagnosticIssue::new(event),
         };
+        let surplus = Self::surplus(&mut conn, &index_key).await?;
+        if issue
+            .sample_event_id
+            .as_ref()
+            .is_some_and(|sample| surplus.iter().any(|id| id == sample.as_str()))
+        {
+            issue.sample_event_id = Some(event.id.clone());
+        }
         let encoded = serde_json::to_vec(&issue)
             .map_err(|e| DiagnosticsStorageError::Json(issue_key.clone(), e))?;
         let mut pipe = deadpool_redis::redis::pipe();
@@ -376,7 +399,107 @@ impl DiagnosticsRepo {
             .arg(issue.fingerprint.as_str())
             .ignore();
         let _: () = pipe.query_async(&mut conn).await?;
+        drop(conn);
+        for id in surplus {
+            self.delete_event(&DiagnosticEventId(id)).await?;
+        }
         Ok(issue)
+    }
+
+    /// The oldest events of one issue beyond [`MAX_EVENTS_PER_ISSUE`].
+    async fn surplus(
+        conn: &mut deadpool_redis::Connection,
+        index_key: &str,
+    ) -> Result<Vec<String>> {
+        let count: usize = conn.zcard(index_key).await?;
+        if count <= MAX_EVENTS_PER_ISSUE {
+            return Ok(Vec::new());
+        }
+        Ok(conn
+            .zrange(index_key, 0, (count - MAX_EVENTS_PER_ISSUE - 1) as isize)
+            .await?)
+    }
+
+    /// Brings a store written before per-issue indexes and envelope-inclusive sizes in line, once:
+    /// every event's size is recounted with its envelope, indexed under its issue, and each issue
+    /// trimmed to [`MAX_EVENTS_PER_ISSUE`]. Returns how many events were removed, or `None` when
+    /// it had already run.
+    pub async fn repair_once(&self) -> Result<Option<u64>> {
+        let mut conn = self.pool.get().await?;
+        if conn.exists(key::REPAIRED).await? {
+            return Ok(None);
+        }
+        let ids: Vec<(String, i64)> = conn.zrange_withscores(key::EVENTS, 0, -1).await?;
+        let mut total = 0_u64;
+        let mut issues: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for chunk in ids.chunks(500) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for (id, _) in chunk {
+                let record_key = format!("{}{}", key::EVENT, id);
+                pipe.cmd("HSTRLEN").arg(&record_key).arg("json");
+                pipe.cmd("HSTRLEN").arg(&record_key).arg("env");
+                pipe.cmd("GET").arg(format!("{}{}", key::EVENT_ISSUE, id));
+            }
+            let replies: Vec<deadpool_redis::redis::Value> = pipe.query_async(&mut conn).await?;
+            let mut write = deadpool_redis::redis::pipe();
+            for ((id, at), reply) in chunk.iter().zip(replies.chunks(3)) {
+                let int = |v: &deadpool_redis::redis::Value| match v {
+                    deadpool_redis::redis::Value::Int(n) => *n as u64,
+                    _ => 0,
+                };
+                let record_key = format!("{}{}", key::EVENT, id);
+                let size = int(&reply[0]) + int(&reply[1]) + record_key.len() as u64;
+                total += size;
+                write
+                    .cmd("HSET")
+                    .arg(&record_key)
+                    .arg("bytes")
+                    .arg(size)
+                    .ignore();
+                if let deadpool_redis::redis::Value::BulkString(fp) = &reply[2] {
+                    let fp = String::from_utf8_lossy(fp).into_owned();
+                    write
+                        .cmd("ZADD")
+                        .arg(format!("{}{}", key::ISSUE_EVENTS, fp))
+                        .arg(*at)
+                        .arg(id)
+                        .ignore();
+                    issues.insert(fp);
+                }
+            }
+            let _: () = write.query_async(&mut conn).await?;
+        }
+        let _: () = conn.set(key::BYTES, total).await?;
+        let mut removed = 0_u64;
+        for fp in issues {
+            let index_key = format!("{}{}", key::ISSUE_EVENTS, fp);
+            let surplus = Self::surplus(&mut conn, &index_key).await?;
+            if surplus.is_empty() {
+                continue;
+            }
+            // The newest event the issue still has becomes its sample if the old one goes.
+            let newest: Vec<String> = conn.zrange(&index_key, -1, -1).await?;
+            let issue_key = format!("{}{}", key::ISSUE, fp);
+            let raw: Option<Vec<u8>> = conn.hget(&issue_key, "json").await?;
+            if let (Some(raw), Some(newest)) = (raw, newest.into_iter().next())
+                && let Ok(mut issue) = serde_json::from_slice::<DiagnosticIssue>(&raw)
+                && issue
+                    .sample_event_id
+                    .as_ref()
+                    .is_some_and(|sample| surplus.iter().any(|id| id == sample.as_str()))
+            {
+                issue.sample_event_id = Some(DiagnosticEventId(newest));
+                if let Ok(encoded) = serde_json::to_vec(&issue) {
+                    let _: () = conn.hset(&issue_key, "json", encoded).await?;
+                }
+            }
+            for id in surplus {
+                self.delete_event(&DiagnosticEventId(id)).await?;
+                removed += 1;
+            }
+        }
+        let _: () = conn.set(key::REPAIRED, "1").await?;
+        Ok(Some(removed))
     }
 
     /// Attaches the stored envelope to a projected event (it is not part of the JSON body).
@@ -544,7 +667,17 @@ impl DiagnosticsRepo {
         let mut conn = self.pool.get().await?;
         let record_key = format!("{}{}", key::EVENT, id);
         let bytes: u64 = conn.hget(&record_key, "bytes").await.unwrap_or(0);
+        let fp: Option<String> = conn
+            .get(format!("{}{}", key::EVENT_ISSUE, id))
+            .await
+            .unwrap_or(None);
         let mut pipe = deadpool_redis::redis::pipe();
+        if let Some(fp) = fp {
+            pipe.cmd("ZREM")
+                .arg(format!("{}{}", key::ISSUE_EVENTS, fp))
+                .arg(id.as_str())
+                .ignore();
+        }
         pipe.cmd("DEL")
             .arg(&record_key)
             .ignore()

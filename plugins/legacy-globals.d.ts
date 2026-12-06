@@ -357,10 +357,10 @@ interface MetadataHostArgs {
    * this one call. Absent when `file_path` itself is absent, or the `stat` call failed. */
   file_modified_time?: number;
   /** A small, deliberately narrow subset of the server's global settings (`LRR_CONFIG`) a
-   * metadata plugin might need to consult — currently just `usedateadded`/`usedatemodified`
-   * (`plugins/metadata/dateadded.ts`'s own settings-driven defaults). Not the *entire* settings
+   * metadata plugin might need to consult — currently just `usedatemodified`
+   * (`plugins/metadata/dateadded.ts`'s own settings-driven default). Not the *entire* settings
    * hash (constitution Principle IV: no broader access than a plugin actually needs). */
-  settings?: { usedateadded: boolean; usedatemodified: boolean };
+  settings?: { usedatemodified: boolean };
   /** Another archive's stored `tags` string, resolved host-side by extracting a 40-character
    * archive ID out of this call's own {@linkcode arg} — computed only when this plugin names it in
    * its own `PluginInfoResult.host_arguments` (`plugins/metadata/copyarchivetags.ts` does), since
@@ -490,6 +490,26 @@ interface VersionHistoryEntryResult {
   source: string;
   /** ISO 8601. Sole determiner of revision order; there is deliberately no "is current" flag. */
   posted_at: string;
+}
+
+/** What `checkRevisions` is asked about — mirrors `plugin-sdk.ts`'s `CheckRevisionsArgs`. */
+interface CheckRevisionsArgs {
+  /** Sources as this plugin's own `canonicalizeSource` wrote them. */
+  sources: string[];
+}
+
+/** `checkRevisions`'s answer for one asked source — mirrors `plugin-sdk.ts`'s `RevisionCheck`. */
+interface RevisionCheckResult {
+  /** The asked source, exactly as given. */
+  source: string;
+  /** The site's newest revision, normalized like every other source; `null` when the asked one is
+   * already the newest. */
+  newest: string | null;
+  /** ISO 8601. */
+  newest_posted_at?: string;
+  newest_title?: string;
+  /** Set instead of `newest` when the site could not answer: never report "up to date" then. */
+  error?: string;
 }
 
 /** What a subscription is looking for — mirrors `plugin-sdk.ts`'s `DiscoveryCriteria`. Declared here

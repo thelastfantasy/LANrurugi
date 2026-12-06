@@ -22,7 +22,7 @@ import {
 } from "@/api/hooks"
 import { Drawer, DrawerFooter, Tooltip } from "@/components/common-ui/Display"
 import { IconButton, NumberInput } from "@/components/common-ui/Form"
-import { AiSkeleton, ArchiveChecklistItem } from "@/components/Display"
+import { AiSkeleton, ArchiveChecklistItem, MemberTitleFilter } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { useSwipePager } from "@/hooks/useSwipePager"
 import { routes } from "@/lib/routes"
@@ -576,50 +576,6 @@ function SuggestionCard({
 /** From this many suggestions on, the filter box appears: below it, paging is faster than typing. */
 const SEARCH_VISIBLE_FROM = 20
 
-/** Narrow the suggestion list by member title.
- *
- * The list is a pager, not a table, so this cannot hide rows the way a list filter would: it narrows
- * what prev/next walk, and says how many of the whole run matched. */
-function SuggestionFilter({
-  value,
-  onChange,
-  matched,
-  total,
-}: {
-  value: string
-  onChange: (value: string) => void
-  matched: number
-  total: number
-}) {
-  const { t } = useTranslation()
-  return (
-    <div className="ai-grouping-filter">
-      <i className="fa fa-magnifying-glass" aria-hidden="true" />
-      <input
-        className="stdinput"
-        value={value}
-        placeholder={t("library.aiGroupingSearchPlaceholder") ?? undefined}
-        aria-label={t("library.aiGroupingSearchPlaceholder") ?? undefined}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {value !== "" && (
-        <button
-          type="button"
-          className="stdbtn"
-          title={t("library.aiGroupingSearchClear") ?? undefined}
-          aria-label={t("library.aiGroupingSearchClear") ?? undefined}
-          onClick={() => onChange("")}
-        >
-          <i className="fa fa-xmark" aria-hidden="true"></i>
-        </button>
-      )}
-      <span className="ai-grouping-filter-count">
-        {t("library.aiGroupingSearchMatched", { matched, total })}
-      </span>
-    </div>
-  )
-}
-
 /** Above this many suggestions the footer shows one compact pager instead of one dot per card. */
 const MAX_PAGE_DOTS = 20
 
@@ -991,7 +947,7 @@ function SuggestionsBody({
           <>
           <TopPager page={safePage} total={count} onPrev={() => go(-1)} onNext={() => go(1)} />
           {suggestions.length > SEARCH_VISIBLE_FROM && (
-            <SuggestionFilter
+            <MemberTitleFilter
               value={filter}
               onChange={(value) => {
                 // A new filter re-answers the question, so it starts from the first match.
