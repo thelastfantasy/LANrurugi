@@ -1503,6 +1503,9 @@ input[type="checkbox"].lrr-checkbox-bare::after {
      own horizontal `auto` margins, which a plain `margin: 0` took away. */
   margin-top: 0;
   margin-bottom: 0;
+  /* Fit-height gives the page this frame's whole content box; legacy's 5px bottom padding was
+     only a strip of empty margin under it. */
+  padding-bottom: 0;
 }
 
 @media all and (max-width: 1000px) {

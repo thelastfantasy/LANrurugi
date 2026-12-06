@@ -6,6 +6,7 @@ import { AndroidToastTransition } from "@/toast"
 
 import { AuthBridgeGate } from "./AuthBridgeGate"
 import { NotFoundPage } from "./components/Display/NotFoundPage"
+import { ServerUpgradeNotice } from "./components/Layout/ServerUpgradeNotice"
 import { CrossTabSync } from "./CrossTabSync"
 import { DialogHost } from "./dialog"
 import { FirstRunWizardGate } from "./FirstRunWizardGate"
@@ -81,6 +82,7 @@ export function App() {
         draggablePercent={30}
       />
       <DialogHost />
+      <ServerUpgradeNotice />
       <Suspense fallback={<RouteFallback />}>
       <Routes>
         <Route

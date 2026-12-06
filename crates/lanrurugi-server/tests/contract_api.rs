@@ -624,7 +624,8 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
         (
             B,
             "Beta Alpha",
-            format!("{run},artist:shared,female:y"),
+            // An old date of its own: a record without one is given the current second on write.
+            format!("{run},artist:shared,female:y,date_added:1700000000"),
             5,
             10,
             1024 * 1024,
@@ -911,9 +912,9 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
         (format!("{run} size:>=1M size:<2M"), vec![B], vec![A, C, E]),
         (format!("{run} read:>=80%"), vec![A], vec![B, C, E]),
         (format!("{run} read:>=40%"), vec![A, B], vec![C, E]),
-        // a and c carry a `date_added` of *now* (see their fixture comments) while b carries none
-        // at all and e carries the fixed 2026-06-01 one, so a comparison against 2026-01-01 has to
-        // include the first two and e, and exclude b.
+        // a and c carry a `date_added` of *now* (see their fixture comments) while b carries 2023's
+        // and e the fixed 2026-06-01 one, so a comparison against 2026-01-01 has to include the
+        // first two and e, and exclude b.
         (
             format!("{run} date_added:>=2026-01-01"),
             vec![A, C, E],
@@ -2340,7 +2341,14 @@ async fn delete_moves_an_archive_to_the_bin_and_restore_brings_it_back() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(metadata["title"], "Recycle fixture");
-    assert_eq!(metadata["tags"], "artist:fixture,recycle:test");
+    // Every stored record carries a `date_added:`, given on write when the fixture had none.
+    let tags: std::collections::BTreeSet<&str> = metadata["tags"]
+        .as_str()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|tag| !tag.starts_with("date_added:"))
+        .collect();
+    assert_eq!(tags, ["artist:fixture", "recycle:test"].into());
     assert_eq!(metadata["progress"], 2);
 }
 

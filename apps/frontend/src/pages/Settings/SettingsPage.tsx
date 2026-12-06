@@ -679,7 +679,8 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
 
       <div className="settings-save-bar" style={isDirty ? undefined : { display: "none" }}>
         {translationNeedsConfiguration && (
-          <span style={{ marginRight: 8, fontSize: FONT_SIZE_SM }}>{t("translation.notConfigured")}</span>
+          // Its own line: beside the button it pushed the button off centre.
+          <div style={{ marginBottom: 6, fontSize: FONT_SIZE_SM }}>{t("translation.notConfigured")}</div>
         )}
         <input id="save" className="stdbtn" type="button" value={t("pluginOptions.saveSettings") ?? undefined} onClick={() => void handleSave()} />
       </div>
