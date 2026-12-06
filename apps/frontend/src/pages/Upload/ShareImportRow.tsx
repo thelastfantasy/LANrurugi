@@ -12,9 +12,12 @@ import { IconButton } from "@/components/common-ui/Form"
 import { formatBytes, JobProgressBar, STATE_COLOR } from "@/components/Display/JobProgress"
 import { QueueErrorText } from "@/components/Layout"
 import { copyWithToast } from "@/lib/clipboard"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { routes } from "@/lib/routes"
 import { ShareQr } from "@/share/ShareQr"
 import { FONT_SIZE_SM, FONT_SIZE_XS } from "@/theme"
+
+import { type RowAction, RowActionButtons, RowContextMenu } from "./RowActions"
 
 interface ImportArchive {
   sharer_archive_id: string
@@ -122,10 +125,70 @@ export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: Jo
     : ""
   const openable = d?.archives?.filter((a) => a.local_archive_id) ?? []
   const single = d?.archives?.length === 1 ? openable[0] : undefined
+  const singleId = single?.local_archive_id
+  const code = d?.code
+
+  const actions: RowAction[] = []
+  if (running) {
+    actions.push({
+      key: "pause",
+      group: "state",
+      label: t("share.importRow.pause"),
+      icon: "fa-pause",
+      run: () => stop.mutate(item.id),
+    })
+  } else if (item.state !== "done") {
+    actions.push({
+      key: "resume",
+      group: "state",
+      label: t("share.importRow.resume"),
+      icon: "fa-play",
+      run: () => start.mutate(item.id),
+    })
+  }
+  if (singleId) {
+    actions.push({
+      key: "open",
+      group: "view",
+      label: t("share.importRow.open"),
+      icon: "fa-book-open",
+      run: () => window.open(routes.reader(singleId), "_blank", "noreferrer"),
+    })
+  }
+  if (code) {
+    actions.push(
+      {
+        key: "code",
+        group: "view",
+        label: t("share.importRow.showCode"),
+        icon: "fa-qrcode",
+        run: () => setShowCode((v) => !v),
+      },
+      {
+        key: "copy-code",
+        group: "view",
+        label: t("share.importRow.copyCode"),
+        icon: "fa-copy",
+        contextOnly: true,
+        run: () => void copyWithToast(code, t("share.result.copied"), t("share.result.copyFailed")),
+      },
+    )
+  }
+  actions.push({
+    key: "remove",
+    group: "remove",
+    label: t("share.importRow.remove"),
+    icon: "fa-trash",
+    danger: true,
+    // Removing a running import would leave its transfer with no row to stop it from.
+    disabled: running,
+    run: () => del.mutate(item.id),
+  })
+  const primary = running ? ["pause", "code"] : item.state === "done" ? ["open", "code", "remove"] : ["resume", "remove"]
 
   return (
     <>
-      <div className="share-import-row">
+      <RowContextMenu actions={actions} title={item.title ?? item.url} className="share-import-row">
         <button
           type="button"
           className="favtag-btn"
@@ -144,7 +207,7 @@ export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: Jo
             <div style={{ fontSize: FONT_SIZE_XS }}>
               {d.paused_until > 0
                 ? t("share.importRow.pausedUntil", {
-                    time: new Date(d.paused_until * 1000).toLocaleString(),
+                    time: formatDateTime(fromSeconds(d.paused_until)),
                   })
                 : t("share.importRow.paused")}
             </div>
@@ -165,40 +228,9 @@ export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: Jo
           ) : null}
         </div>
         <span className="share-import-row-actions">
-          {single?.local_archive_id && <OpenButton archiveId={single.local_archive_id} />}
-          {d?.code && (
-            <button
-              type="button"
-              className="stdbtn share-import-btn"
-              aria-expanded={showCode}
-              title={t("share.importRow.showCode")}
-              onClick={() => setShowCode((v) => !v)}
-            >
-              <i className="fa fa-qrcode" aria-hidden="true"></i>
-            </button>
-          )}
-          {running ? (
-            <button type="button" className="stdbtn share-import-btn" onClick={() => stop.mutate(item.id)}>
-              {t("share.importRow.pause")}
-            </button>
-          ) : item.state !== "done" ? (
-            <button type="button" className="stdbtn share-import-btn" onClick={() => start.mutate(item.id)}>
-              {t("share.importRow.resume")}
-            </button>
-          ) : null}
-          {!running && (
-            <button
-              type="button"
-              className="stdbtn share-import-btn"
-              title={t("share.importRow.remove")}
-              aria-label={t("share.importRow.remove")}
-              onClick={() => del.mutate(item.id)}
-            >
-              <i className="fa fa-trash" aria-hidden="true"></i>
-            </button>
-          )}
+          <RowActionButtons actions={actions} primary={primary} />
         </span>
-      </div>
+      </RowContextMenu>
       {showCode && d?.code && (
         <div className="share-import-code">
           <ShareQr text={d.code} className="share-import-qr" />

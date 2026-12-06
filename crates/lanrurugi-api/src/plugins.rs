@@ -1862,7 +1862,11 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         args.insert("settings".to_string(), config.settings.clone());
         args.insert(
             "existing_tags".to_string(),
-            json!(archive.as_ref().map(|a| a.tags.clone()).unwrap_or_default()),
+            // Plugins read the comma string (`existing_tags?: string`), not the stored records.
+            json!(archive
+                .as_ref()
+                .map(|a| a.tags.as_string())
+                .unwrap_or_default()),
         );
         args.insert(
             "archive_title".to_string(),
@@ -2105,7 +2109,7 @@ async fn use_plugin_sync(
         "existing_tags".to_string(),
         json!(queried_archive
             .as_ref()
-            .map(|a| a.tags.clone())
+            .map(|a| a.tags.as_string())
             .unwrap_or_default()),
     );
     args.insert(
@@ -3203,6 +3207,19 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                             )
                             .await;
+                            // The newer revision takes its tankoubon slots first: the delete
+                            // below would otherwise drop the member (or a tank it alone was in).
+                            if let Some(new_id) = ids.first() {
+                                crate::tank_members::replace_member(
+                                    &state_for_task,
+                                    &lanrurugi_core::ids::ArchiveId(superseded.clone()),
+                                    &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                )
+                                .await;
+                                // An automatic update follows the work to its newer revision.
+                                crate::auto_update::carry(&state_for_task, &superseded, new_id)
+                                    .await;
+                            }
                             // Full user-delete path (file, search index, thumbnails, ...), not a
                             // bare record removal.
                             match crate::archives::purge_one_archive(

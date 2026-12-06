@@ -18,6 +18,7 @@ import { SplitButton } from "@/components/common-ui/Form"
 import { Tabs } from "@/components/common-ui/Tabs"
 import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
+import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
 
 import { QueueItemRow } from "./QueueItemRow"
@@ -33,6 +34,9 @@ import {
   partitionByOrigin,
   TOOLBAR_BUTTON_STYLE,
 } from "./shared"
+
+/** The "clear completed" menu: clear rows completed before today's midnight minus N days. */
+const CLEAR_BEFORE_DAYS = [0, 7, 30] as const
 
 /** Which half of a group's list a tab shows. */
 export type QueueTab = "manual" | "subscription"
@@ -282,8 +286,16 @@ export function DownloadQueuePanel({
   const selectableIds = [...selectableItemIds].filter((id) => visibleIds.has(id))
   // "Completed" means the visible tab's completed items: the queue-wide endpoint would clear ones
   // sitting behind the other tab, which the user cannot see and did not ask to lose.
-  const visibleDoneIds = visibleItems.filter((i) => i.state === "done").map((i) => i.id)
+  const visibleDone = visibleItems.filter((i) => i.state === "done")
+  const visibleDoneIds = visibleDone.map((i) => i.id)
   const doneEverywhere = items.filter((i) => i.state === "done").length
+  // "Before today" is before midnight in the settings' timezone; "N days before" moves that
+  // midnight back N days. Judged by the start time the row shows; rows without one count as old.
+  const clearOlderOptions = CLEAR_BEFORE_DAYS.map((days) => {
+    const cutoffMs = midnightDaysAgo(days, settings.data?.timezone ?? "") * 1000
+    const ids = visibleDone.filter((i) => (i.started_at ?? 0) < cutoffMs).map((i) => i.id)
+    return { days, ids }
+  })
 
   function selectAll() {
     setSelected(new Set(selectableIds))
@@ -401,20 +413,26 @@ export function DownloadQueuePanel({
             </Fragment>
           ))}
         </SplitButton>
-        <button
-          type="button"
-          className="stdbtn"
-          style={TOOLBAR_BUTTON_STYLE}
-          disabled={visibleDoneIds.length === 0 || clearCompleted.isPending || deleteSelected.isPending}
+        {/* Split button: the left half clears every completed row on screen, the caret only those
+            that finished before a chosen day. */}
+        <SplitButton
+          label={t("upload.clearCompleted")}
           onClick={async () => {
             // The queue-wide endpoint still handles the unscoped case, so its own activity record
             // ("clear completed") is what a user who sees the whole queue generates as before.
             if (visibleDoneIds.length === doneEverywhere) await clearCompleted.mutateAsync()
             else await deleteSelected.mutateAsync(visibleDoneIds)
           }}
+          disabled={visibleDoneIds.length === 0 || clearCompleted.isPending || deleteSelected.isPending}
+          menuLabel={t("upload.clearCompletedByDate")}
+          buttonStyle={TOOLBAR_BUTTON_STYLE}
         >
-          {t("upload.clearCompleted")}
-        </button>
+          {clearOlderOptions.map(({ days, ids }) => (
+            <MenuItem key={days} disabled={ids.length === 0} onClick={() => void deleteSelected.mutateAsync(ids)}>
+              {`${t(days === 0 ? "upload.clearCompletedBeforeToday" : "upload.clearCompletedBeforeDays", { n: days })} (${ids.length})`}
+            </MenuItem>
+          ))}
+        </SplitButton>
         <button
           type="button"
           className="stdbtn"

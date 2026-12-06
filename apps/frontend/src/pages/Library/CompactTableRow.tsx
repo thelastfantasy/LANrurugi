@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 import type { ArchiveMetadata } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
-import { FormatBadge, StatusIcon } from "@/components/Display"
+import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { routes } from "@/lib/routes"
 import { manualTagSet } from "@/lib/tagFormat"
@@ -82,6 +82,7 @@ export function CompactTableRow({
               </>
             )}
             {archive.title}
+            <UpdateBadge id={archive.arcid} />
             {isBookExtension(archive.extension) && (
               <>
                 {" "}

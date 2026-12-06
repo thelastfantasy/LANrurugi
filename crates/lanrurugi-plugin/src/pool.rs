@@ -27,8 +27,8 @@ use uuid::Uuid;
 use crate::http::{HostHttp, RelayRequest};
 use crate::permissions::build_flags;
 use crate::protocol::{
-    DiscoveryResult, HostHttpCall, HostHttpResult, PluginInfo, PluginIntrospection,
-    PluginOptionsResult, Request, Response,
+    CheckRevisionsResult, DiscoveryResult, HostHttpCall, HostHttpResult, PluginInfo,
+    PluginIntrospection, PluginOptionsResult, Request, Response,
 };
 
 /// `dispatcher.ts`'s `canonicalize_source` reply shape.
@@ -923,6 +923,26 @@ impl PluginPool {
         args: serde_json::Value,
     ) -> Result<Option<DiscoveryResult>> {
         let value = self.execute(namespace, "refresh_sources", args).await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_value(value)?))
+    }
+
+    /// Asks a download plugin declaring the `check_revisions` capability whether its site has a
+    /// newer revision of each of `sources`. `Ok(None)` when the plugin has no such export.
+    pub async fn check_revisions(
+        &self,
+        namespace: &str,
+        sources: &[String],
+    ) -> Result<Option<CheckRevisionsResult>> {
+        let value = self
+            .execute(
+                namespace,
+                "check_revisions",
+                serde_json::json!({ "sources": sources }),
+            )
+            .await?;
         if value.is_null() {
             return Ok(None);
         }

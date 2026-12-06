@@ -492,6 +492,26 @@ interface VersionHistoryEntryResult {
   posted_at: string;
 }
 
+/** What `checkRevisions` is asked about — mirrors `plugin-sdk.ts`'s `CheckRevisionsArgs`. */
+interface CheckRevisionsArgs {
+  /** Sources as this plugin's own `canonicalizeSource` wrote them. */
+  sources: string[];
+}
+
+/** `checkRevisions`'s answer for one asked source — mirrors `plugin-sdk.ts`'s `RevisionCheck`. */
+interface RevisionCheckResult {
+  /** The asked source, exactly as given. */
+  source: string;
+  /** The site's newest revision, normalized like every other source; `null` when the asked one is
+   * already the newest. */
+  newest: string | null;
+  /** ISO 8601. */
+  newest_posted_at?: string;
+  newest_title?: string;
+  /** Set instead of `newest` when the site could not answer: never report "up to date" then. */
+  error?: string;
+}
+
 /** What a subscription is looking for — mirrors `plugin-sdk.ts`'s `DiscoveryCriteria`. Declared here
  * too, for the same zero-import reason as the host-args types: a discovery extension annotates its
  * own `discover` function with it, and a plugin file can never `import` the SDK module. */

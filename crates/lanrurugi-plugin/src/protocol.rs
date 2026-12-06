@@ -208,7 +208,8 @@ pub struct PluginInfo {
     #[serde(default = "default_data_version")]
     pub data_version: u32,
     /// Optional calls this plugin answers beyond what its `type` implies. Declared rather than found
-    /// by scanning the source. Known: `"refresh_sources"` (see `PluginPool::refresh_sources`).
+    /// by scanning the source. Known: `"refresh_sources"` (see `PluginPool::refresh_sources`) and
+    /// `"check_revisions"` (see `PluginPool::check_revisions`).
     #[serde(default)]
     pub capabilities: Vec<String>,
 }
@@ -618,6 +619,29 @@ pub struct DownloadResult {
     pub version_history: Option<Vec<VersionHistoryEntry>>,
     #[serde(default)]
     pub error: Option<PluginError>,
+}
+
+/// A download plugin's `checkRevisions` answer for one asked source (SDK `RevisionCheck`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RevisionCheck {
+    pub source: String,
+    /// The site's newest revision; `None` when the asked source already is the newest.
+    #[serde(default)]
+    pub newest: Option<String>,
+    #[serde(default)]
+    pub newest_posted_at: Option<String>,
+    #[serde(default)]
+    pub newest_title: Option<String>,
+    /// The site could not answer for this source; never read as "up to date".
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `checkRevisions`'s whole reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct CheckRevisionsResult {
+    #[serde(default)]
+    pub results: Vec<RevisionCheck>,
 }
 
 /// One node of a [`DownloadResult::version_history`] chain — mirrors `plugin-sdk.ts`'s

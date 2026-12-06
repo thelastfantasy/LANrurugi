@@ -11,6 +11,7 @@ import type {
 } from "@/api/types"
 import { Modal, Tooltip } from "@/components/common-ui/Display"
 import { CodeBlock, IpGeoLink } from "@/components/Display"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { FONT_SIZE_SM } from "@/theme"
 
 import { actorChipParts } from "./activityActor"
@@ -166,7 +167,7 @@ export function ActivityDetailPanel({
         )}
       </div>
       <div style={{ fontSize: FONT_SIZE_SM, opacity: 0.8, marginBottom: 12 }}>
-        {new Date(entry.timestamp * 1000).toLocaleString()}
+        {formatDateTime(fromSeconds(entry.timestamp))}
       </div>
 
       {/* alignItems: baseline (not grid's default stretch) lines up dt/dd text baselines; every dd

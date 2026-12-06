@@ -1,3 +1,5 @@
+import { formatDate, formatDateTime, fromSeconds } from "@/lib/dateFormat"
+
 import { expandNamespace } from "./namespaceAliases"
 
 export type TagsByNamespace = Record<string, string[]>
@@ -70,9 +72,20 @@ export function displayNamespace(key: string): string {
  *  [`tagValueTitle`] never shows. */
 export function formatTagValue(namespace: string, value: string, timezone: string, withTime = false): string {
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
-  return formatTimestampForDisplay(value, timezone, withTime)
+  return formatTimestampLocalized(value, timezone, withTime)
 }
 
+/** A time tag's value as shown: the app's standard date (and time), in `timezone`. */
+export function formatTimestampLocalized(value: string, timezone: string, withTime = false): string {
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds)) return value
+  const at = fromSeconds(seconds)
+  const zone = { timeZone: timezone || undefined }
+  return (withTime ? formatDateTime(at, zone) : formatDate(at, zone)) || value
+}
+
+/** A time tag's value as search matches it: `YYYY-MM-DD` (and time), fixed whatever the interface
+ *  language, since it is what a typed query is compared against. */
 export function formatTimestampForDisplay(value: string, timezone: string, withTime = false): string {
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
@@ -102,15 +115,17 @@ export function tagValueTitle(namespace: string, value: string, timezone: string
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
-  try {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
-      timeZone: timezone || undefined,
-      timeZoneName: "short",
-    })
-  } catch {
-    // An unknown zone name from the settings: the browser's own zone still gives the time.
-    return new Date(seconds * 1000).toLocaleString()
+  // A zone the browser does not know reads in the browser's own, and says so.
+  let zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (timezone) {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: timezone })
+      zone = timezone
+    } catch {
+      // Keeps the browser's zone.
+    }
   }
+  return `${formatDateTime(fromSeconds(seconds), { timeZone: zone })} (${zone})`
 }
 
 export function tagValueForSearch(namespace: string, value: string, timezone: string): string {
@@ -121,7 +136,7 @@ export function tagValueForSearch(namespace: string, value: string, timezone: st
 export function convertTimestamp(value: string): string {
   const seconds = Number(value)
   if (!Number.isFinite(seconds)) return value
-  return new Date(seconds * 1000).toLocaleDateString()
+  return formatDate(fromSeconds(seconds))
 }
 
 export interface ColorCodedTag {

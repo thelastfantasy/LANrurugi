@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DownloadQueueItem, JobRecord } from "@/api/types"
 import { i18nReady } from "@/i18n"
+import { formatDate } from "@/lib/dateFormat"
 import { RowStats } from "@/pages/Upload/QueueItemRow"
 
 // The interface language is fetched as its own chunk.
@@ -173,9 +174,8 @@ describe("RowStats", () => {
     )
 
     const line = screen.getByText(/started/).textContent ?? ""
-    // Locale-proof: the expected date string is whatever this browser would print for that local
-    // date, so CI's en-US and a 24-hour locale both agree the date is present.
-    expect(line).toContain(new Date(started).toLocaleDateString())
+    // The app's own date format in the test's language and zone, whatever the browser's locale.
+    expect(line).toContain(formatDate(started))
     // ...and the today marker is the thing it must *not* say about an older run.
     expect(line).not.toMatch(/today/)
     expect(line).toMatch(/23:10:18|11:10:18/)

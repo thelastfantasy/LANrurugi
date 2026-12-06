@@ -19,11 +19,13 @@ import type {
 import { Menu, MenuItem, MenuSeparator, Modal, Tooltip } from "@/components/common-ui/Display"
 import { CollapsibleSection } from "@/components/Display"
 import { confirmDialog } from "@/dialog"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { routes } from "@/lib/routes"
 import { toast } from "@/toast"
 
 import { ICON_BUTTON_STYLE } from "../Upload/shared"
 import { SubscriptionsModal } from "../Upload/SubscriptionsModal"
+import { AutoUpdatesPanel } from "./AutoUpdatesPanel"
 import { PendingApprovals } from "./PendingApprovals"
 import { SubscriptionCheckHistoryModal } from "./SubscriptionCheckHistoryModal"
 import { PreviewSkeleton, SubscriptionFormModal } from "./SubscriptionFormModal"
@@ -86,7 +88,7 @@ export function settlingUntil(s: Subscription): number | null {
 }
 
 export function formatTime(secs: number): string {
-  return new Date(secs * 1000).toLocaleString()
+  return formatDateTime(fromSeconds(secs))
 }
 
 export function SubscriptionsSection() {
@@ -148,6 +150,7 @@ export function SubscriptionsSection() {
           sources={sources.data ?? []}
         />
       )}
+      <AutoUpdatesPanel />
     </CollapsibleSection>
   )
 }

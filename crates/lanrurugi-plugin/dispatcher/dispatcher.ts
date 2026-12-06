@@ -1105,6 +1105,10 @@ async function handleRequest(req: PluginRequest) {
           ? normalizeDiscoveryResult(await mod.refreshSources(req.args))
           : null;
         break;
+      case "check_revisions":
+        // Optional, declared through `pluginInfo().capabilities`.
+        result = typeof mod.checkRevisions === "function" ? await mod.checkRevisions(req.args) : null;
+        break;
       case "canonicalize_source": {
         // Host-side `source:` tag comparison routes through the plugin's own normalizer when it
         // has one, so a site's domain-alias knowledge stays in the plugin that actually has it.

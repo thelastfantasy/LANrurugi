@@ -39,7 +39,9 @@ import type {
   ArchiveFilesResponse,
   ArchiveMetadata,
   ArchiveSplitTreeResponse,
+  ArchiveUpdate,
   AuthBridgeConfig,
+  AutoUpdate,
   BackupEntry,
   BackupJobResponse,
   BackupJobStatus,
@@ -2417,6 +2419,88 @@ export function useAddToQueue() {
     mutationFn: (items: AddToQueueItem[]) =>
       sendJson<AddToQueueResponse>("POST", "/download_queue", { items }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["download-queue"] }),
+  })
+}
+
+/** Whether the source site has a newer revision of these archives. Asked once per page of ids and
+ *  kept for an hour, matching the server's own cache; archives with nothing to check are absent. */
+export function useArchiveUpdates(ids: string[], enabled = true) {
+  const unique = [...new Set(ids)].sort()
+  return useQuery({
+    queryKey: ["archive-updates", unique.join(",")],
+    queryFn: () =>
+      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", { ids: unique }).then(
+        (r) => r.updates,
+      ),
+    enabled: enabled && unique.length > 0,
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+  })
+}
+
+/** Queues the newest revision an {@link ArchiveUpdate} names and starts it; the download plugin's
+ *  overwrite policy then decides what happens to the archive it replaces. */
+export function useDownloadNewerRevision() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (update: ArchiveUpdate) => {
+      if (!update.newest) throw new Error("no newer revision")
+      const added = await sendJson<AddToQueueResponse>("POST", "/download_queue", {
+        items: [{ url: update.newest.url, plugin_namespace: update.plugin, auto_fetch_metadata: true }],
+      })
+      const item = added.added[0]
+      if (!item) throw new Error(added.rejected[0]?.reason ?? "rejected")
+      await sendJson("POST", `/download_queue/${encodeURIComponent(item.id)}/start`)
+      return item
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+      queryClient.invalidateQueries({ queryKey: ["jobs"] })
+    },
+  })
+}
+
+export function useAutoUpdates() {
+  return useQuery({
+    queryKey: ["auto-updates"],
+    queryFn: () => fetchJson<{ auto_updates: AutoUpdate[] }>("/auto-updates").then((r) => r.auto_updates),
+  })
+}
+
+export function useArchiveAutoUpdate(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["auto-update", id],
+    queryFn: () =>
+      fetchJson<{ auto_update: AutoUpdate | null }>(`/archives/${encodeURIComponent(id)}/auto-update`).then(
+        (r) => r.auto_update,
+      ),
+    enabled,
+  })
+}
+
+export function useSetAutoUpdate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, at, every_hours }: { id: string; at: string; every_hours: number }) =>
+      sendJson<{ auto_update: AutoUpdate }>("PUT", `/archives/${encodeURIComponent(id)}/auto-update`, {
+        at,
+        every_hours,
+      }),
+    onSuccess: (_, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ["auto-update", id] })
+      queryClient.invalidateQueries({ queryKey: ["auto-updates"] })
+    },
+  })
+}
+
+export function useDeleteAutoUpdate() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => sendJson("DELETE", `/archives/${encodeURIComponent(id)}/auto-update`),
+    onSuccess: (_, id) => {
+      queryClient.invalidateQueries({ queryKey: ["auto-update", id] })
+      queryClient.invalidateQueries({ queryKey: ["auto-updates"] })
+    },
   })
 }
 

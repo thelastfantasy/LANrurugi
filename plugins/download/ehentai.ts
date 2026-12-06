@@ -43,6 +43,7 @@ export function pluginInfo() {
     login_from: "ehlogin",
     url_pattern: "e-?hentai\\.org|exhentai\\.org",
     domain_match: ["e-hentai.org", "exhentai.org"],
+    capabilities: ["check_revisions"],
   };
 }
 
@@ -103,6 +104,7 @@ interface GalleryData {
   gid: number;
   token: string;
   posted: string;
+  title?: string;
   parent_gid?: string;
   parent_key?: string;
   /** Present ONLY when the queried gallery is not itself the newest revision — its absence is how
@@ -136,6 +138,106 @@ async function fetchGalleryData(
   // omitting it — such an entry has no `token`/`posted`, so keeping it would put a useless node in
   // the chain and feed `NaN` into the timestamp conversion below.
   return (body.gmetadata ?? []).filter((entry) => !entry.error);
+}
+
+/** `gdata` per request, E-Hentai's documented limit. */
+const GDATA_BATCH = 25;
+/** E-Hentai asks clients to pause about 5 s after 4–5 requests in a row. */
+const GDATA_BURST = 4;
+const GDATA_BURST_PAUSE_MS = 5000;
+
+/** One `gdata` call that keeps the per-gid error stubs and fails loudly: unlike the version-history
+ * walk, a revision check must tell "no newer revision" apart from "could not ask". A Cloudflare
+ * challenge answers 200 with HTML, which fails the JSON parse here. */
+async function gdataEntries(pairs: [number, string][]): Promise<GalleryData[]> {
+  const response = await fetch("https://api.e-hentai.org/api.php", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method: "gdata", gidlist: pairs, namespace: 0 }),
+  });
+  if (!response.ok) throw new Error(`gdata answered ${response.status}`);
+  const body = await response.json() as { gmetadata?: GalleryData[]; error?: string };
+  if (body.error) throw new Error(`gdata: ${body.error}`);
+  return body.gmetadata ?? [];
+}
+
+/** Whether E-Hentai has a newer revision of each asked gallery (SDK `CheckRevisions`).
+ *
+ * `current_gid` is the series' newest revision and is present only when the asked gallery is not
+ * itself the newest, so one `gdata` per 25 galleries answers the question; a second, smaller round
+ * fetches the newest revisions' titles and dates. */
+export async function checkRevisions(
+  args: CheckRevisionsArgs,
+): Promise<{ results: RevisionCheckResult[] }> {
+  const asked = (args?.sources ?? []).map(String);
+  const results = new Map<string, RevisionCheckResult>();
+  const galleries: { source: string; gid: number; token: string }[] = [];
+  for (const source of asked) {
+    const match = canonicalizeSource(source).match(/^e-hentai\.org\/g\/([0-9]+)\/([0-9a-f]+)$/i);
+    if (match) galleries.push({ source, gid: Number(match[1]), token: match[2] });
+    else results.set(source, { source, newest: null, error: "not an E-Hentai gallery" });
+  }
+
+  let requests = 0;
+  const paced = async (pairs: [number, string][]) => {
+    if (requests > 0 && requests % GDATA_BURST === 0) {
+      await new Promise((resolve) => setTimeout(resolve, GDATA_BURST_PAUSE_MS));
+    }
+    requests++;
+    return await gdataEntries(pairs);
+  };
+
+  // Round 1: where each asked gallery's series currently ends.
+  const newestOf = new Map<string, { gid: number; token: string }>();
+  for (let i = 0; i < galleries.length; i += GDATA_BATCH) {
+    const batch = galleries.slice(i, i + GDATA_BATCH);
+    let entries: GalleryData[];
+    try {
+      entries = await paced(batch.map((g) => [g.gid, g.token]));
+    } catch (e) {
+      for (const g of batch) results.set(g.source, { source: g.source, newest: null, error: String(e) });
+      continue;
+    }
+    const byGid = new Map(entries.map((entry) => [Number(entry.gid), entry]));
+    for (const g of batch) {
+      const entry = byGid.get(g.gid);
+      if (!entry || entry.error) {
+        results.set(g.source, { source: g.source, newest: null, error: entry?.error ?? "no answer for this gallery" });
+        continue;
+      }
+      const currentGid = Number(entry.current_gid ?? 0);
+      if (currentGid && entry.current_key && currentGid !== g.gid) {
+        newestOf.set(g.source, { gid: currentGid, token: entry.current_key });
+      } else {
+        results.set(g.source, { source: g.source, newest: null });
+      }
+    }
+  }
+
+  // Round 2: the newest revisions' own titles and dates. Optional: without them the answer still
+  // names the newest revision.
+  const tips = [...new Map([...newestOf.values()].map((t) => [t.gid, t])).values()];
+  const tipData = new Map<number, GalleryData>();
+  for (let i = 0; i < tips.length; i += GDATA_BATCH) {
+    try {
+      for (const entry of await paced(tips.slice(i, i + GDATA_BATCH).map((t) => [t.gid, t.token]))) {
+        if (!entry.error) tipData.set(Number(entry.gid), entry);
+      }
+    } catch {
+      // Titles and dates are a nicety; the newest revision itself is already known.
+    }
+  }
+  for (const [source, tip] of newestOf) {
+    const data = tipData.get(tip.gid);
+    const posted = Number(data?.posted);
+    results.set(source, {
+      source,
+      newest: canonicalizeSource(`e-hentai.org/g/${tip.gid}/${tip.token}`),
+      ...(Number.isFinite(posted) && posted > 0 && { newest_posted_at: new Date(posted * 1000).toISOString() }),
+      ...(data?.title && { newest_title: data.title }),
+    });
+  }
+  return { results: asked.map((source) => results.get(source) ?? { source, newest: null, error: "not checked" }) };
 }
 
 /** Collects every revision of a gallery's series.

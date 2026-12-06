@@ -1148,6 +1148,35 @@ export interface DownloadQueueListResponse {
   items: DownloadQueueItem[]
 }
 
+/** `POST /archives/check_updates`: what the source site says about one archive's revisions. */
+export interface ArchiveUpdate {
+  /** `unknown`: the site could not answer, which is never "up to date". */
+  state: "current" | "outdated" | "newer_in_library" | "unknown"
+  checked_source: string
+  /** The download plugin that answered; what a queued download of `newest.url` goes through. */
+  plugin: string
+  newest?: { source: string; url: string; posted_at?: string | null; title?: string | null }
+  /** The library archive already holding `newest`, for `newer_in_library`. */
+  newer_archive?: string
+}
+
+/** An archive's automatic update (`/archives/{id}/auto-update`, `/auto-updates`). */
+export interface AutoUpdate {
+  archive_id: string
+  /** Only in the list. */
+  title?: string | null
+  /** Local `HH:MM` in the settings' timezone. */
+  at: string
+  every_hours: number
+  /** Unix seconds. */
+  next_run: number | null
+  last_checked_at: number | null
+  last_state: ArchiveUpdate["state"] | "missing" | null
+  last_queued: string | null
+  last_queued_at: number | null
+  last_error: string | null
+}
+
 export interface AddToQueueItem {
   url: string
   plugin_namespace: string

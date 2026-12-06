@@ -1,20 +1,15 @@
 //! A whole tankoubon as one streamed zip (specs/017-archive-sharing US3, FR-036–FR-040).
 //!
 //! Every member archive goes in as its original bytes, stored rather than re-compressed, under a
-//! position-prefixed name so the entries list in tankoubon order. The zip is written by a blocking
-//! task into a bounded duplex pipe whose read half is the response body, so the first bytes leave
-//! immediately and no temporary copy of the tankoubon ever exists.
+//! position-prefixed name so the entries list in tankoubon order. `archives::follow_repack` writes it
+//! into the repack cache and answers with that file as it grows.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use tokio_util::io::{ReaderStream, SyncIoBridge};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
-
-/// Back-pressure window between the zip writer and the client.
-const PIPE_CAPACITY: usize = 256 * 1024;
 
 /// One member of the tankoubon, in reading order.
 #[derive(Debug, Clone)]
@@ -31,21 +26,6 @@ impl MemberSource {
             Self::File { title, .. } | Self::Missing { title } => title,
         }
     }
-}
-
-/// Starts writing the zip on a blocking thread and returns its byte stream. Must be called from
-/// inside the Tokio runtime.
-pub fn stream_tankoubon_zip(members: Vec<MemberSource>) -> ReaderStream<tokio::io::DuplexStream> {
-    let (writer, reader) = tokio::io::duplex(PIPE_CAPACITY);
-    let bridge = SyncIoBridge::new(writer);
-    tokio::task::spawn_blocking(move || {
-        // An error here is almost always the client going away mid-download; the truncated body
-        // is the only signal left to give.
-        if let Err(e) = write_tankoubon_zip(bridge, &members) {
-            tracing::debug!(error = %e, "tankoubon zip stream ended early");
-        }
-    });
-    ReaderStream::new(reader)
 }
 
 /// Writes the whole zip to `out`. Members whose file cannot be opened are skipped and listed in a
@@ -112,9 +92,12 @@ pub fn write_tankoubon_zip<W: Write>(out: W, members: &[MemberSource]) -> io::Re
                         continue;
                     }
                 };
-                zip.start_file(name, options).map_err(io::Error::other)?;
-                io::copy(&mut file, &mut zip)?;
+                let written = zip
+                    .start_file(name, options)
+                    .map_err(io::Error::other)
+                    .and_then(|()| io::copy(&mut file, &mut zip));
                 let _ = std::fs::remove_file(&tmp);
+                written?;
             }
             None => {
                 let mut file = match std::fs::File::open(path) {

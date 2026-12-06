@@ -134,6 +134,56 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
     }
 }
 
+/// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
+/// tanks — same position, chapter name and cover source. Called before `old` is deleted, which then
+/// finds it in no tank; otherwise the delete would drop the member, or the whole tank when it was
+/// the only one.
+pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &ArchiveId) {
+    let groupings = match state.repos.groupings.for_archive(old).await {
+        Ok(groupings) => groupings,
+        Err(e) => {
+            tracing::warn!(%old, error = %e, "could not read a replaced archive's tankoubons; the newer revision does not join them");
+            return;
+        }
+    };
+    for grouping in groupings {
+        let tank_id = grouping.tankid.clone();
+        let (from, to) = (old.clone(), new.clone());
+        let result = state
+            .repos
+            .groupings
+            .update_then(
+                &tank_id,
+                move |g| swap_member(g, &from, &to),
+                |before, after| {
+                    crate::tankoubons::reindex_tankoubon(state, &tank_id, before, after)
+                },
+            )
+            .await;
+        if let Err(e) = result {
+            tracing::warn!(tank = %tank_id, error = %e, "failed to put a newer revision in its predecessor's place");
+        }
+    }
+}
+
+/// `new` in `old`'s slot; when `new` is somehow already a member, `old` just leaves.
+fn swap_member(g: &mut Grouping, old: &ArchiveId, new: &ArchiveId) {
+    if g.archives.contains(new) {
+        g.archives.retain(|a| a != old);
+        g.chapter_names.retain(|c| c.id != old.as_str());
+    } else {
+        for member in g.archives.iter_mut().filter(|a| *a == old) {
+            *member = new.clone();
+        }
+        for chapter in g.chapter_names.iter_mut().filter(|c| c.id == old.as_str()) {
+            chapter.id = new.to_string();
+        }
+    }
+    if g.thumbnail_source_archive.as_ref() == Some(old) {
+        g.thumbnail_source_archive = Some(new.clone());
+    }
+}
+
 /// Where a marker that sat inside the member at `index` (starting at global page `start`) is parked
 /// when that member goes to the recycle bin: the previous member's last page, or — for the first
 /// member — `start` itself. A member without a live record counts as 0 pages in the tank's numbering
@@ -166,7 +216,7 @@ fn marker_after_removal(progress: u32, start: u32, pagecount: u32, index: usize)
 
 #[cfg(test)]
 mod tests {
-    use super::marker_after_removal;
+    use super::{marker_after_removal, swap_member};
 
     use crate::AppState;
     use lanrurugi_core::entities::{Archive, Grouping};
@@ -311,5 +361,32 @@ mod tests {
     #[test]
     fn markers_before_the_member_stay() {
         assert_eq!(marker_after_removal(50, 101, 60, 1), 50);
+    }
+
+    #[test]
+    fn a_newer_revision_takes_its_predecessor_s_slot_chapter_and_cover() {
+        let (a, b, c) = (archive("a", 5), archive("b", 5), archive("c", 5));
+        let mut g = tank("TANK_1", 0, &[&a, &b, &c]);
+        g.chapter_names = vec![lanrurugi_core::entities::ChapterNameEntry {
+            id: "b".into(),
+            name: "Vol. 2".into(),
+        }];
+        g.thumbnail_manual = true;
+        g.thumbnail_source_archive = Some(ArchiveId("b".into()));
+        swap_member(&mut g, &ArchiveId("b".into()), &ArchiveId("b2".into()));
+        let ids: Vec<&str> = g.archives.iter().map(|a| a.as_str()).collect();
+        assert_eq!(ids, ["a", "b2", "c"]);
+        assert_eq!(g.chapter_names[0].id, "b2");
+        assert_eq!(g.chapter_names[0].name, "Vol. 2");
+        assert_eq!(g.thumbnail_source_archive, Some(ArchiveId("b2".into())));
+    }
+
+    #[test]
+    fn a_newer_revision_already_in_the_tank_is_not_listed_twice() {
+        let (a, b) = (archive("a", 5), archive("b", 5));
+        let mut g = tank("TANK_1", 0, &[&a, &b]);
+        swap_member(&mut g, &ArchiveId("a".into()), &ArchiveId("b".into()));
+        let ids: Vec<&str> = g.archives.iter().map(|a| a.as_str()).collect();
+        assert_eq!(ids, ["b"]);
     }
 }

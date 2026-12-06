@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 
+import { formatDateTime } from "@/lib/dateFormat"
 import {
   buildSearchToken,
   clearAutomaticTags,
@@ -156,13 +157,8 @@ describe("sourceTagValues", () => {
 describe("tagValueTitle", () => {
   it("gives a time tag's full local time, to the second, in the configured zone", () => {
     const title = tagValueTitle("date_added", "1733369425", "Asia/Tokyo")
-    const expected = new Date(1733369425 * 1000).toLocaleString(undefined, {
-      timeZone: "Asia/Tokyo",
-      timeZoneName: "short",
-    })
-    expect(title).toBe(expected)
-    // 12:30:25 in Tokyo: the seconds are there, which the date-only chip leaves out.
-    expect(title).toMatch(/25/)
+    // 12:30:25 in Tokyo, in the test's interface language (English): seconds, then the zone.
+    expect(title).toBe("12/05/2024 12:30:25 PM (Asia/Tokyo)")
   })
 
   it("leaves other tags and unreadable times as they are", () => {
@@ -170,17 +166,18 @@ describe("tagValueTitle", () => {
     expect(tagValueTitle("timestamp", "not a time", "Asia/Tokyo")).toBe("not a time")
   })
 
-  it("falls back to the browser's zone for a zone name it does not know", () => {
+  it("falls back to the browser's zone, and names it, for a zone name it does not know", () => {
+    const browser = Intl.DateTimeFormat().resolvedOptions().timeZone
     expect(tagValueTitle("timestamp", "1733369425", "Not/AZone")).toBe(
-      new Date(1733369425 * 1000).toLocaleString(),
+      `${formatDateTime(1733369425 * 1000, { timeZone: browser })} (${browser})`,
     )
   })
 })
 
 describe("formatTagValue withTime", () => {
   it("adds the time of day to the second, for a device that cannot hover", () => {
-    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo")).toBe("2024-12-05")
-    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo", true)).toBe("2024-12-05 12:30:25")
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo")).toBe("12/05/2024")
+    expect(formatTagValue("date_added", "1733369425", "Asia/Tokyo", true)).toBe("12/05/2024 12:30:25 PM")
     expect(formatTagValue("artist", "someone", "Asia/Tokyo", true)).toBe("someone")
   })
 })
