@@ -54,6 +54,17 @@ pub struct AutoUpdate {
     /// Why the last queueing failed, if it did.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// The queue row of the update still downloading; cleared once it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_item: Option<String>,
+    /// How the last queued update ended: `done`, `failed` or `cancelled`.
+    #[serde(default)]
+    pub last_result: Option<String>,
+    #[serde(default)]
+    pub last_result_at: Option<i64>,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub last_result_error: Option<lanrurugi_core::queue_error::QueueError>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +182,7 @@ pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
     entry.last_queued = None;
     entry.last_queued_at = None;
     entry.last_error = None;
+    // Kept: the download that replaced `old` is what the next tick reports on.
     save(state, &entry).await;
 }
 
@@ -201,6 +213,10 @@ fn view(entry: &AutoUpdate, tz: &chrono_tz::Tz, title: Option<String>) -> Value 
         "last_state": entry.last_state,
         "last_queued": entry.last_queued,
         "last_queued_at": entry.last_queued_at,
+        "pending": entry.pending_item.is_some(),
+        "last_result": entry.last_result,
+        "last_result_at": entry.last_result_at,
+        "last_result_error": entry.last_result_error,
         "last_error": entry.last_error,
     })
 }
@@ -283,6 +299,10 @@ async fn put_one(
             last_queued: None,
             last_queued_at: None,
             last_error: None,
+            pending_item: None,
+            last_result: None,
+            last_result_at: None,
+            last_result_error: None,
         },
     };
     save(&state, &entry).await;
@@ -301,7 +321,92 @@ pub async fn scheduler_loop(state: AppState) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        settle_pending(&state).await;
         run_due(&state).await;
+    }
+}
+
+/// Reports how each queued update ended, once its queue row reaches a final state.
+async fn settle_pending(state: &AppState) {
+    use lanrurugi_storage::download_queue::DownloadQueueState;
+    for mut entry in load_all(state).await {
+        let Some(item_id) = entry.pending_item.clone() else {
+            continue;
+        };
+        // A failed read is retried next tick.
+        let Ok(item) = state.download_queue.get(&item_id).await else {
+            continue;
+        };
+        let Some(item) = item else {
+            // The row was removed before it ended: nothing to report.
+            entry.pending_item = None;
+            save(state, &entry).await;
+            continue;
+        };
+        let result = match item.state {
+            DownloadQueueState::Done => "done",
+            DownloadQueueState::Error => "failed",
+            DownloadQueueState::Cancelled => "cancelled",
+            _ => continue,
+        };
+        entry.pending_item = None;
+        entry.last_result = Some(result.to_string());
+        entry.last_result_at = Some(now());
+        entry.last_result_error = item.error.clone().filter(|_| result == "failed");
+        save(state, &entry).await;
+
+        let archive_id = item
+            .archive_ids
+            .as_ref()
+            .and_then(|ids| ids.first().cloned())
+            .filter(|_| result == "done")
+            .unwrap_or_else(|| entry.archive_id.clone());
+        let title = state
+            .repos
+            .archives
+            .get(&lanrurugi_core::ids::ArchiveId(archive_id.clone()))
+            .await
+            .ok()
+            .flatten()
+            .map(|a| a.title);
+        let outcome = match result {
+            "done" => Outcome::Success,
+            "cancelled" => Outcome::Failure {
+                reason: "cancelled".to_string(),
+            },
+            _ => Outcome::Failure {
+                reason: item
+                    .error
+                    .as_ref()
+                    .and_then(|e| serde_json::to_value(e).ok())
+                    .and_then(|v| v["kind"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| "error".to_string()),
+            },
+        };
+        crate::activity::record_automatic(
+            state,
+            "auto_update",
+            action_types::AUTO_UPDATE_FINISH,
+            ActivityTarget {
+                id: Some(archive_id),
+                label: Some(
+                    title
+                        .or(item.title.clone())
+                        .unwrap_or_else(|| item.url.clone()),
+                ),
+                kind: Some("archive".to_string()),
+            },
+            outcome,
+            Some(json!({
+                "auto_update": entry.archive_id,
+                "queue_item_id": item.id,
+                "url": item.url,
+                "archive_ids": item.archive_ids,
+                "error": item.error,
+            })),
+            None,
+        )
+        .await;
     }
 }
 
@@ -406,13 +511,22 @@ async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) 
     entry.last_queued = Some(source.to_string());
     entry.last_queued_at = Some(now());
     entry.last_error = started.as_ref().err().cloned();
-    crate::activity::record_manual(
+    entry.pending_item = started.as_ref().ok().map(|(item, _)| item.clone());
+    let title = state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(entry.archive_id.clone()))
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.title);
+    crate::activity::record_automatic(
         state,
-        None,
-        action_types::AUTO_DOWNLOAD,
+        "auto_update",
+        action_types::AUTO_UPDATE_START,
         ActivityTarget {
             id: Some(entry.archive_id.clone()),
-            label: Some(url.to_string()),
+            label: Some(title.unwrap_or_else(|| url.to_string())),
             kind: Some("archive".to_string()),
         },
         match &started {
@@ -421,7 +535,6 @@ async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) 
                 reason: reason.clone(),
             },
         },
-        None,
         Some(json!({
             "auto_update": entry.archive_id,
             "plugin_namespace": plugin,
@@ -429,6 +542,7 @@ async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) 
             "queue_item_id": started.as_ref().ok().map(|(item, _)| item),
             "job_id": started.as_ref().ok().map(|(_, job)| job),
         })),
+        None,
     )
     .await;
 }
@@ -450,6 +564,10 @@ mod tests {
             last_queued: None,
             last_queued_at: None,
             last_error: None,
+            pending_item: None,
+            last_result: None,
+            last_result_at: None,
+            last_result_error: None,
         }
     }
 

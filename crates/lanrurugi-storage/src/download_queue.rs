@@ -141,6 +141,23 @@ pub struct StagedDownload {
     pub blake3: Option<String>,
 }
 
+/// Where an offered recycle-bin record stands on its queue row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecycleMatchState {
+    Offered,
+    Restored,
+    Dismissed,
+}
+
+/// A recycle-bin record of the same file found at catalogue time, and what folding it in brings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecycleMatch {
+    pub archive_id: String,
+    pub state: RecycleMatchState,
+    pub summary: crate::recycle::RecycleMergeSummary,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadQueueItem {
     pub id: String,
@@ -297,6 +314,10 @@ pub struct DownloadQueueItem {
     /// alone showed more items than the configured per-domain limit even while that limit held.
     #[serde(default)]
     pub transferring: bool,
+    /// The recycle bin still held this same file's record when it was catalogued: a download
+    /// folds it in by itself, an upload offers it on the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recycle_match: Option<RecycleMatch>,
     pub created_at: i64,
 }
 
@@ -430,6 +451,7 @@ impl DownloadQueueRepository {
             started_at: None,
             finished_at: None,
             transferring: false,
+            recycle_match: None,
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
@@ -608,6 +630,7 @@ mod tests {
             started_at: Some(created_at),
             finished_at: Some(created_at),
             transferring: false,
+            recycle_match: None,
         };
 
         let finished = |id: &str, at: i64| item(id, at);

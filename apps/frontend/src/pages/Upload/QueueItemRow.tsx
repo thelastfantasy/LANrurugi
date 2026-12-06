@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 
 import {
+  useDismissBinMerge,
   useJobProgressOverride,
+  useMergeFromBin,
   useSubscriptions,
   useUpdateQueueItem,
 } from "@/api/hooks";
@@ -11,6 +13,7 @@ import type {
   DownloadQueueItem,
   JobRecord,
   PluginInfo,
+  RecycleMatch,
 } from "@/api/types";
 import { Tooltip } from "@/components/common-ui/Display"
 ;
@@ -24,7 +27,9 @@ import {
   JobProgressBar,
   STATE_COLOR,
 } from "@/components/Display";
+import { RecycleMergeSummaryList } from "@/components/Display/RecycleMergeSummary";
 import { QueueErrorText } from "@/components/Layout";
+import { confirmDialog, infoDialog } from "@/dialog";
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport";
 import { formatDateTime, formatTime, isToday } from "@/lib/dateFormat";
 import { routes } from "@/lib/routes";
@@ -636,7 +641,62 @@ function RowNotes({ item }: { item: DownloadQueueItem }) {
           </a>
         </div>
       )}
+      {item.recycle_match && item.recycle_match.state !== "dismissed" && (
+        <RecycleMatchNote item={item} note={item.recycle_match} />
+      )}
     </>
+  );
+}
+
+/** The recycle bin still had this file's record: a download already folded it in, an upload asks. */
+function RecycleMatchNote({ item, note }: { item: DownloadQueueItem; note: RecycleMatch }) {
+  const { t } = useTranslation();
+  const merge = useMergeFromBin();
+  const dismiss = useDismissBinMerge();
+  const details = <RecycleMergeSummaryList summary={note.summary} />;
+  const linkStyle = { color: "inherit", marginLeft: 6 };
+  if (note.state === "restored") {
+    return (
+      <div style={{ fontSize: FONT_SIZE_XS }}>
+        <i className="fa fa-undo" aria-hidden="true"></i> {t("recycleMerge.restoredNote")}
+        <a href="#" style={linkStyle} onClick={(e) => { e.preventDefault(); void infoDialog(details); }}>
+          {t("recycleMerge.details")}
+        </a>
+      </div>
+    );
+  }
+  const accept = async () => {
+    const message = (
+      <>
+        {t("recycleMerge.confirm")}
+        <br />
+        <br />
+        {details}
+      </>
+    );
+    if (!(await confirmDialog(message))) return;
+    merge.mutate(
+      { id: note.archive_id, queueItemId: item.id },
+      { onError: (e) => void infoDialog(t("recycleMerge.failed", { reason: e instanceof Error ? e.message : String(e) })) },
+    );
+  };
+  return (
+    <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
+      {t("recycleMerge.offeredNote")}
+      <a href="#" style={linkStyle} onClick={(e) => { e.preventDefault(); if (!merge.isPending) void accept(); }}>
+        {t("recycleMerge.restore")}
+      </a>
+      <a
+        href="#"
+        style={linkStyle}
+        onClick={(e) => {
+          e.preventDefault();
+          dismiss.mutate({ id: note.archive_id, queueItemId: item.id });
+        }}
+      >
+        {t("recycleMerge.keep")}
+      </a>
+    </div>
   );
 }
 

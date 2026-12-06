@@ -57,6 +57,7 @@ pub mod recommend;
 pub mod recommend_llm;
 pub mod recommend_precompute;
 pub mod recycle;
+pub mod recycle_merge;
 pub mod redownload_restore;
 pub mod repair;
 pub mod resources;

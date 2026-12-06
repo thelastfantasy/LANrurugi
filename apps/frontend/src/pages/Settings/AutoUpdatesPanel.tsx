@@ -6,6 +6,7 @@ import type { AutoUpdate } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { Link } from "@/components/common-ui/Link"
 import { AutoUpdateScheduleModal, useFormatInstant, useScheduleLabel } from "@/components/Display"
+import { QueueErrorText } from "@/components/Layout"
 import { confirmDialog } from "@/dialog"
 import { routes } from "@/lib/routes"
 import { ICON_BUTTON_STYLE } from "@/pages/Upload/shared"
@@ -115,7 +116,24 @@ function LastResult({ entry, when }: { entry: AutoUpdate; when: (secs: number | 
         <div style={{ opacity: 0.8, whiteSpace: "normal", minWidth: 200 }}>
           {entry.last_error
             ? t("autoUpdate.queueFailed", { reason: entry.last_error })
-            : t("autoUpdate.queued", { time: when(entry.last_queued_at) })}
+            : t(entry.pending ? "autoUpdate.downloading" : "autoUpdate.queued", { time: when(entry.last_queued_at) })}
+        </div>
+      )}
+      {!entry.pending && entry.last_result && (entry.last_result_at ?? 0) >= (entry.last_queued_at ?? 0) && (
+        <div style={{ opacity: 0.8, whiteSpace: "normal", minWidth: 200 }}>
+          {entry.last_result === "done" && t("autoUpdate.resultDone", { time: when(entry.last_result_at) })}
+          {entry.last_result === "cancelled" && t("autoUpdate.resultCancelled", { time: when(entry.last_result_at) })}
+          {entry.last_result === "failed" && (
+            <>
+              {t("autoUpdate.resultFailed", { time: when(entry.last_result_at) })}
+              {entry.last_result_error && (
+                <>
+                  {" "}
+                  <QueueErrorText error={entry.last_result_error} />
+                </>
+              )}
+            </>
+          )}
         </div>
       )}
     </>

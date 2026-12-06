@@ -224,12 +224,12 @@ export function RecycleRow({
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: "0 0 auto" }}>
           <IconButton
-            icon={restoring ? "fa fa-spinner fa-spin" : "fa fa-undo"}
+            icon={restoring ? "fa fa-spinner fa-spin" : entry.mergeable ? "fa fa-code-merge" : "fa fa-undo"}
             size={30}
             className="stdbtn"
-            title={entry.restorable ? t("recycleBin.restore") : conflictLabel(entry, t)}
+            title={restoreTitle(entry, t)}
             onClick={() => onRestore(entry)}
-            disabled={!entry.restorable || restoring}
+            disabled={!(entry.restorable || entry.mergeable) || restoring}
           />
           <IconButton
             icon="fa fa-trash"
@@ -276,12 +276,12 @@ export function RecycleRow({
       <div style={{ ...CELL, whiteSpace: "nowrap" }}>{remainingLabel(entry, t)}</div>
       <div style={{ ...CELL, justifyContent: "flex-end", gap: 6 }}>
         <IconButton
-          icon={restoring ? "fa fa-spinner fa-spin" : "fa fa-undo"}
+          icon={restoring ? "fa fa-spinner fa-spin" : entry.mergeable ? "fa fa-code-merge" : "fa fa-undo"}
           size={26}
           className="stdbtn"
-          title={entry.restorable ? t("recycleBin.restore") : conflictLabel(entry, t)}
+          title={restoreTitle(entry, t)}
           onClick={() => onRestore(entry)}
-          disabled={!entry.restorable || restoring}
+          disabled={!(entry.restorable || entry.mergeable) || restoring}
         />
         <IconButton
           icon="fa fa-trash"
@@ -293,6 +293,13 @@ export function RecycleRow({
       </div>
     </RecycleRowRegion>
   )
+}
+
+/** The restore button's label: restore, fold into the library's copy, or why neither is possible. */
+function restoreTitle(entry: RecycleEntry, t: TFunction): string {
+  if (entry.restorable) return t("recycleBin.restore")
+  if (entry.mergeable) return t("recycleMerge.mergeInto")
+  return conflictLabel(entry, t)
 }
 
 /** Read-only member list behind a recycled Tankoubon's expand control. Actions stay on the whole

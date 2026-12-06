@@ -52,6 +52,8 @@ fn system_actor(subsystem: &str) -> Actor {
         "translation" => "Translation Pipeline (auto)",
         "share" => "Share Transfer (auto)",
         "reader" => "Reader (auto)",
+        "recycle_bin" => "Recycle Bin (auto)",
+        "auto_update" => "Automatic Update",
         _ => subsystem,
     };
     Actor {

@@ -2060,6 +2060,7 @@ mod tests {
             revision_confirmed: false,
             forced: false,
             staged: None,
+            recycle_match: None,
             created_at: 0,
         }
     }
