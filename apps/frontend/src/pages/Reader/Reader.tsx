@@ -1144,9 +1144,12 @@ export function Reader() {
           if (sibling === node) continue;
           const box = sibling.getBoundingClientRect();
           if (box.height > 0 && box.top >= nodeBottom - 1) {
+            const style = getComputedStyle(sibling);
+            // Out of flow takes no room: headless's fixed title line got counted once a shorter page
+            // left it below the area, and the page then stayed that much short.
+            if (style.position === "fixed" || style.position === "absolute") continue;
             // `getBoundingClientRect` excludes margins, and the toolbar/footer margins are exactly
             // what made the sum a few pixels short (page still scrollable by ~7px).
-            const style = getComputedStyle(sibling);
             total +=
               box.height +
               parseFloat(style.marginTop || "0") +
@@ -1160,6 +1163,22 @@ export function Reader() {
     const measure = () => {
       const area = imageAreaRef.current;
       if (!area) return;
+      // Headless centres the page in a viewport-tall frame, so the area's own top moves with the
+      // page's height; the frame's content box is the free space, with no slack to leave.
+      const frame = containerRef.current;
+      if (headless && frame) {
+        const style = getComputedStyle(frame);
+        const px = (value: string) => parseFloat(value) || 0;
+        const available = Math.floor(
+          px(style.minHeight) -
+            px(style.borderTopWidth) -
+            px(style.borderBottomWidth) -
+            px(style.paddingTop) -
+            px(style.paddingBottom),
+        );
+        setFitHeightPx(available > 160 ? available : null);
+        return;
+      }
       const box = area.getBoundingClientRect();
       // The slack covers what a siblings-only walk cannot see: the ancestors' bottom padding and
       // the footer's own margins (~15px measured, 20 leaves a few pixels of headroom so rounding
@@ -3647,7 +3666,8 @@ export function Reader() {
     // overflowed by a few pixels.
     if (!isMobileToolbarViewport) {
       outerStyle.width = "fit-content";
-      outerStyle.minWidth = "min(800px, 100%)";
+      // Headless has no toolbar to make room for.
+      if (!headless) outerStyle.minWidth = "min(800px, 100%)";
     }
   } else if (readerSettings.fitMode === FIT_MODE.FIT_WIDTH) {
     imageStyle.width = "100%";
