@@ -3155,6 +3155,7 @@ export function Reader() {
     chapterGroups,
   ]);
 
+  const columnMounted = pageOverride !== null;
   useEffect(() => {
     if (!readerSettings.infiniteScroll || totalPages === 0) {
       infiniteScrollResumedRef.current = false;
@@ -3486,6 +3487,10 @@ export function Reader() {
     totalPages,
     pages.data,
     infiniteScrollResumeReady,
+    // The column only mounts once the saved page is known. Reopened from cache, nothing else above
+    // changes after that, so without this the effect ran once against the loading screen and the
+    // column stayed hidden for good.
+    columnMounted,
   ]);
 
   if (metadata.isLoading || pages.isLoading || (pageOverride === null && totalPages > 0 && !metadata.isError && !pages.isError)) {
