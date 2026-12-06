@@ -10,11 +10,17 @@ import { ErrorBoundary } from "./components/common-ui/Display/ErrorBoundary"
 import { startDiagnostics } from "./diagnostics/sdk"
 import { i18nReady } from "./i18n"
 import { syncLibraryCookie } from "./lib/librarySearch"
+import { reloadForStaleChunk } from "./lib/staleChunk"
 import {
   hasImageFormatSupportCookie,
   installImageFormatSupportCookie,
 } from "./lib/utils/imageFormatSupport"
 import { SessionProvider } from "./session/SessionProvider"
+
+// A production build reports a failed page-code fetch here before React sees it.
+window.addEventListener("vite:preloadError", (event) => {
+  if (reloadForStaleChunk((event as Event & { payload?: unknown }).payload)) event.preventDefault()
+})
 
 async function bootstrap() {
   // For the next page load: the server reads these to answer the Library's first search inline.
