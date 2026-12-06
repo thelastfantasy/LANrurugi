@@ -18,6 +18,13 @@ import { actorChipParts } from "./activityActor"
 import { ActivityChip } from "./ActivityChip"
 import { outcomeColor } from "./activityColors"
 import { entryActionLabel, outcomeLabel, replacedRevisions } from "./activityTarget"
+import {
+  AUTO_UPDATE_ACTION_TYPES,
+  AutoUpdateActivityDetails,
+  FailureReason,
+  isRecycleMerge,
+  RecycleMergeActivityDetails,
+} from "./AutoUpdateActivityDetails"
 import { DownloadActivityDetails } from "./DownloadActivityDetails"
 import { LlmCallActivityDetails } from "./LlmCallActivityDetails"
 import { MetadataDiff, type MetadataUpdateAfter, type MetadataUpdateBefore } from "./MetadataDiff"
@@ -208,7 +215,9 @@ export function ActivityDetailPanel({
         {entry.outcome.status === "failure" && (
           <>
             <dt style={{ opacity: 0.65 }}>{t("activity.failureReason")}</dt>
-            <dd style={{ margin: 0, color: outcomeColor("failure").bg }}>{entry.outcome.reason}</dd>
+            <dd style={{ margin: 0, color: outcomeColor("failure").bg }}>
+              <FailureReason entry={entry} />
+            </dd>
           </>
         )}
 
@@ -254,7 +263,11 @@ export function ActivityDetailPanel({
         )}
       </dl>
 
-      {showDownloadDetails ? (
+      {AUTO_UPDATE_ACTION_TYPES.has(entry.action_type) ? (
+        <AutoUpdateActivityDetails entry={entry} />
+      ) : isRecycleMerge(entry) ? (
+        <RecycleMergeActivityDetails entry={entry} />
+      ) : showDownloadDetails ? (
         <DownloadActivityDetails entry={entry} />
       ) : showShareDetails ? (
         <ShareTransferDetails entry={entry} />

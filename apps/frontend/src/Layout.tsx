@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { NavLink, Outlet } from "react-router-dom"
 
-import { Footer, MobileNav, type NavItem } from "@/components/Layout"
+import { Footer, MOBILE_NAV_QUERY, MobileNav, type NavItem } from "@/components/Layout"
 import { UpdateBanner } from "@/components/Layout"
 import { useIsNarrowViewport } from "@/hooks"
 import { useApplyDisplayTimeZone } from "@/hooks/useApplyDisplayTimeZone"
@@ -36,7 +36,7 @@ export function Layout() {
   // mobile report showed a slow/errored `/login/status` holding the admin nav open over guest
   // content. A brief guest-looking nav is safer than the reverse flash.
   const { isAuthenticated } = useSession()
-  const narrow = useIsNarrowViewport("(max-width: 560px)")
+  const narrow = useIsNarrowViewport(MOBILE_NAV_QUERY)
   // The release notes wait until the first screen is drawn: loading them pulls in a markdown
   // renderer, and they are shown only after an upgrade.
   const [idle, setIdle] = useState(false)

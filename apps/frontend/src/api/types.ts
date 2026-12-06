@@ -1201,10 +1201,19 @@ export interface AutoUpdate {
   last_error: string | null
   /** The queued update is still downloading. */
   pending: boolean
-  /** How the last queued update ended. */
-  last_result: "done" | "failed" | "cancelled" | null
-  last_result_at: number | null
-  last_result_error: QueueError | null
+  /** Recent runs, newest first (at most 10). */
+  history: AutoUpdateHistoryItem[]
+}
+
+export interface AutoUpdateHistoryItem {
+  /** Unix seconds; for folded repeated checks, the latest. */
+  at: number
+  kind: "checked" | "missing" | "queued" | "queue_failed" | "done" | "failed" | "cancelled"
+  /** The check's state, the queued revision's title, or why queueing failed. */
+  detail?: string
+  error?: QueueError
+  /** Identical checks in a row are one item. */
+  count: number
 }
 
 export interface AddToQueueItem {

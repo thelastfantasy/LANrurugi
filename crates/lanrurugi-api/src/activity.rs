@@ -53,7 +53,7 @@ fn system_actor(subsystem: &str) -> Actor {
         "share" => "Share Transfer (auto)",
         "reader" => "Reader (auto)",
         "recycle_bin" => "Recycle Bin (auto)",
-        "auto_update" => "Automatic Update",
+        "auto_update" => "Archive Auto-Update",
         _ => subsystem,
     };
     Actor {
