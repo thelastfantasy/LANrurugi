@@ -1134,7 +1134,31 @@ export interface DownloadQueueItem {
    *  needs "actually transferring right now" (the per-group count in the queue header) reads this,
    *  not the state alone. */
   transferring?: boolean
+  /** The recycle bin still held this same file's record when it was catalogued: a download folds
+   *  it in by itself (`restored`), an upload offers it on the row (`offered`). */
+  recycle_match?: RecycleMatch | null
   created_at: number
+}
+
+export interface RecycleMatch {
+  archive_id: string
+  state: "offered" | "restored" | "dismissed"
+  summary: RecycleMergeSummary
+}
+
+/** What folding a recycled record into the library's copy of the same file brings back. */
+export interface RecycleMergeSummary {
+  deleted_at: number
+  tags_added: string[]
+  /** The old title, when it replaces one that was only the file name. */
+  title?: string
+  /** The old record's `source:` tag when the new record names a different one (the new one stays). */
+  replaced_source?: string
+  bookmarks: number
+  categories: number
+  stamps: number
+  progress?: number
+  patch: boolean
 }
 
 /** Why an item is parked in `awaiting_revision_confirmation`. */
@@ -1175,6 +1199,21 @@ export interface AutoUpdate {
   last_queued: string | null
   last_queued_at: number | null
   last_error: string | null
+  /** The queued update is still downloading. */
+  pending: boolean
+  /** Recent runs, newest first (at most 10). */
+  history: AutoUpdateHistoryItem[]
+}
+
+export interface AutoUpdateHistoryItem {
+  /** Unix seconds; for folded repeated checks, the latest. */
+  at: number
+  kind: "checked" | "missing" | "queued" | "queue_failed" | "done" | "failed" | "cancelled"
+  /** The check's state, the queued revision's title, or why queueing failed. */
+  detail?: string
+  error?: QueueError
+  /** Identical checks in a row are one item. */
+  count: number
 }
 
 export interface AddToQueueItem {
@@ -1692,6 +1731,8 @@ export interface RecycleEntry {
   remaining_seconds: number | null
   restorable: boolean
   conflict: RecycleConflict | null
+  /** The library holds this same file again, so the record can be folded into it. */
+  mergeable: boolean
   has_thumbnail: boolean
 }
 

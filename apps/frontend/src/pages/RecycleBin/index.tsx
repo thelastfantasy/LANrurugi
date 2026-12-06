@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom"
 
 import {
   useEmptyBin,
+  useMergeFromBin,
   usePurgeEntry,
   useRecycleBin,
   useRestoreFromBin,
@@ -14,6 +15,8 @@ import {
 import type { RecycleEntry } from "@/api/types"
 import { Button, IconButton, Input } from "@/components/common-ui/Form"
 import { Tabs } from "@/components/common-ui/Tabs"
+import { mergeSummaryLines } from "@/components/Display/RecycleMergeSummary"
+import { confirmDialog } from "@/dialog"
 import { useIsNarrowViewport } from "@/hooks"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { formatBytes } from "@/lib/formatBytes"
@@ -69,6 +72,7 @@ export function RecycleBinPage() {
   const bin = useRecycleBin()
   const safety = useSafetyPasswordStatus()
   const restore = useRestoreFromBin()
+  const merge = useMergeFromBin()
   const purge = usePurgeEntry()
   const empty = useEmptyBin()
 
@@ -103,7 +107,18 @@ export function RecycleBinPage() {
     )
   }, [entries, query])
 
+  async function handleMerge(entry: RecycleEntry) {
+    if (!(await confirmDialog(t("recycleMerge.confirmFromBin")))) return
+    try {
+      const { summary } = await merge.mutateAsync({ id: entry.id })
+      toast({ heading: t("recycleMerge.merged"), text: mergeSummaryLines(summary, t).join("\n") || undefined, icon: "success" })
+    } catch {
+      toast({ heading: t("recycleBin.restoreFailed"), icon: "error" })
+    }
+  }
+
   async function handleRestore(entry: RecycleEntry) {
+    if (!entry.restorable && entry.mergeable) return handleMerge(entry)
     try {
       const result = await restore.mutateAsync(entry.id)
       toast({
@@ -379,7 +394,7 @@ export function RecycleBinPage() {
                     onToggleExpand={() => toggleExpanded(entry.id)}
                     onRestore={(target) => void handleRestore(target)}
                     onPurge={(target) => setPending({ kind: "purge", entry: target })}
-                    restoring={restore.isPending && restore.variables === entry.id}
+                    restoring={(restore.isPending && restore.variables === entry.id) || (merge.isPending && merge.variables?.id === entry.id)}
                   />
                 ))}
               </div>
@@ -415,7 +430,7 @@ export function RecycleBinPage() {
                       onToggleExpand={() => toggleExpanded(entry.id)}
                       onRestore={(target) => void handleRestore(target)}
                       onPurge={(target) => setPending({ kind: "purge", entry: target })}
-                      restoring={restore.isPending && restore.variables === entry.id}
+                      restoring={(restore.isPending && restore.variables === entry.id) || (merge.isPending && merge.variables?.id === entry.id)}
                     />
                   ))}
                 </div>

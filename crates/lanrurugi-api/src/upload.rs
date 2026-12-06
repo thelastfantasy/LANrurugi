@@ -1018,6 +1018,16 @@ async fn finalize_staged_upload(
             )
             .await;
 
+            if ingested.is_new {
+                crate::recycle_merge::after_ingest(
+                    state,
+                    &ingested.archive_id,
+                    Some(&queue_item.id),
+                    false,
+                )
+                .await;
+            }
+
             update_queue_item_state(
                 &state.download_queue,
                 state.download_queue_tx.as_ref(),

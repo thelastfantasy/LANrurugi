@@ -1,11 +1,13 @@
-import { useState } from "react"
+import type { TFunction } from "i18next"
+import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useAutoUpdates, useDeleteAutoUpdate } from "@/api/hooks"
-import type { AutoUpdate } from "@/api/types"
-import { Tooltip } from "@/components/common-ui/Display"
+import type { AutoUpdate, AutoUpdateHistoryItem } from "@/api/types"
+import { Popover, Tooltip } from "@/components/common-ui/Display"
 import { Link } from "@/components/common-ui/Link"
 import { AutoUpdateScheduleModal, useFormatInstant, useScheduleLabel } from "@/components/Display"
+import { QueueErrorText } from "@/components/Layout"
 import { confirmDialog } from "@/dialog"
 import { routes } from "@/lib/routes"
 import { ICON_BUTTON_STYLE } from "@/pages/Upload/shared"
@@ -56,7 +58,7 @@ export function AutoUpdatesPanel() {
                   <td style={{ ...CELL, width: "1%", whiteSpace: "nowrap" }}>{when(entry.next_run)}</td>
                   {/* Content-wide like the columns beside it, so all spare width goes to the title. */}
                   <td style={{ ...CELL, width: "1%", whiteSpace: "nowrap" }}>
-                    <LastResult entry={entry} when={when} />
+                    <History entry={entry} when={when} />
                   </td>
                   <td style={{ ...CELL, width: "1%", whiteSpace: "nowrap" }}>
                     <Tooltip label={t("autoUpdate.edit")}>
@@ -101,23 +103,72 @@ export function AutoUpdatesPanel() {
   )
 }
 
-function LastResult({ entry, when }: { entry: AutoUpdate; when: (secs: number | null) => string }) {
+/** What one history item says, in a few words or in full. */
+function historyText(item: AutoUpdateHistoryItem, t: TFunction, full: boolean): ReactNode {
+  switch (item.kind) {
+    case "checked":
+    case "missing":
+      return t(`autoUpdate.state.${item.kind === "missing" ? "missing" : (item.detail ?? "unknown")}`)
+    case "queued":
+      return full && item.detail ? t("autoUpdate.history.queued", { title: item.detail }) : t("autoUpdate.short.downloading")
+    case "queue_failed":
+      return full && item.detail ? t("autoUpdate.queueFailed", { reason: item.detail }) : t("autoUpdate.short.queueFailed")
+    case "failed":
+      return full && item.error ? (
+        <>
+          {t("autoUpdate.short.failed")}: <QueueErrorText error={item.error} />
+        </>
+      ) : (
+        t("autoUpdate.short.failed")
+      )
+    default:
+      return t(`autoUpdate.short.${item.kind}`)
+  }
+}
+
+/** The latest run in a few words, with the last ten behind a caret — the same popover the reader
+ *  overview uses for revision history, so the row stays one line tall. */
+function History({ entry, when }: { entry: AutoUpdate; when: (secs: number | null) => string }) {
   const { t } = useTranslation()
-  if (!entry.last_checked_at || !entry.last_state) return <span style={{ opacity: 0.7 }}>{t("autoUpdate.notYet")}</span>
+  const [open, setOpen] = useState(false)
+  const latest = entry.history[0]
+  if (!latest) return <span style={{ opacity: 0.7 }}>{t("autoUpdate.notYet")}</span>
+  const summary = entry.pending ? t("autoUpdate.short.downloading") : historyText(latest, t, false)
   return (
-    <>
-      <div>
-        {t(`autoUpdate.state.${entry.last_state ?? "unknown"}`)}
-        <span style={{ opacity: 0.7 }}> · {when(entry.last_checked_at)}</span>
-      </div>
-      {entry.last_queued_at && (
-        // A failure's reason can be long: it wraps, at a readable width.
-        <div style={{ opacity: 0.8, whiteSpace: "normal", minWidth: 200 }}>
-          {entry.last_error
-            ? t("autoUpdate.queueFailed", { reason: entry.last_error })
-            : t("autoUpdate.queued", { time: when(entry.last_queued_at) })}
-        </div>
-      )}
-    </>
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <span>{summary}</span>
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        sideOffset={6}
+        trigger={
+          <button
+            type="button"
+            className="stdbtn"
+            style={ICON_BUTTON_STYLE}
+            aria-label={t("autoUpdate.details")}
+            title={t("autoUpdate.details")}
+          >
+            <i
+              className="fa fa-fw fa-caret-down"
+              aria-hidden="true"
+              style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 0.2s ease" }}
+            ></i>
+          </button>
+        }
+      >
+        <ol style={{ margin: 0, padding: "10px 12px", listStyle: "none", textAlign: "left", maxWidth: "min(380px, calc(100vw - 24px))", lineHeight: 1.6 }}>
+          {entry.history.map((item, index) => (
+            <li key={`${item.at}-${index}`} style={{ display: "flex", gap: 10 }}>
+              <span style={{ opacity: 0.7, whiteSpace: "nowrap" }}>{when(item.at)}</span>
+              <span style={{ whiteSpace: "normal" }}>
+                {historyText(item, t, true)}
+                {item.count > 1 && <span style={{ opacity: 0.7 }}> {t("autoUpdate.history.times", { count: item.count })}</span>}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </Popover>
+    </span>
   )
 }

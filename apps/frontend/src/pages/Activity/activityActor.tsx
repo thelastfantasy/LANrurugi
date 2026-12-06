@@ -19,7 +19,9 @@ export function actorChipParts(
             {entry.actor.display_name ?? entry.actor.id}
           </>
         )
-      : entry.actor.kind === "token" || entry.actor.kind === "system"
+      : entry.actor.kind === "system" && entry.actor.id
+        ? t(`activity.systemActor.${entry.actor.id}`, { defaultValue: entry.actor.display_name ?? entry.actor.id })
+        : entry.actor.kind === "token" || entry.actor.kind === "system"
         ? (entry.actor.display_name ?? entry.actor.id ?? entry.actor.kind)
         : entry.actor.kind === "session"
           ? (

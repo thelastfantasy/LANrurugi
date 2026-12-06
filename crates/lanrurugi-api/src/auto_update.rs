@@ -54,6 +54,74 @@ pub struct AutoUpdate {
     /// Why the last queueing failed, if it did.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// The queue row of the update still downloading; cleared once it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_item: Option<String>,
+    /// The archive's title and the revision's when that download was queued, for the record of how
+    /// it ended (the old archive is gone by then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_newest: Option<Value>,
+    /// What happened on recent runs, newest first, at most [`HISTORY_LEN`].
+    #[serde(default)]
+    pub history: Vec<HistoryItem>,
+}
+
+/// How many [`HistoryItem`]s an automatic update keeps.
+pub const HISTORY_LEN: usize = 10;
+
+/// One thing a run did: a check's answer, a queued download, or how that download ended.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HistoryItem {
+    /// Unix seconds; for repeated identical checks, the latest.
+    pub at: i64,
+    /// `checked`, `missing`, `queued`, `queue_failed`, `done`, `failed` or `cancelled`.
+    pub kind: String,
+    /// The check's state, the queued revision's title, or why queueing failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<lanrurugi_core::queue_error::QueueError>,
+    /// Identical checks in a row are one item; this counts them.
+    #[serde(default = "one")]
+    pub count: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl AutoUpdate {
+    /// Adds `kind` to the front of the history; a check repeating the one before only bumps it.
+    fn push_history(
+        &mut self,
+        kind: &str,
+        detail: Option<String>,
+        error: Option<lanrurugi_core::queue_error::QueueError>,
+    ) {
+        let at = now();
+        if let Some(top) = self.history.first_mut()
+            && matches!(kind, "checked" | "missing")
+            && top.kind == kind
+            && top.detail == detail
+        {
+            top.at = at;
+            top.count = top.count.saturating_add(1);
+            return;
+        }
+        self.history.insert(
+            0,
+            HistoryItem {
+                at,
+                kind: kind.to_string(),
+                detail,
+                error,
+                count: 1,
+            },
+        );
+        self.history.truncate(HISTORY_LEN);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +239,7 @@ pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
     entry.last_queued = None;
     entry.last_queued_at = None;
     entry.last_error = None;
+    // Kept: the download that replaced `old` is what the next tick reports on.
     save(state, &entry).await;
 }
 
@@ -201,6 +270,8 @@ fn view(entry: &AutoUpdate, tz: &chrono_tz::Tz, title: Option<String>) -> Value 
         "last_state": entry.last_state,
         "last_queued": entry.last_queued,
         "last_queued_at": entry.last_queued_at,
+        "pending": entry.pending_item.is_some(),
+        "history": entry.history,
         "last_error": entry.last_error,
     })
 }
@@ -283,6 +354,10 @@ async fn put_one(
             last_queued: None,
             last_queued_at: None,
             last_error: None,
+            pending_item: None,
+            pending_from: None,
+            pending_newest: None,
+            history: Vec::new(),
         },
     };
     save(&state, &entry).await;
@@ -301,7 +376,102 @@ pub async fn scheduler_loop(state: AppState) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        settle_pending(&state).await;
         run_due(&state).await;
+    }
+}
+
+/// Reports how each queued update ended, once its queue row reaches a final state.
+async fn settle_pending(state: &AppState) {
+    use lanrurugi_storage::download_queue::DownloadQueueState;
+    for mut entry in load_all(state).await {
+        let Some(item_id) = entry.pending_item.clone() else {
+            continue;
+        };
+        // A failed read is retried next tick.
+        let Ok(item) = state.download_queue.get(&item_id).await else {
+            continue;
+        };
+        let Some(item) = item else {
+            // The row was removed before it ended: nothing to report.
+            entry.pending_item = None;
+            save(state, &entry).await;
+            continue;
+        };
+        let result = match item.state {
+            DownloadQueueState::Done => "done",
+            DownloadQueueState::Error => "failed",
+            DownloadQueueState::Cancelled => "cancelled",
+            _ => continue,
+        };
+        let from = entry.pending_from.take();
+        let newest = entry.pending_newest.take();
+        entry.pending_item = None;
+        entry.push_history(
+            result,
+            None,
+            item.error.clone().filter(|_| result == "failed"),
+        );
+        save(state, &entry).await;
+
+        let archive_id = item
+            .archive_ids
+            .as_ref()
+            .and_then(|ids| ids.first().cloned())
+            .filter(|_| result == "done")
+            .unwrap_or_else(|| entry.archive_id.clone());
+        let title = state
+            .repos
+            .archives
+            .get(&lanrurugi_core::ids::ArchiveId(archive_id.clone()))
+            .await
+            .ok()
+            .flatten()
+            .map(|a| a.title);
+        let outcome = match result {
+            "done" => Outcome::Success,
+            "cancelled" => Outcome::Failure {
+                reason: "cancelled".to_string(),
+            },
+            _ => Outcome::Failure {
+                reason: item
+                    .error
+                    .as_ref()
+                    .and_then(|e| serde_json::to_value(e).ok())
+                    .and_then(|v| v["kind"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| "error".to_string()),
+            },
+        };
+        crate::activity::record_automatic(
+            state,
+            "auto_update",
+            action_types::AUTO_UPDATE_FINISH,
+            ActivityTarget {
+                id: Some(archive_id),
+                label: Some(
+                    title
+                        .or(item.title.clone())
+                        .unwrap_or_else(|| item.url.clone()),
+                ),
+                kind: Some("archive".to_string()),
+            },
+            outcome,
+            Some(json!({
+                "auto_update": entry.archive_id,
+                "from_title": from,
+                "newest": newest,
+                "schedule": { "at": entry.at, "every_hours": entry.every_hours },
+                "queue_item_id": item.id,
+                "url": item.url,
+                "plugin_namespace": item.plugin_namespace,
+                "started_at": item.started_at,
+                "finished_at": item.finished_at,
+                "archive_ids": item.archive_ids,
+                "error": item.error,
+            })),
+            None,
+        )
+        .await;
     }
 }
 
@@ -339,6 +509,7 @@ async fn run_due(state: &AppState) {
         if recycled {
             entry.last_checked_at = Some(now());
             entry.last_state = Some("missing".into());
+            entry.push_history("missing", None, None);
             save(state, &entry).await;
         } else {
             remove(state, &entry.archive_id).await;
@@ -359,24 +530,29 @@ async fn run_due(state: &AppState) {
                 .unwrap_or("unknown")
                 .to_string(),
         );
-        if let Some(answer) = answer.filter(|a| a["state"] == "outdated") {
-            queue_newest(state, &mut entry, answer).await;
+        // A queued download is its own history item; the check that found it is implied.
+        let queued = match answer.filter(|a| a["state"] == "outdated") {
+            Some(answer) => queue_newest(state, &mut entry, answer).await,
+            None => false,
+        };
+        if !queued {
+            entry.push_history("checked", entry.last_state.clone(), None);
         }
         save(state, &entry).await;
     }
 }
 
-/// Queues and starts the newest revision `answer` names, once per revision.
-async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) {
+/// Queues and starts the newest revision `answer` names, once per revision. Whether it tried.
+async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) -> bool {
     let (Some(source), Some(url), Some(plugin)) = (
         answer["newest"]["source"].as_str(),
         answer["newest"]["url"].as_str(),
         answer["plugin"].as_str(),
     ) else {
-        return;
+        return false;
     };
     if entry.last_queued.as_deref() == Some(source) {
-        return;
+        return false;
     }
     let overwrite_on_duplicate =
         crate::plugins::resolve_queue_overwrite_on_duplicate(state, plugin).await;
@@ -406,13 +582,41 @@ async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) 
     entry.last_queued = Some(source.to_string());
     entry.last_queued_at = Some(now());
     entry.last_error = started.as_ref().err().cloned();
-    crate::activity::record_manual(
+    entry.pending_item = started.as_ref().ok().map(|(item, _)| item.clone());
+    let newest = json!({
+        "title": answer["newest"]["title"],
+        "posted_at": answer["newest"]["posted_at"],
+        "source": source,
+    });
+    let title = state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(entry.archive_id.clone()))
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.title);
+    if started.is_ok() {
+        entry.pending_from = title.clone();
+        entry.pending_newest = Some(newest.clone());
+    }
+    match &started {
+        Ok(_) => {
+            let revision = answer["newest"]["title"]
+                .as_str()
+                .unwrap_or(source)
+                .to_string();
+            entry.push_history("queued", Some(revision), None);
+        }
+        Err(reason) => entry.push_history("queue_failed", Some(reason.clone()), None),
+    }
+    crate::activity::record_automatic(
         state,
-        None,
-        action_types::AUTO_DOWNLOAD,
+        "auto_update",
+        action_types::AUTO_UPDATE_START,
         ActivityTarget {
             id: Some(entry.archive_id.clone()),
-            label: Some(url.to_string()),
+            label: Some(title.clone().unwrap_or_else(|| url.to_string())),
             kind: Some("archive".to_string()),
         },
         match &started {
@@ -421,16 +625,21 @@ async fn queue_newest(state: &AppState, entry: &mut AutoUpdate, answer: &Value) 
                 reason: reason.clone(),
             },
         },
-        None,
         Some(json!({
             "auto_update": entry.archive_id,
+            "from_title": title,
+            "newest": newest,
+            "schedule": { "at": entry.at, "every_hours": entry.every_hours },
+            "checked_at": entry.last_checked_at,
             "plugin_namespace": plugin,
             "url": url,
             "queue_item_id": started.as_ref().ok().map(|(item, _)| item),
             "job_id": started.as_ref().ok().map(|(_, job)| job),
         })),
+        None,
     )
     .await;
+    true
 }
 
 #[cfg(test)]
@@ -450,6 +659,10 @@ mod tests {
             last_queued: None,
             last_queued_at: None,
             last_error: None,
+            pending_item: None,
+            pending_from: None,
+            pending_newest: None,
+            history: Vec::new(),
         }
     }
 
@@ -540,5 +753,23 @@ mod tests {
         e.rescheduled_at = Some(900);
         assert_eq!(counted_from(&e), 900);
         assert_eq!(e.last_checked_at, Some(500));
+    }
+
+    #[test]
+    fn the_history_folds_repeated_checks_and_keeps_the_newest_ten() {
+        let mut e = entry("00:00", 24, "2026-01-01");
+        e.push_history("checked", Some("current".into()), None);
+        e.push_history("checked", Some("current".into()), None);
+        assert_eq!(e.history.len(), 1);
+        assert_eq!(e.history[0].count, 2);
+        e.push_history("queued", Some("v2".into()), None);
+        e.push_history("done", None, None);
+        e.push_history("done", None, None);
+        assert_eq!(e.history.len(), 4, "only checks fold");
+        for _ in 0..20 {
+            e.push_history("queued", None, None);
+        }
+        assert_eq!(e.history.len(), HISTORY_LEN);
+        assert_eq!(e.history[0].kind, "queued");
     }
 }

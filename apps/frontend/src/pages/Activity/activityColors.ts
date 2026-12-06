@@ -19,6 +19,7 @@ const NAMESPACE_COLORS: Record<string, ChipColor> = {
   scanner: { bg: "#64748b", text: "#ffffff" },
   metadata_plugin: { bg: "#0ea5e9", text: "#ffffff" },
   auto_download: { bg: "#84cc16", text: "#1f2937" },
+  auto_update: { bg: "#65a30d", text: "#ffffff" },
   // Not gray — gray reads as automated/system here, but bookmarking is a manual action.
   bookmark: { bg: "#f43f5e", text: "#ffffff" },
   deletion: { bg: "#b45309", text: "#ffffff" },

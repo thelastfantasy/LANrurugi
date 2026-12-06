@@ -398,6 +398,12 @@ async fn ingest_downloaded_file_as(
         let archive_id = lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone());
         crate::redownload_restore::apply(state, item_id, &archive_id).await;
     }
+    if ingested.is_new {
+        let row = queue_item_id
+            .map(str::to_string)
+            .or_else(crate::ingest_clock::queue_item_id);
+        crate::recycle_merge::after_ingest(state, &ingested.archive_id, row.as_deref(), true).await;
+    }
     Ok(ingested)
 }
 

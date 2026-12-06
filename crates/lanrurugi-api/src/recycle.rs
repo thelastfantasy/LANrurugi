@@ -43,6 +43,8 @@ pub fn router() -> Router<AppState> {
         .route("/recycle-bin", get(list_recycle_bin))
         .route("/recycle-bin/{id}/thumbnail", get(recycle_thumbnail))
         .route("/recycle-bin/{id}/restore", post(restore_entry))
+        .route("/recycle-bin/{id}/merge", post(merge_entry))
+        .route("/recycle-bin/{id}/merge/dismiss", post(dismiss_merge))
         .route("/recycle-bin/{id}", delete(purge_entry_endpoint))
         .route("/recycle-bin", delete(empty_bin))
 }
@@ -52,7 +54,7 @@ struct SafetyBody {
     safety_password: String,
 }
 
-fn repository(state: &AppState) -> RecycleRepository {
+pub(crate) fn repository(state: &AppState) -> RecycleRepository {
     RecycleRepository::new(state.redis.archive.clone())
 }
 
@@ -431,6 +433,10 @@ async fn view_of(state: &AppState, entry: RecycleEntry, policy: &Policy) -> Recy
         }
     }
 
+    let mergeable = conflict == Some(RecycleConflict::IdenticalArchiveExists)
+        && crate::recycle_merge::preview(state, &entry.id)
+            .await
+            .is_some();
     RecycleEntryView {
         id: entry.id.clone(),
         title: entry.title.clone(),
@@ -444,6 +450,7 @@ async fn view_of(state: &AppState, entry: RecycleEntry, policy: &Policy) -> Recy
         expires_at,
         remaining_seconds,
         restorable: conflict.is_none(),
+        mergeable,
         conflict,
         has_thumbnail: thumbnail_path(state, &entry.id).is_some(),
         kind: RecycleKind::Archive,
@@ -511,6 +518,7 @@ async fn tank_view_of(state: &AppState, tank: &RecycleTank, policy: &Policy) -> 
         expires_at,
         remaining_seconds,
         restorable: conflict.is_none(),
+        mergeable: false,
         conflict,
         has_thumbnail,
         member_count,
@@ -905,6 +913,72 @@ async fn restore_entry(
         RestoreOutcome::Error(e) => error(StatusCode::INTERNAL_SERVER_ERROR, "restore_archive", e),
         RestoreOutcome::RestoredTank { .. } => unreachable!("archive restore returns Restored"),
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MergeBody {
+    /// The queue row that offered this merge, so it can show the answer.
+    #[serde(default)]
+    queue_item_id: Option<String>,
+}
+
+/// `POST /recycle-bin/{id}/merge` — folds the entry's record into the library's copy of the same
+/// file (`recycle_merge`).
+async fn merge_entry(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    body: Option<axum::Json<MergeBody>>,
+) -> Response {
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let archive_id = ArchiveId(id.clone());
+    match crate::recycle_merge::merge_into_library(&state, &archive_id, auth.as_ref().map(|e| &e.0))
+        .await
+    {
+        Ok(summary) => {
+            if let Some(item_id) = body.queue_item_id.as_deref() {
+                crate::recycle_merge::settle_row(
+                    &state,
+                    item_id,
+                    lanrurugi_storage::download_queue::RecycleMatchState::Restored,
+                )
+                .await;
+            }
+            axum::Json(json!({
+                "operation": "merge_recycled",
+                "success": 1,
+                "id": id,
+                "summary": summary,
+            }))
+            .into_response()
+        }
+        Err(crate::recycle_merge::MergeError::NoMatch) => error(
+            StatusCode::CONFLICT,
+            "merge_recycled",
+            "the library holds no archive with this entry's content",
+        ),
+        Err(crate::recycle_merge::MergeError::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, "merge_recycled", e)
+        }
+    }
+}
+
+/// `POST /recycle-bin/{id}/merge/dismiss` — the queue row's "keep it as uploaded" answer; the bin
+/// entry stays.
+async fn dismiss_merge(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    body: Option<axum::Json<MergeBody>>,
+) -> Response {
+    if let Some(item_id) = body.and_then(|b| b.0.queue_item_id) {
+        crate::recycle_merge::settle_row(
+            &state,
+            &item_id,
+            lanrurugi_storage::download_queue::RecycleMatchState::Dismissed,
+        )
+        .await;
+    }
+    axum::Json(json!({ "operation": "dismiss_merge", "success": 1, "id": id })).into_response()
 }
 
 fn conflict_message(reason: RecycleConflict) -> &'static str {

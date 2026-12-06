@@ -148,6 +148,8 @@ p, token_admin, /api/sessions/:family_id, DELETE, deny
 p, token_admin, /api/recycle-bin, GET, deny
 p, token_admin, /api/recycle-bin/:id/thumbnail, GET, deny
 p, token_admin, /api/recycle-bin/:id/restore, POST, deny
+p, token_admin, /api/recycle-bin/:id/merge, POST, deny
+p, token_admin, /api/recycle-bin/:id/merge/dismiss, POST, deny
 p, token_admin, /api/recycle-bin/:id, DELETE, deny
 p, token_admin, /api/recycle-bin, DELETE, deny
 # 028 deletion safety net: the deletion journal and automatic backups can restore or destroy the
@@ -239,6 +241,8 @@ p, token_guest, /api/sessions/:family_id, DELETE, deny
 p, token_guest, /api/recycle-bin, GET, deny
 p, token_guest, /api/recycle-bin/:id/thumbnail, GET, deny
 p, token_guest, /api/recycle-bin/:id/restore, POST, deny
+p, token_guest, /api/recycle-bin/:id/merge, POST, deny
+p, token_guest, /api/recycle-bin/:id/merge/dismiss, POST, deny
 p, token_guest, /api/recycle-bin/:id, DELETE, deny
 p, token_guest, /api/recycle-bin, DELETE, deny
 p, token_guest, /api/deletions, GET, deny

@@ -204,6 +204,10 @@ pub mod action_types {
     /// constant exists now so that feature's own write site can reuse this module's structure
     /// unchanged.
     pub const AUTO_DOWNLOAD: &str = "auto_download.fetch";
+    /// Automatic: an archive's scheduled update found a newer revision and queued it.
+    pub const AUTO_UPDATE_START: &str = "auto_update.start";
+    /// Automatic: that queued download ended, `outcome` saying how.
+    pub const AUTO_UPDATE_FINISH: &str = "auto_update.finish";
     pub const BOOKMARK_ADD: &str = "bookmark.add";
     pub const BOOKMARK_REMOVE: &str = "bookmark.remove";
     pub const BOOKMARK_RENAME: &str = "bookmark.rename";

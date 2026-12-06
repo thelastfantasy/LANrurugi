@@ -87,6 +87,7 @@ import type {
   PublicThemeSettings,
   RandomArchivesResponse,
   RecycleBinView,
+  RecycleMergeSummary,
   ReservationListItem,
   RestoreAllDeletionsResponse,
   RestoreBackupResponse,
@@ -2875,6 +2876,34 @@ export function useRestoreFromBin() {
     mutationFn: (id: string) =>
       sendJson<RestoreResult>("POST", `/recycle-bin/${encodeURIComponent(id)}/restore`),
     onSuccess: () => invalidateAfterBinChange(queryClient),
+  })
+}
+
+/** Fold an entry into the library's copy of the same file; `queueItemId` is the upload row that
+ *  offered it. */
+export function useMergeFromBin() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, queueItemId }: { id: string; queueItemId?: string }) =>
+      sendJson<{ summary: RecycleMergeSummary }>(
+        "POST",
+        `/recycle-bin/${encodeURIComponent(id)}/merge`,
+        queueItemId ? { queue_item_id: queueItemId } : {},
+      ),
+    onSuccess: () => {
+      invalidateAfterBinChange(queryClient)
+      void queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+    },
+  })
+}
+
+/** Decline an upload row's offer; the bin entry stays. */
+export function useDismissBinMerge() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, queueItemId }: { id: string; queueItemId: string }) =>
+      sendJson("POST", `/recycle-bin/${encodeURIComponent(id)}/merge/dismiss`, { queue_item_id: queueItemId }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["download-queue"] }),
   })
 }
 
