@@ -16,7 +16,26 @@ use crate::common::error;
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/activity/{id}/revisions", get(revisions))
+    Router::new()
+        .route("/activity/{id}/revisions", get(revisions))
+        .route("/archives/{id}/revisions", get(archive_revisions))
+}
+
+/// `GET /archives/{id}/revisions` — the same rows for an archive's own version chain, as the library
+/// stands now (the reader overview's version history). Empty when it has no chain.
+async fn archive_revisions(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let mut chain = state
+        .repos
+        .archives
+        .version_history(&lanrurugi_core::ids::ArchiveId(id))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    chain.sort_by(|a, b| b.1.cmp(&a.1));
+    let rows = rows_for(&state, &chain).await;
+    Json(json!({ "operation": "archive_revisions", "success": 1, "revisions": rows }))
+        .into_response()
 }
 
 /// One row per revision in the chain, newest first: `{source, posted_at, in_library, archives}`,

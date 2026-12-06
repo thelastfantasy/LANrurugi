@@ -5,6 +5,7 @@ import { NavLink, Outlet } from "react-router-dom"
 import { Footer, MobileNav, type NavItem } from "@/components/Layout"
 import { UpdateBanner } from "@/components/Layout"
 import { useIsNarrowViewport } from "@/hooks"
+import { useApplyDisplayTimeZone } from "@/hooks/useApplyDisplayTimeZone"
 import { routes } from "@/lib/routes"
 import { useSession } from "@/session/SessionProvider"
 
@@ -29,6 +30,8 @@ export function Layout() {
   const { t } = useTranslation()
   useApplyTheme()
   useApplySettingsLanguage()
+  // Settings loads first thing; lists that show dates arrive after it, so they draw in its zone.
+  useApplyDisplayTimeZone()
   // Do not default to the logged-in link set while the status query is still in flight: the
   // mobile report showed a slow/errored `/login/status` holding the admin nav open over guest
   // content. A brief guest-looking nav is safer than the reverse flash.

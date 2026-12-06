@@ -3,12 +3,14 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useArchiveMetadata } from "@/api/hooks";
 import { Link } from "@/components/common-ui/Link";
+import { ArchiveUpdatesProvider } from "@/components/Display";
 import { useLibrary } from "@/hooks/useLibrary";
 import { useProgressiveList } from "@/hooks/useProgressiveList";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { sourceTagFrom } from "@/lib/deleteArchive";
 import { routes } from "@/lib/routes";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
+import { useSession } from "@/session/SessionProvider";
 
 import { AiSmartTankoubonDrawer } from "./AiSmartTankoubonDrawer";
 import { ArchiveCard } from "./ArchiveCard";
@@ -56,6 +58,9 @@ function LibraryContent() {
   const deleteTarget = lib.deleteTarget;
   // The cards a first screen needs, then the rest of the page (see `useProgressiveList`).
   const drawn = useProgressiveList(lib.shown, FIRST_DRAWN);
+  const { isAuthenticated } = useSession();
+  // The whole page, not the progressively drawn part, so the page asks once.
+  const updateCheckIds = lib.shown.map((a) => a.arcid).filter((id) => !isTankoubonId(id));
   // A selection outlives the page it was picked on, so the archive being deleted may not be among
   // the cards on screen; its own metadata then supplies the source the dialog checks subscriptions for.
   const shownSource = deleteTarget ? sourceOf(lib.shown, deleteTarget.id) : undefined;
@@ -286,36 +291,41 @@ function LibraryContent() {
             ?
           </h1>
         </div>
-      ) : lib.viewMode === "compact" ? (
-        <CompactTable
-          shown={drawn}
-          columns={lib.columns}
-          selectedIds={lib.selectedIds}
-          multiSelect={lib.multiSelect}
-          sortby={lib.sortby}
-          order={lib.order}
-          onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
-          onSearchTag={lib.applyTagSearch}
-          onToggleSelected={lib.toggleSelected}
-          onOpen={lib.handleOpenArchive}
-          onContextMenu={lib.handleContextMenu}
-        />
       ) : (
-        <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
-          {drawn.map((a) => (
-            <ArchiveCard
-              key={a.arcid}
-              archive={a}
+        // One check per page of results for a newer revision on each archive's source site.
+        <ArchiveUpdatesProvider ids={updateCheckIds} enabled={isAuthenticated}>
+          {lib.viewMode === "compact" ? (
+            <CompactTable
+              shown={drawn}
+              columns={lib.columns}
+              selectedIds={lib.selectedIds}
               multiSelect={lib.multiSelect}
-              selected={lib.selectedIds.includes(a.arcid)}
-              cropThumbs={lib.cropThumbs}
-              onToggleSelect={lib.toggleSelected}
-              onContextMenu={lib.handleContextMenu}
-              onOpen={lib.handleOpenArchive}
+              sortby={lib.sortby}
+              order={lib.order}
+              onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
               onSearchTag={lib.applyTagSearch}
+              onToggleSelected={lib.toggleSelected}
+              onOpen={lib.handleOpenArchive}
+              onContextMenu={lib.handleContextMenu}
             />
-          ))}
-        </div>
+          ) : (
+            <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
+              {drawn.map((a) => (
+                <ArchiveCard
+                  key={a.arcid}
+                  archive={a}
+                  multiSelect={lib.multiSelect}
+                  selected={lib.selectedIds.includes(a.arcid)}
+                  cropThumbs={lib.cropThumbs}
+                  onToggleSelect={lib.toggleSelected}
+                  onContextMenu={lib.handleContextMenu}
+                  onOpen={lib.handleOpenArchive}
+                  onSearchTag={lib.applyTagSearch}
+                />
+              ))}
+            </div>
+          )}
+        </ArchiveUpdatesProvider>
       )}
 
       {lib.shown.length > 0 && lib.pageCount > 1 && (

@@ -121,6 +121,12 @@ p, token_admin, /api/diagnostics/*, *, deny
 p, token_admin, /api/resources, *, deny
 p, token_admin, /api/resources/*, *, deny
 p, token_guest, /api/resources, *, deny
+# Automatic updates queue downloads on their own and list the library's sources: admins only.
+p, token_guest, /api/auto-updates, *, deny
+p, token_guest, /api/archives/:id/revisions, *, deny
+p, token_guest, /api/archives/:id/auto-update, *, deny
+p, guest_visitor, /api/auto-updates, *, deny
+p, guest_visitor, /api/archives/:id/auto-update, *, deny
 p, token_guest, /api/resources/*, *, deny
 p, guest_visitor, /api/resources, *, deny
 p, guest_visitor, /api/resources/*, *, deny

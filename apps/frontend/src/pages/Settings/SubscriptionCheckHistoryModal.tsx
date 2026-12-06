@@ -8,6 +8,7 @@ import { Modal, Tooltip } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
 import { TagTable } from "@/components/Display/TagTable"
 import { useLanguageOrder } from "@/i18n/useLanguageOrder"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 
 import { CandidateTitleLink } from "./CandidateTitleLink"
@@ -145,7 +146,7 @@ export function SubscriptionCheckHistoryModal({
               popupZIndex={Z_OVERLAY_ABOVE_LEGACY_MODAL}
               items={cycles.map((c) => ({
                 value: c.id,
-                label: `${new Date(c.started_at * 1000).toLocaleString()} — ${outcomeText(c, t)}`,
+                label: `${formatDateTime(fromSeconds(c.started_at))} — ${outcomeText(c, t)}`,
               }))}
             />
             <span className="sub-form-hint">

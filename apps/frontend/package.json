@@ -33,6 +33,7 @@
     "axios": "^1.21.1",
     "barcode-detector": "^3.2.5",
     "codemirror": "6.0.2",
+    "dayjs": "1.11.13",
     "diff": "^9.0.0",
     "dompurify": "^3.5.0",
     "geist": "^1.9.2",

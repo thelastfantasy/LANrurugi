@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { CheckboxField, Input, Switch } from "@/components/common-ui/Form"
 import { copyWithToast } from "@/lib/clipboard"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { useSaveShareSettings, useShareSettings } from "@/share/api"
 import type { ShareEndpointStatus, ShareServiceStatus, ShareSettings } from "@/share/types"
 import { toast } from "@/toast"
@@ -66,7 +67,7 @@ export function SharingEndpointStatus() {
                 )}{" "}
                 {t(`share.serviceKind.${s.kind}`, { defaultValue: s.kind })} <code>{s.url}</code>
                 {s.last_ok_at ? (
-                  <span className="share-result-note"> · {new Date(s.last_ok_at * 1000).toLocaleString()}</span>
+                  <span className="share-result-note"> · {formatDateTime(fromSeconds(s.last_ok_at))}</span>
                 ) : null}
               </li>
             ))}
@@ -151,7 +152,7 @@ function ScheduleDraft({ saved }: { saved: ShareSettings }) {
   const save = useSaveShareSettings()
   const [schedule, setSchedule] = useState<Schedule>(() => parseSchedule(saved.share_alt_schedule))
   const mode = saved.upload_mode === "alternative" ? t("share.limits.alternative") : t("share.limits.normal")
-  const next = typeof saved.next_switch_at === "number" ? new Date(saved.next_switch_at * 1000).toLocaleString() : null
+  const next = typeof saved.next_switch_at === "number" ? formatDateTime(fromSeconds(saved.next_switch_at)) : null
   const days = [1, 2, 3, 4, 5, 6, 7]
   const setWindow = (i: number, key: "from" | "to", value: string) =>
     setSchedule((s) => ({ ...s, windows: s.windows.map((w, j) => (j === i ? { ...w, [key]: value } : w)) }))

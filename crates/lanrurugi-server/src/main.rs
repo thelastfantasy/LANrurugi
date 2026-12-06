@@ -1249,6 +1249,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
+    // Automatic updates: archives the user marked are checked for a newer revision on schedule.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            lanrurugi_api::auto_update::scheduler_loop(state).await;
+        });
+    }
+
     // Which interface plugin downloads leave through, restored before anything can download.
     lanrurugi_api::settings::apply_outbound_interface(&state).await;
 

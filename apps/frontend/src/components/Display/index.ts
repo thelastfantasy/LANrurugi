@@ -2,6 +2,10 @@ export * from "./AiSkeleton"
 
 export * from "./ArchiveChecklistItem"
 
+export * from "./ArchiveUpdate"
+
+export * from "./AutoUpdate"
+
 export * from "./ClickPopover"
 
 export * from "./CodeBlock"

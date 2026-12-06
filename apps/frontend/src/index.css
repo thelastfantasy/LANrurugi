@@ -240,6 +240,106 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   display: none;
 }
 
+/* The site has a newer revision (`ArchiveUpdate.tsx`). Text colour only, so it follows every theme. */
+.revision-update-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  text-align: left;
+}
+.revision-update-notice-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The checkbox (and its schedule) on the left, the download button on the right; they stack on a
+   narrow screen rather than squeezing the button. */
+.revision-update-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.revision-update-notice-buttons {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.revision-update-notice-buttons .stdbtn {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+/* The history caret joined to the download icon's left edge: one control, two halves. */
+.revision-update-notice-buttons.is-joined {
+  gap: 0;
+}
+/* A fixed width: the up and down carets are not the same width, and the open state must not
+   shift the button beside it. */
+.revision-update-notice-buttons.is-joined .revision-history-caret {
+  width: 2.2em;
+  padding: 0;
+  text-align: center;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.revision-update-notice-buttons.is-joined .revision-download-button {
+  width: 2.6em;
+  padding: 0;
+  text-align: center;
+  border-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.auto-update-schedule {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  opacity: 0.8;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.auto-update-schedule .fa {
+  font-size: 0.85em;
+}
+.revision-history-popup {
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  text-align: left;
+}
+.revision-update-badge {
+  flex: none;
+  margin-left: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.revision-update-badge:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .overview-archive-title.is-shown {
   display: block;
   margin: -4px 0 16px;

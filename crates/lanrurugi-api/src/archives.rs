@@ -1239,7 +1239,7 @@ pub(crate) async fn serve_archive_download(
         // build is started and the request waits for it, which a download manager sees as a slow
         // first response rather than an error it has to retry blindly.
         if range.is_some() {
-            begin_repack(cache.clone(), job);
+            drop(begin_repack(cache.clone(), job));
             if !wait_repack(&cache, REPACK_WAIT).await {
                 return repack_pending();
             }
@@ -1503,7 +1503,9 @@ pub(crate) async fn wait_repack(cache: &std::path::Path, limit: std::time::Durat
 }
 
 /// Answers with the staging file as it grows, so the first byte leaves before the archive is done.
-/// The staging file is renamed on completion, which is the signal that nothing more is coming.
+/// The staging file is renamed on completion, which is the signal that nothing more is coming. A
+/// build that ends without the finished file ends the body in an error, so the client sees a failed
+/// download rather than a truncated or empty file that looks complete.
 pub(crate) fn follow_repack(
     cache: std::path::PathBuf,
     job: Repack,
@@ -1511,73 +1513,102 @@ pub(crate) fn follow_repack(
     content_type: &'static str,
 ) -> Response {
     let staging = cache.with_extension("part");
-    begin_repack(cache.clone(), job);
+    let build = begin_repack(cache.clone(), job);
     struct Follow {
         staging: std::path::PathBuf,
         target: std::path::PathBuf,
         file: Option<tokio::fs::File>,
-        /// Bytes already handed to the client; the final file is read from here once the build
-        /// finishes, so bytes written between the last read and the rename are not lost.
+        /// Whether `file` is the finished file, so its end is the end of the download.
+        finished: bool,
+        /// Bytes already handed to the client; the finished file is read from here, so bytes
+        /// written between the last read and the rename are not lost.
         pos: u64,
         idle: u32,
+        done: bool,
+        build: tokio::task::JoinHandle<()>,
+    }
+    /// 60 s without a byte: the build is not coming.
+    const MAX_IDLE: u32 = 600;
+    fn give_up(
+        mut state: Follow,
+        why: &str,
+    ) -> Option<(Result<axum::body::Bytes, std::io::Error>, Follow)> {
+        tracing::warn!(cache = %state.target.display(), "repackaged download ended early: {why}");
+        state.done = true;
+        Some((Err(std::io::Error::other(why.to_string())), state))
+    }
+    async fn open_finished(target: &std::path::Path, pos: u64) -> Option<tokio::fs::File> {
+        use tokio::io::AsyncSeekExt;
+        let mut file = tokio::fs::File::open(target).await.ok()?;
+        file.seek(std::io::SeekFrom::Start(pos)).await.ok()?;
+        Some(file)
     }
     let state = Follow {
         staging,
         target: cache,
         file: None,
+        finished: false,
         pos: 0,
         idle: 0,
+        done: false,
+        build,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         use tokio::io::AsyncReadExt;
         loop {
+            if state.done {
+                return None;
+            }
             if state.file.is_none() {
-                match tokio::fs::File::open(&state.staging).await {
-                    Ok(file) => state.file = Some(file),
-                    Err(_) => {
-                        // Not created yet, or already renamed: both are "ask again shortly".
-                        if state.target.is_file() {
-                            return None;
-                        }
-                        state.idle += 1;
-                        if state.idle > 600 {
-                            return None;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                // A build that finished before the first look is read from the finished file.
+                if let Some(file) = open_finished(&state.target, state.pos).await {
+                    state.file = Some(file);
+                    state.finished = true;
+                } else if let Ok(file) = tokio::fs::File::open(&state.staging).await {
+                    state.file = Some(file);
+                } else if state.build.is_finished() {
+                    // Looked at once more: the build may have finished since the first look.
+                    if let Some(file) = open_finished(&state.target, state.pos).await {
+                        state.file = Some(file);
+                        state.finished = true;
                         continue;
                     }
+                    return give_up(state, "the build failed");
+                } else {
+                    state.idle += 1;
+                    if state.idle > MAX_IDLE {
+                        return give_up(state, "the build never started");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
                 }
             }
             let mut buffer = vec![0u8; 64 * 1024];
-            match state
+            let read = state
                 .file
                 .as_mut()
                 .expect("opened above")
                 .read(&mut buffer)
-                .await
-            {
+                .await;
+            match read {
+                Ok(0) if state.finished => return None,
                 Ok(0) => {
-                    if state.target.is_file() {
-                        use tokio::io::AsyncSeekExt;
-                        let mut file = tokio::fs::File::open(&state.target).await.ok()?;
-                        file.seek(std::io::SeekFrom::Start(state.pos)).await.ok()?;
-                        match file.read(&mut buffer).await {
-                            Ok(0) => return None,
-                            Ok(read) => {
-                                buffer.truncate(read);
-                                state.pos += read as u64;
-                                state.file = Some(file);
-                                return Some((
-                                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)),
-                                    state,
-                                ));
-                            }
-                            Err(_) => return None,
+                    if let Some(file) = open_finished(&state.target, state.pos).await {
+                        state.file = Some(file);
+                        state.finished = true;
+                        continue;
+                    }
+                    if state.build.is_finished() {
+                        if let Some(file) = open_finished(&state.target, state.pos).await {
+                            state.file = Some(file);
+                            state.finished = true;
+                            continue;
                         }
+                        return give_up(state, "the build failed");
                     }
                     state.idle += 1;
-                    if state.idle > 600 {
-                        return None;
+                    if state.idle > MAX_IDLE {
+                        return give_up(state, "the build stalled");
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
@@ -1585,12 +1616,9 @@ pub(crate) fn follow_repack(
                     buffer.truncate(read);
                     state.pos += read as u64;
                     state.idle = 0;
-                    return Some((
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)),
-                        state,
-                    ));
+                    return Some((Ok(axum::body::Bytes::from(buffer)), state));
                 }
-                Err(_) => return None,
+                Err(_) => return give_up(state, "reading the build failed"),
             }
         }
     });
@@ -1605,13 +1633,14 @@ pub(crate) fn follow_repack(
         .into_response()
 }
 
-/// Starts the build in the background, for a range request that cannot wait for it.
-pub(crate) fn begin_repack(cache: std::path::PathBuf, job: Repack) {
+/// Starts the build in the background, for a range request that cannot wait for it. The handle
+/// finishes when the build has, whether or not it succeeded.
+pub(crate) fn begin_repack(cache: std::path::PathBuf, job: Repack) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if !ensure_repack(&cache, job).await {
             tracing::warn!(cache = %cache.display(), "a repackaged download could not be built");
         }
-    });
+    })
 }
 
 /// The answer for a range request that arrived while its file is still being built. Download
@@ -5709,6 +5738,46 @@ async fn effective_page_names(archive: &Archive) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_followed_repack_delivers_the_whole_finished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.cbz");
+        std::fs::write(&member, vec![7u8; 300 * 1024]).unwrap();
+        let cache = dir.path().join("tankoubon-ok.zip");
+        let job = Repack::Tankoubon {
+            tank: "TANK_follow_ok".into(),
+            members: vec![crate::tankoubon_zip::MemberSource::File {
+                title: "one".into(),
+                path: member,
+            }],
+        };
+        let response = follow_repack(cache.clone(), job, "attachment".into(), "application/zip");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a complete body");
+        assert_eq!(body.as_ref(), std::fs::read(&cache).unwrap().as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_failed_repack_ends_the_body_in_an_error_not_an_empty_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("merged-broken.zip");
+        let job = Repack::Merged {
+            archive: dir.path().join("missing.zip"),
+            blake3: None,
+            patch: dir.path().join("missing.patch.zip"),
+        };
+        let started = std::time::Instant::now();
+        let response = follow_repack(cache.clone(), job, "attachment".into(), "application/zip");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+        assert!(
+            body.is_err(),
+            "a failed build must not look like a finished download"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!cache.exists());
+    }
 
     #[test]
     fn a_thumbnail_etag_is_stable_quoted_and_payload_dependent() {

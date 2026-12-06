@@ -150,6 +150,7 @@ export function SheetTile({
   onClick,
   style,
   danger = false,
+  disabled = false,
 }: {
   children: ReactNode
   /** Font Awesome classes without the `fa ` prefix, e.g. `fa-download`. */
@@ -158,18 +159,21 @@ export function SheetTile({
   style?: CSSProperties
   /** Each theme's own destructive-button colors (`.stdbtn-danger`, as in delete confirmations). */
   danger?: boolean
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`min-w-0 cursor-pointer truncate rounded-md border-0${danger ? " stdbtn-danger" : ""}`}
+      disabled={disabled}
+      className={`min-w-0 cursor-pointer truncate rounded-md border-0 disabled:cursor-default${danger ? " stdbtn-danger" : ""}`}
       // A neutral tint reads on every theme's sheet background, light or dark.
       style={{
         ...(danger ? {} : { background: "rgba(128,128,128,0.14)", color: "inherit" }),
         fontSize: 15,
         textAlign: "left",
         padding: "12px 14px",
+        ...(disabled && { opacity: 0.45 }),
         ...style,
       }}
     >

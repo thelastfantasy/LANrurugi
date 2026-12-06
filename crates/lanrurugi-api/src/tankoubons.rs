@@ -264,7 +264,7 @@ pub(crate) async fn tankoubon_zip_response(
         // immediately rather than after the whole archive — that wait is what a gateway times out
         // on.
         if range.is_some() {
-            crate::archives::begin_repack(cache.clone(), job);
+            drop(crate::archives::begin_repack(cache.clone(), job));
             if !crate::archives::wait_repack(&cache, std::time::Duration::from_secs(600)).await {
                 return Some(crate::archives::repack_pending());
             }

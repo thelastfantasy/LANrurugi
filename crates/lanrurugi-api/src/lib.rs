@@ -7,6 +7,7 @@ pub mod auth;
 pub mod auth_bridge;
 pub mod auth_context;
 pub mod authz;
+pub mod auto_update;
 pub mod bench;
 pub mod bookmarks;
 pub mod categories;
@@ -60,6 +61,7 @@ pub mod redownload_restore;
 pub mod repair;
 pub mod resources;
 pub mod revision_carryover;
+pub mod revision_check;
 pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
@@ -138,6 +140,8 @@ pub fn router() -> Router<AppState> {
         .merge(upload::router())
         .merge(search::router())
         .merge(source_lookup::router())
+        .merge(revision_check::router())
+        .merge(auto_update::router())
         .merge(revision_history::router())
         .merge(stats::router())
         .merge(opds::router())

@@ -92,6 +92,11 @@
  *
  * ## Versions
  *
+ * - **2.4.0** — {@linkcode CheckRevisions} (capability `"check_revisions"`): a download plugin can
+ *   say whether its site has a newer revision of works already in the library, which the reader's
+ *   overview and the library cards show as "a newer version exists". A metadata plugin's
+ *   `settings` no longer carries `usedateadded`: every archive now has a `date_added:` tag from
+ *   ingest, so there is nothing left for that setting to decide. Only `usedatemodified` remains.
  * - **2.3.0** — {@linkcode PluginError.settings}: an error can say it is fixed in plugin settings
  *   (this plugin's own, or its login plugin's), and the download queue links the failed row there.
  *   {@linkcode CanonicalizeSource} is now also asked by the tag editor, for metadata plugins too.
@@ -118,7 +123,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.3.0";
+export const SDK_VERSION = "2.4.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -248,7 +253,8 @@ export interface PluginInfoResult {
   data_version?: number;
   /** Optional calls this plugin answers, declared rather than detected. `"refresh_sources"`: exports
    * `refreshSources(args)`, which takes the discovery criteria plus `sources: string[]` and returns a
-   * {@linkcode DiscoveryResult} for just those works, read without paging a listing. */
+   * {@linkcode DiscoveryResult} for just those works, read without paging a listing.
+   * `"check_revisions"` (download plugins): exports {@linkcode CheckRevisions}. */
   capabilities?: string[];
   /** Host-computed arguments this plugin's calls need, by name. A plugin runs without storage
    * access, so anything it needs from the library has to be handed to it — but naming it here is
@@ -493,6 +499,42 @@ export interface VersionHistoryEntry {
    * which to believe. */
   posted_at: string;
 }
+
+/** What {@linkcode CheckRevisions} is asked about. */
+export interface CheckRevisionsArgs {
+  /** Sources of works the library holds, each as this plugin's own {@linkcode canonicalizeSource}
+   * wrote it (a `version_history` entry or a `source:` tag). At most a few hundred per call. */
+  sources: string[];
+}
+
+/** {@linkcode CheckRevisions}'s answer for one asked source. */
+export interface RevisionCheck {
+  /** The asked source, exactly as given: the host matches answers to questions by it. */
+  source: string;
+  /** The site's newest revision of the same work, normalized like every other source; `null` when
+   * the asked source already is the newest (or the site has no revisions of it). */
+  newest: string | null;
+  /** ISO 8601 time the newest revision was posted, when known. */
+  newest_posted_at?: string;
+  /** The newest revision's title on the site, when known; shown so a reader can tell the versions
+   * apart. */
+  newest_title?: string;
+  /** Set instead of `newest` when the site could not answer for this source (signed out, removed,
+   * a challenge page). The host shows nothing then: "could not tell" is never "up to date". */
+  error?: string;
+}
+
+/** Whether the site has a newer revision of works the library already holds. Optional; a plugin
+ * that exports it lists `"check_revisions"` in {@linkcode PluginInfoResult.capabilities}.
+ *
+ * Asked on demand (opening an archive, a page of library results), never on a schedule, so it
+ * should be cheap: batch the lookups the site allows and pace them the way the site asks. It only
+ * reports what the site says; whether that newer revision is already in the library, and what to
+ * show, is decided by the host. Return one {@linkcode RevisionCheck} per asked source.
+ *
+ * Declare it as `export async function checkRevisions(args: CheckRevisionsArgs): Promise<{ results:
+ * RevisionCheck[] }>`. */
+export type CheckRevisions = (args: CheckRevisionsArgs) => Promise<{ results: RevisionCheck[] }>;
 
 /** What a subscription is looking for, handed to {@linkcode discover} (issue #55).
  *

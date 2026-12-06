@@ -12,6 +12,7 @@ import { Modal, Tooltip } from "@/components/common-ui/Display"
 import { Checkbox, CheckboxField } from "@/components/common-ui/Form"
 import { confirmDialog } from "@/dialog"
 import { copyWithToast } from "@/lib/clipboard"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { formatBytes } from "@/lib/formatBytes"
 import { routes } from "@/lib/routes"
 import { ICON_BUTTON_STYLE } from "@/pages/Upload/shared"
@@ -276,5 +277,5 @@ function sizeText(t: TFn, a: DamagedArchive): string {
 /** When it was first known broken: the self-heal failure, else the scan that found it. */
 function detectedAt(a: DamagedArchive): string | null {
   const secs = a.heal_failed_at ?? a.finding?.checked_at
-  return secs ? new Date(secs * 1000).toLocaleString() : null
+  return secs ? formatDateTime(fromSeconds(secs)) : null
 }

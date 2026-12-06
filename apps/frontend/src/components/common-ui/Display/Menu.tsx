@@ -1,5 +1,6 @@
+import { ContextMenu as BaseContextMenu } from "@base-ui/react/context-menu"
 import { Menu as BaseMenu } from "@base-ui/react/menu"
-import { type ComponentProps, type ReactNode, useCallback, useRef } from "react"
+import { type ComponentProps, type CSSProperties, type ReactNode, useCallback, useRef } from "react"
 
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import { FLOATING_POPUP_SHADOW, FLOATING_POPUP_TRANSITION_CLASSES, Z_OVERLAY_CONTENT } from "@/theme"
@@ -70,6 +71,35 @@ export function Menu({
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
+  )
+}
+
+/** A right-click menu over `children`, which render inside the trigger element (given `className`
+ * and `style`). Filled with the same {@link MenuItem}/{@link MenuSeparator} as a {@link Menu}. Base
+ * UI also opens it on a touch long press; a phone-width caller that wants a bottom sheet instead
+ * renders without it. */
+export function ContextMenu({
+  menu,
+  children,
+  className,
+  style,
+}: {
+  menu: ReactNode
+  children: ReactNode
+  className?: string
+  style?: CSSProperties
+}) {
+  return (
+    <BaseContextMenu.Root>
+      <BaseContextMenu.Trigger className={className} style={style}>
+        {children}
+      </BaseContextMenu.Trigger>
+      <BaseContextMenu.Portal>
+        <BaseContextMenu.Positioner className="outline-none" style={{ zIndex: Z_OVERLAY_CONTENT }}>
+          <MenuSurface>{menu}</MenuSurface>
+        </BaseContextMenu.Positioner>
+      </BaseContextMenu.Portal>
+    </BaseContextMenu.Root>
   )
 }
 

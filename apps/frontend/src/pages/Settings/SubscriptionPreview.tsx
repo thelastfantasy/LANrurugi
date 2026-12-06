@@ -10,6 +10,7 @@ import { DateTimeStack } from "@/components/Display"
 import { TagTable } from "@/components/Display/TagTable"
 import { useIsNarrowViewport } from "@/hooks"
 import { useLanguageOrder } from "@/i18n/useLanguageOrder"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { ICON_BUTTON_STYLE } from "@/pages/Upload/shared"
 
 import { CandidateTitleLink } from "./CandidateTitleLink"
@@ -210,7 +211,7 @@ export function PostedCell({ postedAt }: { postedAt?: number | null }) {
     <span className="preview-posted">
       {postedAt != null ? (
         narrow ? (
-          new Date(postedAt * 1000).toLocaleString()
+          formatDateTime(fromSeconds(postedAt))
         ) : (
           <DateTimeStack epochSeconds={postedAt} />
         )

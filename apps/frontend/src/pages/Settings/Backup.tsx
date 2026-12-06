@@ -28,6 +28,7 @@ import { Button, IconButton, NumberInput, Switch } from "@/components/common-ui/
 import { Tabs } from "@/components/common-ui/Tabs"
 import { choiceDialog, confirmDialog, typedConfirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
+import { formatDateTime, formatDateTimeWithWeekday, fromSeconds } from "@/lib/dateFormat"
 import { absoluteTimestamp, formatRelativeTime } from "@/lib/relativeTime"
 import { routes } from "@/lib/routes"
 import { describeCron } from "@/schedule/cronText"
@@ -127,82 +128,26 @@ function parsePlanSettings(text: string | undefined): BackupScheduleItem[] | nul
   }
 }
 
-/** `HH:mm:ss` in the reader's own timezone — the live timer's start/end labels. */
-function formatClock(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-
-/** `YYYY-MM-DD HH:mm:ss` — the summary line quotes one exact instant; cards show relative time. */
-function formatDateTime(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${formatClock(date)}`
-}
-
 /** One-decimal MiB, the unit the snapshot/export sizes are shown in. */
 function formatMiB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
-/** One fire instant as the server's own timezone, with seconds (the cron has second granularity),
+/** One fire instant in the server's own timezone, with seconds (the cron has second granularity),
  *  or `null` when the server sent something unparseable. */
 function scheduleInstantLabel(value: string | null | undefined, timezone?: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  try {
-    return date.toLocaleString(undefined, {
-      timeZone: timezone || undefined,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    })
-  } catch {
-    return date.toLocaleString()
-  }
+  return formatDateTime(value, { timeZone: timezone || undefined }) || null
 }
 
-/** One upcoming run, compact: `11/30 周一 03:00`, carrying the year only when it isn't this one and
- *  the seconds only when the cron's second field asks for them. Full `YYYY/MM/DD HH:mm:ss` ten times
- *  over is a wall of numbers nobody reads. */
+/** One upcoming run: date, weekday and time in the interface language's format, with seconds only
+ *  when the cron's second field asks for them. */
 function scheduleRunLabel(
   value: string,
   timezone: string | undefined,
   showSeconds: boolean,
 ): string | null {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  try {
-    // `formatToParts`, not `format`: a locale's year is "2026年" and its date order is its own,
-    // so the parts are assembled here into one fixed `YYYY/MM/DD 周一 03:00` shape.
-    const parts = new Intl.DateTimeFormat(undefined, {
-      timeZone: timezone || undefined,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      ...(showSeconds ? { second: "2-digit" } : {}),
-      hourCycle: "h23",
-    }).formatToParts(date)
-    const get = (type: Intl.DateTimeFormatPartTypes) =>
-      parts.find((part) => part.type === type)?.value ?? ""
-    const thisYear = new Date().getFullYear()
-    const day =
-      get("year") === String(thisYear)
-        ? `${get("month")}/${get("day")}`
-        : `${get("year")}/${get("month")}/${get("day")}`
-    const time = showSeconds
-      ? `${get("hour")}:${get("minute")}:${get("second")}`
-      : `${get("hour")}:${get("minute")}`
-    return `${day} ${get("weekday")} ${time}`
-  } catch {
-    return date.toLocaleString()
-  }
+  return formatDateTimeWithWeekday(value, { timeZone: timezone || undefined, seconds: showSeconds }) || null
 }
 
 /** The alias row on one snapshot/export card. Read-only until the pencil is clicked, so a note
@@ -868,7 +813,7 @@ export function Backup() {
           <strong>{t("settings.snapshotRestoreWarnTitle")}</strong>
         </p>
         <p>{t("settings.snapshotRestoreWarnReplace", { name: entry.name })}</p>
-        <p>{t("settings.snapshotRestoreWarnCreated", { createdAt: new Date(entry.created_at).toLocaleString() })}</p>
+        <p>{t("settings.snapshotRestoreWarnCreated", { createdAt: formatDateTime(entry.created_at) })}</p>
         <ul className="dialog-warning-list">
           <li>{t("settings.snapshotRestoreWarnLose")}</li>
           <li>{t("settings.snapshotRestoreWarnLogout")}</li>
@@ -885,7 +830,7 @@ export function Backup() {
     const proceed = await confirmDialog(
       t("settings.autoSnapshotsRestoreConfirm", {
         name: entry.name,
-        createdAt: new Date(entry.created_at).toLocaleString(),
+        createdAt: formatDateTime(entry.created_at),
       }),
       true,
     )
@@ -1450,7 +1395,7 @@ export function Backup() {
             </div>
             {snapshotsQuery.data.map((snapshot) => (
               <div className="backup-records-row" key={snapshot.id}>
-                <span>{new Date(snapshot.created_at * 1000).toLocaleString()}</span>
+                <span>{formatDateTime(fromSeconds(snapshot.created_at))}</span>
                 <span className="backup-cell-summary">
                   {t("settings.importSnapshotsContentsSummary", {
                     archives: snapshot.archive_count,

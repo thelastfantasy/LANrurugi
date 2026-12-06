@@ -4,6 +4,7 @@ import { useEffect } from "react"
 import { initReactI18next } from "react-i18next"
 
 import { usePublicSettings, useSettings } from "@/api/hooks"
+import { loadDateLocale } from "@/lib/dateFormat"
 import { useSession } from "@/session/SessionProvider"
 
 /** Each language is its own chunk, fetched when it is first used: bundling all fourteen put about
@@ -23,8 +24,10 @@ const localeBackend = {
       callback(null, {})
       return
     }
-    load().then(
-      (module) => callback(null, module.default),
+    // The language's date formats come with its strings, so the switch never shows one without
+    // the other.
+    Promise.all([load(), loadDateLocale(language)]).then(
+      ([module]) => callback(null, module.default),
       (error: unknown) => callback(error, false),
     )
   },

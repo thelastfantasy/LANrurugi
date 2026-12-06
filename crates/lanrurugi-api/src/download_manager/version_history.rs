@@ -94,7 +94,7 @@ pub fn classify(
 /// Parses an ISO 8601 timestamp into epoch seconds. Accepts the offset-bearing and `Z` forms
 /// `chrono` handles natively, plus a bare `YYYY-MM-DDTHH:MM:SS` (read as UTC) — real plugins
 /// converting from a unix-seconds field produce one of these.
-fn parse_posted_at(raw: &str) -> Option<i64> {
+pub(crate) fn parse_posted_at(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
         return Some(dt.timestamp());

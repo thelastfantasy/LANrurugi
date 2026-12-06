@@ -33,6 +33,7 @@ import type {
 } from "@/api/types"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
+import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
 import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
@@ -741,6 +742,7 @@ export function ArchiveOverviewOverlay({
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
         </div>
+        {loggedIn && !isTank && <RevisionUpdateNotice archiveId={archive.arcid} />}
 
         <div id="tagContainer" className="caption caption-tags caption-reader" style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}>
           <br />

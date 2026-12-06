@@ -13,6 +13,7 @@ import {
 } from "@/api/hooks"
 import { NumberInput } from "@/components/common-ui/Form/NumberInput"
 import { CollapsibleSection } from "@/components/Display"
+import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { FONT_SIZE_SM } from "@/theme"
 
 import { DamagedArchivesModal } from "./DamagedArchivesModal"
@@ -80,7 +81,7 @@ export function ArchiveFilesSection({
               ? t("settings.integrityScanProgress", { done: running.done, total: running.total })
               : lastRun
                 ? t(lastRun.cancelled ? "settings.integrityLastRunStopped" : "settings.integrityLastRun", {
-                    when: new Date(lastRun.finished_at * 1000).toLocaleString(),
+                    when: formatDateTime(fromSeconds(lastRun.finished_at)),
                     checked: lastRun.checked,
                     damaged: lastRun.damaged,
                   })

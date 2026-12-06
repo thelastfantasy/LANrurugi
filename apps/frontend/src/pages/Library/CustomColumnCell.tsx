@@ -1,7 +1,7 @@
 import { useSettings } from "@/api/hooks"
 import { isPlainLinkClick } from "@/components/common-ui/Link"
 import { useCustomColumnNamespace } from "@/hooks/useCustomColumnNamespace"
-import { buildSearchToken, formatTimestampForDisplay, getTagSearchURL, tagValueForSearch } from "@/lib/tagFormat"
+import { buildSearchToken, formatTimestampLocalized, getTagSearchURL, tagValueForSearch } from "@/lib/tagFormat"
 
 export function CustomColumnCell({
   index,
@@ -19,7 +19,7 @@ export function CustomColumnCell({
   return (
     <td className={`customheader${index} itd`} style={{ textAlign: "left" }}>
       {matches.map((raw, i) => {
-        const text = isDate ? formatTimestampForDisplay(raw, timezone) : namespace === "source" ? raw : raw.replace(/\b./g, (c) => c.toUpperCase())
+        const text = isDate ? formatTimestampLocalized(raw, timezone) : namespace === "source" ? raw : raw.replace(/\b./g, (c) => c.toUpperCase())
         return (
           <span key={i}>
             <a

@@ -1,0 +1,69 @@
+# Revision check (`crates/lanrurugi-api/src/revision_check.rs`): whether the source site has a newer
+# revision of archives the library holds. Asks the site on demand through a download plugin that
+# declares the `check_revisions` capability; guests cannot call it (POST, not in their allow list).
+"/api/archives/check_updates":
+  post:
+    summary: Check archives for a newer revision on their source site
+    description: |
+      Each archive is checked through one source: the newest revision its version chain records,
+      else its first `source:` tag that a checking plugin covers. Answers are cached in memory for
+      an hour (failures for five minutes), so repeated calls do not re-ask the site.
+
+      `updates` has an entry only for archives with a checkable source. `state` is `current`,
+      `outdated` (the site has a newer revision the library does not hold), `newer_in_library`
+      (it does, as `newer_archive`) or `unknown` (the site could not answer — never read it as up to
+      date). `newest.url` with `plugin` is what to add to the download queue to fetch the newer
+      revision; the download plugin's overwrite policy then decides what happens to this archive.
+    tags: [revision_check]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                maxItems: 100
+                items: { type: string }
+    responses:
+      "200":
+        description: One entry per checkable archive.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [check_updates] }
+                success: { type: integer }
+                updates:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    required: [state, checked_source, plugin]
+                    properties:
+                      state: { type: string, enum: [current, outdated, newer_in_library, unknown] }
+                      checked_source: { type: string }
+                      plugin: { type: string, description: The download plugin that answered. }
+                      newest:
+                        type: object
+                        properties:
+                          source: { type: string }
+                          url: { type: string }
+                          posted_at: { type: [string, "null"] }
+                          title: { type: [string, "null"] }
+                      newer_archive: { type: string }
+      "400": { description: More than 100 ids. }
+"/api/archives/{id}/revisions":
+  get:
+    summary: Every revision of an archive's work
+    description: |
+      The archive's own version chain (recorded when it was downloaded), newest first, each row
+      `{source, posted_at, in_library, archives}` with the library's archives for that revision
+      (`in_library`, `recycled` or `deleted`, when added and how they left). Empty when the archive
+      has no chain. A revision the site posted after the download is not in the chain; ask
+      `POST /api/archives/check_updates` for that.
+    tags: [revision_check]
+    responses:
+      "200": { description: The rows. }
