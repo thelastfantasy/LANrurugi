@@ -211,6 +211,14 @@ async fn load(state: &AppState, id: &str) -> Option<AutoUpdate> {
     serde_json::from_str(&raw?).ok()
 }
 
+/// Whether `item_id` is the download an auto-update queued and is waiting on.
+pub(crate) async fn is_pending_item(state: &AppState, item_id: &str) -> bool {
+    load_all(state)
+        .await
+        .iter()
+        .any(|entry| entry.pending_item.as_deref() == Some(item_id))
+}
+
 async fn save(state: &AppState, entry: &AutoUpdate) {
     let Ok(mut conn) = state.redis.config.get().await else {
         return;

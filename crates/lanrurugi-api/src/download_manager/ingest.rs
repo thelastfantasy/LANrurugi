@@ -299,13 +299,23 @@ pub(crate) async fn record_ingest_result(
         }
     };
     base.insert("filename".to_string(), json!(filename));
+    let scheduler = match auth {
+        None if source == "download" => {
+            started_by_scheduler(state, base.get("queue_item_id").and_then(Value::as_str)).await
+        }
+        _ => None,
+    };
+    let actor = || match scheduler {
+        Some(subsystem) => crate::activity::IngestActor::Automatic(subsystem),
+        None => crate::activity::IngestActor::Manual(auth),
+    };
     match &result {
         Ok(ingested) => {
             base.insert("archive_id".to_string(), json!(ingested.archive_id));
             base.insert("is_new".to_string(), json!(ingested.is_new));
             let entry = crate::activity::record_archive_ingest(
                 state,
-                crate::activity::IngestActor::Manual(auth),
+                actor(),
                 source,
                 filename,
                 Outcome::Success,
@@ -320,7 +330,7 @@ pub(crate) async fn record_ingest_result(
         Err(e) => {
             crate::activity::record_archive_ingest(
                 state,
-                crate::activity::IngestActor::Manual(auth),
+                actor(),
                 source,
                 filename,
                 Outcome::Failure {
@@ -333,6 +343,25 @@ pub(crate) async fn record_ingest_result(
         }
     }
     result
+}
+
+/// What started a download no one was logged in for: a subscription or an archive's auto-update.
+async fn started_by_scheduler(
+    state: &AppState,
+    queue_item_id: Option<&str>,
+) -> Option<&'static str> {
+    let item = state
+        .download_queue
+        .get(queue_item_id?)
+        .await
+        .ok()
+        .flatten()?;
+    if item.subscription_id.is_some() {
+        return Some("subscription");
+    }
+    crate::auto_update::is_pending_item(state, &item.id)
+        .await
+        .then_some("auto_update")
 }
 
 /// `overwrite: false` preserves this function's original behavior for a `ContentHash` collision

@@ -1833,6 +1833,7 @@
   "activity.actionType.auto_update.start": "檔案自動更新開始",
   "activity.actionType.auto_update.finish": "檔案自動更新結束",
   "activity.systemActor.auto_update": "檔案自動更新",
+  "activity.systemActor.subscription": "訂閱（自動）",
   "activity.autoUpdate.archive": "檔案",
   "activity.autoUpdate.newest": "站點上的新版本",
   "activity.autoUpdate.posted": "發布於 {{date}}",
