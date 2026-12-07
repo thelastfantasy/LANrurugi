@@ -258,6 +258,13 @@ pub fn build_app(
             lanrurugi_api::trace_context::capture_request_trace,
         ))
         .layer(sentry_tower::SentryHttpLayer::new().enable_transaction())
+        // A hub per request, outside the HTTP layer as `sentry_tower` requires: that layer adds an
+        // event processor holding a copy of the request's headers to the *current* scope on every
+        // request and never removes it, so without its own hub each request left one behind on
+        // the worker thread's scope (memory grew ~4 MiB/hour on the NAS, and with every request).
+        .layer(sentry_tower::NewSentryLayer::<
+            axum::http::Request<axum::body::Body>,
+        >::new_from_top())
         .layer(TraceLayer::new_for_http())
 }
 
