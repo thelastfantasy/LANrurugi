@@ -52,8 +52,9 @@ function OverviewThumbnail({ src, alt, cropLong }: { src: string; alt: string | 
         alt={alt}
         src={src}
         // `objectPosition` overrides legacy's `div.id3:not(.nocrop) img { object-position: left top }`,
-        // which pinned every letterboxed thumbnail to the cell's corner.
-        style={{ display: "block", width: "100%", maxWidth: "none", height: "100%", maxHeight: "none", objectFit: crop ? "cover" : "contain", objectPosition: crop ? "center top" : "center", ...(loaded ? undefined : { visibility: "hidden" }) }}
+        // which pinned every letterboxed thumbnail to the cell's left corner; pages of different
+        // heights in one row line up along their top edge.
+        style={{ display: "block", width: "100%", maxWidth: "none", height: "100%", maxHeight: "none", objectFit: crop ? "cover" : "contain", objectPosition: "center top", ...(loaded ? undefined : { visibility: "hidden" }) }}
         onLoad={(e) => {
           const img = e.currentTarget
           setLong(img.naturalWidth > 0 && img.naturalHeight / img.naturalWidth > MAX_ROW_ASPECT)
@@ -165,6 +166,7 @@ export function PageGridCell({
   onOpenLightbox,
   isTank,
   isPatch = false,
+  isChanged = false,
   chapterNames,
   pageLabels,
   toc = [],
@@ -189,6 +191,8 @@ export function PageGridCell({
   onOpenLightbox: (page: number) => void
   /** True when this page came from a `.patch.zip` — gets a distinct green-tinted background. */
   isPatch?: boolean
+  /** Marked as changed by the revision update (the overview's highlight toggle). */
+  isChanged?: boolean
   /** Set only when this page starts a chapter — painted top-left, always visible (unlike the
    * hover-only page-number label and action icons, a chapter start is worth seeing at a glance). */
   chapterNames?: string[]
@@ -246,7 +250,7 @@ export function PageGridCell({
       onClick={() => onSelectPage(page)}
     >
       <div
-        className={`id3 quick-thumbnail${isPatch ? " patch" : ""}`}
+        className={`id3 quick-thumbnail${isPatch ? " patch" : ""}${isChanged ? " overview-page-changed" : ""}`}
         data-stamped={isStamped || undefined}
         style={{
           position: "relative",

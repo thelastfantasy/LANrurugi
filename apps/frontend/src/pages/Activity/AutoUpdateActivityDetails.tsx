@@ -10,7 +10,19 @@ import { formatDate, formatDateTime } from "@/lib/dateFormat"
 import { routes } from "@/lib/routes"
 import { FONT_SIZE_SM } from "@/theme"
 
-export const AUTO_UPDATE_ACTION_TYPES = new Set(["auto_update.start", "auto_update.finish"])
+export const AUTO_UPDATE_ACTION_TYPES = new Set([
+  "auto_update.start",
+  "auto_update.finish",
+  "auto_update.set",
+  "auto_update.off",
+])
+
+function scheduleOf(value: unknown): { at: string; every_hours: number } | null {
+  if (!isRecord(value)) return null
+  const at = str(value.at)
+  const every = num(value.every_hours)
+  return at && every ? { at, every_hours: every } : null
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -61,6 +73,15 @@ export function AutoUpdateActivityDetails({ entry }: { entry: ActivityEntry }) {
   const rows: [string, ReactNode][] = []
   const add = (label: string, value: ReactNode) => {
     if (value !== undefined && value !== null && value !== "") rows.push([label, value])
+  }
+
+  // Turning it on, changing it or turning it off: the schedule before and after.
+  if (entry.action_type === "auto_update.set" || entry.action_type === "auto_update.off") {
+    const before = scheduleOf(entry.before)
+    const now = scheduleOf(entry.after)
+    if (before) add(t("activity.autoUpdate.previousSchedule"), scheduleLabel(before))
+    if (now) add(t("activity.autoUpdate.schedule"), scheduleLabel(now))
+    return <Rows rows={rows} />
   }
 
   const archiveId = str(after.auto_update)

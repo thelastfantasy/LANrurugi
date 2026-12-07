@@ -67,3 +67,16 @@
     tags: [revision_check]
     responses:
       "200": { description: The rows. }
+"/api/archives/{id}/revision-diff":
+  get:
+    summary: Pages a newer revision changed
+    description: |
+      For an archive that replaced an older revision of the same work: `diff` is
+      `{from, from_title, from_pages, pages, changed, removed, at}`, where `changed` lists this
+      archive's 1-based pages with no byte-identical page (SHA-1 of the file) in the old revision,
+      whatever their names or order, and `removed` counts the old revision's pages with none here.
+      Taken when the replacement happens; `null` for an archive that replaced nothing, a book, or
+      one replaced before this was recorded.
+    tags: [revision_check]
+    responses:
+      "200": { description: "`diff`, or `null`." }

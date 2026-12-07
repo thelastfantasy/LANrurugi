@@ -1184,6 +1184,20 @@ export interface ArchiveUpdate {
   newer_archive?: string
 }
 
+/** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */
+export interface RevisionDiff {
+  from: string
+  from_title: string
+  from_pages: number
+  pages: number
+  /** 1-based pages with no byte-identical page in the old revision, whatever their name or order. */
+  changed: number[]
+  /** Old pages with no byte-identical page in this revision. */
+  removed: number
+  /** Unix seconds. */
+  at: number
+}
+
 /** An archive's automatic update (`/archives/{id}/auto-update`, `/auto-updates`). */
 export interface AutoUpdate {
   archive_id: string

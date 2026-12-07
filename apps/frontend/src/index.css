@@ -1506,6 +1506,12 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   /* Fit-height gives the page this frame's whole content box; legacy's 5px bottom padding was
      only a strip of empty margin under it. */
   padding-bottom: 0;
+  /* Headless shows the page alone: the theme's panel (border, fill, rounding, shadow) is dropped,
+     so the frame's exact width while a page loads no longer shows either. */
+  border-color: transparent;
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 @media all and (max-width: 1000px) {

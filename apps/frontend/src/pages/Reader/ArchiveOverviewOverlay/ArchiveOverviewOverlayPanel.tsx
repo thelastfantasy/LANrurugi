@@ -18,6 +18,7 @@ import {
   useExecuteArchiveSplit,
   useRemoveTocEntry,
   useRemoveTocEntryForId,
+  useRevisionDiff,
   useSetArchiveThumbnail,
   useSetTankoubonThumbnail,
   useSettings,
@@ -51,6 +52,7 @@ import { chapterIdentifierFromTitle, displayTocName, isReservedTocIdentifier } f
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
+import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
 import { MAX_ROW_ASPECT, PageGridCell } from "./PageGridCell"
@@ -342,6 +344,12 @@ export function ArchiveOverviewOverlay({
   // Tankoubon mode merges stamped pages across members, converted to global page numbers.
   const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
+  // Pages this revision changed against the one it replaced, by file content (names and order
+  // ignored, so a gallery that renamed everything shows only its real additions).
+  const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
+  const changedPageSet = useMemo(() => new Set(revisionDiff?.changed ?? []), [revisionDiff])
+  const [filterChanged, setFilterChanged] = useState(false)
+  const [highlightChanged, setHighlightChanged] = useState(false)
   const [removeTocMenuAt, setRemoveTocMenuAt] = useState<DOMRect | null>(null)
   const [editTocMenuAt, setEditTocMenuAt] = useState<DOMRect | null>(null)
   const [lightboxPage, setLightboxPage] = useState<number | null>(null)
@@ -1313,6 +1321,32 @@ export function ArchiveOverviewOverlay({
                 }}
               />
             )}
+            {revisionDiff && (
+              <a
+                className={`fas fa-code-compare${filterChanged ? " toggled" : ""}`}
+                id="filter-changed"
+                href="#"
+                style={{ padding: 8, fontSize: 14 }}
+                title={t("reader.filterChangedPages", { count: revisionDiff.changed.length }) ?? undefined}
+                onClick={(e) => {
+                  e.preventDefault()
+                  setFilterChanged((v) => !v)
+                }}
+              />
+            )}
+            {revisionDiff && (
+              <a
+                className={`fas fa-highlighter${highlightChanged ? " toggled" : ""}`}
+                id="highlight-changed"
+                href="#"
+                style={{ padding: 8, fontSize: 14 }}
+                title={t("reader.highlightChangedPages", { count: revisionDiff.changed.length }) ?? undefined}
+                onClick={(e) => {
+                  e.preventDefault()
+                  setHighlightChanged((v) => !v)
+                }}
+              />
+            )}
           </div>
           <h2 className="ih">{chapters ? t("reader.chapters") : t("reader.pages")}</h2>
           <div className="chapter-selector" style={{ paddingRight: 0 }}>
@@ -1380,6 +1414,14 @@ export function ArchiveOverviewOverlay({
           </div>
         </div>
 
+        {(filterChanged || highlightChanged) && revisionDiff && (
+          <div style={{ textAlign: "center", fontSize: FONT_SIZE_SM, marginBottom: 8 }}>
+            {/* Sentence spacing lives in each language's own strings: none between CJK sentences. */}
+            {t("reader.revisionDiffSummary", { pages: revisionDiff.pages, changed: revisionDiff.changed.length })}
+            {revisionDiff.removed > 0 && t("reader.revisionDiffRemoved", { removed: revisionDiff.removed })}
+            {t("reader.revisionDiffBasis")}
+          </div>
+        )}
         <div id="pages-section" className="overview-page-grid" ref={setPageGridEl}>
           {loadedTotal > 0 && loadedStart > 0 && (
             <div style={{ width: "100%", height: 3, background: "rgba(128,128,128,0.15)", marginBottom: 4 }}>
@@ -1400,6 +1442,7 @@ export function ArchiveOverviewOverlay({
             if (meta) {
               const isStamped = stampedPageSet.has(String(page))
               if (filterStamped && !isStamped) return null
+              if (filterChanged && !changedPageSet.has(page)) return null
               return (
                 <PageGridCell
                   key={page}
@@ -1416,6 +1459,7 @@ export function ArchiveOverviewOverlay({
                   onOpenLightbox={setLightboxPage}
                   isTank={isTank}
                   isPatch={patchPageSet?.has(page) ?? false}
+                  isChanged={highlightChanged && changedPageSet.has(page)}
                   chapterNames={chapterNameByPage.get(page)}
                   pageLabels={
                     showPageLabels ? { fileName: meta.name ?? undefined, chapters: owningChapterNames(page) } : undefined

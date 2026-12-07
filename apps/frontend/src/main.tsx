@@ -16,6 +16,7 @@ import {
   installImageFormatSupportCookie,
 } from "./lib/utils/imageFormatSupport"
 import { SessionProvider } from "./session/SessionProvider"
+import { loadLegacyStylesheets } from "./theme"
 
 // A production build reports a failed page-code fetch here before React sees it.
 window.addEventListener("vite:preloadError", (event) => {
@@ -39,7 +40,12 @@ async function bootstrap() {
   const probe = installImageFormatSupportCookie().catch(() => undefined)
   // The interface language arrives as its own chunk; a failed load still mounts the app, which
   // then shows keys rather than nothing.
-  await Promise.all([i18nReady.catch(() => undefined), firstVisit ? probe : undefined])
+  // Legacy's stylesheets are linked after this bundle's own CSS so they win same-specificity ties.
+  await Promise.all([
+    i18nReady.catch(() => undefined),
+    firstVisit ? probe : undefined,
+    loadLegacyStylesheets(),
+  ])
   void startDiagnostics()
   const root = document.getElementById("root")
   if (!root) throw new Error("missing #root element")

@@ -208,6 +208,10 @@ pub mod action_types {
     pub const AUTO_UPDATE_START: &str = "auto_update.start";
     /// Automatic: that queued download ended, `outcome` saying how.
     pub const AUTO_UPDATE_FINISH: &str = "auto_update.finish";
+    /// Manual: an archive's automatic update was turned on or its schedule changed.
+    pub const AUTO_UPDATE_SET: &str = "auto_update.set";
+    /// Manual: an archive's automatic update was turned off.
+    pub const AUTO_UPDATE_OFF: &str = "auto_update.off";
     pub const BOOKMARK_ADD: &str = "bookmark.add";
     pub const BOOKMARK_REMOVE: &str = "bookmark.remove";
     pub const BOOKMARK_RENAME: &str = "bookmark.rename";

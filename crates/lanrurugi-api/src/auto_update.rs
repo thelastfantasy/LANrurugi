@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
 
+use crate::auth_context::AuthContext;
 use crate::common::{error, ok};
 use crate::AppState;
 
@@ -318,6 +319,7 @@ async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 async fn put_one(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
     Json(body): Json<ScheduleBody>,
 ) -> Response {
     if parse_at(&body.at).is_none() {
@@ -335,12 +337,16 @@ async fn put_one(
         );
     }
     let archive_id = lanrurugi_core::ids::ArchiveId(id.clone());
-    if !matches!(state.repos.archives.get(&archive_id).await, Ok(Some(_))) {
+    let Ok(Some(archive)) = state.repos.archives.get(&archive_id).await else {
         return error(StatusCode::NOT_FOUND, "auto_update", "No such archive.");
-    }
+    };
     let tz = crate::settings::read_timezone(&state).await;
     let today = Utc::now().with_timezone(&tz).date_naive();
-    let entry = match load(&state, &id).await {
+    let previous = load(&state, &id).await;
+    let before = previous
+        .as_ref()
+        .map(|e| json!({ "at": e.at, "every_hours": e.every_hours }));
+    let entry = match previous {
         Some(mut entry) => {
             entry.at = body.at;
             entry.every_hours = body.every_hours;
@@ -369,13 +375,56 @@ async fn put_one(
         },
     };
     save(&state, &entry).await;
+    crate::activity::record_manual(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        action_types::AUTO_UPDATE_SET,
+        archive_target(&entry.archive_id, Some(archive.title)),
+        Outcome::Success,
+        before,
+        Some(json!({ "at": entry.at, "every_hours": entry.every_hours })),
+    )
+    .await;
     ok("auto_update", [("auto_update", view(&entry, &tz, None))])
 }
 
 /// `DELETE /archives/{id}/auto-update` — turn it off.
-async fn delete_one(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn delete_one(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+) -> Response {
+    let Some(previous) = load(&state, &id).await else {
+        return ok("auto_update", []);
+    };
     remove(&state, &id).await;
+    let title = state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.title);
+    crate::activity::record_manual(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        action_types::AUTO_UPDATE_OFF,
+        archive_target(&id, title),
+        Outcome::Success,
+        Some(json!({ "at": previous.at, "every_hours": previous.every_hours })),
+        None,
+    )
+    .await;
     ok("auto_update", [])
+}
+
+fn archive_target(id: &str, title: Option<String>) -> ActivityTarget {
+    ActivityTarget {
+        id: Some(id.to_string()),
+        label: title,
+        kind: Some("archive".to_string()),
+    }
 }
 
 /// Runs due automatic updates once a minute, for the life of the server.

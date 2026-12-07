@@ -63,6 +63,7 @@ pub mod repair;
 pub mod resources;
 pub mod revision_carryover;
 pub mod revision_check;
+pub mod revision_diff;
 pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
@@ -144,6 +145,7 @@ pub fn router() -> Router<AppState> {
         .merge(revision_check::router())
         .merge(auto_update::router())
         .merge(revision_history::router())
+        .merge(revision_diff::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())
