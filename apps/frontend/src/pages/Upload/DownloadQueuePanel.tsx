@@ -21,6 +21,7 @@ import { useIsNarrowViewport } from "@/hooks"
 import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
 
+import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
 import { groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
 import { ShareImportRow } from "./ShareImportRow"
@@ -58,9 +59,12 @@ export function tabByGroupFromUrl(params: URLSearchParams): Record<string, Queue
 export function DownloadQueuePanel({
   downloadPlugins,
   metadataPlugins,
+  pendingUploads = [],
 }: {
   downloadPlugins: PluginInfo[] | undefined
   metadataPlugins: PluginInfo[] | undefined
+  /** Files still uploading or waiting to, shown at the top of the "from your computer" group. */
+  pendingUploads?: PendingUpload[]
 }) {
   const { t } = useTranslation()
   const queue = useDownloadQueue()
@@ -104,8 +108,10 @@ export function DownloadQueuePanel({
       list.push(item)
       map.set(item.plugin_namespace, list)
     }
+    // The group exists while files upload even before the first of them has a queue row.
+    if (pendingUploads.length > 0 && !map.has(LOCAL_UPLOAD_NAMESPACE)) map.set(LOCAL_UPLOAD_NAMESPACE, [])
     return map
-  }, [items])
+  }, [items, pendingUploads.length])
 
   /** Which tab each group is showing. Absent = the default, `manual` — a person's own paste is what
    * they came to this page to watch, and a subscription's bulk arriving must not switch the view
@@ -476,7 +482,7 @@ export function DownloadQueuePanel({
                 icon={isLocalUpload ? "fa-upload" : isShareImport ? "fa-share-nodes" : "fa-cloud-download-alt"}
                 title={
                   <span className="queue-group-title">
-                    {`${groupTitle} (${groupItems.length})`}
+                    {`${groupTitle} (${groupItems.length + (isLocalUpload ? pendingUploads.length : 0)})`}
                     {transferringCount > 0 && (
                       <span
                         style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginLeft: 8 }}
@@ -563,6 +569,8 @@ export function DownloadQueuePanel({
                   className="queue-items-scroll"
                   style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
                 >
+                  {isLocalUpload &&
+                    pendingUploads.map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
                   {shown.map((item) =>
                   item.origin === "share_import" ? (
                     <ShareImportRow key={item.id} item={item} job={item.job_id ? jobById.get(item.job_id) : undefined} />

@@ -1470,6 +1470,15 @@ pub(crate) async fn get_computed_tagrules(state: &AppState) -> Option<String> {
     tag_rules_text(&fields)
 }
 
+/// The `tagrules` text whether or not `tagruleson` is set: the batch drawer's "apply tag rules"
+/// is an explicit request, which the switch (for plugins and ingest) does not govern.
+pub(crate) async fn configured_tagrules(state: &AppState) -> String {
+    read_config_fields(state)
+        .await
+        .and_then(|fields| fields.get("tagrules").cloned())
+        .unwrap_or_else(|| crate::settings::default_tagrules().to_string())
+}
+
 fn tag_rules_text(fields: &std::collections::HashMap<String, String>) -> Option<String> {
     let enabled = fields.get("tagruleson").map(|v| v != "0").unwrap_or(true);
     if !enabled {

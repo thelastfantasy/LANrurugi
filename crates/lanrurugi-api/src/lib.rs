@@ -148,6 +148,7 @@ pub fn router() -> Router<AppState> {
         .merge(revision_history::router())
         .merge(revision_diff::router())
         .merge(version_chains::router())
+        .merge(tag_rules::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())

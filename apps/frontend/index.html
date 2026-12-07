@@ -61,6 +61,14 @@
         link.href = '/legacy/themes/' + theme
         document.head.appendChild(link)
         document.documentElement.dataset.theme = theme
+        // The site title from the last visit, when the server did not write one into this page
+        // (the dev server never does): a reloaded tab then shows it instead of the bare default.
+        try {
+          var siteTitle = localStorage.getItem('lrrHtmlTitle')
+          if (siteTitle && document.title === 'LANrurugi') document.title = siteTitle
+        } catch (e) {
+          // Storage unavailable: the default title stays until Settings loads.
+        }
       })()
     </script>
   </head>

@@ -1,7 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query"
 import type { TFunction } from "i18next"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { IconType } from "react-icons"
+import { FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTags } from "react-icons/fa6"
 
 import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
 import {
@@ -11,6 +13,7 @@ import {
   usePlugins,
   useSetAutoUpdate,
   useSettings,
+  useStats,
 } from "@/api/hooks"
 import type {
   ArchiveMetadata,
@@ -18,8 +21,9 @@ import type {
   VersionChainResult,
   VersionChainSummary,
 } from "@/api/types"
-import { CheckboxField, Input, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { CheckboxField, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
 import { Link } from "@/components/common-ui/Link"
+import { TagInput } from "@/components/Form"
 import { invalidateLibraryData } from "@/CrossTabSync"
 import { choiceDialog, confirmDialog } from "@/dialog"
 import { postDataChange } from "@/lib/crossTabData"
@@ -32,7 +36,7 @@ import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addcat" | "chains"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -167,12 +171,38 @@ export function useBatchActions(
       await fetch(`/api/archives/${id}/isnew`, { method: "DELETE" })
     })
 
-  const addTag = (tag: string) =>
+  /** Adds `newTags` (comma-separated) to every archive, skipping any it already carries. */
+  const addTags = (newTags: string) =>
     eachArchive(async (id) => {
       const archive = await fetchArchive(id)
-      const tags = [archive.tags, tag].filter(Boolean).join(", ")
+      const have = archive.tags.split(",").map((tg) => tg.trim()).filter(Boolean)
+      const lower = new Set(have.map((tg) => tg.toLowerCase()))
+      const extra = newTags
+        .split(",")
+        .map((tg) => tg.trim())
+        .filter((tg) => tg && !lower.has(tg.toLowerCase()))
+      if (extra.length === 0) return
+      const tags = [...have, ...extra].join(", ")
       await fetch(`/api/archives/${id}/metadata?${new URLSearchParams({ tags })}`, { method: "PUT" })
     })
+
+  /** Legacy's "apply tag rules": the configured rules rewrite each archive's tags; an archive they
+   *  leave unchanged is not written. */
+  async function applyTagRules() {
+    let changed = 0
+    await eachArchive(async (id) => {
+      const archive = await fetchArchive(id)
+      const { tags } = await sendJson<{ tags: string }>("POST", "/tag-rules/apply", { tags: archive.tags })
+      const normalize = (value: string) =>
+        value.split(",").map((tg) => tg.trim()).filter(Boolean).join(",")
+      if (normalize(tags) === normalize(archive.tags)) return
+      await fetch(`/api/archives/${id}/metadata?${new URLSearchParams({ tags })}`, { method: "PUT" })
+      changed += 1
+    })
+    const text = t("batch.tagRulesSummary", { changed, total: archiveIds.length })
+    setStatus(text)
+    toast({ text, icon: "success" })
+  }
 
   const addToCategory = (categoryId: string) =>
     eachArchive(async (id) => {
@@ -293,7 +323,8 @@ export function useBatchActions(
     plugins: plugins.data,
     scrape,
     clearNewFlag,
-    addTag,
+    addTags,
+    applyTagRules,
     addToCategory,
     deleteSelected,
   }
@@ -304,6 +335,9 @@ export function useBatchActions(
 export function BatchOperations({ actions }: { actions: BatchActions }) {
   const { t } = useTranslation()
   const categories = useCategories()
+  const settings = useSettings()
+  const stats = useStats(2)
+  const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
   const { busy, status, archiveCount } = actions
 
   const [operation, setOperation] = useState<Operation>("plugin")
@@ -317,7 +351,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     archiveCount > 0 &&
     (operation === "plugin"
       ? scrapeMode === "auto" || Boolean(pluginNamespace)
-      : operation === "tagrules"
+      : operation === "addtags"
         ? Boolean(tagToAdd.trim())
         : operation === "addcat"
           ? Boolean(categoryTarget)
@@ -328,16 +362,28 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "clearnew") return actions.clearNewFlag()
     if (operation === "addcat") return actions.addToCategory(categoryTarget)
     if (operation === "chains") return actions.checkVersionChains()
-    await actions.addTag(tagToAdd)
+    if (operation === "tagrules") return actions.applyTagRules()
+    await actions.addTags(tagToAdd)
     setTagToAdd("")
   }
 
-  const operations: { value: Operation; label: string }[] = [
-    { value: "plugin", label: `🧩 ${t("batch.scrapeMetadata")}` },
-    { value: "clearnew", label: `🆕 ${t("batch.removeNewFlag")}` },
-    { value: "tagrules", label: `📏 ${t("batch.applyTagRules")}` },
-    { value: "addcat", label: `📚 ${t("batch.addToCategory")}` },
-    { value: "chains", label: `🔗 ${t("batch.checkVersionChains")}` },
+  // Icons rather than emoji: emoji glyphs differ in width from font to font, so the labels after
+  // them did not line up; every icon here sits in the same fixed-width box.
+  const opLabel = (Icon: IconType, text: string) => (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <span style={{ display: "inline-flex", justifyContent: "center", width: "1.25em", flex: "0 0 auto" }}>
+        <Icon aria-hidden="true" />
+      </span>
+      {text}
+    </span>
+  )
+  const operations: { value: Operation; label: ReactNode }[] = [
+    { value: "plugin", label: opLabel(FaPuzzlePiece, t("batch.scrapeMetadata")) },
+    { value: "clearnew", label: opLabel(FaEraser, t("batch.removeNewFlag")) },
+    { value: "addtags", label: opLabel(FaTags, t("batch.addTags")) },
+    { value: "tagrules", label: opLabel(FaRuler, t("batch.applyTagRules")) },
+    { value: "addcat", label: opLabel(FaFolderPlus, t("batch.addToCategory")) },
+    { value: "chains", label: opLabel(FaLink, t("batch.checkVersionChains")) },
   ]
 
   return (
@@ -394,13 +440,23 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
       )}
       {operation === "clearnew" && <p className="batch-ops-note">{t("batch.thisRemovesTheNewFlag")}</p>}
       {operation === "chains" && <p className="batch-ops-hint">{t("batch.checkVersionChainsHelp")}</p>}
+      {operation === "addtags" && (
+        <>
+          <TagInput value={tagToAdd} onChange={setTagToAdd} suggestions={tagSuggestions} timezone={settings.data?.timezone} />
+          <p className="batch-ops-hint">{t("batch.addTagsHelp")}</p>
+        </>
+      )}
       {operation === "tagrules" && (
-        <Input
-          value={tagToAdd}
-          onValueChange={(v) => setTagToAdd(v)}
-          placeholder={t("common.tags") ?? undefined}
-          style={CONTROL}
-        />
+        <>
+          <p className="batch-ops-hint">{t("batch.tagRulesHelp")}</p>
+          <textarea
+            className="stdinput"
+            readOnly
+            value={settings.data?.tagrules ?? ""}
+            style={{ width: "100%", height: 160, boxSizing: "border-box", maxWidth: "none" }}
+          />
+          <Link to={routes.settings("tags-thumbnails")}>{t("batch.editTagRules")}</Link>
+        </>
       )}
       {operation === "addcat" && (
         <Select
