@@ -1384,6 +1384,7 @@ export function Reader() {
   /** Sizing for that placeholder, in the fit mode currently selected. */
   // Paged mode only: infinite scroll never loads the paged image, so the row would stay up for
   // good, spanning the margins and swallowing their clicks.
+  const placeholderWidth = `calc(${fitHeightPx !== null ? `${fitHeightPx}px` : "90vh"} * ${placeholderDims.width / placeholderDims.height})`;
   const placeholderStyle: React.CSSProperties | null =
     readerSettings.infiniteScroll || mainReady[spread.left]
     ? null
@@ -1391,7 +1392,8 @@ export function Reader() {
         ? {
             height: fitHeightPx !== null ? `${fitHeightPx}px` : "90vh",
             aspectRatio: `${placeholderDims.width} / ${placeholderDims.height}`,
-            width: "fit-content",
+            // The width spelled out: `fit-content` of an empty box is 0.
+            width: placeholderWidth,
             maxWidth: "100%",
             margin: "0 auto",
           }
@@ -3671,8 +3673,11 @@ export function Reader() {
     // overflowed by a few pixels.
     if (!isMobileToolbarViewport) {
       outerStyle.width = "fit-content";
-      // Headless has no toolbar to make room for.
+      // Headless has no toolbar to make room for, but until the page decodes nothing in the frame
+      // has a width (the placeholder row is absolutely positioned), so it is held at the incoming
+      // page's width; otherwise it collapsed to a sliver while the image loaded.
       if (!headless) outerStyle.minWidth = "min(800px, 100%)";
+      else if (placeholderStyle) outerStyle.minWidth = `min(${placeholderWidth}, 100%)`;
     }
   } else if (readerSettings.fitMode === FIT_MODE.FIT_WIDTH) {
     imageStyle.width = "100%";

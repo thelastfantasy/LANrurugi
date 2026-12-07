@@ -3207,6 +3207,19 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                             )
                             .await;
+                            // Both files still exist only now: which pages the new revision
+                            // changed, for the overview's filter.
+                            let diff = match ids.first() {
+                                Some(new_id) => {
+                                    crate::revision_diff::compute(
+                                        &state_for_task,
+                                        &lanrurugi_core::ids::ArchiveId(superseded.clone()),
+                                        &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                    )
+                                    .await
+                                }
+                                None => None,
+                            };
                             // The newer revision takes its tankoubon slots first: the delete
                             // below would otherwise drop the member (or a tank it alone was in).
                             if let Some(new_id) = ids.first() {
@@ -3252,6 +3265,12 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         replaced_by = ?ids,
                                         "removed archive superseded by a newer revision"
                                     );
+                                    crate::revision_diff::remove(&state_for_task, &superseded)
+                                        .await;
+                                    if let (Some(diff), Some(new_id)) = (&diff, ids.first()) {
+                                        crate::revision_diff::save(&state_for_task, new_id, diff)
+                                            .await;
+                                    }
                                     if let Some(new_revision) = &new_revision {
                                         crate::deletions::note_replacement(
                                             &state_for_task,

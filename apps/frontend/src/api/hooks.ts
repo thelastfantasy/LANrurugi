@@ -93,6 +93,7 @@ import type {
   RestoreBackupResponse,
   RestoreDeletionResponse,
   RestoreResult,
+  RevisionDiff,
   SafetyPasswordStatus,
   SearchResponse,
   ServerInfo,
@@ -2465,6 +2466,18 @@ export function useAutoUpdates() {
   return useQuery({
     queryKey: ["auto-updates"],
     queryFn: () => fetchJson<{ auto_updates: AutoUpdate[] }>("/auto-updates").then((r) => r.auto_updates),
+  })
+}
+
+export function useRevisionDiff(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["revision-diff", id],
+    queryFn: () =>
+      fetchJson<{ diff: RevisionDiff | null }>(`/archives/${encodeURIComponent(id)}/revision-diff`).then(
+        (r) => r.diff,
+      ),
+    enabled,
+    staleTime: Infinity,
   })
 }
 

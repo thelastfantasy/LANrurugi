@@ -142,6 +142,7 @@ flowchart LR
 | `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>` | 0 | String | 该档案的版本链（E-Hentai 父子修订） | `storage::repository` |
 | `LANRURUGI_RECYCLE_BIN` / `LANRURUGI_DELETION_JOURNAL` | 0 | Hash | 回收站、删除台账（028） | `storage::recycle`、`api::deletions` |
 | `LANRURUGI_PENDING_VISIBILITY` | 0 | Set | 入库中、暂不可见的档案（025） | `api::visibility` |
+| `LANRURUGI_REVISION_DIFFS` | 0 | Hash | 新版档案 ID → 与被它替换的旧版相比内容不同的页（按页文件 SHA-1，不看文件名和顺序） | `api::revision_diff` |
 | `LRR_CONFIG` | 2 | Hash | 设置 | `api::settings` |
 | `LRR_FILEMAP` | 2 | Hash | 文件路径 → 档案 ID | 扫描 / 入库 |
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
@@ -330,6 +331,7 @@ sequenceDiagram
     D->>C: 是旧版本的新修订？（always_overwrite）
     C->>C: 读旧档案书签/图章/进度的页身份
     C->>C: 新档案原位接替旧档案在各单行本里的位置、章节名、封面来源
+    C->>C: 新旧两版逐页按文件哈希比对，记下新版里内容不同的页
     C->>C: 删除旧档案（进回收站、写台账）
     C->>C: 四级重定位，把书签、图章、进度、分类写到新档案
     C->>C: 记 replaced_at，替换记录带 carryover 报告
@@ -349,6 +351,7 @@ sequenceDiagram
   接替为要检查的那一版。点「下载新版本」只是把它加进下载队列，后面照常走上面的覆盖流程。
 - **自动更新**（`api::auto_update`，`LANRURUGI_AUTO_UPDATES`）：每分钟一轮，到点的档案走上面的检查，
   有新版就入队并开始下载，写活动记录 `auto_update.start`；之后每轮看那一行队列是否结束，结束时写 `auto_update.finish`。
+  手动开启、修改、关闭分别写 `auto_update.set` / `auto_update.off`（前后的检查时间）。
   每条自动更新保留最近 10 条历史（检查结果、开始下载、成功 / 失败及原因 / 取消），连续相同的检查结果合为一条并计数。成功后新版接替旧版，自动更新
   随之转到新版（`carry`）。
 - **回收站里有同一个文件**：入库后若回收站还有同 ID（且整文件哈希一致）的条目，下载直接把旧记录合并进来

@@ -1840,3 +1840,10 @@ div.gt.tag-manual a,
 div.gt.tag-manual:hover {
     color: #d83b66;
 }
+
+/* Reader overview: a page the latest revision update changed (LANrurugi addition). Same accent as
+   this theme's `.msm-selected` outline. */
+.overview-page-changed {
+  outline: 3px solid #E9A53A;
+  outline-offset: 2px;
+}
