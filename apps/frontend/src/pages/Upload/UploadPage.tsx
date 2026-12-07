@@ -9,7 +9,7 @@ import type { PluginInfo } from "@/api/types"
 import { uploadResumable } from "@/api/uploadSession"
 import { Drawer, Tooltip } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
-import { formatBytes, STATE_COLOR } from "@/components/Display"
+import { STATE_COLOR } from "@/components/Display"
 import { reportWarning } from "@/diagnostics/sdk"
 import { newCategoryDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -21,6 +21,7 @@ import { FONT_SIZE_XS, useApplyTheme, Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
 
 import { DownloadQueuePanel } from "./DownloadQueuePanel"
+import type { PendingUpload } from "./PendingUploadRow"
 import { findMatchingPlugin, findPluginByDomain } from "./shared"
 import { SubscriptionStatus } from "./SubscriptionStatus"
 import { useFileDrop } from "./useFileDrop"
@@ -46,6 +47,10 @@ const ImportShareModal = lazy(() =>
 
 /** Both "Add from URL" and manual file upload stage into the same persistent server-side queue
  * (`useDownloadQueue`); `DownloadQueuePanel` renders both kinds from one poll. */
+/** Files transferring at once: enough to keep a fast link busy without every chunk of a large
+ *  drop competing for it, and for the server's ingest, at the same moment. */
+const MAX_PARALLEL_UPLOADS = 3
+
 export function Upload() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -86,42 +91,68 @@ export function Upload() {
   const [unmatchedUrls, setUnmatchedUrls] = useState<string[]>([])
   // The plugin list could not be read, so nothing can be matched yet — not "no plugin matches".
   const [pluginListFailed, setPluginListFailed] = useState(false)
-  const [uploadingCount, setUploadingCount] = useState(0)
-  const [uploadProgress, setUploadProgress] = useState<{ loaded: number; total: number } | null>(null)
-  // Bytes the server already held when this upload started, when it was a resume of an
-  // interrupted one — surfaced so the transfer does not look stuck at 60% for no reason.
-  const [resumedFrom, setResumedFrom] = useState<number | null>(null)
+  // Every picked or dropped file until the server has its queue row, shown in the queue's
+  // "from your computer" group. A few transfer at once; the rest wait in order.
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
+  const waitingUploads = useRef<{ file: File; key: string }[]>([])
+  const runningUploads = useRef(0)
+  // A plain counter for row keys: `crypto.randomUUID` exists only on secure origins, and this page
+  // is often opened over plain HTTP on a LAN address.
+  const nextUploadKey = useRef(0)
+  const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
+    setPendingUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)))
   useApplyTheme()
   useDocumentTitle(t("upload.uploadCenter") ?? undefined)
 
-  async function handleUpload(toUpload: File) {
-    // The picker lives in the narrow-screen drawer: once a file is chosen the queue is what the
-    // user is waiting to see, so the drawer gets out of the way. Its own progress bar is not lost —
-    // the queue row for this upload reports the same transfer.
+  /** Starts waiting files while fewer than `MAX_PARALLEL_UPLOADS` are transferring. */
+  function startWaitingUploads() {
+    while (runningUploads.current < MAX_PARALLEL_UPLOADS && waitingUploads.current.length > 0) {
+      const next = waitingUploads.current.shift()
+      if (!next) break
+      runningUploads.current += 1
+      void uploadOne(next.file, next.key).finally(() => {
+        runningUploads.current -= 1
+        startWaitingUploads()
+      })
+    }
+  }
+
+  /** Lists every file at once and uploads them a few at a time: a pick or drop while others run
+   *  joins the end of the line. */
+  function uploadFiles(files: File[]) {
+    if (files.length === 0) return
+    // The picker lives in the narrow-screen drawer: once files are chosen the queue is what the
+    // user is waiting to see, so the drawer gets out of the way.
     setFormOpen(false)
-    setUploadingCount((n) => n + 1)
-    setUploadProgress({ loaded: 0, total: toUpload.size })
-    setResumedFrom(null)
+    const entries = files.map((file) => ({
+      file,
+      pending: { key: String(nextUploadKey.current++), name: file.name, size: file.size, loaded: null, resumedFrom: null },
+    }))
+    setPendingUploads((list) => [...list, ...entries.map((e) => e.pending)])
+    waitingUploads.current.push(...entries.map(({ file, pending }) => ({ file, key: pending.key })))
+    startWaitingUploads()
+    if (fileInputRef.current) fileInputRef.current.value = ""
+  }
+
+  async function uploadOne(toUpload: File, key: string) {
+    patchUpload(key, { loaded: 0 })
     try {
       // Chunked and resumable: a dropped connection costs one chunk, and re-picking the same file
       // continues where the server left off rather than starting over. The ingest that runs at
       // `complete` is the same one the old one-shot multipart call ran, so the queue item, its
       // overwrite/rename prompts, and the activity records are all unchanged.
-      await uploadResumable(
-        toUpload,
-        {
-          catid: category || undefined,
-          onResume: (offset) => setResumedFrom(offset > 0 ? offset : null),
-          onProgress: (loaded, total) => setUploadProgress({ loaded, total }),
-        },
-      ).catch((err: unknown) => {
+      await uploadResumable(toUpload, {
+        catid: category || undefined,
+        onResume: (offset) => patchUpload(key, { resumedFrom: offset > 0 ? offset : null }),
+        onProgress: (loaded) => patchUpload(key, { loaded }),
+      }).catch((err: unknown) => {
         // The queue item's own outcome is the source of truth when the transfer worked; a failure
         // *before* that (network, expired session, ingest refusal) has no queue row to show, so it
         // is reported here instead of vanishing. The session's staged bytes stay on the server, so
         // picking the same file again resumes it.
         toast({
           heading: t("upload.uploadFailed"),
-          text: err instanceof Error ? err.message : String(err),
+          text: `${toUpload.name}: ${err instanceof Error ? err.message : String(err)}`,
           icon: "error",
         })
         return null
@@ -132,20 +163,12 @@ export function Upload() {
         queryClient.invalidateQueries({ queryKey: ["stats"] }),
       ])
     } finally {
-      setUploadingCount((n) => n - 1)
-      setUploadProgress(null)
-      setResumedFrom(null)
-      if (fileInputRef.current) fileInputRef.current.value = ""
+      // Its queue row has been fetched by now, so the placeholder hands over without a gap.
+      setPendingUploads((list) => list.filter((u) => u.key !== key))
     }
   }
 
-  /** Files dropped anywhere on the page: uploaded one at a time, in the order they were dropped —
-   *  the transfer reports through a single progress bar, so running them together would interleave
-   *  two files' byte counts. */
-  async function uploadDropped(files: File[]) {
-    for (const file of files) await handleUpload(file)
-  }
-  const dragging = useFileDrop((files) => void uploadDropped(files))
+  const dragging = useFileDrop(uploadFiles)
 
   const addToQueue = useAddToQueue()
 
@@ -298,37 +321,11 @@ export function Upload() {
           type="file"
           name="file"
           accept={UPLOAD_ACCEPT}
-          disabled={uploadingCount > 0}
-          onChange={(e) => {
-            const chosen = e.target.files?.[0] ?? null
-            if (chosen) void handleUpload(chosen)
-          }}
+          multiple
+          // Picks made while others upload join the line; nothing needs to wait for the button.
+          onChange={(e) => uploadFiles(Array.from(e.target.files ?? []))}
         />
       </span>
-
-      {uploadProgress && uploadProgress.total > 0 && (
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, maxWidth: 320, marginLeft: "auto", marginRight: "auto" }}>
-          <div style={{ flex: 1, height: 8, background: "rgba(128,128,128,0.25)", borderRadius: 4, overflow: "hidden" }}>
-            <div
-              style={{
-                width: `${Math.min(100, (uploadProgress.loaded / uploadProgress.total) * 100)}%`,
-                height: "100%",
-                background: STATE_COLOR.active,
-              }}
-            />
-          </div>
-          <span style={{ fontSize: FONT_SIZE_XS, whiteSpace: "nowrap" }}>
-            {formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)} (
-            {Math.round((uploadProgress.loaded / uploadProgress.total) * 100)}%)
-          </span>
-        </div>
-      )}
-
-      {resumedFrom !== null && (
-        <p style={{ fontSize: FONT_SIZE_XS, opacity: 0.72, marginTop: 4, textAlign: "center" }}>
-          {t("upload.resumingFrom", { size: formatBytes(resumedFrom) })}
-        </p>
-      )}
 
       <br />
       <br />
@@ -477,7 +474,11 @@ export function Upload() {
               ) : undefined
             }
           />
-          <DownloadQueuePanel downloadPlugins={downloadPlugins.data} metadataPlugins={metadataPlugins.data} />
+          <DownloadQueuePanel
+            downloadPlugins={downloadPlugins.data}
+            metadataPlugins={metadataPlugins.data}
+            pendingUploads={pendingUploads}
+          />
         </div>
       </div>
 

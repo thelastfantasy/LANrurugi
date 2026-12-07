@@ -1,10 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query"
 import type { MouseEvent } from "react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUpdateArchiveMetadata } from "@/api/hooks"
+import type { ArchiveMetadata, TankoubonFullResponse } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
+import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { formatRating, parseRating } from "@/lib/utils/rating"
 
 import { IconButton } from "./Button"
@@ -44,6 +47,7 @@ export function RatingWidget({
   const { t } = useTranslation()
   const supportsHover = useSupportsHover()
   const updateMetadata = useUpdateArchiveMetadata(archiveId)
+  const queryClient = useQueryClient()
   const rating = currentRating(tags)
   // Live-previews the hovered score; null means "not hovering" (show `rating`).
   const [previewRating, setPreviewRating] = useState<number | null>(null)
@@ -57,8 +61,20 @@ export function RatingWidget({
       .filter(Boolean)
     const next = score ? [...withoutRating, `rating:${formatRating(score)}`] : withoutRating
     const nextTags = next.join(",")
+    // Written into the cache first, so the stars change on the click rather than after the save
+    // and the refetch that follows it; a failed save refetches the real value back.
+    const tank = isTankoubonId(archiveId)
+    const key = tank ? ["tankoubon-full", archiveId] : ["archive", archiveId]
+    if (tank) {
+      queryClient.setQueryData<TankoubonFullResponse>(key, (old) =>
+        old?.result ? { ...old, result: { ...old.result, tags: nextTags } } : old,
+      )
+    } else {
+      queryClient.setQueryData<ArchiveMetadata>(key, (old) => (old ? { ...old, tags: nextTags } : old))
+    }
+    const revert = () => void queryClient.invalidateQueries({ queryKey: key })
     if (onChange) onChange(nextTags)
-    else updateMetadata.mutate({ tags: nextTags })
+    else updateMetadata.mutate({ tags: nextTags }, { onError: revert })
   }
 
   /** Half-star pointer target: star index plus left/right-half hit-testing (E-Hentai convention). */

@@ -496,6 +496,8 @@ interface VersionHistoryEntryResult {
 interface CheckRevisionsArgs {
   /** Sources as this plugin's own `canonicalizeSource` wrote them. */
   sources: string[];
+  /** Also return each work's whole revision chain (SDK 2.5.0). */
+  with_history?: boolean;
 }
 
 /** `checkRevisions`'s answer for one asked source — mirrors `plugin-sdk.ts`'s `RevisionCheck`. */
@@ -510,6 +512,10 @@ interface RevisionCheckResult {
   newest_title?: string;
   /** Set instead of `newest` when the site could not answer: never report "up to date" then. */
   error?: string;
+  /** Whether the site knows another revision of this work, older or newer (SDK 2.5.0). */
+  has_other_revisions?: boolean;
+  /** Every known revision, when `with_history` was asked (SDK 2.5.0). */
+  version_history?: VersionHistoryEntryResult[];
 }
 
 /** What a subscription is looking for — mirrors `plugin-sdk.ts`'s `DiscoveryCriteria`. Declared here

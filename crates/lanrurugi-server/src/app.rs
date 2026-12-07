@@ -20,6 +20,7 @@ use lanrurugi_api::{settings::fetch_theme_for_html_injection, AppState};
 use tower::{service_fn, Service};
 
 use crate::initial_search;
+use crate::page_title;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
@@ -257,6 +258,13 @@ pub fn build_app(
             lanrurugi_api::trace_context::capture_request_trace,
         ))
         .layer(sentry_tower::SentryHttpLayer::new().enable_transaction())
+        // A hub per request, outside the HTTP layer as `sentry_tower` requires: that layer adds an
+        // event processor holding a copy of the request's headers to the *current* scope on every
+        // request and never removes it, so without its own hub each request left one behind on
+        // the worker thread's scope (memory grew ~4 MiB/hour on the NAS, and with every request).
+        .layer(sentry_tower::NewSentryLayer::<
+            axum::http::Request<axum::body::Body>,
+        >::new_from_top())
         .layer(TraceLayer::new_for_http())
 }
 
@@ -287,6 +295,31 @@ struct IndexRequest {
     query: Option<String>,
     headers: axum::http::HeaderMap,
     extensions: axum::http::Extensions,
+}
+
+/// The archive id of a `/reader/{id}` or `/edit/{id}` page (an archive, not a tankoubon).
+fn archive_page_id<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let id = path.strip_prefix(prefix)?.trim_end_matches('/');
+    (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+/// The archive's title as the visitor's own metadata request would answer it, so an archive they
+/// may not see (guest scoping, an ingest still hidden) never names itself here.
+async fn archive_title(
+    api: Router,
+    id: &str,
+    headers: &axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
+) -> Option<String> {
+    let body = initial_search::run(
+        api,
+        &format!("/archives/{id}/metadata"),
+        headers,
+        extensions,
+    )
+    .await?;
+    let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    value["title"].as_str().map(str::to_string)
 }
 
 async fn serve_index(
@@ -343,19 +376,35 @@ async fn serve_index(
         lanrurugi_api::settings::fetch_html_title_for_injection(&state).await,
     ) {
         ("index.html", Some(title)) => {
-            // The Library shows its search text in the title; writing it here keeps the tab title
-            // from changing a moment after the page opens.
-            let applied = if request_path == "/" {
+            // The Library shows its search text in the title and the reader its archive's; writing
+            // it here keeps the tab title from changing a moment after the page opens.
+            let page_name = if request_path == "/" {
                 initial_search::applied_filter(query.as_deref())
+            } else if let Some(id) = archive_page_id(&request_path, "/reader/") {
+                archive_title(api.clone(), id, &headers, extensions.clone())
+                    .await
+                    .unwrap_or_default()
+            } else if let Some(id) = archive_page_id(&request_path, "/edit/") {
+                match archive_title(api.clone(), id, &headers, extensions.clone()).await {
+                    Some(archive) => {
+                        let setting = lanrurugi_api::settings::fetch_language(&state).await;
+                        let accept = headers
+                            .get(header::ACCEPT_LANGUAGE)
+                            .and_then(|v| v.to_str().ok());
+                        let language = page_title::interface_language(setting.as_deref(), accept);
+                        page_title::editing(language, &archive)
+                    }
+                    None => String::new(),
+                }
             } else {
                 String::new()
             };
-            let title = if applied.is_empty() {
+            let title = if page_name.is_empty() {
                 title
             } else {
                 format!(
                     "{title} - {}",
-                    lanrurugi_api::settings::escape_html(&applied)
+                    lanrurugi_api::settings::escape_html(&page_name)
                 )
             };
             html.replacen(

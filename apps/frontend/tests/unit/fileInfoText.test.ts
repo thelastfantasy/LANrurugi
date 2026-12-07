@@ -38,4 +38,10 @@ describe("fileInfoText", () => {
     const result = fileInfoText(urls, { left: 1, right: 2 }, {}, {}, ORIGIN)
     expect(result).toBe("page1.jpg - page2.jpg")
   })
+
+  it("shows only the file name of a page nested in folders", () => {
+    const urls = [pageUrl("Vol 01/scans/page1.jpg")]
+    const result = fileInfoText(urls, { left: 1, right: null }, {}, {}, ORIGIN)
+    expect(result).toBe("page1.jpg")
+  })
 })

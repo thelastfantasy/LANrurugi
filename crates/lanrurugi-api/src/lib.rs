@@ -74,6 +74,7 @@ pub mod settings;
 pub mod snapshots;
 pub mod source_lookup;
 pub mod tank_members;
+pub mod version_chains;
 pub use lanrurugi_share::attempts as share_attempts;
 pub mod ingest_clock;
 pub mod share_host;
@@ -146,6 +147,8 @@ pub fn router() -> Router<AppState> {
         .merge(auto_update::router())
         .merge(revision_history::router())
         .merge(revision_diff::router())
+        .merge(version_chains::router())
+        .merge(tag_rules::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())

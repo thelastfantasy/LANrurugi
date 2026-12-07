@@ -352,6 +352,10 @@ sequenceDiagram
 - **自动更新**（`api::auto_update`，`LANRURUGI_AUTO_UPDATES`）：每分钟一轮，到点的档案走上面的检查，
   有新版就入队并开始下载，写活动记录 `auto_update.start`；之后每轮看那一行队列是否结束，结束时写 `auto_update.finish`。
   手动开启、修改、关闭分别写 `auto_update.set` / `auto_update.off`（前后的检查时间）。
+- **检查版本链**（`api::version_chains`，批量处理抽屉）：后台任务，按来源把档案分给声明了
+  `check_revisions` 的下载插件，带 `with_history` 问站点有没有其他版本和完整版本链；本地没有或不全的
+  版本链补进 `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>`，每批之间停 5 秒。更新检查也用插件报告的
+  `has_other_revisions`：本地版本链和站点都说没有其他版本的档案，阅读页不显示更新组件。
   每条自动更新保留最近 10 条历史（检查结果、开始下载、成功 / 失败及原因 / 取消），连续相同的检查结果合为一条并计数。成功后新版接替旧版，自动更新
   随之转到新版（`carry`）。
 - **回收站里有同一个文件**：入库后若回收站还有同 ID（且整文件哈希一致）的条目，下载直接把旧记录合并进来

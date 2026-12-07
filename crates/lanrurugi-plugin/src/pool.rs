@@ -935,14 +935,13 @@ impl PluginPool {
         &self,
         namespace: &str,
         sources: &[String],
+        with_history: bool,
     ) -> Result<Option<CheckRevisionsResult>> {
-        let value = self
-            .execute(
-                namespace,
-                "check_revisions",
-                serde_json::json!({ "sources": sources }),
-            )
-            .await?;
+        let mut args = serde_json::json!({ "sources": sources });
+        if with_history {
+            args["with_history"] = serde_json::Value::Bool(true);
+        }
+        let value = self.execute(namespace, "check_revisions", args).await?;
         if value.is_null() {
             return Ok(None);
         }

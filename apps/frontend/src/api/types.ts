@@ -921,6 +921,8 @@ export interface StatsPreferences {
 export interface JobStatus {
   task: string
   state: "inactive" | "active" | "finished" | "failed"
+  /** 0–1, best effort. */
+  progress?: number
   notes: unknown
   error: string | null
 }
@@ -1182,6 +1184,33 @@ export interface ArchiveUpdate {
   newest?: { source: string; url: string; posted_at?: string | null; title?: string | null }
   /** The library archive already holding `newest`, for `newer_in_library`. */
   newer_archive?: string
+  /** The gallery has earlier or later revisions on record; one that never had any is treated as
+   *  not updatable unless the site reports a newer one. */
+  versioned?: boolean
+}
+
+/** One archive's line in a "check version chains" job result (`POST /archives/version-chains`).
+ *  Archives with no other revision are only counted, never listed. */
+export interface VersionChainResult {
+  id: string
+  title?: string
+  status: "filled" | "present" | "unsupported" | "error" | "missing"
+  /** Revisions in the chain now; `null` when the site has others but did not list them. */
+  revisions?: number | null
+  /** Revisions just added to the library's record (`filled`). */
+  added?: number
+  error?: string
+  auto_update: boolean
+}
+
+export interface VersionChainSummary {
+  results: VersionChainResult[]
+  cancelled: boolean
+  filled: number
+  present: number
+  none: number
+  unsupported: number
+  error: number
 }
 
 /** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */

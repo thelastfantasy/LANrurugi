@@ -217,7 +217,8 @@ pub async fn direct_download_url(state: &AppState) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-async fn fetch_language(state: &AppState) -> Option<String> {
+/// The `language` setting: an ordered, comma-separated list of codes, or `auto`.
+pub async fn fetch_language(state: &AppState) -> Option<String> {
     let mut conn = state.redis.config.get().await.ok()?;
     let language: Option<String> = conn.hget(CONFIG_KEY, "language").await.ok()?;
     Some(language.unwrap_or_else(|| "auto".to_string()))

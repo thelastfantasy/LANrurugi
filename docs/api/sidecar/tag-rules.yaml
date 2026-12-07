@@ -1,0 +1,21 @@
+# Tag rules (`crates/lanrurugi-api/src/tag_rules.rs`): the Settings page's `tagrules` text applied to
+# a tag list, for the batch drawer's "apply tag rules".
+"/api/tag-rules/apply":
+  post:
+    summary: Apply the tag rules to a tag list
+    description: |
+      `tags` (comma-separated) rewritten by the configured tag rules, whether or not `tagruleson`
+      is set — that switch governs plugins and ingest, not an explicit request. Writes nothing;
+      save the result with `PUT /api/archives/{id}/metadata`.
+    tags: [settings]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [tags]
+            properties:
+              tags: { type: string, example: "artist:a, parody:original" }
+    responses:
+      "200": { description: "`tags`, the rewritten list." }

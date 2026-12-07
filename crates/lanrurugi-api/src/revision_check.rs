@@ -66,7 +66,7 @@ impl UpdateState {
 /// accepts, the first its version chain also lists, else the first. Its own, never the chain's
 /// newest: the chain records the whole series, so an older revision kept beside a newer one has the
 /// newer ones in its chain too.
-fn own_source(
+pub(crate) fn own_source(
     chain: Option<&[(String, String)]>,
     source_tags: &[String],
     covered: impl Fn(&str) -> bool,
@@ -116,7 +116,7 @@ fn judge(checked: &str, answer: &RevisionCheck, newest_holders: &[String]) -> Up
 }
 
 /// `e-hentai.org/g/1/a` or `https://e-hentai.org/g/1/a` → `e-hentai.org`.
-fn host_of(source: &str) -> &str {
+pub(crate) fn host_of(source: &str) -> &str {
     let rest = source.split_once("://").map_or(source, |(_, rest)| rest);
     rest.split('/').next().unwrap_or(rest)
 }
@@ -148,7 +148,7 @@ fn cached(namespace: &str, source: &str) -> Option<RevisionCheck> {
     (at.elapsed() < ttl).then(|| answer.clone())
 }
 
-fn remember(namespace: &str, answers: &[RevisionCheck]) {
+pub(crate) fn remember(namespace: &str, answers: &[RevisionCheck]) {
     let Ok(mut cache) = cache().lock() else {
         return;
     };
@@ -171,6 +171,8 @@ struct Target {
     namespace: String,
     /// Revisions its chain records as newer, newest first.
     newer: Vec<String>,
+    /// The gallery has more than one revision on record (it had parents, or is one).
+    versioned: bool,
 }
 
 /// Which readable archives carry each of `sources` as a `source:` tag, in one lookup.
@@ -241,17 +243,27 @@ async fn check_updates(
 }
 
 /// The answer [`check_updates`] gives, per archive id; shared with scheduled automatic updates.
-pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value> {
-    let state = state.clone();
+/// The download plugins that declare `check_revisions`.
+pub(crate) async fn checking_plugins(state: &AppState) -> Vec<String> {
     let mut capable: Vec<String> = Vec::new();
     for namespace in crate::plugins::discover_namespaces(&state.plugins_dir).await {
-        if let Ok(info) = state.plugins.plugin_info(&namespace).await
-            && info.kind == "download"
-            && info.has_capability("check_revisions")
-        {
-            capable.push(namespace);
+        match state.plugins.plugin_info(&namespace).await {
+            Ok(info) if info.kind == "download" && info.has_capability("check_revisions") => {
+                capable.push(namespace);
+            }
+            Ok(_) => {}
+            // Such a plugin's archives are left out of the answer; worth seeing when it happens.
+            Err(e) => {
+                tracing::warn!(plugin = %namespace, error = %e, "could not read a plugin's info to check revisions");
+            }
         }
     }
+    capable
+}
+
+pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value> {
+    let state = state.clone();
+    let capable = checking_plugins(&state).await;
     if capable.is_empty() {
         return Map::new();
     }
@@ -300,11 +312,13 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
             continue;
         };
         let newer = newer_in_chain(chain.as_deref(), &source);
+        let versioned = chain.as_ref().is_some_and(|c| c.len() > 1);
         targets.push(Target {
             id: id.clone(),
             source,
             namespace,
             newer,
+            versioned,
         });
     }
 
@@ -326,6 +340,7 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
                 entry.insert("checked_source".into(), json!(target.source));
                 entry.insert("plugin".into(), json!(target.namespace));
                 entry.insert("newer_archive".into(), json!(holder));
+                entry.insert("versioned".into(), json!(true));
                 updates.insert(target.id.clone(), Value::Object(entry));
             }
             None => to_check.push(target),
@@ -349,7 +364,11 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
         }
     }
     for (namespace, sources) in to_ask {
-        let fresh = match state.plugins.check_revisions(&namespace, &sources).await {
+        let fresh = match state
+            .plugins
+            .check_revisions(&namespace, &sources, false)
+            .await
+        {
             Ok(Some(result)) => result.results,
             Ok(None) => Vec::new(),
             Err(e) => {
@@ -362,6 +381,8 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
                         newest_posted_at: None,
                         newest_title: None,
                         error: Some(e.to_string()),
+                        has_other_revisions: None,
+                        version_history: None,
                     })
                     .collect()
             }
@@ -383,6 +404,7 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
             id,
             source,
             namespace,
+            versioned,
             ..
         } = target;
         let Some(answer) = answers.get(&(namespace.clone(), source.clone())) else {
@@ -399,6 +421,9 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
         entry.insert("state".into(), json!(verdict.as_str()));
         entry.insert("checked_source".into(), json!(source));
         entry.insert("plugin".into(), json!(namespace));
+        // The library's own chain, or what the site says when the library recorded none.
+        let versioned = versioned || answer.has_other_revisions == Some(true);
+        entry.insert("versioned".into(), json!(versioned));
         if let Some(newest) = answer.newest.as_deref().filter(|n| *n != source) {
             entry.insert(
                 "newest".into(),
@@ -429,6 +454,8 @@ mod tests {
             newest_posted_at: None,
             newest_title: None,
             error: error.map(str::to_string),
+            has_other_revisions: None,
+            version_history: None,
         }
     }
 

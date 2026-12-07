@@ -3,7 +3,7 @@ import { createContext, type ReactNode, useContext, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { fetchJson } from "@/api/client"
-import { useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings } from "@/api/hooks"
+import { useArchiveAutoUpdate, useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings } from "@/api/hooks"
 import type { ArchiveUpdate } from "@/api/types"
 import { Popover, Tooltip } from "@/components/common-ui/Display"
 import { Link } from "@/components/common-ui/Link"
@@ -107,7 +107,13 @@ export function RevisionUpdateNotice({ archiveId }: { archiveId: string }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const updates = useArchiveUpdates([archiveId])
   const update = updates.data?.[archiveId]
+  const autoUpdate = useArchiveAutoUpdate(archiveId)
   if (!update) return null
+  // A gallery that never had another revision is a one-off: nothing to show until the site posts a
+  // newer one. An automatic update already set stays visible, or there would be no way to turn it off.
+  if (update.state !== "outdated" && update.state !== "newer_in_library" && !update.versioned && !autoUpdate.data) {
+    return null
+  }
   // An older revision kept beside a newer one: never "update me", only where the newer one is.
   if (update.state === "newer_in_library") {
     return update.newer_archive ? <NewerInLibraryNotice archiveId={update.newer_archive} /> : null
