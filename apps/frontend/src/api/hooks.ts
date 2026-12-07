@@ -777,7 +777,9 @@ export function useUpdateTankoubon(id: string) {
       archives?: string[]
       metadata?: { name?: string; summary?: string; tags?: string; chapter_names?: { id: string; name: string }[] }
     }) => sendJson("PUT", `/tankoubons/${id}`, body),
-    onSuccess: () => {
+    // Settled, not only succeeded: a caller may have written its change into the cache ahead of
+    // the save (the rating), and a failure has to bring the stored value back.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["tankoubon", id] })
       queryClient.invalidateQueries({ queryKey: ["tankoubon-full", id] })
       queryClient.invalidateQueries({ queryKey: ["tankoubons"] })
