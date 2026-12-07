@@ -81,7 +81,7 @@ import { useTankoubonReading } from "@/hooks/useTankoubonReading";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
 import { isBookExtension } from "@/lib/utils/bookFormats";
-import { fileInfoText } from "@/lib/utils/fileInfoText";
+import { fileInfoText, pageFileName } from "@/lib/utils/fileInfoText";
 import {
   getImageCapabilityHeader,
   IMAGE_FORMAT_SUPPORT_HEADER,
@@ -4574,12 +4574,7 @@ export function Reader() {
     : (lastFileInfoRef.current ?? currentFileInfo);
   const leftResizeInfo =
     spread.right === null ? resizedPageInfo[spread.left] : undefined;
-  const pageEntryName = pages.data
-    ? (new URL(
-        pages.data.pages[spread.left - 1].url,
-        window.location.origin,
-      ).searchParams.get("path") ?? "")
-    : "";
+  const pageEntryName = pageFileName(pages.data?.pages[spread.left - 1]?.url, window.location.origin);
   // The served byte count comes from either the Resource Timing entry for the loaded image (exact,
   // but absent when the image came straight from the HTTP cache: a cached response reports
   // `encodedBodySize: 0`) or the server's own `x-lrr-served-size` on the HEAD. Falling back to the
@@ -4660,9 +4655,7 @@ export function Reader() {
    * served format and saved percentage, as the green/red pair. */
   function pageInfoBody(page: number): React.ReactNode {
     const entry = pages.data?.pages[page - 1];
-    const name = entry
-      ? (new URL(entry.url, window.location.origin).searchParams.get("path") ?? "")
-      : "";
+    const name = pageFileName(entry?.url, window.location.origin);
     const resize = resizedPageInfo[page];
     const dims =
       pageDimensions[page] ??

@@ -3,13 +3,27 @@ import type { TFunction } from "i18next"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { ApiError, fetchJson, sendJson, sleep } from "@/api/client"
-import { useBatchDeleteArchives, useCategories, usePlugins, useSettings } from "@/api/hooks"
-import type { ArchiveMetadata, TankoubonMetadata } from "@/api/types"
-import { Input, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
+import {
+  useBatchDeleteArchives,
+  useCategories,
+  useDeleteAutoUpdate,
+  usePlugins,
+  useSetAutoUpdate,
+  useSettings,
+} from "@/api/hooks"
+import type {
+  ArchiveMetadata,
+  TankoubonMetadata,
+  VersionChainResult,
+  VersionChainSummary,
+} from "@/api/types"
+import { CheckboxField, Input, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { Link } from "@/components/common-ui/Link"
 import { invalidateLibraryData } from "@/CrossTabSync"
 import { choiceDialog, confirmDialog } from "@/dialog"
 import { postDataChange } from "@/lib/crossTabData"
+import { routes } from "@/lib/routes"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
 import { findSourcePlugin } from "@/pages/Upload/shared"
@@ -18,7 +32,7 @@ import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addcat"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addcat" | "chains"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -64,6 +78,7 @@ export function useBatchActions(
   const [status, setStatus] = useState<string | null>(null)
 
   const archiveIds = ids.filter((id) => !isTankoubonId(id))
+  const [chains, setChains] = useState<VersionChainSummary | null>(null)
 
   function finish(changed: string[]) {
     invalidateLibraryData(queryClient)
@@ -235,9 +250,45 @@ export function useBatchActions(
     }
   }
 
+  /** A server-side job: a selection can be thousands of archives, asked at each site's own pace. */
+  async function checkVersionChains() {
+    setBusy(true)
+    setChains(null)
+    setStatus(formatProgress(t, 0, archiveIds.length))
+    try {
+      const { job } = await sendJson<{ job: string }>("POST", "/archives/version-chains", { ids: archiveIds })
+      let record = await pollJob(job)
+      while (record.state === "inactive" || record.state === "active") {
+        setStatus(formatProgress(t, Math.round((record.progress ?? 0) * archiveIds.length), archiveIds.length))
+        await sleep(1000)
+        record = await pollJob(job)
+      }
+      if (record.state === "failed" || !record.notes) throw new Error(record.error ?? "failed")
+      const summary = record.notes as VersionChainSummary
+      setChains(summary)
+      const text = t("batch.chainsSummary", {
+        filled: summary.filled,
+        present: summary.present,
+        none: summary.none,
+        unsupported: summary.unsupported,
+        error: summary.error,
+      })
+      setStatus(text)
+      toast({ text, icon: summary.unsupported + summary.error > 0 ? "warning" : "success" })
+    } catch (err) {
+      setStatus(null)
+      toast({ text: err instanceof ApiError ? err.message : String(err), icon: "error" })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return {
     busy,
     status,
+    chains,
+    setChains,
+    checkVersionChains,
     archiveCount: archiveIds.length,
     plugins: plugins.data,
     scrape,
@@ -276,6 +327,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "plugin") return actions.scrape(scrapeMode === "auto" ? "" : pluginNamespace, pluginInterval)
     if (operation === "clearnew") return actions.clearNewFlag()
     if (operation === "addcat") return actions.addToCategory(categoryTarget)
+    if (operation === "chains") return actions.checkVersionChains()
     await actions.addTag(tagToAdd)
     setTagToAdd("")
   }
@@ -285,6 +337,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     { value: "clearnew", label: `🆕 ${t("batch.removeNewFlag")}` },
     { value: "tagrules", label: `📏 ${t("batch.applyTagRules")}` },
     { value: "addcat", label: `📚 ${t("batch.addToCategory")}` },
+    { value: "chains", label: `🔗 ${t("batch.checkVersionChains")}` },
   ]
 
   return (
@@ -340,6 +393,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         </div>
       )}
       {operation === "clearnew" && <p className="batch-ops-note">{t("batch.thisRemovesTheNewFlag")}</p>}
+      {operation === "chains" && <p className="batch-ops-hint">{t("batch.checkVersionChainsHelp")}</p>}
       {operation === "tagrules" && (
         <Input
           value={tagToAdd}
@@ -367,6 +421,93 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         {t("batch.startTask")}
       </button>
       {status && <p className="batch-ops-note">{status}</p>}
+      {operation === "chains" && actions.chains && (
+        <VersionChainResults
+          summary={actions.chains}
+          onChange={(next) => actions.setChains((prev) => (prev ? { ...prev, results: next } : prev))}
+        />
+      )}
+    </div>
+  )
+}
+
+const AUTO_UPDATE_DEFAULT = { at: "00:00", every_hours: 24 }
+
+/** The chains job's listed archives: a warning for those it could not check, and for each archive
+ *  with a chain an automatic-update checkbox (the same setting as the overview's). */
+function VersionChainResults({
+  summary,
+  onChange,
+}: {
+  summary: VersionChainSummary
+  onChange: (results: VersionChainResult[]) => void
+}) {
+  const { t } = useTranslation()
+  const setAuto = useSetAutoUpdate()
+  const removeAuto = useDeleteAutoUpdate()
+  const [pending, setPending] = useState<string | null>(null)
+
+  async function toggle(row: VersionChainResult, on: boolean) {
+    setPending(row.id)
+    try {
+      if (on) await setAuto.mutateAsync({ id: row.id, ...AUTO_UPDATE_DEFAULT })
+      else await removeAuto.mutateAsync(row.id)
+      onChange(summary.results.map((r) => (r.id === row.id ? { ...r, auto_update: on } : r)))
+    } catch (err) {
+      toast({ text: String(err), icon: "error" })
+    } finally {
+      setPending(null)
+    }
+  }
+
+  function describe(row: VersionChainResult): string {
+    switch (row.status) {
+      case "filled":
+        return t("batch.chainFilled", { n: row.revisions ?? 0, added: row.added ?? 0 })
+      case "present":
+        return row.revisions ? t("batch.chainPresent", { n: row.revisions }) : t("batch.chainOnSite")
+      case "unsupported":
+        return t("batch.chainUnsupported")
+      case "missing":
+        return t("batch.chainMissing")
+      default:
+        return t("batch.chainError", { error: row.error ?? "" })
+    }
+  }
+
+  const unchecked = summary.unsupported + summary.error
+  const chained = summary.results.filter((r) => r.status === "filled" || r.status === "present")
+  return (
+    <div className="batch-chain-results">
+      {unchecked > 0 && (
+        <p className="batch-ops-note">
+          <i className="fa fa-triangle-exclamation" aria-hidden="true" />{" "}
+          {t("batch.chainsPartial", { unsupported: summary.unsupported, error: summary.error })}
+        </p>
+      )}
+      {chained.length > 0 && <p className="batch-ops-hint">{t("batch.chainsAutoUpdateHint")}</p>}
+      <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        {summary.results.map((row) => (
+          <li
+            key={row.id}
+            style={{ display: "flex", flexDirection: "column", gap: 2, padding: "6px 0", textAlign: "left" }}
+          >
+            <Link to={routes.reader(row.id)} style={{ wordBreak: "break-word" }}>
+              {row.title || row.id}
+            </Link>
+            <span style={{ opacity: 0.75 }}>{describe(row)}</span>
+            {(row.status === "filled" || row.status === "present") && (
+              <CheckboxField
+                checked={row.auto_update}
+                disabled={pending === row.id}
+                onCheckedChange={(on) => void toggle(row, on)}
+              >
+                {t("autoUpdate.toggle")}
+              </CheckboxField>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

@@ -30,12 +30,14 @@ fn state_str(state: JobState) -> &'static str {
 }
 
 /// `GET /jobs/{id}` — one job's state, for a caller waiting on it (`waitForJob`). `state` is
-/// `inactive` (queued) / `active` / `finished` / `failed`; `notes` is the result once finished.
+/// `inactive` (queued) / `active` / `finished` / `failed`; `progress` is 0–1; `notes` is the result
+/// once finished.
 async fn job_status(State(state): State<AppState>, Path(jobid): Path<String>) -> Response {
     match state.jobs.get(&jobid).await {
         Some(job) => axum::Json(json!({
             "task": job.name,
             "state": state_str(job.state),
+            "progress": job.progress,
             "notes": job.result,
             "error": job.error,
         }))

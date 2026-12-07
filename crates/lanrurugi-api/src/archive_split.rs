@@ -60,6 +60,15 @@ struct ExecuteSplitParams {
     create_tankoubon: Option<bool>,
 }
 
+/// `POST /archives/{id}/split/execute`'s optional body.
+#[derive(Debug, Deserialize, Default)]
+struct ExecuteSplitBody {
+    /// The tags every volume gets, comma-separated, in place of the source's. The source's
+    /// `date_added:`/`timestamp:` are kept regardless, so the volumes still sort in order.
+    #[serde(default)]
+    tags: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct LlmSplitResponse {
     #[serde(default)]
@@ -551,7 +560,44 @@ async fn get_split_tree(
     .into_response()
 }
 
+/// One analysis per archive at a time. Opening the split panel reads the suggestion (which analyzes
+/// one the archive lacks) and the "analyze" button asks again moments later; each ran its own model
+/// call and the panel showed both answers in turn. A caller that had to wait behind another
+/// analysis takes the suggestion it saved; `reuse_saved` takes any saved one, waiting or not.
 async fn generate_suggestion(
+    state: &AppState,
+    archive_id: &ArchiveId,
+    reuse_saved: bool,
+) -> Result<Option<ArchiveSplitSuggestion>, String> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let lock = LOCKS
+        .lock()
+        .map_err(|e| e.to_string())?
+        .entry(archive_id.0.clone())
+        .or_default()
+        .clone();
+    let result = {
+        let (_guard, waited) = match lock.try_lock() {
+            Ok(guard) => (guard, false),
+            Err(_) => (lock.lock().await, true),
+        };
+        match split_repo(state).get(&archive_id.0).await {
+            Ok(Some(saved)) if reuse_saved || waited => Ok(Some(saved)),
+            _ => analyze(state, archive_id).await,
+        }
+    };
+    if let Ok(mut locks) = LOCKS.lock() {
+        // Two references: the map's and ours. Anyone else still waiting keeps the entry.
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(&archive_id.0);
+        }
+    }
+    result
+}
+
+async fn analyze(
     state: &AppState,
     archive_id: &ArchiveId,
 ) -> Result<Option<ArchiveSplitSuggestion>, String> {
@@ -582,7 +628,21 @@ async fn generate_suggestion(
         return Ok(None);
     }
 
-    let tree = build_tree_payload(&path, &entries, &state.library.temp_dir);
+    let mut tree = build_tree_payload(&path, &entries, &state.library.temp_dir);
+    // The names the user gave the archive, which the volumes are named after; the inner folder
+    // names are only a fallback (a scan group's "DLRAW.TO-… vol 01-14" is not a title).
+    let tags_in = |namespace: &str| -> Vec<String> {
+        archive
+            .tags
+            .iter()
+            .filter_map(|t| t.tag.strip_prefix(namespace).map(|v| v.trim().to_string()))
+            .collect()
+    };
+    tree["archive"] = json!({
+        "title": archive.title,
+        "artists": tags_in("artist:"),
+        "groups": tags_in("group:"),
+    });
     let system = crate::llm_prompts::archive_split_suggestion_system();
     let user = serde_json::to_string_pretty(&tree).unwrap_or_default();
     tracing::info!(id = %archive_id, "archive_split: LLM request user payload:\n{user}");
@@ -684,7 +744,7 @@ async fn analyze_split_suggestion(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<ArchiveId>,
 ) -> Response {
-    match generate_suggestion(&state, &id).await {
+    match generate_suggestion(&state, &id, false).await {
         Ok(Some(suggestion)) => axum::Json(json!({
             "operation": "analyze_split_suggestion",
             "success": 1,
@@ -712,9 +772,15 @@ async fn get_split_suggestion(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<ArchiveId>,
 ) -> Response {
+    // Whether a split of it is under way, so a reloaded panel locks its form and follows along.
+    if state.split_progress_tx.lock().await.contains_key(&id.0) {
+        let suggestion = split_repo(&state).get(&id.0).await.ok().flatten();
+        return axum::Json(json!({ "suggestion": suggestion, "running": true })).into_response();
+    }
     match split_repo(&state).get(&id.0).await {
         Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
-        Ok(None) => match generate_suggestion(&state, &id).await {
+        // Any saved suggestion will do: one may have landed while this request waited its turn.
+        Ok(None) => match generate_suggestion(&state, &id, true).await {
             Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
             Ok(None) => axum::Json(json!({ "suggestion": null })).into_response(),
             Err(e) => {
@@ -735,7 +801,9 @@ async fn execute_split(
     Query(q): Query<ExecuteSplitParams>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     AxumPath(id): AxumPath<ArchiveId>,
+    body: Option<axum::Json<ExecuteSplitBody>>,
 ) -> Response {
+    let volume_tags = body.and_then(|b| b.0.tags);
     let suggestion = match split_repo(&state).get(&id.0).await {
         Ok(Some(s)) => s,
         Ok(None) => {
@@ -753,12 +821,21 @@ async fn execute_split(
         }
     };
 
-    let job_id = state.jobs.create("archive-split").await;
+    // One split of an archive at a time: a second would read the same source while the first may
+    // be deleting it. Checked and claimed under one lock, so two clicks cannot both get through.
     let (tx, _rx) = broadcast::channel(64);
     {
         let mut map = state.split_progress_tx.lock().await;
+        if map.contains_key(&id.0) {
+            return error(
+                axum::http::StatusCode::CONFLICT,
+                "execute_split",
+                "This archive is already being split; wait for it to finish.",
+            );
+        }
         map.insert(id.0.clone(), tx);
     }
+    let job_id = state.jobs.create("archive-split").await;
     let job_id_for_task = job_id.clone();
     let state = state.clone();
     tokio::spawn(async move {
@@ -769,6 +846,7 @@ async fn execute_split(
             auth.map(|e| e.0),
             q.delete_original,
             q.create_tankoubon.unwrap_or(false),
+            volume_tags,
         )
         .await;
         let _ = state.split_progress_tx.lock().await.remove(&id.0);
@@ -1057,6 +1135,19 @@ fn stamp_page_from_id(stamp_id: &str) -> Option<u32> {
     page.parse().ok()
 }
 
+/// `chosen` tags with the source's `date_added:`/`timestamp:` in place of any it carries: those
+/// keep the volumes in order under a date sort, so a hand-edited tag list never decides them.
+fn with_source_dates(chosen: &str, source: &str) -> String {
+    let dated = |tag: &str| tag.starts_with("date_added:") || tag.starts_with("timestamp:");
+    chosen
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty() && !dated(tag))
+        .chain(source.split(',').map(str::trim).filter(|tag| dated(tag)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The source archive's tags with `date_added:`/`timestamp:` moved forward `index` seconds.
 /// Tags without either namespace are returned untouched — those archives sort last either way.
 fn stamped_tags(tags: &str, index: usize) -> String {
@@ -1129,17 +1220,22 @@ async fn inherit_metadata_to_split_archives(
     original: &lanrurugi_core::entities::Archive,
     new_ids: &[ArchiveId],
     page_maps: &[(ArchiveId, HashMap<u32, u32>)],
+    volume_tags: Option<&str>,
 ) {
     if new_ids.is_empty() {
         return;
     }
+    let base_tags = volume_tags.map_or_else(
+        || original.tags.as_string(),
+        |chosen| with_source_dates(chosen, &original.tags.as_string()),
+    );
 
     // Tags — with `date_added`/`timestamp` nudged forward one second per volume, so the split's
     // outputs keep their volume order under any date sort. Inheriting the source's own second for
     // all of them left their order to Redis's set iteration, so the same five volumes came back
     // in a different order on every refresh (reported 2026-11-26).
     for (index, new_id) in new_ids.iter().enumerate() {
-        let tags = stamped_tags(&original.tags.as_string(), index);
+        let tags = stamped_tags(&base_tags, index);
         let _ = state
             .repos
             .archives
@@ -1260,6 +1356,7 @@ async fn run_split_job(
     auth: Option<AuthContext>,
     delete_original_override: Option<bool>,
     create_tankoubon: bool,
+    volume_tags: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let archive = state
         .repos
@@ -1493,7 +1590,14 @@ async fn run_split_job(
     }
 
     // Inherit original metadata: tags, categories, bookmarks, stamps.
-    inherit_metadata_to_split_archives(state, &archive, &new_ids, &page_maps_for_ids).await;
+    inherit_metadata_to_split_archives(
+        state,
+        &archive,
+        &new_ids,
+        &page_maps_for_ids,
+        volume_tags.as_deref(),
+    )
+    .await;
 
     // Move generated archives into the same Tankoubon(s) as the original after ingest.
     let original_tanks: Vec<lanrurugi_core::entities::Grouping> = state
@@ -1633,11 +1737,16 @@ async fn run_split_job(
             .filter(|id| seen_ids.insert(id.as_str()))
             .cloned()
             .collect();
+        // The tags the volumes were given, so a hand-edited set reaches the tankoubon too.
+        let tank_tags = volume_tags.as_deref().map_or_else(
+            || archive.tags.as_string(),
+            |chosen| with_source_dates(chosen, &archive.tags.as_string()),
+        );
         match crate::tankoubons::create_tankoubon_with(
             state,
             &archive.title,
             "",
-            &archive.tags.as_string(),
+            &tank_tags,
             ordered,
         )
         .await
@@ -1970,10 +2079,26 @@ pub async fn maybe_auto_analyze(state: AppState, archive_id: String) {
     let archive_id = ArchiveId(archive_id);
     tokio::spawn(async move {
         let state = Arc::new(state);
-        if let Err(e) = generate_suggestion(&state, &archive_id).await {
+        if let Err(e) = generate_suggestion(&state, &archive_id, false).await {
             tracing::warn!(id = %archive_id, error = %e, "archive_split: auto analysis failed");
         }
     });
+}
+
+#[cfg(test)]
+mod volume_tag_tests {
+    use super::with_source_dates;
+
+    #[test]
+    fn chosen_tags_keep_the_source_dates() {
+        assert_eq!(
+            with_source_dates(
+                "artist:a, timestamp:1, parody:x",
+                "date_added:100,timestamp:50,artist:b"
+            ),
+            "artist:a,parody:x,date_added:100,timestamp:50"
+        );
+    }
 }
 
 #[cfg(test)]

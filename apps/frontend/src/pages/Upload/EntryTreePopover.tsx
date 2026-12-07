@@ -210,7 +210,9 @@ export function EntryTreePopover({ entries }: { entries: ArchiveEntryInfo[] }) {
 
   return (
     <>
+      {/* Above any modal it sits in (split suggestions, smart compare), like the popover it opens. */}
       <Tooltip
+        zIndex={9700}
         label={
           <div>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>

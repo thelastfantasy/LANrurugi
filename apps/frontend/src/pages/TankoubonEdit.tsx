@@ -25,6 +25,7 @@ import { AiSkeleton, FormatBadge } from "@/components/Display"
 import { TagInput } from "@/components/Form"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { routes } from "@/lib/routes"
+import { EditShortcutsOverlay, useEditShortcuts } from "@/pages/EditShortcuts"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
 import { toast } from "@/toast"
 
@@ -270,6 +271,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const { t } = useTranslation()
   const navigate = useNavigate()
   useDocumentTitle(t("tankoubonEdit.editing1Tankoubon").replace("%1", tankoubon.name))
+  const shortcuts = useEditShortcuts(() => void handleSave())
   const updateTankoubon = useUpdateTankoubon(tankId)
   const deleteTankoubon = useDeleteTankoubon()
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -709,6 +711,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
           onCancel={() => setDeleteOpen(false)}
         />
       )}
+      {shortcuts.sheetOpen && <EditShortcutsOverlay onClose={shortcuts.closeSheet} />}
     </div>
   )
 }

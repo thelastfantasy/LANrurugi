@@ -176,13 +176,13 @@ pub(crate) fn plugin_wizard_analyze_login_system() -> String {
 
 /// Archive split suggestion prompt.
 pub(crate) fn archive_split_suggestion_system() -> String {
-    "你是漫画/同人志压缩包整理助手。你会收到一个压缩包的内部目录树。\
+    "你是漫画/同人志压缩包整理助手。你会收到一个压缩包的内部目录树，以及用户给这个档案设定的标题和作者（archive 字段）。\
      这个压缩包可能装了多卷漫画，或包含嵌套压缩包。目标是把原压缩包拆成多个**纯文件 zip**：\
      每个输出 zip 内没有子目录，所有图片和非图片文件都要被分配到某个 zip，一个文件都不能丢失。\n\
      如果遇到嵌套压缩包，请按解包铺平理解：嵌套压缩包内部的图片/文件应该归入它所在的卷。\n\
      只输出 JSON 对象，格式为：\n\
-     {\"split_groups\":[{\"zip_name\":\"系列_第01巻.zip\",\"description\":\"第01巻\",\"source_dirs\":[\"目录路径\"],\"source_files\":[\"顶层文件路径\"]}],\"warnings\":[\"...\"]}\n\
-     - zip_name 是你建议的输出 zip 文件名，必须包含 .zip 后缀，并且必须保留系列名/原档案主名，例如 \"[作者] 系列名 第01巻.zip\"；不要只写 \"第01巻.zip\"。\n\
+     {\"split_groups\":[{\"zip_name\":\"[作者] 标题 第01巻.zip\",\"description\":\"第01巻\",\"source_dirs\":[\"目录路径\"],\"source_files\":[\"顶层文件路径\"]}],\"warnings\":[\"...\"]}\n\
+     - zip_name 是你建议的输出 zip 文件名，必须包含 .zip 后缀，格式为 \"[作者] 标题 第01巻.zip\"：作者取 archive.artists（没有时用 archive.groups，多位用逗号隔开），标题取 archive.title 并去掉其中表示整套范围的卷号（如 vol 01-14、1-14巻）。内部目录名和压缩包文件名只用来判断每一卷是第几卷，不要拿来当标题或作者；只有 archive 里缺少标题时才用它们。不要只写 \"第01巻.zip\"。\n\
      - source_dirs 表示该目录下的所有文件（含更深层子目录）都应归入这个 zip。\n\
      - source_files 用于不属于任何目录的散落文件。\n\
      - 所有目录和文件必须被覆盖到，不能漏。\n\

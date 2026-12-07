@@ -635,6 +635,13 @@ pub struct RevisionCheck {
     /// The site could not answer for this source; never read as "up to date".
     #[serde(default)]
     pub error: Option<String>,
+    /// Whether the site knows another revision of this work (older or newer); `None` when the
+    /// plugin does not say (SDK 2.5.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_other_revisions: Option<bool>,
+    /// The whole chain, when asked `with_history` (SDK 2.5.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_history: Option<Vec<VersionHistoryEntry>>,
 }
 
 /// `checkRevisions`'s whole reply.
@@ -646,7 +653,7 @@ pub struct CheckRevisionsResult {
 
 /// One node of a [`DownloadResult::version_history`] chain — mirrors `plugin-sdk.ts`'s
 /// `VersionHistoryEntry` field-for-field.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VersionHistoryEntry {
     pub source: String,
     /// ISO 8601, as the plugin converted it from whatever its site reports natively.

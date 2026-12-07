@@ -5,5 +5,6 @@ mod initial_search;
 pub mod install_layout;
 pub mod listen;
 pub mod mounts;
+mod page_title;
 pub mod telemetry;
 pub mod upgrade_033;

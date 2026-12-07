@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 import { FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
 
-import { fetchJson } from "@/api/client"
+import { ApiError, fetchJson } from "@/api/client"
 import {
   useAddTocEntry,
   useAddTocEntryForId,
@@ -36,6 +36,7 @@ import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
 import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
 import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
+import { TagInput } from "@/components/Form"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
 import { usePaginatedOverview } from "@/hooks/usePaginatedOverview"
@@ -350,6 +351,16 @@ export function ArchiveOverviewOverlay({
   const changedPageSet = useMemo(() => new Set(revisionDiff?.changed ?? []), [revisionDiff])
   const [filterChanged, setFilterChanged] = useState(false)
   const [highlightChanged, setHighlightChanged] = useState(false)
+  // The update notice above the info box takes that box's width. The box is sized by legacy's
+  // percentage rules against the panel, so CSS alone cannot make a sibling match it.
+  const [tagBoxEl, setTagBoxEl] = useState<HTMLDivElement | null>(null)
+  const [tagBoxWidth, setTagBoxWidth] = useState<number | null>(null)
+  useEffect(() => {
+    if (!tagBoxEl) return
+    const observer = new ResizeObserver(() => setTagBoxWidth(tagBoxEl.getBoundingClientRect().width))
+    observer.observe(tagBoxEl)
+    return () => observer.disconnect()
+  }, [tagBoxEl])
   const [removeTocMenuAt, setRemoveTocMenuAt] = useState<DOMRect | null>(null)
   const [editTocMenuAt, setEditTocMenuAt] = useState<DOMRect | null>(null)
   const [lightboxPage, setLightboxPage] = useState<number | null>(null)
@@ -424,6 +435,80 @@ export function ArchiveOverviewOverlay({
   )
   const [splitStatus, setSplitStatus] = useState<string | null>(null)
   const [splitCreateTankoubon, setSplitCreateTankoubon] = useState(false)
+  /** Follows the archive's running split over its progress stream, until it finishes. Also what
+   *  reopening the panel mid-split does, so a reload never hands back an editable form. */
+  function followSplit() {
+    setSplitRunning(true)
+    const source = new EventSource(`/api/archives/${archive.arcid}/split/stream`)
+    source.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          progress?: number
+          stage?: string
+          done?: number | null
+          total?: number | null
+          volume?: string | null
+          source_deleted?: boolean
+        }
+        setSplitProgress(data.progress ?? 0)
+        setSplitStage(data.stage ?? null)
+        setSplitDone(data.done ?? null)
+        setSplitTotal(data.total ?? null)
+        setSplitVolume(data.volume ?? null)
+        if (data.stage === "finished") {
+          source.close()
+          setSplitRunning(false)
+          setSplitCreated(data.done ?? null)
+          setSplitStatus(null)
+          queryClient.invalidateQueries({ queryKey: ["archives"] })
+          queryClient.invalidateQueries({ queryKey: ["archive"] })
+          queryClient.invalidateQueries({ queryKey: ["archive-split-suggestion"] })
+          // The server only deletes the source when every volume was
+          // created and the user asked for it, and it says so in
+          // this frame: a page whose archive is gone has nothing
+          // left to show, so go back to the library. Anything else
+          // (a partial run, the source kept) stays put.
+          if (data.source_deleted === true) {
+            navigate("/")
+          }
+        }
+      } catch {
+        setSplitStatus(e.data)
+      }
+    }
+    // The server drops the channel when the job ends, which the
+    // browser reports as an error even on a clean finish.
+    source.onerror = () => {
+      source.close()
+      setSplitRunning(false)
+      setSplitStatus((current) => current ?? t("reader.splitFinishedOrNotFound") ?? null)
+    }
+  }
+
+  // A split still running on the server (the page was reloaded, or opened elsewhere) locks the form
+  // and shows its progress, exactly as if this page had started it.
+  const splitInFlight = showSplitPanel && splitSuggestion.data?.running === true
+  // Asked again on every opening: what the overview read earlier predates any split started since.
+  useEffect(() => {
+    if (showSplitPanel) void splitSuggestion.refetch()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSplitPanel])
+  useEffect(() => {
+    if (!splitInFlight || splitRunning) return
+    setSplitProgress(0)
+    setSplitStage("started")
+    followSplit()
+    // Only on the transition into "running on the server".
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [splitInFlight])
+
+  // `null` until edited: the volumes then inherit the source's tags as they are at split time.
+  const [splitVolumeTags, setSplitVolumeTags] = useState<string | null>(null)
+  const defaultVolumeTags = archive.tags
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter((tag) => tag && !tag.startsWith("date_added:") && !tag.startsWith("timestamp:"))
+    .join(", ")
   // Live SSE progress: the panel owns the numbers, the server only sends a stage code.
   const [splitProgress, setSplitProgress] = useState<number | null>(null)
   const [splitStage, setSplitStage] = useState<string | null>(null)
@@ -750,9 +835,18 @@ export function ArchiveOverviewOverlay({
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
         </div>
-        {loggedIn && !isTank && <RevisionUpdateNotice archiveId={archive.arcid} />}
+        {loggedIn && !isTank && (
+          <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
+            <RevisionUpdateNotice archiveId={archive.arcid} />
+          </div>
+        )}
 
-        <div id="tagContainer" className="caption caption-tags caption-reader" style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}>
+        <div
+          id="tagContainer"
+          ref={setTagBoxEl}
+          className="caption caption-tags caption-reader"
+          style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}
+        >
           <br />
           <div style={{ marginBottom: 16 }}>
             <div className="id3 nocrop reader-thumbnail" style={{ maxWidth: 200 }}>
@@ -987,6 +1081,18 @@ export function ArchiveOverviewOverlay({
                             ))}
                           </tbody>
                         </table>
+                        {/* Every volume gets these; dates stay the source's (per volume, in order). */}
+                        <div style={{ marginTop: 12 }}>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("reader.splitVolumeTags")}</div>
+                          <TagInput
+                            value={splitVolumeTags ?? defaultVolumeTags}
+                            onChange={setSplitVolumeTags}
+                            suggestions={tagSuggestions}
+                            timezone={settings.data?.timezone}
+                            disabled={splitRunning}
+                          />
+                          <div style={{ marginTop: 4, opacity: 0.7 }}>{t("reader.splitVolumeTagsHint")}</div>
+                        </div>
                         {/* One row, both labels starting at the same left edge: stacked and
                             centred, the two checkbox squares sat at different x positions and the
                             pair read as two unrelated switches. */}
@@ -1005,6 +1111,7 @@ export function ArchiveOverviewOverlay({
                             <input
                               type="checkbox"
                               checked={splitCreateTankoubon}
+                              disabled={splitRunning}
                               onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
                             />
                             <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
@@ -1013,6 +1120,7 @@ export function ArchiveOverviewOverlay({
                             <input
                               type="checkbox"
                               checked={splitDeleteOriginal}
+                              disabled={splitRunning}
                               onChange={(e) => setSplitDeleteOriginal(e.target.checked)}
                             />
                             <span>{t("reader.splitDeleteOriginalCheckbox")}</span>
@@ -1049,56 +1157,21 @@ export function ArchiveOverviewOverlay({
                                   id: archive.arcid,
                                   deleteOriginal: splitDeleteOriginal,
                                   createTankoubon: splitCreateTankoubon,
+                                  ...(splitVolumeTags !== null && { tags: splitVolumeTags }),
                                 })
                                 .then((r) => {
                                   if (!r) return
                                   setSplitStatus(`${t("reader.splitJobStarted")}: ${r.job_id}`)
-                                  const source = new EventSource(`/api/archives/${archive.arcid}/split/stream`)
-                                  source.onmessage = (e) => {
-                                    try {
-                                      const data = JSON.parse(e.data) as {
-                                        progress?: number
-                                        stage?: string
-                                        done?: number | null
-                                        total?: number | null
-                                        volume?: string | null
-                                        source_deleted?: boolean
-                                      }
-                                      setSplitProgress(data.progress ?? 0)
-                                      setSplitStage(data.stage ?? null)
-                                      setSplitDone(data.done ?? null)
-                                      setSplitTotal(data.total ?? null)
-                                      setSplitVolume(data.volume ?? null)
-                                      if (data.stage === "finished") {
-                                        source.close()
-                                        setSplitRunning(false)
-                                        setSplitCreated(data.done ?? null)
-                                        setSplitStatus(null)
-                                        queryClient.invalidateQueries({ queryKey: ["archives"] })
-                                        queryClient.invalidateQueries({ queryKey: ["archive"] })
-                                        queryClient.invalidateQueries({ queryKey: ["archive-split-suggestion"] })
-                                        // The server only deletes the source when every volume was
-                                        // created and the user asked for it, and it says so in
-                                        // this frame: a page whose archive is gone has nothing
-                                        // left to show, so go back to the library. Anything else
-                                        // (a partial run, the source kept) stays put.
-                                        if (data.source_deleted === true) {
-                                          navigate("/")
-                                        }
-                                      }
-                                    } catch {
-                                      setSplitStatus(e.data)
-                                    }
-                                  }
-                                  // The server drops the channel when the job ends, which the
-                                  // browser reports as an error even on a clean finish.
-                                  source.onerror = () => {
-                                    source.close()
-                                    setSplitRunning(false)
-                                    setSplitStatus((current) => current ?? t("reader.splitFinishedOrNotFound") ?? null)
-                                  }
+                                  followSplit()
                                 })
                                 .catch((error: unknown) => {
+                                  // Another split of this archive is still running (another tab,
+                                  // or before a reload): say so and follow that one instead.
+                                  if (error instanceof ApiError && error.status === 409) {
+                                    toast({ text: t("reader.splitAlreadyRunning") ?? "", icon: "warning" })
+                                    followSplit()
+                                    return
+                                  }
                                   // Nothing started — a 404 (the archive is gone) or a refused
                                   // request must not leave the button disabled forever.
                                   setSplitRunning(false)
@@ -1134,6 +1207,12 @@ export function ArchiveOverviewOverlay({
                         )}
                         {splitStatus && <div style={{ marginTop: 8, textAlign: "center" }}>{splitStatus}</div>}
                       </>
+                    ) : splitSuggestion.isFetching ? (
+                      // Reading a suggestion the archive lacks analyzes it there and then, which
+                      // takes a model call; "no suggestion" here read as the final answer.
+                      <div style={{ textAlign: "center" }}>
+                        <i className="fa fa-cog fa-spin" aria-hidden="true" /> {t("reader.archiveSplitLoading")}
+                      </div>
                     ) : (
                       <>
                         <div style={{ textAlign: "center" }}>{t("reader.noArchiveSplitSuggestion")}</div>

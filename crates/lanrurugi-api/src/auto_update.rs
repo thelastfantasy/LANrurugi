@@ -206,6 +206,15 @@ async fn load_all(state: &AppState) -> Vec<AutoUpdate> {
         .collect()
 }
 
+/// Every archive with an automatic update.
+pub(crate) async fn archive_ids(state: &AppState) -> std::collections::HashSet<String> {
+    load_all(state)
+        .await
+        .into_iter()
+        .map(|entry| entry.archive_id)
+        .collect()
+}
+
 async fn load(state: &AppState, id: &str) -> Option<AutoUpdate> {
     let mut conn = state.redis.config.get().await.ok()?;
     let raw: Option<String> = conn.hget(KEY, id).await.ok()?;

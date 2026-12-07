@@ -124,7 +124,7 @@ interface GalleryData {
  * live against a real gallery),
  * which would collapse every E-Hentai tag into the bare-tag "Other" bucket. This function reads
  * only gid/token/posted/parent/current and never looks at `tags`, so the stripping costs nothing. */
-async function fetchGalleryData(
+async function fetchGalleryDataOnce(
   pairs: [number, string][],
 ): Promise<GalleryData[]> {
   const response = await fetch("https://api.e-hentai.org/api.php", {
@@ -189,6 +189,8 @@ export async function checkRevisions(
 
   // Round 1: where each asked gallery's series currently ends.
   const newestOf = new Map<string, { gid: number; token: string }>();
+  /** Galleries with other revisions, whose chains `with_history` asks for. */
+  const chained: { source: string; gid: number; token: string }[] = [];
   for (let i = 0; i < galleries.length; i += GDATA_BATCH) {
     const batch = galleries.slice(i, i + GDATA_BATCH);
     let entries: GalleryData[];
@@ -206,10 +208,14 @@ export async function checkRevisions(
         continue;
       }
       const currentGid = Number(entry.current_gid ?? 0);
+      // A parent means older revisions exist; a current gallery other than this one, newer ones.
+      const hasParent = Number(entry.parent_gid ?? 0) > 0;
       if (currentGid && entry.current_key && currentGid !== g.gid) {
         newestOf.set(g.source, { gid: currentGid, token: entry.current_key });
+        if (args?.with_history) chained.push(g);
       } else {
-        results.set(g.source, { source: g.source, newest: null });
+        results.set(g.source, { source: g.source, newest: null, has_other_revisions: hasParent });
+        if (args?.with_history && hasParent) chained.push(g);
       }
     }
   }
@@ -233,9 +239,28 @@ export async function checkRevisions(
     results.set(source, {
       source,
       newest: canonicalizeSource(`e-hentai.org/g/${tip.gid}/${tip.token}`),
+      has_other_revisions: true,
       ...(Number.isFinite(posted) && posted > 0 && { newest_posted_at: new Date(posted * 1000).toISOString() }),
       ...(data?.title && { newest_title: data.title }),
     });
+  }
+  // Round 3, only when asked: each series' whole chain, walked once per series however many of its
+  // revisions were asked about, through the same paced lookup.
+  if (args?.with_history) {
+    const logger = legacyCompat.getLogger("EH Downloader", "plugins");
+    const walked: VersionHistoryEntryResult[][] = [];
+    const paced0 = (pairs: [number, string][]) =>
+      paced(pairs).then((entries) => entries.filter((entry) => !entry.error));
+    for (const g of chained) {
+      const own = canonicalizeSource(`e-hentai.org/g/${g.gid}/${g.token}`);
+      let chain = walked.find((c) => c.some((e) => e.source === own));
+      if (!chain) {
+        chain = await collectVersionHistory(String(g.gid), g.token, logger, paced0);
+        if (chain.length > 0) walked.push(chain);
+      }
+      const answer = results.get(g.source);
+      if (answer && chain.length > 1) answer.version_history = chain;
+    }
   }
   return { results: asked.map((source) => results.get(source) ?? { source, newest: null, error: "not checked" }) };
 }
@@ -261,6 +286,8 @@ async function collectVersionHistory(
   gID: string,
   gToken: string,
   logger: ReturnType<typeof legacyCompat.getLogger>,
+  // A revision check walks many chains in one call and passes its paced lookup instead.
+  fetchGalleryData: (pairs: [number, string][]) => Promise<GalleryData[]> = fetchGalleryDataOnce,
 ): Promise<VersionHistoryEntryResult[]> {
   const MAX_HOPS = 50;
   const byGid = new Map<number, GalleryData>();

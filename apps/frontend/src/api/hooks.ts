@@ -599,7 +599,9 @@ export interface ArchiveSplitSuggestion {
 export function useArchiveSplitSuggestion(id: string | null) {
   return useQuery({
     queryKey: ["archive-split-suggestion", id],
-    queryFn: () => fetchJson<{ suggestion: ArchiveSplitSuggestion | null }>(`/archives/${id}/split-suggestion`),
+    // `running`: a split of this archive is under way on the server right now.
+    queryFn: () =>
+      fetchJson<{ suggestion: ArchiveSplitSuggestion | null; running?: boolean }>(`/archives/${id}/split-suggestion`),
     enabled: id !== null,
     retry: false,
   })
@@ -638,10 +640,13 @@ export function useExecuteArchiveSplit() {
       id,
       deleteOriginal,
       createTankoubon,
+      tags,
     }: {
       id: string
       deleteOriginal?: boolean
       createTankoubon?: boolean
+      /** Every volume's tags in place of the source's; omitted, they inherit the source's. */
+      tags?: string
     }) => {
       const params = new URLSearchParams()
       if (deleteOriginal !== undefined) params.set("delete_original", String(deleteOriginal))
@@ -650,6 +655,7 @@ export function useExecuteArchiveSplit() {
       return sendJson<{ job_id: string; success: number }>(
         "POST",
         `/archives/${id}/split/execute${query ? `?${query}` : ""}`,
+        tags !== undefined ? { tags } : undefined,
       )
     },
     onSuccess: () => {
@@ -2435,7 +2441,11 @@ export function useArchiveUpdates(ids: string[], enabled = true) {
         (r) => r.updates,
       ),
     enabled: enabled && unique.length > 0,
-    staleTime: 60 * 60 * 1000,
+    // An answer with nothing in it is kept only a minute: a server just started can answer empty
+    // while its plugins are still loading, and an hour of that hid the overview's update line
+    // until a reload.
+    staleTime: (query) =>
+      query.state.data && Object.keys(query.state.data).length === 0 ? 60 * 1000 : 60 * 60 * 1000,
     retry: false,
   })
 }

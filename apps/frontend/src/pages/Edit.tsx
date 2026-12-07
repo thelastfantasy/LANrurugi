@@ -19,6 +19,7 @@ import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { routes } from "@/lib/routes"
 import { clearAutomaticTags, clearTagsExcept, isProtectedTag, PROTECTED_TAG_NAMESPACES } from "@/lib/tagFormat"
+import { EditShortcutsOverlay, useEditShortcuts } from "@/pages/EditShortcuts"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { toast } from "@/toast"
 
@@ -75,6 +76,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const deleteArchive = useDeleteArchive()
 
   useDocumentTitle(t("edit.editing1").replace("%1", archive.title))
+  const shortcuts = useEditShortcuts(() => void handleSave())
   const [title, setTitle] = useState(archive.title)
   const [summary, setSummary] = useState(archive.summary ?? "")
   const [tags, setTags] = useState(archive.tags)
@@ -501,6 +503,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
           </div>
         </div>
       </form>
+      {shortcuts.sheetOpen && <EditShortcutsOverlay onClose={shortcuts.closeSheet} />}
     </div>
   )
 }

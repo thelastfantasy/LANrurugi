@@ -125,6 +125,8 @@ p, token_guest, /api/resources, *, deny
 p, token_guest, /api/auto-updates, *, deny
 p, token_guest, /api/archives/:id/revisions, *, deny
 p, token_guest, /api/archives/:id/revision-diff, *, deny
+p, token_guest, /api/archives/version-chains, *, deny
+p, token_guest, /api/archives/version-chains/stop, *, deny
 p, token_guest, /api/archives/:id/auto-update, *, deny
 p, guest_visitor, /api/auto-updates, *, deny
 p, guest_visitor, /api/archives/:id/auto-update, *, deny

@@ -5,6 +5,14 @@ interface PageDimensions {
   height: number
 }
 
+/** A page's file name from its page URL: the entry path's last segment, without the folders an
+ *  archive nests it in (the full path was too long to read beside the size and format). */
+export function pageFileName(url: string | undefined, origin: string): string {
+  if (!url) return ""
+  const path = new URL(url, origin).searchParams.get("path") ?? ""
+  return path.split(/[/\\]/).pop() ?? path
+}
+
 /** Legacy's `.file-info` format (`updateMetadata`, reader.js:1281): "filename :: WxH :: sizeKB",
  * or "fileA - fileB :: (WA+WB)xH :: (sizeA+sizeB)KB" for a double-page spread. */
 export function fileInfoText(
@@ -14,8 +22,7 @@ export function fileInfoText(
   pageSizesKb: Record<number, number>,
   origin: string,
 ): string {
-  const nameFromUrl = (url: string | undefined) =>
-    url ? (new URL(url, origin).searchParams.get("path") ?? "") : ""
+  const nameFromUrl = (url: string | undefined) => pageFileName(url, origin)
 
   const leftUrl = pageUrls[spread.left - 1]?.url
   const leftName = nameFromUrl(leftUrl)
