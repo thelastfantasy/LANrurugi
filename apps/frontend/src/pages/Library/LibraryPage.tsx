@@ -29,6 +29,7 @@ import { TagLineEnvironmentProvider } from "./TagLine";
 
 // Loaded only when someone shares, keeping the share dialog and QR code out of the entry chunk.
 const ShareDialog = lazy(() => import("@/share/ShareDialog").then((m) => ({ default: m.ShareDialog })));
+const StatsModal = lazy(() => import("@/components/ArchiveStats/StatsModal").then((m) => ({ default: m.StatsModal })));
 /** More than a desktop screen of cards; a phone shows far fewer. */
 const FIRST_DRAWN = 24;
 // Multi-select only; the drawer's drag-to-reorder list is a library of its own.
@@ -71,6 +72,7 @@ function LibraryContent() {
   const deleteTargetSource = shownSource ?? sourceTagFrom(deleteTargetMetadata.data?.tags);
   const [aiTankoubonDrawerOpen, setAiTankoubonDrawerOpen] = useState(false);
   const [shareIds, setShareIds] = useState<string[] | null>(null);
+  const [statsId, setStatsId] = useState<string | null>(null);
   // Selection mode starts minimized, so the grid is free for picking.
   const [selectionDrawerOpen, setSelectionDrawerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -374,7 +376,14 @@ function LibraryContent() {
             )
           }
           onSetReadState={lib.handleSetReadState}
+          onShowStats={setStatsId}
         />
+      )}
+
+      {statsId && (
+        <Suspense fallback={null}>
+          <StatsModal id={statsId} onClose={() => setStatsId(null)} />
+        </Suspense>
       )}
 
       {deleteTarget && (

@@ -1495,6 +1495,14 @@ async fn run_split_job(
                 continue;
             }
         }
+        let mut split_origin = lanrurugi_core::origin::ArchiveOrigin::new(
+            lanrurugi_core::origin::OriginKind::Split,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        );
+        split_origin.split_from = Some(archive_id.to_string());
         let options = lanrurugi_scanner::pipeline::IngestOptions {
             // Identical bytes elsewhere in the library mean these pages are already catalogued;
             // the split reuses that archive rather than overwriting it.
@@ -1506,6 +1514,7 @@ async fn run_split_job(
             defer_file_path: false,
             locked: true,
             blake3: None,
+            origin: Some(&split_origin),
         };
         match lanrurugi_scanner::pipeline::ingest_file_with_policy(
             state.repos.archives.as_ref(),

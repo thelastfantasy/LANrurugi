@@ -48,6 +48,7 @@ fn archive(id: &str, file: &std::path::Path) -> Archive {
         primary_source: None,
         progress_pages: None,
         furthest_page: 0,
+        origin: None,
     }
 }
 

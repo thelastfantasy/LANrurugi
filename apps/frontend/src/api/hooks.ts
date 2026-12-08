@@ -28,6 +28,13 @@ import {
 } from "./client"
 import { collectClientReportedInfo } from "./clientReportedInfo"
 import type {
+  ArchiveOrigin,
+  ArchiveStats,
+  BatchStats,
+  RelatedGroup,
+  StatsWindow,
+} from "./types"
+import type {
   ActivityFacets,
   ActivityFilter,
   ActivityPage,
@@ -3214,5 +3221,82 @@ export function useRestoreAllDeletions() {
   return useMutation({
     mutationFn: () => sendJson<RestoreAllDeletionsResponse>("POST", "/deletions/restore-all"),
     onSuccess: () => invalidateAfterDataRestore(queryClient),
+  })
+}
+
+// 035: origins and reading statistics.
+
+export function useArchiveOrigin(id: string | null) {
+  return useQuery({
+    queryKey: ["archive-origin", id],
+    queryFn: () =>
+      fetchJson<{
+        origin: ArchiveOrigin | null
+        refs?: { split_from_exists?: boolean; split_from_title?: string; subscription_exists?: boolean }
+      }>(`/archives/${id}/origin`),
+    enabled: id !== null,
+  })
+}
+
+export function useTankoubonOrigins(id: string | null) {
+  return useQuery({
+    queryKey: ["tankoubon-origins", id],
+    queryFn: () =>
+      fetchJson<{ members: { id: string; title: string; origin: ArchiveOrigin | null }[] }>(
+        `/tankoubons/${id}/origins`,
+      ),
+    enabled: id !== null,
+  })
+}
+
+export function useArchiveStats(id: string, window: StatsWindow) {
+  return useQuery({
+    queryKey: ["archive-stats", id, window],
+    // Switching the period keeps what is shown until the new figures arrive.
+    placeholderData: (previous) => (previous?.id === id ? previous : undefined),
+    queryFn: () =>
+      fetchJson<ArchiveStats>(
+        isTankoubonId(id) ? `/tankoubons/${id}/stats?window=${window}` : `/archives/${id}/stats?window=${window}`,
+      ),
+  })
+}
+
+export function useRelatedArchives(id: string | null) {
+  return useQuery({
+    queryKey: ["archive-related", id],
+    queryFn: () => fetchJson<{ groups: RelatedGroup[] }>(`/archives/${id}/related`),
+    enabled: id !== null,
+  })
+}
+
+export function useBatchStats(ids: string[], window: StatsWindow) {
+  return useQuery({
+    queryKey: ["batch-stats", ids, window],
+    placeholderData: (previous) => previous,
+    queryFn: () => sendJson<BatchStats>("POST", "/stats/archives", { ids, window }),
+    enabled: ids.length > 0,
+  })
+}
+
+export function useExportStats() {
+  return useMutation({
+    mutationFn: (body: {
+      ids: string[]
+      window: StatsWindow
+      format: "csv" | "xlsx"
+      labels: Record<string, string>
+    }) =>
+      sendJsonForBlob("POST", "/stats/export", body),
+  })
+}
+
+export function useClearGuestStats() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => sendJson<{ archives: number }>("DELETE", "/stats/guests"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["archive-stats"] })
+      queryClient.invalidateQueries({ queryKey: ["batch-stats"] })
+    },
   })
 }

@@ -1,0 +1,164 @@
+# 035: archive origins and per-archive reading statistics. Statistics are counted by reader
+# identity (a login device, an API token, or a guest's self-made id) and page, all-time and per day
+# in the configured timezone. Everything except `read-events` is for administrators only.
+"/api/archives/{id}/read-events":
+  post:
+    operationId: recordReadEvents
+    summary: Report a reader's reading of an archive
+    description: |
+      Counts only: never changes the archive, its progress, last-read time, or the library-wide
+      page-turn counters. A session counts under its login device, an API token (read-only ones too)
+      under the token, a guest under `visitor` — and only while the `guest_read_stats` setting is
+      on; otherwise the events are dropped. Up to 32 events a request; a page's dwell is capped at
+      ten minutes; pages outside the archive are ignored. Each archive records at most 50 distinct
+      guests, later ones counting together.
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [events]
+            properties:
+              visitor:
+                type: string
+                description: A guest's own id, 16 lowercase letters or digits.
+              events:
+                type: array
+                maxItems: 32
+                items:
+                  type: object
+                  required: [kind]
+                  properties:
+                    kind: { type: string, enum: [open, page, dwell] }
+                    page: { type: integer, minimum: 1 }
+                    ms: { type: integer, minimum: 0 }
+    responses:
+      "204": { description: Recorded, or dropped. }
+      "404": { description: No such archive, or one this guest cannot see. }
+"/api/archives/{id}/origin":
+  get:
+    operationId: getArchiveOrigin
+    summary: How an archive came into the library
+    description: |
+      `origin` is null for an archive catalogued before origins were recorded and not traceable
+      from what records remained. `kind` is one of `upload`, `download`, `subscription`,
+      `share_import`, `scan`, `split`; `backfilled` marks one reconstructed afterwards; `updates`
+      lists later revisions that replaced its file.
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ origin }`." }
+      "404": { description: No such archive. }
+"/api/tankoubons/{id}/origins":
+  get:
+    operationId: getTankoubonOrigins
+    summary: Every member's origin
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ members: [{ id, title, origin }] }`, in member order." }
+      "404": { description: No such tankoubon. }
+"/api/archives/{id}/stats":
+  get:
+    operationId: getArchiveStats
+    summary: One archive's reading statistics
+    description: |
+      Over `window` (`7d`, `30d` — the default — or `all`), days in the configured timezone:
+      opens and dwell by reader (`identities`, each with `kind` `session`/`token`/`guest`/
+      `guest_other`, a `label`, and `status` `active`/`revoked`/`gone`), entries and dwell per page
+      (`pages`), plus size, page count and chapter count. `info` holds the file's own facts: format,
+      file size, file created/modified time, when it was added, published (`timestamp:` tag),
+      replaced by a newer version and last read, the entries inside (files, images, other files,
+      folders), the images' total size and `image_types` (`[{ mime, count, bytes }]`). Entry sizes
+      come from the archive's own directory; nothing is decompressed. A tankoubon id answers as
+      `/tankoubons/{id}/stats` does.
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: window, in: query, schema: { type: string, enum: ["7d", "30d", all] } }
+    responses:
+      "200": { description: The statistics. }
+      "404": { description: No such archive. }
+"/api/tankoubons/{id}/stats":
+  get:
+    operationId: getTankoubonStats
+    summary: A tankoubon's reading statistics
+    description: |
+      Its members' statistics merged, pages in the tankoubon's continuous numbering, with
+      `members` listing each member's size, page count, page offset and `info`. The tankoubon's own
+      `info` adds its members' up (earliest addition, latest change, image types merged).
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: window, in: query, schema: { type: string, enum: ["7d", "30d", all] } }
+    responses:
+      "200": { description: The statistics. }
+      "404": { description: No such tankoubon. }
+"/api/archives/{id}/related":
+  get:
+    operationId: getRelatedArchives
+    summary: Archives sharing an artist, circle, cosplayer or tankoubon
+    description: |
+      Up to three values per namespace, each with up to 12 archives, its total and the search
+      `query` that lists them all; then every tankoubon holding this archive.
+    tags: [stats]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ groups: [{ kind, value, query?, id?, total, archives }] }`." }
+      "404": { description: No such archive. }
+"/api/stats/archives":
+  post:
+    operationId: getBatchReadingStats
+    summary: Reading statistics for many archives and tankoubons
+    tags: [stats]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids: { type: array, maxItems: 2000, items: { type: string } }
+              window: { type: string, enum: ["7d", "30d", all] }
+    responses:
+      "200":
+        description: "`{ window, total, items }`; `by_kind` sums opens per reader kind; each item carries `info` as `/archives/{id}/stats` does."
+"/api/stats/export":
+  post:
+    operationId: exportReadingStats
+    summary: Download reading statistics as CSV or XLSX
+    description: |
+      The CSV is one long table (subject, section, key, label, opens, dwell seconds, then the file
+      facts on each subject's summary row) in UTF-8 with a byte-order mark; the XLSX has summary, reader and page sheets. `labels` supplies the
+      column, sheet and section names in the viewer's language.
+    tags: [stats]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids, format]
+            properties:
+              ids: { type: array, maxItems: 2000, items: { type: string } }
+              window: { type: string, enum: ["7d", "30d", all] }
+              format: { type: string, enum: [csv, xlsx] }
+              labels: { type: object, additionalProperties: { type: string } }
+    responses:
+      "200": { description: The file, as an attachment. }
+      "400": { description: Unknown format. }
+"/api/stats/guests":
+  delete:
+    operationId: clearGuestReadingStats
+    summary: Forget every guest's reading statistics
+    tags: [stats]
+    responses:
+      "200": { description: "`{ archives }`: how many archives had guest data." }

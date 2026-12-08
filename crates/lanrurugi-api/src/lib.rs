@@ -45,6 +45,7 @@ pub mod misc;
 pub mod mojibake;
 pub mod opds;
 pub mod opensearch;
+pub mod origin;
 pub(crate) mod page_dimensions;
 pub mod page_identity_jobs;
 pub(crate) mod page_relocate;
@@ -53,6 +54,7 @@ pub mod plugin_wizard;
 pub mod plugins;
 pub mod preferences;
 pub mod procedure;
+pub mod read_stats;
 pub mod recommend;
 pub mod recommend_llm;
 pub mod recommend_precompute;
@@ -122,6 +124,8 @@ pub fn router() -> Router<AppState> {
         .merge(api_tokens::router())
         .merge(archive_split::router())
         .merge(archives::router())
+        .merge(origin::router())
+        .merge(read_stats::router())
         .merge(integrity_backfill::router())
         .merge(page_identity_jobs::router())
         .merge(storage_warnings::router())

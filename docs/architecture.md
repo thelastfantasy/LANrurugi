@@ -152,6 +152,7 @@ flowchart LR
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
 | `LANRURUGI_RECOMMEND_*` | 2 | String | 推荐向量与 Top-N 缓存 | `api::recommend*` |
 | `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
+| `LANRURUGI_READSTAT:<档案ID>` / `…:<YYYY-MM-DD>` | 2 | Hash | 阅读统计（035）：按读者（`s:<登录设备>` / `t:<令牌>` / `g:<访客编号>` / `g:other`）的打开次数 `v:` 与停留毫秒 `a:`，按页的进入次数 `p:` 与停留 `d:`；全部时间一份不过期，按设置时区的日期一份 35 天过期。每档案最多区分 50 个访客；只经 `POST /archives/{id}/read-events` 写，不碰进度 | `storage::read_stats`、`api::read_stats` |
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
 
@@ -226,10 +227,11 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | `thumbhash`、`has_patch`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、损坏页、修复失败标记（`is:damaged`） |
 | `blake3`、`primary_source` | 整文件指纹、主来源 |
 | `replaced_at` | 最近一次覆盖旧版本的时间（`is:updated`，031） |
+| `origin` | 来源（035，JSON）：上传 / 插件下载 / 订阅 / 分享导入 / 扫描 / 拆分，及各自的细节（原文件名、链接、插件、订阅名快照、匹配时间等）；入库时写一次，覆盖更新只在 `updates` 里追加。上线前的档案由启动后的一次性回填补上（`backfilled: true`）：依次查下载队列、分享导入记录、活动记录里的入库 / 覆盖更新 / 拆分生成记录，都查不到的留空 |
 
 **改已有记录必须走 `update` / `update_then`**（按记录加锁、重读、只写改了的字段）；`create_or_replace`
 只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
-`progress_pages` / `replaced_at` 不会清掉已有值，`progress` / `furthest_page` 等阅读字段只在原来没有值时写入。详见 `docs/dev/data-writes.md`。
+`progress_pages` / `replaced_at` / `origin` 不会清掉已有值，`progress` / `furthest_page` 等阅读字段只在原来没有值时写入。详见 `docs/dev/data-writes.md`。
 
 ### 4.2 书签与图章（031）
 

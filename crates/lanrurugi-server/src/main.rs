@@ -781,6 +781,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             lanrurugi_api::revision_carryover::backfill_replaced_at(&state).await;
         });
     }
+    // 035: origins for archives catalogued before they were recorded, once.
+    tokio::spawn(lanrurugi_api::origin::backfill_once(state.clone()));
 
     // #302: archives downloaded before `primary_source` existed get it from the download registry.
     {

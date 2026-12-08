@@ -144,6 +144,16 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   (`alignment::distinct_matches`). It also fixed 031's `Picture::decode`, which read every still hash whose
   hex began with `a` (1 page in 16) as a broken animation. See its `tasks.md`.
 
+- **Code implemented, user verification outstanding**: `035-archive-details-stats` (issue #362 + #385;
+  36/36). Each archive records its `origin` at ingest (`lanrurugi_core::origin`; `IngestOptions.origin`,
+  else a task-local set by upload / share import / the download's queue row, else `scan`), backfilled
+  once for older archives (`LANRURUGI_ORIGIN_BACKFILL_035`). Reading statistics come only through
+  `POST /archives/{id}/read-events` (session / token / guest, never touching progress) into
+  `LANRURUGI_READSTAT:<id>[:<date>]` (`lanrurugi_storage::read_stats`, Lua write, 50-guest cap,
+  `guest_read_stats` off by default). `crates/lanrurugi-api/src/read_stats.rs` serves the
+  「统计信息」 modal (file facts + reading), tankoubon, batch, related and CSV/XLSX export. See its
+  `tasks.md` Implementation Record for what was verified.
+
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
 ingestion, third-party API compatibility, plugin metadata enrichment, backup/export, duplicate

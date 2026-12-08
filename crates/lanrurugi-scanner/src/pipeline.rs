@@ -280,6 +280,8 @@ pub struct IngestOptions<'a> {
     /// The whole-file BLAKE3 (lowercase hex) when the caller already has it (027): taken when the
     /// bytes arrived, or by the copy into the library. `None` reads the file once to compute it.
     pub blake3: Option<&'a str>,
+    /// How a newly catalogued archive came in (035); `None` records a library scan.
+    pub origin: Option<&'a lanrurugi_core::origin::ArchiveOrigin>,
 }
 
 impl<'a> IngestOptions<'a> {
@@ -292,6 +294,7 @@ impl<'a> IngestOptions<'a> {
             defer_file_path: false,
             locked: false,
             blake3: None,
+            origin: None,
         }
     }
 }
@@ -315,6 +318,7 @@ pub async fn ingest_file_with_policy(
         defer_file_path,
         locked,
         blake3,
+        origin,
     } = options;
 
     let id = ArchiveId(size_aware_id(path)?);
@@ -444,6 +448,7 @@ pub async fn ingest_file_with_policy(
         path,
         title_filename,
         &fingerprint,
+        origin,
         catalogue_settings,
     )
     .await?;
@@ -596,6 +601,7 @@ async fn catalogue_new_archive(
     path: &Path,
     title_filename: Option<&str>,
     blake3: &str,
+    origin: Option<&lanrurugi_core::origin::ArchiveOrigin>,
     settings: CatalogueSettings,
 ) -> Result<(), PipelineError> {
     let CatalogueSettings {
@@ -720,6 +726,12 @@ async fn catalogue_new_archive(
         primary_source: None,
         progress_pages: None,
         furthest_page: 0,
+        origin: Some(origin.cloned().unwrap_or_else(|| {
+            lanrurugi_core::origin::ArchiveOrigin::new(
+                lanrurugi_core::origin::OriginKind::Scan,
+                now_unix(),
+            )
+        })),
     };
     archives.create_or_replace(&archive).await?;
     // The sidecar is written after the record exists and the bytes are final, never before: a

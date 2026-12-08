@@ -1847,3 +1847,9 @@ div.gt.tag-manual:hover {
   outline: 3px solid #E9A53A;
   outline-offset: 2px;
 }
+
+/* 035: the reading-statistics page bars, in this theme's selection accent. */
+.read-stats-bar {
+  background: #E9A53A;
+  opacity: 0.22;
+}

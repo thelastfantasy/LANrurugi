@@ -82,13 +82,14 @@ pub trait ShareHost: Send + Sync + 'static {
 pub trait ImportHost: Send + Sync {
     /// Catalogues a verified, staged import file under `name`. `blake3_hex` is the file's own
     /// fingerprint, already checked by the transfer. `overwrite` replaces whichever local archive
-    /// owns the name; otherwise a taken name is refused.
+    /// owns the name; otherwise a taken name is refused. `origin` is recorded on a new archive.
     fn catalogue_import(
         &self,
         staging: PathBuf,
         name: String,
         blake3_hex: String,
         overwrite: bool,
+        origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>>;
     /// Gives an imported archive the sharer's title, summary, chapters and tags.
     fn apply_shared_metadata(&self, id: ArchiveId, shared: SharedMetadata) -> BoxFuture<'_, ()>;
@@ -256,6 +257,7 @@ impl ImportHost for EmptyHost {
         _name: String,
         _blake3_hex: String,
         _overwrite: bool,
+        _origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>> {
         Box::pin(async { Err(CatalogueRefusal::Failed("EmptyHost has no library".into())) })
     }

@@ -1085,10 +1085,16 @@ async fn ingest(run: &Run, sharer_archive_id: &str, part: &Path, root: [u8; 32])
         // `Overwrite` applies to the first attempt only: it deletes whichever local archive owns
         // the name, which a retry under a different name must never repeat.
         let overwrite = attempt == 0 && run.filename_policy == FilenamePolicy::Overwrite;
+        let mut origin = lanrurugi_core::origin::ArchiveOrigin::new(
+            lanrurugi_core::origin::OriginKind::ShareImport,
+            0,
+        );
+        origin.share_import_id = Some(run.import_id.to_string());
+        origin.share_label = Some(run.record.lock().await.title.clone()).filter(|t| !t.is_empty());
         match run
             .host
             .imports()
-            .catalogue_import(staging.clone(), name, root_hex.clone(), overwrite)
+            .catalogue_import(staging.clone(), name, root_hex.clone(), overwrite, origin)
             .await
         {
             Ok(done) => break done.0,

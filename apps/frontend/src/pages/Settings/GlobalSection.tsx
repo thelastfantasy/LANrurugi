@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom"
 import {
   useBlake3Backfill,
   useCleanDatabase,
+  useClearGuestStats,
   useDropDatabase,
   useFingerprintBackfill,
   useJobs,
@@ -78,6 +79,8 @@ export function GlobalSection({
   setForceLowMemory,
   memoryMode,
   guestmode,
+  guestReadStats,
+  setGuestReadStats,
   setGuestmode,
   newbadgemode,
   setNewbadgemode,
@@ -130,6 +133,8 @@ export function GlobalSection({
   setForceLowMemory: (v: boolean) => void
   memoryMode: MemoryMode | null
   guestmode: boolean
+  guestReadStats: boolean
+  setGuestReadStats: (v: boolean) => void
   setGuestmode: (v: boolean) => void
   newbadgemode: string
   setNewbadgemode: (v: string) => void
@@ -164,6 +169,7 @@ export function GlobalSection({
   }, [interfaces, defaultInterface])
   const cleanDatabase = useCleanDatabase()
   const tidyTags = useTidyTags()
+  const clearGuestStats = useClearGuestStats()
   const blake3Backfill = useBlake3Backfill()
   const stopBlake3Backfill = useStopBlake3Backfill()
   const dropDatabase = useDropDatabase()
@@ -477,6 +483,25 @@ export function GlobalSection({
           >
             {t("settings.evenWithThePasswordProtection")}
           </CheckboxRow>
+          <CheckboxRow
+            id="guest_read_stats"
+            checked={guestReadStats}
+            onChange={setGuestReadStats}
+            label={t("settings.guestReadStats")}
+          >
+            {t("settings.guestReadStatsDescription")}
+          </CheckboxRow>
+          <ActionRow
+            id="clear-guest-read-stats"
+            label={t("settings.clearGuestReadStats")}
+            onClick={async () => {
+              if (!(await confirmDialog(t("settings.clearGuestReadStatsConfirm")))) return
+              const result = await clearGuestStats.mutateAsync()
+              onStatus(t("settings.clearGuestReadStatsResult", { count: result.archives }))
+            }}
+          >
+            {t("settings.clearGuestReadStatsDescription")}
+          </ActionRow>
           <ActionRow
             id="tidy-tags"
             label={t("settings.tidyTags")}

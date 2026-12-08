@@ -205,6 +205,8 @@ export interface Settings {
   archive_split_delete_original_enabled: boolean
   /** 027: read every block copied into the library back past the cache and compare. */
   ingest_strict_verify?: boolean
+  /** 035: record guests' reading statistics. */
+  guest_read_stats?: boolean
   /** #332: hold image work to the low-memory tier whatever the memory budget says. */
   force_low_memory?: boolean
   /** #332, read-only: the memory tier in effect and what decided it. */
@@ -2203,4 +2205,118 @@ export interface RestoreAllDeletionsResponse {
   skipped: number
   missing_files: number
   failed: number
+}
+
+/** How an archive came into the library (035). */
+export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split"
+
+export interface ArchiveOrigin {
+  kind: OriginKind
+  at: number
+  url?: string
+  plugin?: string
+  queued_at?: number
+  subscription_id?: string
+  subscription_name?: string
+  filename?: string
+  share_import_id?: string
+  share_label?: string
+  split_from?: string
+  backfilled?: boolean
+  updates?: { at: number; kind: OriginKind; url?: string }[]
+}
+
+export type StatsWindow = "7d" | "30d" | "all"
+
+export interface StatsIdentity {
+  key: string
+  kind: "session" | "token" | "guest" | "guest_other"
+  label: string | null
+  status: "active" | "revoked" | "gone"
+  views: number
+  dwell_ms: number
+}
+
+export interface StatsPage {
+  page: number
+  views: number
+  dwell_ms: number
+}
+
+/** An archive's file facts (a tankoubon's are its members' summed). Absent values are null. */
+export interface ArchiveInfo {
+  format?: string
+  file_size: number | null
+  file_created?: number | null
+  file_modified: number | null
+  date_added: number | null
+  published?: number | null
+  replaced_at: number | null
+  last_read: number | null
+  entries: number | null
+  image_entries: number | null
+  other_entries: number | null
+  folders: number | null
+  /** The images' uncompressed bytes together; null when the format does not record sizes. */
+  image_bytes: number | null
+  /** By image type, most common first. */
+  image_types: { mime: string; count: number; bytes: number | null }[] | null
+  /** Page sizes over the pages measured (a batch counts only sizes already known). */
+  dimensions?: {
+    measured: number
+    pages: number
+    avg_width?: number
+    avg_height?: number
+    common_width?: number | null
+    common_height?: number | null
+    common_count?: number | null
+  }
+}
+
+export interface ArchiveStats {
+  id: string
+  kind: "archive" | "tankoubon"
+  window: StatsWindow
+  title: string
+  size: number
+  pagecount: number
+  chapters: number
+  /** Every chapter, pages in this subject's own numbering. */
+  toc: { page: number; name: string }[]
+  info: ArchiveInfo
+  views: number
+  dwell_ms: number
+  identities: StatsIdentity[]
+  pages: StatsPage[]
+  members?: { id: string; title: string; size: number; pagecount: number; page_offset: number; chapters: number; info: ArchiveInfo }[]
+}
+
+export interface RelatedGroup {
+  kind: "artist" | "group" | "cosplayer" | "tankoubon"
+  value: string
+  query?: string
+  id?: string
+  total: number
+  archives: { id: string; title: string }[]
+}
+
+export type StatsByKind = Partial<Record<"session" | "token" | "guest", number>>
+
+export interface BatchStatsItem {
+  id: string
+  kind: "archive" | "tankoubon"
+  title: string
+  views: number
+  dwell_ms: number
+  size: number
+  pagecount: number
+  chapters: number
+  by_kind: StatsByKind
+  info: ArchiveInfo
+}
+
+export interface BatchStats {
+  window: StatsWindow
+  total: Omit<BatchStatsItem, "id" | "kind" | "title" | "info"> & { count: number }
+  items: BatchStatsItem[]
 }
