@@ -1268,11 +1268,11 @@ fn rating_of(archive: &Archive) -> Option<u8> {
 }
 
 fn is_read(archive: &Archive) -> bool {
-    archive.lastreadpage > 0 || archive.lastreadtime > 0
+    archive.furthest() > 0 || archive.lastreadtime > 0
 }
 
 fn is_finished(archive: &Archive) -> bool {
-    archive.pagecount > 0 && archive.lastreadpage >= archive.pagecount
+    archive.pagecount > 0 && archive.furthest() >= archive.pagecount
 }
 
 /// How far through an archive the reader got, as a 0..=1 ratio. An archive that was opened but
@@ -1282,7 +1282,7 @@ fn completion_ratio(archive: &Archive) -> f64 {
     if archive.pagecount == 0 {
         return if is_read(archive) { 0.5 } else { 0.0 };
     }
-    (archive.lastreadpage as f64 / archive.pagecount as f64).clamp(0.0, 1.0)
+    (archive.furthest() as f64 / archive.pagecount as f64).clamp(0.0, 1.0)
 }
 
 /// The preference analysis' entire model, in one function: how much one archive contributes to
@@ -1752,6 +1752,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         }
     }
 

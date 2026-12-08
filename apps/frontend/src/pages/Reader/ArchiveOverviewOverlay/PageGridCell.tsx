@@ -1,14 +1,14 @@
 import type { MouseEvent, ReactNode } from "react"
-import { useRef, useState } from "react"
+import { Fragment, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { BottomSheet, SheetGrid, SheetTile, Tooltip } from "@/components/common-ui/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
-import { displayTocName, TOC_CHAPTER_COUNT, tocChapterIdentifier } from "@/lib/utils/tocValidation"
+import { displayTocName, numberedTocIdentifier } from "@/lib/utils/tocValidation"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 
-import { QuickAddTocPopover, useQuickTocPresets } from "./shared"
+import { QuickAddTocPopover, useNumberedTocPresets, useQuickTocPresets } from "./shared"
 
 /** The sheet's two longest action labels get a row of their own — half a row is too narrow for them,
  * and the tiles are single-line buttons (`SheetTile` truncates rather than wraps). The icon stays
@@ -218,6 +218,7 @@ export function PageGridCell({
   // "add to category" works the same way).
   const [presetSheetOpen, setPresetSheetOpen] = useState(false)
   const presets = useQuickTocPresets()
+  const numberedPresets = useNumberedTocPresets()
   const palette = useMenuPalette()
   const afterSheet = useRef<(() => void) | null>(null)
   useLongPress(
@@ -525,13 +526,18 @@ export function PageGridCell({
                   }
                   return (
                     <>
-                      <SheetGrid>{presets.map((p) => tile(p.title, p.icon, p.title, p.value))}</SheetGrid>
-                      <div style={{ height: 10 }} />
-                      <SheetGrid separator={palette.separator}>
-                        {Array.from({ length: TOC_CHAPTER_COUNT }, (_, i) => i + 1).map((n) =>
-                          tile(n, "fa-book-medical", t("reader.chapterN", { n }), tocChapterIdentifier(n)),
-                        )}
-                      </SheetGrid>
+                      <SheetGrid>{presets.map((p) => tile(p.value, p.icon, p.title, p.value))}</SheetGrid>
+                      {numberedPresets.map(({ kind, count, icon }) => (
+                        <Fragment key={kind}>
+                          <div style={{ height: 10 }} />
+                          <SheetGrid separator={palette.separator}>
+                            {Array.from({ length: count }, (_, i) => i + 1).map((n) => {
+                              const code = numberedTocIdentifier(kind, n)
+                              return tile(code, icon, displayTocName(code, t), code)
+                            })}
+                          </SheetGrid>
+                        </Fragment>
+                      ))}
                     </>
                   )
                 })()}

@@ -16,6 +16,7 @@ export function BottomSheet({
   zIndex = 9000,
   aboveKeyboard = false,
   footer,
+  overhang,
 }: {
   open?: boolean
   onClose: () => void
@@ -31,6 +32,9 @@ export function BottomSheet({
   /** Kept in view under the scrolling content, e.g. a form's confirm button: with the keyboard up
    *  a form can be taller than the room left, and only its fields should scroll then. */
   footer?: ReactNode
+  /** Pinned to the sheet's top-left corner and free to rise above its top edge, e.g. a cover;
+   *  the content makes room for it beside its first row. */
+  overhang?: ReactNode
 }) {
   const palette = useMenuPalette()
   const keyboardBox = useVisualViewportBox(aboveKeyboard)
@@ -73,7 +77,7 @@ export function BottomSheet({
           }
         >
           <BaseDrawer.Popup
-            className="flex w-full flex-col overflow-hidden outline-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(100%)] data-[starting-style]:[transform:translateY(100%)] data-[swiping]:select-none data-[swiping]:duration-0"
+            className="relative flex w-full flex-col outline-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(100%)] data-[starting-style]:[transform:translateY(100%)] data-[swiping]:select-none data-[swiping]:duration-0"
             style={{
               // Above the keyboard the room is what the keyboard leaves; the content scrolls in it.
               maxHeight: keyboardBox ? `min(85dvh, ${keyboardBox.height - 12}px)` : "85dvh",
@@ -83,6 +87,11 @@ export function BottomSheet({
               boxShadow: palette.shadow,
             }}
           >
+            {overhang && (
+              <div className="pointer-events-none absolute" style={{ left: 16, top: 0, zIndex: 1 }}>
+                {overhang}
+              </div>
+            )}
             <BaseDrawer.Content className="min-h-0 flex-1 overflow-y-auto overscroll-contain" style={{ padding: "6px 16px 12px" }}>
               {children}
             </BaseDrawer.Content>

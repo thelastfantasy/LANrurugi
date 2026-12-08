@@ -27,7 +27,9 @@ const gap = { marginLeft: 2 }
 function StatusIcons({ archive }: { archive: ArchiveMetadata }) {
   const { t } = useTranslation()
   const isTank = isTankoubonId(archive.arcid)
-  const isRead = archive.pagecount > 0 && archive.progress / archive.pagecount > 0.85
+  // The furthest page, not the current one: re-reading a finished work from the start keeps it read.
+  const furthest = Math.max(archive.furthest_page ?? 0, archive.progress)
+  const isRead = archive.pagecount > 0 && furthest / archive.pagecount > 0.85
   const showNew = archive.isnew
   const showCrown = isRead && (isTank || !showNew)
   // No legacy equivalent, so no mutual-exclusion with the other badges.

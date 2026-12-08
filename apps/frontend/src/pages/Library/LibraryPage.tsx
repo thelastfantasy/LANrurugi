@@ -373,7 +373,7 @@ function LibraryContent() {
               lib.multiSelect && lib.selectedIds.includes(id) ? lib.selectedIds : [id],
             )
           }
-          onSetProgress={lib.handleSetProgress}
+          onSetReadState={lib.handleSetReadState}
         />
       )}
 

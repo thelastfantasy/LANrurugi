@@ -597,6 +597,7 @@ async fn scan_status(state: &AppState) -> (bool, f32) {
 async fn status_json(state: &AppState) -> serde_json::Value {
     let (scanning, progress) = scan_status(state).await;
     let phase = scanning.then(scan::progress).flatten();
+    let settings = scan::running_settings(state).await;
     json!({
         "scanning": scanning,
         "progress": progress,
@@ -606,6 +607,8 @@ async fn status_json(state: &AppState) -> serde_json::Value {
         "total": phase.map_or(0, |p| p.total),
         "interrupted": scan::interrupted(state, scanning).await,
         "no_cover": scan::no_cover(state).await,
+        "threshold": settings.map(|(threshold, _)| threshold),
+        "mode": settings.map(|(_, mode)| mode),
     })
 }
 

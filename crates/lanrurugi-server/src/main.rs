@@ -573,6 +573,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         &lanrurugi_search::Equivalence::default(),
     )
     .await?;
+    // Chapter presets stored as labels become codes, once, after a snapshot (see that module).
+    lanrurugi_server::upgrade_toc_codes::run(&redis, &args.library_path).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -843,6 +845,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 interval.tick().await;
                 // Retention only — snapshot *generation* lives on the five-second schedule tick above.
                 lanrurugi_api::recycle::sweep(&state).await;
+            }
+        });
+    }
+
+    {
+        // Partial uploads abandoned for a day (a closed tab, a reload mid-transfer).
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+            loop {
+                interval.tick().await;
+                lanrurugi_api::upload::sweep_expired_sessions(&state).await;
             }
         });
     }

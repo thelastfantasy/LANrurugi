@@ -257,6 +257,12 @@ pub async fn resume_interrupted(state: &AppState) {
     start_scan_attempt(state, marker.threshold, marker.mode, marker.attempts + 1).await;
 }
 
+/// The threshold and mode of the scan that is running or was cut short, so a reloaded page shows
+/// what it is following rather than its own defaults.
+pub async fn running_settings(state: &AppState) -> Option<(u32, ScanMode)> {
+    read_marker(state).await.map(|m| (m.threshold, m.mode))
+}
+
 /// A scan was cut short and has not been started again yet: the stored groups are incomplete.
 pub async fn interrupted(state: &AppState, scanning: bool) -> bool {
     !scanning && read_marker(state).await.is_some()

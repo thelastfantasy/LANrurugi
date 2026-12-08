@@ -383,21 +383,24 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   { token: "is:untagged", hint: "library.quickFilterHintIsUntagged" },
   { token: "is:damaged", hint: "library.quickFilterHintIsDamaged" },
   { token: "is:updated", hint: "library.quickFilterHintIsUpdated" },
+  // Kind and membership. `is:tankoubon` (the tankoubon rows) and `in:tank` (archives a tankoubon
+  // holds) read alike, so each hint says which side of that line it is on.
+  { token: "is:archive", hint: "library.quickFilterHintIsArchive" },
+  { token: "is:tankoubon", hint: "library.quickFilterHintIsTankoubon" },
+  { token: "in:tank", hint: "library.quickFilterHintInTank" },
   // `has:` — associated state.
   { token: "has:patch", hint: "library.quickFilterHintHasPatch" },
   { token: "has:bookmark", hint: "library.quickFilterHintHasBookmark" },
   { token: "has:stamp", hint: "library.quickFilterHintHasStamp" },
   { token: "has:category", hint: "library.quickFilterHintHasCategory" },
   { token: "has:split-suggestion", hint: "library.quickFilterHintHasSplitSuggestion" },
+  { token: "has:chapters", hint: "library.quickFilterHintHasChapters" },
   { token: "has:source", hint: "library.quickFilterHintHasSource" },
   // The one negated chip. "Which archives never got a source tag" is a real maintenance query that
   // nothing else answers, and typing the leading minus by hand is exactly the kind of thing a chip
   // exists to avoid. Negation is a whole-term operator, so it toggles independently of `has:source`.
   { token: "-has:source", hint: "library.quickFilterHintNotHasSource" },
-  // Membership, size and length: the three non-state things worth a single click. `is:tank` is
-  // deliberately absent — the Library's own selector already covers Tankoubon rows, and having
-  // both it and `in:tank` (membership) in one row reads as two spellings of the same filter.
-  { token: "in:tank", hint: "library.quickFilterHintInTank" },
+  // Size and length.
   { token: "size:>=500M", hint: "library.quickFilterHintSizeOver500M" },
   { token: "pages:>200", hint: "library.quickFilterHintPagesOver200" },
   // Values the reader supplies: the caret lands inside the quotes on insert.

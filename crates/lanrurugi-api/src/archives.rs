@@ -88,9 +88,9 @@ pub(crate) fn effective_isnew(a: &lanrurugi_core::entities::Archive, mode: &str)
     }
     match mode {
         "until_opened" => true,
-        "until_finished" => a.lastreadpage < a.pagecount,
+        "until_finished" => a.furthest() < a.pagecount,
         _ => {
-            if a.pagecount > 0 && a.lastreadpage >= a.pagecount {
+            if a.pagecount > 0 && a.furthest() >= a.pagecount {
                 return false;
             }
             let Some(days) = mode.strip_suffix('d').and_then(|d| d.parse::<u64>().ok()) else {
@@ -163,6 +163,9 @@ pub struct ArchiveMetadataJson {
     pub isnew: bool,
     pub extension: String,
     pub progress: u32,
+    /// The furthest page ever reached (`Archive::furthest`): what the card's progress bar and the
+    /// "mark as unread / read" choice go by, while `progress` is where reading resumes.
+    pub furthest_page: u32,
     pub pagecount: u32,
     pub lastreadtime: u64,
     pub size: u64,
@@ -189,6 +192,7 @@ impl From<&Archive> for ArchiveMetadataJson {
             isnew: a.isnew,
             extension: a.extension(),
             progress: a.lastreadpage,
+            furthest_page: a.furthest(),
             pagecount: a.pagecount,
             lastreadtime: a.lastreadtime,
             size: a.arcsize,
@@ -215,6 +219,7 @@ impl From<Archive> for ArchiveMetadataJson {
             extension: a.extension(),
             isnew: a.isnew,
             progress: a.lastreadpage,
+            furthest_page: a.furthest(),
             pagecount: a.pagecount,
             lastreadtime: a.lastreadtime,
             size: a.arcsize,
@@ -283,6 +288,7 @@ pub fn router() -> Router<AppState> {
             put(set_new_flag).delete(clear_new_flag),
         )
         .route("/archives/{id}/progress/{page}", put(update_progress))
+        .route("/archives/{id}/read-state", put(set_read_state))
         .route("/regen_thumbs", axum::routing::post(regen_thumbs))
 }
 
@@ -1037,21 +1043,6 @@ async fn get_archive_tankoubons(
     }
 }
 
-/// Reserved chapter/ToC identifiers the frontend's quick-add presets and 0-9 keyboard shortcut
-/// send as `title` instead of localized display text (`c1`-`c20` for "Chapter N", `toc` for
-/// "Table of Contents") — kept in sync with the frontend's own `RESERVED_TOC_IDENTIFIERS`
-/// (`apps/frontend/src/lib/tocValidation.ts`). 20 chapters covers real doujin/manga volume counts
-/// comfortably (the frontend's own quick-add `<select>` offers the same range).
-fn is_reserved_toc_identifier(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower == "toc"
-        || (2..=3).contains(&lower.len())
-            && lower.starts_with('c')
-            && lower[1..]
-                .parse::<u8>()
-                .is_ok_and(|n| (1..=20).contains(&n))
-}
-
 #[derive(Debug, Deserialize)]
 pub struct TocParams {
     page: u32,
@@ -1079,13 +1070,9 @@ async fn add_toc_entry(
         .archives
         .update(&id, |archive| {
             archive.toc.retain(|t| t.page != page);
-            // Reserved chapter/ToC identifiers (`c1`-`c20`, `toc`) are meant to be unique per archive —
-            // the frontend's quick-add/keyboard-shortcut flows send these instead of localized display
-            // text specifically so re-setting "chapter 4" on a new page moves it rather than creating a
-            // second, stale "chapter 4" entry at the old page. Plain free-text titles (anything not one
-            // of these reserved identifiers) keep the old page-only dedup — a user is free to have two
-            // different pages both titled the same custom text if they want.
-            if is_reserved_toc_identifier(&title) {
+            // A unique code (`toc-codes.json`) set on a new page moves there; anything
+            // else is unique per page only.
+            if lanrurugi_core::toc_codes::is_unique(&title) {
                 archive.toc.retain(|t| t.name != title);
             }
             archive.toc.push(TocEntry { page, name: title });
@@ -2909,6 +2896,46 @@ async fn update_progress(
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "update_progress",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadStateBody {
+    read: bool,
+}
+
+/// "Mark as read" / "mark as unread". Unlike a page turn it counts towards no reading statistic:
+/// nobody read a page.
+async fn set_read_state(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    axum::Json(body): axum::Json<ReadStateBody>,
+) -> Response {
+    let Some(archive) = state.repos.archives.get(&id).await.ok().flatten() else {
+        return not_found("set_read_state", format!("{id} does not exist."));
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match state
+        .repos
+        .archives
+        .set_read_state(&id, body.read, archive.pagecount, now)
+        .await
+    {
+        Ok(()) => axum::Json(json!({
+            "operation": "set_read_state",
+            "id": id,
+            "read": body.read,
+            "success": 1,
+        }))
+        .into_response(),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "set_read_state",
             e.to_string(),
         ),
     }
@@ -5963,6 +5990,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         }
     }
 

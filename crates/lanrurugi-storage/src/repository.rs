@@ -350,6 +350,7 @@ impl ArchiveRepository {
             ("pagecount", Some(archive.pagecount.to_string())),
             ("isnew", flag(archive.isnew)),
             ("progress", Some(archive.lastreadpage.to_string())),
+            ("furthest_page", Some(archive.furthest_page.to_string())),
             ("lastreadtime", Some(archive.lastreadtime.to_string())),
             (
                 "toc",
@@ -412,7 +413,7 @@ impl ArchiveRepository {
         let mut pipe = deadpool_redis::redis::pipe();
         for (field, value) in Self::stored_fields(archive)? {
             match (field, value) {
-                ("progress" | "lastreadtime" | "progress_pages", Some(value)) => {
+                ("progress" | "lastreadtime" | "progress_pages" | "furthest_page", Some(value)) => {
                     pipe.hset_nx(key, field, value).ignore();
                 }
                 (_, Some(value)) => {
@@ -876,6 +877,15 @@ impl ArchiveRepository {
     ) -> Result<()> {
         let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
         let mut conn = self.pool.get().await?;
+        // The furthest page only rises; progress 0 ("mark as unread") is what clears it. Under the
+        // record lock, so two page turns cannot both read the old value.
+        let (furthest, previous): (Option<u32>, Option<u32>) = deadpool_redis::redis::cmd("HMGET")
+            .arg(id.as_str())
+            .arg("furthest_page")
+            .arg("progress")
+            .query_async(&mut conn)
+            .await?;
+        let furthest = furthest.unwrap_or(0).max(previous.unwrap_or(0));
         let mut pipe = deadpool_redis::redis::pipe();
         pipe.hset_multiple(
             id.as_str(),
@@ -885,10 +895,44 @@ impl ArchiveRepository {
             ],
         )
         .ignore();
+        if page == 0 {
+            pipe.hdel(id.as_str(), "furthest_page").ignore();
+        } else {
+            pipe.hset(id.as_str(), "furthest_page", furthest.max(page))
+                .ignore();
+        }
         match pages {
             Some(pages) => pipe.hset(id.as_str(), "progress_pages", pages).ignore(),
             None => pipe.hdel(id.as_str(), "progress_pages").ignore(),
         };
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
+    /// "Mark as read" / "mark as unread": not a page turn, so no saved page-list length either.
+    /// Read is finished just now; unread is never opened, its read time cleared with the rest
+    /// (zeros rather than deletes, so a whole-record write's write-if-absent cannot bring them back).
+    pub async fn set_read_state(
+        &self,
+        id: &ArchiveId,
+        read: bool,
+        pagecount: u32,
+        now_unix: u64,
+    ) -> Result<()> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let (page, at) = if read { (pagecount, now_unix) } else { (0, 0) };
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.hset_multiple(
+            id.as_str(),
+            &[
+                ("progress", page.to_string()),
+                ("furthest_page", page.to_string()),
+                ("lastreadtime", at.to_string()),
+            ],
+        )
+        .ignore();
+        pipe.hdel(id.as_str(), "progress_pages").ignore();
         let _: () = pipe.query_async(&mut conn).await?;
         Ok(())
     }
@@ -989,6 +1033,10 @@ fn archive_from_fields(
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
         primary_source: fields.remove("primary_source").filter(|v| !v.is_empty()),
         progress_pages: fields.remove("progress_pages").and_then(|v| v.parse().ok()),
+        furthest_page: fields
+            .remove("furthest_page")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
     })
 }
 
@@ -1919,6 +1967,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
 
         repo.create_or_replace(&archive).await.unwrap();
@@ -1999,6 +2048,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         repo.create_or_replace(&archive).await.unwrap();
 
@@ -2059,6 +2109,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         })
         .await
         .unwrap();
@@ -2177,6 +2228,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         repo.create_or_replace(&archive).await.unwrap();
         assert!(repo.set_blake3(&id, &"ab".repeat(32)).await.unwrap());
@@ -2396,6 +2448,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2480,6 +2533,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2538,6 +2592,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         }
     }
 

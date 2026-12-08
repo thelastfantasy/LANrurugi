@@ -220,7 +220,8 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
-| `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
+| `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态（`progress` 是接着读的那一页） |
+| `furthest_page` | 读到过的最远一页：只升不降，进度设为 0（标记为未读）时清掉；已读、读完、阅读百分比都按它（缺省时按 `progress`） |
 | `stamps` | 本档案的图章键列表（JSON 数组） |
 | `thumbhash`、`has_patch`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、损坏页、修复失败标记（`is:damaged`） |
 | `blake3`、`primary_source` | 整文件指纹、主来源 |
@@ -228,7 +229,7 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 
 **改已有记录必须走 `update` / `update_then`**（按记录加锁、重读、只写改了的字段）；`create_or_replace`
 只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
-`progress_pages` / `replaced_at` 不会清掉已有值。详见 `docs/dev/data-writes.md`。
+`progress_pages` / `replaced_at` 不会清掉已有值，`progress` / `furthest_page` 等阅读字段只在原来没有值时写入。详见 `docs/dev/data-writes.md`。
 
 ### 4.2 书签与图章（031）
 

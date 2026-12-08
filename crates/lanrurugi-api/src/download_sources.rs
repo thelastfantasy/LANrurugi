@@ -249,6 +249,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         state
             .repos
@@ -328,6 +329,7 @@ mod tests {
                 blake3: None,
                 primary_source: primary.map(str::to_string),
                 progress_pages: None,
+                furthest_page: 0,
             };
         let downloaded = "302c".repeat(10);
         let retagged = "302d".repeat(10);

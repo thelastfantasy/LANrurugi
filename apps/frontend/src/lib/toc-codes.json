@@ -1,0 +1,29 @@
+{
+  "$comment": "Chapter preset codes, the one list both the frontend (lib/utils/tocValidation.ts) and the server (lanrurugi-core::toc_codes) read. A ToC entry stores the code and each language shows it through `key`. `unique`: a book holds it once, so setting it on another page moves it. `aliases`: typed titles read as this code, besides the code itself and the current language's label; in a numbered kind `{n}` stands for the number, and spacing around it is optional. Adding a code here needs only its translations in the four locale files.",
+  "max_number": 9999,
+  "plain": [
+    { "code": "toc", "unique": true, "key": "reader.tableOfContents", "aliases": ["目录", "目次", "table of contents"] },
+    { "code": "cover", "unique": true, "key": "reader.cover", "aliases": ["封面", "表紙", "cover"] },
+    { "code": "backcover", "unique": true, "key": "reader.backCover", "aliases": ["封底", "裏表紙", "back cover"] },
+    { "code": "color", "unique": false, "key": "reader.colorPages", "aliases": ["彩页", "カラーページ", "口絵", "color pages"] },
+    { "code": "omake", "unique": false, "key": "reader.omake", "aliases": ["番外／附赠"] },
+    { "code": "afterword", "unique": true, "key": "reader.afterword", "aliases": ["作者留言", "あとがき", "あと書き", "後書き", "afterword"] },
+    { "code": "illust", "unique": false, "key": "reader.illustration", "aliases": ["插图", "イラスト", "illustration"] },
+    { "code": "colophon", "unique": true, "key": "reader.colophon", "aliases": ["版权页", "奥付", "colophon"] },
+    { "code": "characters", "unique": true, "key": "reader.characters", "aliases": ["人物介绍", "登場人物紹介", "キャラクター紹介", "characters"] },
+    { "code": "nextvol", "unique": true, "key": "reader.nextVolume", "aliases": ["下卷预告", "次巻予告", "next volume"] },
+    { "code": "ads", "unique": false, "key": "reader.ads", "aliases": ["广告", "広告", "宣伝", "ads"] },
+    { "code": "catalog", "unique": false, "key": "reader.catalog", "aliases": ["既刊案内", "新刊案内", "既刊・新刊案内", "catalog"] }
+  ],
+  "numbered": [
+    { "kind": "chapter", "prefix": "c", "unique": true, "key": "reader.chapterN", "aliases": ["第{n}章", "chapter {n}"] },
+    {
+      "kind": "kakioroshi",
+      "prefix": "kakioroshi",
+      "unique": true,
+      "key": "reader.kakioroshiN",
+      "aliases": ["描き下ろし{n}", "描きおろし{n}", "書き下ろし{n}", "書きおろし{n}", "かきおろし{n}", "新绘{n}", "新繪{n}", "kakioroshi {n}", "newly drawn {n}"]
+    },
+    { "kind": "omake", "prefix": "omake", "unique": true, "key": "reader.omakeN", "aliases": ["おまけ{n}", "オマケ{n}", "附赠{n}", "附贈{n}", "omake {n}"] }
+  ]
+}
