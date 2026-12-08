@@ -105,6 +105,9 @@ pub struct Archive {
     /// resume. Read through [`Archive::furthest`], which also covers a record saved before it.
     #[serde(default)]
     pub furthest_page: u32,
+    /// How it came into the library (035); `None` for one catalogued before that was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::origin::ArchiveOrigin>,
 }
 
 impl Archive {
@@ -812,6 +815,7 @@ mod tag_list_tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         archive.ensure_date_added();
         assert!(archive.date_added().is_some_and(|secs| secs > 0));

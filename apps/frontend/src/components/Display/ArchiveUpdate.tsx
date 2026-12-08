@@ -237,3 +237,60 @@ function NewerInLibraryNotice({ archiveId }: { archiveId: string }) {
     </div>
   )
 }
+
+/** For the statistics modal: how many revisions the work has, which one this archive is, whether
+ *  it is the newest, and the version list behind a caret. Nothing for a work with one revision. */
+export function VersionSummary({ archiveId }: { archiveId: string }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const update = useArchiveUpdates([archiveId]).data?.[archiveId]
+  const query = useQuery({
+    queryKey: ["archive-revisions", archiveId],
+    queryFn: () => fetchJson<{ revisions: RevisionRow[] }>(`/archives/${encodeURIComponent(archiveId)}/revisions`),
+  })
+  const rows = [...(query.data?.revisions ?? [])]
+  const newest = update?.newest
+  if (newest && !rows.some((row) => row.source === newest.source)) {
+    rows.unshift({ source: newest.source, posted_at: newest.posted_at ?? "", in_library: false, archives: [] })
+  }
+  if (query.isPending) return <p style={{ opacity: 0.7 }}>{t("common.loading")}</p>
+  if (rows.length < 2) return <p style={{ opacity: 0.7 }}>{t("versionSummary.single")}</p>
+  const position = rows.findIndex((row) => row.archives.some((a) => a.arcid === archiveId)) + 1
+  const status =
+    update?.state === "outdated" || update?.state === "newer_in_library" || position > 1
+      ? t("versionSummary.older")
+      : update?.state === "unknown"
+        ? t("autoUpdate.unknown")
+        : t("versionSummary.newest")
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      <span>
+        {t("versionSummary.count", { count: rows.length })}
+        {position > 0 && <> · {t("versionSummary.position", { n: position })}</>} · <b>{status}</b>
+      </span>
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        sideOffset={8}
+        zIndex={Z_OVERLAY_ABOVE_LEGACY_MODAL}
+        trigger={
+          <button type="button" className="stdbtn revision-history-caret" aria-label={t("revision.history")}>
+            {t("revision.history")}{" "}
+            <i
+              className="fa fa-fw fa-caret-down"
+              aria-hidden="true"
+              style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 0.2s ease" }}
+            ></i>
+          </button>
+        }
+      >
+        <div className="revision-history-popup">
+          <RevisionRows
+            rows={rows}
+            chipFor={(archive) => (archive.arcid === archiveId ? { label: t("revision.thisArchive"), tone: "success" } : null)}
+          />
+        </div>
+      </Popover>
+    </div>
+  )
+}

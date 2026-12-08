@@ -78,6 +78,7 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
+import { postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
 import { isBookExtension } from "@/lib/utils/bookFormats";
@@ -1765,6 +1766,39 @@ export function Reader() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archiveId, currentPage, totalPages, pageOverride === null]);
+
+  // 035: reading statistics, reported apart from progress — every reader counts, guests included
+  // (the server drops a guest's events unless the setting is on), and it never moves progress.
+  const readTracker = useMemo(
+    () =>
+      sessionPending
+        ? null
+        : new ReadTracker(
+            postReadEvents(loggedIn ? undefined : visitorId()),
+            undefined,
+            document.visibilityState === "visible",
+          ),
+    [loggedIn, sessionPending],
+  );
+  useEffect(() => {
+    if (!readTracker) return;
+    const onVisibility = () => readTracker.setVisible(document.visibilityState === "visible");
+    const onPageHide = () => readTracker.flush(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      readTracker.flush(true);
+    };
+  }, [readTracker]);
+  useEffect(() => {
+    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null) return;
+    // A tankoubon's page belongs to one of its members, which is what gets counted.
+    const target = isTank ? tankReading.getArchiveForPage(currentPage) : { arcId: archiveId, localPage: currentPage };
+    if (target) readTracker.show(target.arcId, target.localPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readTracker, archiveId, isTank, currentPage, totalPages, pageOverride === null]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;

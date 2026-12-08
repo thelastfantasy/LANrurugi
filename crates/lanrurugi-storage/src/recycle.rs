@@ -81,6 +81,9 @@ pub struct RecycleSnapshot {
     /// The archive's `furthest_page`, so a restored record keeps having finished it.
     #[serde(default)]
     pub furthest_page: u32,
+    /// The archive's origin (035), so a restored record still says how it came in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<lanrurugi_core::origin::ArchiveOrigin>,
     #[serde(default)]
     pub corrupted_pages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -600,6 +603,7 @@ mod tests {
                 primary_source: None,
                 progress_pages: None,
                 furthest_page: 0,
+                origin: None,
                 corrupted_pages: vec![],
                 heal_failed_at: None,
                 replaced_at: None,
@@ -639,6 +643,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         }
     }
 

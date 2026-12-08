@@ -355,3 +355,17 @@ pub const SAFETY_PASSWORD_SET_AT_FIELD: &str = "safety_password_set_at";
 pub const SAFETY_FAIL_KEY_PREFIX: &str = "LANRURUGI_SAFETY_FAIL:";
 /// Prefix for the per-login-family lock marker (string, TTL 300 s, value = unlock unix seconds).
 pub const SAFETY_LOCK_KEY_PREFIX: &str = "LANRURUGI_SAFETY_LOCK:";
+
+/// One archive's reading statistics by reader identity and page, all time (035). No TTL: bounded
+/// by its page count and the per-archive guest cap.
+pub fn read_stat_key(archive_id: &str) -> String {
+    format!("LANRURUGI_READSTAT:{archive_id}")
+}
+
+/// The same for one day (`YYYY-MM-DD` in the configured timezone); expires on its own.
+pub fn read_stat_day_key(archive_id: &str, date: &str) -> String {
+    format!("LANRURUGI_READSTAT:{archive_id}:{date}")
+}
+
+/// Config DB: set once every existing archive's origin has been backfilled (035).
+pub const ORIGIN_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ORIGIN_BACKFILL_035";

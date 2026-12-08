@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
+import { FaChartBar, FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
 
 import { ApiError, fetchJson } from "@/api/client"
@@ -32,6 +32,8 @@ import type {
   ArchivePage,
   CategoryMetadata,
 } from "@/api/types"
+import { OriginSection } from "@/components/ArchiveStats/OriginSection"
+import { StatsModal } from "@/components/ArchiveStats/StatsModal"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
 import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
@@ -345,6 +347,7 @@ export function ArchiveOverviewOverlay({
   // Tankoubon mode merges stamped pages across members, converted to global page numbers.
   const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
+  const [statsOpen, setStatsOpen] = useState(false)
   // Pages this revision changed against the one it replaced, by file content (names and order
   // ignored, so a gallery that renamed everything shows only its real additions).
   const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
@@ -1352,6 +1355,16 @@ export function ArchiveOverviewOverlay({
                     tags={archive.tags}
                     onChange={isTank ? (nextTags) => updateTankoubon.mutate({ metadata: { tags: nextTags } }) : undefined}
                   />
+                  <Tooltip label={t("readStats.action")}>
+                    <IconButton
+                      variant="favtag-btn"
+                      icon={<FaChartBar />}
+                      size={25}
+                      style={{ margin: 0 }}
+                      onClick={() => setStatsOpen(true)}
+                      aria-label={t("readStats.action")}
+                    />
+                  </Tooltip>
                   {onShare && (
                     <Tooltip label={t("share.action.share")}>
                       <IconButton
@@ -1387,6 +1400,13 @@ export function ArchiveOverviewOverlay({
               </div>
             </div>
           )}
+          {loggedIn && (
+            <div style={{ marginTop: 12, textAlign: "left" }}>
+              <h2 style={{ textAlign: "center" }}>{t("origin.title")}</h2>
+              <OriginSection id={archive.arcid} />
+            </div>
+          )}
+          {statsOpen && <StatsModal id={archive.arcid} onClose={() => setStatsOpen(false)} />}
         </div>
 
         <br />

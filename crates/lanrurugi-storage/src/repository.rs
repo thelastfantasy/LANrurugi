@@ -383,6 +383,13 @@ impl ArchiveRepository {
                 archive.heal_failed_at.map(|ts| ts.to_string()),
             ),
             ("replaced_at", archive.replaced_at.map(|ts| ts.to_string())),
+            (
+                "origin",
+                match &archive.origin {
+                    Some(origin) => Some(json("origin", serde_json::to_string(origin))?),
+                    None => None,
+                },
+            ),
         ])
     }
 
@@ -419,9 +426,10 @@ impl ArchiveRepository {
                 (_, Some(value)) => {
                     pipe.hset(key, field, value).ignore();
                 }
-                // `replaced_at` survives a whole-record rewrite (rekey, restore): it is history.
+                // `replaced_at` and `origin` survive a whole-record rewrite (rekey, restore): history.
                 (
-                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at",
+                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at"
+                    | "origin",
                     None,
                 ) => {}
                 // `heal_failed_at`: a fresh catalogue must not inherit an old failure marker.
@@ -1037,6 +1045,9 @@ fn archive_from_fields(
             .remove("furthest_page")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
+        origin: fields
+            .remove("origin")
+            .and_then(|v| serde_json::from_str(&v).ok()),
     })
 }
 
@@ -1968,6 +1979,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
 
         repo.create_or_replace(&archive).await.unwrap();
@@ -2049,6 +2061,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         repo.create_or_replace(&archive).await.unwrap();
 
@@ -2110,6 +2123,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         })
         .await
         .unwrap();
@@ -2229,6 +2243,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         repo.create_or_replace(&archive).await.unwrap();
         assert!(repo.set_blake3(&id, &"ab".repeat(32)).await.unwrap());
@@ -2449,6 +2464,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2534,6 +2550,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2593,6 +2610,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         }
     }
 

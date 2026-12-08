@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { IconType } from "react-icons"
-import { FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTags } from "react-icons/fa6"
+import { FaChartColumn, FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTags } from "react-icons/fa6"
 
 import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
 import {
@@ -21,6 +21,7 @@ import type {
   VersionChainResult,
   VersionChainSummary,
 } from "@/api/types"
+import { BatchStats } from "@/components/ArchiveStats/BatchStats"
 import { CheckboxField, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
 import { Link } from "@/components/common-ui/Link"
 import { TagInput } from "@/components/Form"
@@ -36,7 +37,7 @@ import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "stats"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -319,6 +320,7 @@ export function useBatchActions(
     chains,
     setChains,
     checkVersionChains,
+    ids,
     archiveCount: archiveIds.length,
     plugins: plugins.data,
     scrape,
@@ -384,6 +386,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     { value: "tagrules", label: opLabel(FaRuler, t("batch.applyTagRules")) },
     { value: "addcat", label: opLabel(FaFolderPlus, t("batch.addToCategory")) },
     { value: "chains", label: opLabel(FaLink, t("batch.checkVersionChains")) },
+    { value: "stats", label: opLabel(FaChartColumn, t("readStats.action")) },
   ]
 
   return (
@@ -472,10 +475,15 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         />
       )}
 
-      <button type="button" className="stdbtn batch-ops-start" disabled={busy || !ready} onClick={() => void run()}>
-        {busy && <i className="fa fa-cog fa-spin" aria-hidden="true" />}
-        {t("batch.startTask")}
-      </button>
+      {/* Statistics only read, so they show straight away with no task to start. */}
+      {operation === "stats" ? (
+        <BatchStats ids={actions.ids} />
+      ) : (
+        <button type="button" className="stdbtn batch-ops-start" disabled={busy || !ready} onClick={() => void run()}>
+          {busy && <i className="fa fa-cog fa-spin" aria-hidden="true" />}
+          {t("batch.startTask")}
+        </button>
+      )}
       {status && <p className="batch-ops-note">{status}</p>}
       {operation === "chains" && actions.chains && (
         <VersionChainResults

@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod library_diagnostics;
 pub mod logging;
 pub mod memory;
+pub mod origin;
 pub mod password;
 pub mod queue_error;
 pub mod rate_limit;

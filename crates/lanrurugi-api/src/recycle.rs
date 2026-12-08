@@ -192,6 +192,7 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         primary_source: archive.primary_source.clone(),
         progress_pages: archive.progress_pages,
         furthest_page: archive.furthest_page,
+        origin: archive.origin.clone(),
         corrupted_pages: archive.corrupted_pages.clone(),
         heal_failed_at: archive.heal_failed_at,
         replaced_at: archive.replaced_at,
@@ -1132,6 +1133,7 @@ async fn restore_record(
         primary_source: snap.primary_source.clone(),
         progress_pages: snap.progress_pages,
         furthest_page: snap.furthest_page,
+        origin: snap.origin.clone(),
     };
     state
         .repos
@@ -1545,6 +1547,9 @@ async fn forget_usage(state: &AppState, id: &str) {
         }
         Err(e) => tracing::warn!(%id, error = %e, "failed to drop a purged archive's read count"),
     }
+    if let Err(e) = crate::read_stats::repo(state).forget(id).await {
+        tracing::warn!(%id, error = %e, "failed to drop a purged archive's reading statistics");
+    }
     crate::download_sources::forget(state, id).await;
     if let Err(e) = state.recommend_cache.forget_in_topn(&[id]).await {
         tracing::warn!(%id, error = %e, "failed to drop a purged archive from cached recommendations");
@@ -1868,6 +1873,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         }
     }
 

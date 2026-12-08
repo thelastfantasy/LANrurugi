@@ -250,6 +250,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         };
         state
             .repos
@@ -330,6 +331,7 @@ mod tests {
                 primary_source: primary.map(str::to_string),
                 progress_pages: None,
                 furthest_page: 0,
+                origin: None,
             };
         let downloaded = "302c".repeat(10);
         let retagged = "302d".repeat(10);

@@ -922,7 +922,13 @@ async fn finalize_staged_upload(
     // path has that the download/scanner sources don't.
     // Stays hidden until the second plugin pass below (spec 025, D7). The guard is taken before
     // the next `.await`, so a cancelled request still publishes it.
-    let ingested = match ingest_uploaded_file(state, &downloaded, false).await {
+    let origin = crate::origin::from_queue_item(state, &queue_item, 0).await;
+    let ingested = match crate::origin::scoped(
+        origin,
+        ingest_uploaded_file(state, &downloaded, false),
+    )
+    .await
+    {
         // The ingest hands back an existing record as success because a download racing the file
         // watcher can land there; an upload is staged outside the library, so it only means these
         // exact bytes are already catalogued — a duplicate, and the uploader's title, tags and a

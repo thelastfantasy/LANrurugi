@@ -56,6 +56,7 @@ export function ArchiveContextMenu({
   isSelected,
   onSetReadState,
   onShare,
+  onShowStats,
 }: {
   state: ContextMenuState;
   categories:
@@ -85,6 +86,8 @@ export function ArchiveContextMenu({
   onSetReadState: (archiveId: string, read: boolean) => void;
   /** 017: opens the share dialog for this item (the parent widens it to the whole selection). */
   onShare: (archiveId: string) => void;
+  /** 035: opens the reading-statistics modal, which the parent owns for the same reason. */
+  onShowStats: (archiveId: string) => void;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -257,6 +260,7 @@ export function ArchiveContextMenu({
             );
           }),
           act("share", "fa-share-nodes", t("share.action.share"), () => onShare(archive.arcid)),
+          act("stats", "fa-chart-column", t("readStats.action"), () => onShowStats(archive.arcid)),
         ]
       : []),
     act("link", "fa-link", t("library.copyLink"), copyLink),

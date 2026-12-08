@@ -169,6 +169,7 @@ impl ImportHost for AppState {
         name: String,
         blake3_hex: String,
         overwrite: bool,
+        origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>> {
         use crate::download_manager::ingest::IngestDownloadError;
         use lanrurugi_scanner::pipeline::{DuplicatePolicy, DuplicateReason};
@@ -178,17 +179,20 @@ impl ImportHost for AppState {
             } else {
                 DuplicatePolicy::Reject
             };
-            match crate::download_manager::ingest::catalogue_staged_file(
-                self,
-                &staging,
-                &name,
-                // The bao root the transfer verified is the file's own BLAKE3 (FR-022).
-                Some(blake3_hex.as_str()),
-                None,
-                policy,
-                false,
-                false,
-                crate::download_manager::ingest::Publication::Now,
+            match crate::origin::scoped(
+                origin,
+                crate::download_manager::ingest::catalogue_staged_file(
+                    self,
+                    &staging,
+                    &name,
+                    // The bao root the transfer verified is the file's own BLAKE3 (FR-022).
+                    Some(blake3_hex.as_str()),
+                    None,
+                    policy,
+                    false,
+                    false,
+                    crate::download_manager::ingest::Publication::Now,
+                ),
             )
             .await
             {

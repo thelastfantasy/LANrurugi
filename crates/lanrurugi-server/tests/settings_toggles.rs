@@ -185,6 +185,7 @@ fn test_archive(id: &str, title: &str, tags: &str) -> lanrurugi_core::entities::
         primary_source: None,
         progress_pages: None,
         furthest_page: 0,
+        origin: None,
     }
 }
 

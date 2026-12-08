@@ -421,8 +421,19 @@ async fn ingest_downloaded_file_as(
     queue_item_id: Option<&str>,
     publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let ingested =
-        ingest_staged_download(state, downloaded, overwrite, source_url, publication).await?;
+    let staged = ingest_staged_download(state, downloaded, overwrite, source_url, publication);
+    // A row named here is this archive's origin even without a download clock around the call.
+    let row = match queue_item_id {
+        Some(item_id) => state.download_queue.get(item_id).await.ok().flatten(),
+        None => None,
+    };
+    let ingested = match row {
+        Some(item) => {
+            let origin = crate::origin::from_queue_item(state, &item, 0).await;
+            crate::origin::scoped(origin, staged).await?
+        }
+        None => staged.await?,
+    };
     if let Some(item_id) = queue_item_id {
         let archive_id = lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone());
         crate::redownload_restore::apply(state, item_id, &archive_id).await;
@@ -724,6 +735,7 @@ pub(crate) async fn catalogue_staged_file(
     // `intended_filename: None` — the on-disk name is the id now, so the legacy "reject a second
     // archive with the same filename" rule has nothing to compare. Titles still come from the real
     // name via `title_filename`.
+    let origin = crate::origin::for_catalogue(state).await;
     let options = IngestOptions {
         duplicate_policy,
         intended_filename: None,
@@ -734,6 +746,7 @@ pub(crate) async fn catalogue_staged_file(
         // re-entrancy.
         locked: true,
         blake3: fingerprint.as_deref(),
+        origin: origin.as_ref(),
     };
     let outcome = match ingest_file_with_policy(
         &state.repos.archives,

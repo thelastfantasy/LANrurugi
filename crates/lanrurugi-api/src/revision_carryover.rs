@@ -29,6 +29,9 @@ pub(crate) struct Carryover {
     anchors: Vec<PageAnchor>,
     /// The old revision's page names, when it could be listed.
     old_names: Option<Vec<String>>,
+    origin: Option<lanrurugi_core::origin::ArchiveOrigin>,
+    /// It has reading statistics (035), which move to the new revision.
+    has_stats: bool,
 }
 
 /// Reads what `old_id` carries. `None` when there is nothing to carry, or the record is gone.
@@ -55,10 +58,16 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         .filter(|c| !c.is_dynamic())
         .map(|c| c.catid.to_string())
         .collect();
+    let has_stats = crate::read_stats::repo(state)
+        .exists(old_id.as_str())
+        .await
+        .unwrap_or(false);
     if bookmarks.is_empty()
         && stamps.is_empty()
         && categories.is_empty()
         && archive.lastreadpage == 0
+        && archive.origin.is_none()
+        && !has_stats
     {
         return None;
     }
@@ -95,6 +104,8 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         categories,
         anchors,
         old_names,
+        origin: archive.origin.clone(),
+        has_stats,
     })
 }
 
@@ -109,6 +120,25 @@ pub(crate) async fn apply(
     let Ok(Some(new_archive)) = state.repos.archives.get(new_id).await else {
         return None;
     };
+    if let Some(old_origin) = &plan.origin {
+        let _ = state
+            .repos
+            .archives
+            .update(new_id, |a| {
+                a.origin = Some(match &a.origin {
+                    Some(newer) => old_origin.replaced_by(newer),
+                    None => old_origin.clone(),
+                });
+            })
+            .await;
+    }
+    if plan.has_stats
+        && let Err(e) = crate::read_stats::repo(state)
+            .move_to(plan.old_id.as_str(), new_id.as_str())
+            .await
+    {
+        tracing::warn!(old = %plan.old_id, new = %new_id, error = %e, "failed to move reading statistics to the new revision");
+    }
     let store = FingerprintStore::new(&state.library.cache_dir);
     let id = new_id.as_str().to_string();
     let file = new_archive.file.clone();
@@ -360,6 +390,7 @@ mod tests {
             primary_source: None,
             progress_pages: None,
             furthest_page: 0,
+            origin: None,
         }
     }
 

@@ -280,6 +280,7 @@ mod tests {
                 primary_source: None,
                 progress_pages: None,
                 furthest_page: 0,
+                origin: None,
             })
             .await
             .unwrap();

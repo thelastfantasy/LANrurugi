@@ -801,6 +801,7 @@ mod tests {
                 primary_source: None,
                 progress_pages: None,
                 furthest_page: 0,
+                origin: None,
             },
             deleted_at_ms,
             source: "clean".to_string(),

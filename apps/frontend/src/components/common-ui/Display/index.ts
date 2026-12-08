@@ -1,3 +1,5 @@
+export * from "./AccordionRow"
+
 export * from "./Badge"
 
 export * from "./BottomSheet"

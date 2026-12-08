@@ -370,6 +370,11 @@ async fn read_bool(state: &AppState, key: &str, default: bool) -> bool {
     }
 }
 
+/// 035: whether guests' read events are recorded.
+pub(crate) async fn read_guest_read_stats(state: &AppState) -> bool {
+    read_bool(state, "guest_read_stats", false).await
+}
+
 /// specs/028: journal retention in days; `0` disables recording.
 pub(crate) async fn read_deletion_journal_days(state: &AppState) -> i64 {
     read_number(
@@ -925,6 +930,8 @@ const BOOL_FIELDS: &[(&str, bool)] = &[
     // 027 FR-014: read every block copied into the library back past the cache and compare. Only
     // useful when the library is a network mount; on local ZFS it cannot reach the disk at all.
     ("ingest_strict_verify", false),
+    // 035: record guests' reading statistics. Off by default: a guest's reading is theirs.
+    ("guest_read_stats", false),
     // First-run wizard's own "handled, don't auto-open again" marker. Written by the wizard page
     // (`/welcome`) when the user finishes or skips it, never by the Settings page — the same
     // "stored in `LRR_CONFIG` but driven from a page other than Settings" precedent as
