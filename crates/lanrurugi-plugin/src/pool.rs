@@ -272,7 +272,11 @@ impl Worker {
         };
 
         let mut cmd = tokio::process::Command::new(deno_binary);
-        cmd.arg("run").arg("--quiet").arg(read_flag);
+        // The dispatcher collects garbage after each call (see its `collectGarbage`).
+        cmd.arg("run")
+            .arg("--quiet")
+            .arg("--v8-flags=--expose-gc")
+            .arg(read_flag);
         for flag in extra_flags {
             cmd.arg(flag);
         }
