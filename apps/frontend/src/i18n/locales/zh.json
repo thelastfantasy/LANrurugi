@@ -4281,5 +4281,16 @@
   "statsExport.averageBytes": "平均大小（字节）",
   "statsExport.sheetArchives": "档案",
   "statsExport.sheetTankoubons": "单行本",
-  "statsExport.volumes": "卷数"
+  "statsExport.volumes": "卷数",
+  "duplicates.reason.all": "全部",
+  "duplicates.reason.contains": "包含",
+  "duplicates.reason.language": "语言不同",
+  "duplicates.reason.pages": "页数不同",
+  "duplicates.reason.quality": "画质不同",
+  "duplicates.reason.same": "内容相同",
+  "duplicates.statusPending": "待处理",
+  "duplicates.statusHandled": "已处理",
+  "duplicates.statusLabel": "处理状态",
+  "duplicates.reasonLabel": "分组理由",
+  "duplicates.nothingHandled": "还没有已处理的分组。"
 }

@@ -1864,6 +1864,8 @@ export interface DuplicateReview {
 
 export interface DuplicateGroupView {
   key: string
+  /** Why its members are alike (absent from a single group's detail). */
+  reason?: DuplicateReason
   /** Every member was explicitly kept: handled, and listed apart from the groups still to decide. */
   resolved?: boolean
   chained: boolean
@@ -1910,11 +1912,25 @@ export interface DuplicateScanStatus {
   mode: "cover" | "deep" | null
 }
 
+/** Why a group's members are alike; each group has one. */
+export type DuplicateReason = "contains" | "language" | "pages" | "quality" | "same"
+
+/** One page of groups (`GET /database/duplicates/groups`), with the counts the filters show. */
 export interface DuplicateGroupsResponse {
   status?: DuplicateScanStatus
   scanned_at: number
   algorithm: string
   chained_groups: number
+  /** Every group with two or more members, before any filter. */
+  all_groups: number
+  /** Groups the filters leave; `groups` is the page from `offset`. */
+  total: number
+  offset: number
+  /** Groups per reason, with the status and text filters applied. */
+  reasons: Record<DuplicateReason, number>
+  /** Groups to decide and groups already decided, with the reason and text filters applied. */
+  pending: number
+  handled: number
   groups: DuplicateGroupView[]
 }
 

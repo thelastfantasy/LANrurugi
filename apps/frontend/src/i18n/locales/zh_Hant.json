@@ -2070,5 +2070,16 @@
   "statsExport.averageBytes": "平均大小（位元組）",
   "statsExport.sheetArchives": "檔案",
   "statsExport.sheetTankoubons": "單行本",
-  "statsExport.volumes": "卷數"
+  "statsExport.volumes": "卷數",
+  "duplicates.reason.all": "全部",
+  "duplicates.reason.contains": "包含",
+  "duplicates.reason.language": "語言不同",
+  "duplicates.reason.pages": "頁數不同",
+  "duplicates.reason.quality": "畫質不同",
+  "duplicates.reason.same": "內容相同",
+  "duplicates.statusPending": "待處理",
+  "duplicates.statusHandled": "已處理",
+  "duplicates.statusLabel": "處理狀態",
+  "duplicates.reasonLabel": "分組理由",
+  "duplicates.nothingHandled": "還沒有已處理的分組。"
 }
