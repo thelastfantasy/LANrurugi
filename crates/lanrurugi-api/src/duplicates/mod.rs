@@ -9,6 +9,7 @@ pub mod cover;
 pub mod decisions;
 pub mod deep;
 pub mod detect;
+pub mod listing;
 pub mod model;
 pub mod patching;
 pub mod review;
@@ -754,22 +755,93 @@ async fn load_groups(state: &AppState) -> Vec<GroupRecord> {
     groups
 }
 
-async fn list_groups(State(state): State<AppState>) -> Response {
+/// Every member's title and tags, one pipelined read: enough to classify and search the groups
+/// without loading whole records.
+async fn member_texts(
+    state: &AppState,
+    groups: &[GroupRecord],
+) -> HashMap<String, listing::MemberText> {
+    let ids: Vec<&String> = groups
+        .iter()
+        .flat_map(|g| g.members.iter())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut out = HashMap::with_capacity(ids.len());
+    let Ok(mut conn) = state.redis.archive.get().await else {
+        return out;
+    };
+    for chunk in ids.chunks(2000) {
+        let mut pipe = deadpool_redis::redis::pipe();
+        for id in chunk {
+            pipe.cmd("HMGET").arg(id.as_str()).arg("title").arg("tags");
+        }
+        let Ok(rows): Result<Vec<(Option<String>, Option<String>)>, _> =
+            pipe.query_async(&mut conn).await
+        else {
+            continue;
+        };
+        for (id, (title, tags)) in chunk.iter().zip(rows) {
+            let tags =
+                lanrurugi_core::entities::TagList::from_stored(tags.as_deref().unwrap_or(""));
+            out.insert(
+                (*id).clone(),
+                listing::MemberText {
+                    title: title.unwrap_or_default(),
+                    tags: tags.iter().map(|t| t.tag.trim().to_string()).collect(),
+                },
+            );
+        }
+    }
+    out
+}
+
+/// `GET /database/duplicates/groups?reason=&status=&q=&offset=&limit=` — one page of groups, with
+/// how many each reason and status would show.
+async fn list_groups(
+    State(state): State<AppState>,
+    Query(query): Query<listing::ListQuery>,
+) -> Response {
     let groups = load_groups(&state).await;
     let decisions = decisions::load_all(&state).await;
     let reviews = review::load_all(&crate::job_worker::JobContext::from_state(&state)).await;
-    let mut views = Vec::with_capacity(groups.len());
-    for group in &groups {
+    let texts = member_texts(&state, &groups).await;
+    let found = listing::list(
+        &groups,
+        &texts,
+        &decisions,
+        |g| group_key(&g.members),
+        &query,
+    );
+    let mut views = Vec::with_capacity(found.page.len());
+    for (group, reason) in &found.page {
         let key = group_key(&group.members);
         let decision = decisions.get(&key).cloned().unwrap_or_default();
         let review = reviews.get(&key).cloned();
-        views.push(group_view(&state, group, &key, &decision, review).await);
+        let mut view = group_view(&state, group, &key, &decision, review).await;
+        view["reason"] = json!(reason);
+        views.push(view);
     }
+    let reasons: serde_json::Map<String, serde_json::Value> = listing::Reason::ALL
+        .iter()
+        .map(|r| {
+            (
+                r.as_str().to_string(),
+                json!(found.reasons.get(r).copied().unwrap_or(0)),
+            )
+        })
+        .collect();
     axum::Json(json!({
         "status": status_json(&state).await,
         "scanned_at": groups.first().map(|g| g.built_at).unwrap_or(0),
         "algorithm": detect::ALGORITHM,
         "chained_groups": groups.iter().filter(|g| g.chained).count(),
+        "all_groups": groups.iter().filter(|g| g.members.len() >= 2).count(),
+        "total": found.total,
+        "offset": query.offset,
+        "reasons": reasons,
+        "pending": found.pending,
+        "handled": found.handled,
         "groups": views,
     }))
     .into_response()

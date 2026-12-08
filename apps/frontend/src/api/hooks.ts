@@ -70,6 +70,7 @@ import type {
   DuplicateGroupsResponse,
   DuplicatePatchPick,
   DuplicatePatchResult,
+  DuplicateReason,
   EmptyBinResult,
   HistoryEntry,
   HoverPageOrderResponse,
@@ -2168,10 +2169,29 @@ export function useDropDatabase() {
   })
 }
 
-export function useDuplicateGroups() {
-  return useQuery({
-    queryKey: ["duplicates", "groups"],
-    queryFn: () => fetchJson<DuplicateGroupsResponse>("/database/duplicates/groups"),
+export interface DuplicateListParams {
+  reason: DuplicateReason | "all"
+  status: "pending" | "handled"
+  q: string
+}
+
+/** Groups a page at a time; the next page loads as the list scrolls to its end. */
+export function useDuplicateGroups(params: DuplicateListParams) {
+  return useInfiniteQuery({
+    queryKey: ["duplicates", "groups", params],
+    queryFn: ({ pageParam }) => {
+      const search = new URLSearchParams({ status: params.status, offset: String(pageParam), limit: "30" })
+      if (params.reason !== "all") search.set("reason", params.reason)
+      if (params.q.trim()) search.set("q", params.q.trim())
+      return fetchJson<DuplicateGroupsResponse>(`/database/duplicates/groups?${search}`)
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, page) => n + page.groups.length, 0)
+      return loaded < last.total ? loaded : undefined
+    },
+    // A new filter keeps the cards on screen until its first page arrives.
+    placeholderData: keepPreviousData,
   })
 }
 

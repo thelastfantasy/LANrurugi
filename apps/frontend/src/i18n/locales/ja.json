@@ -4281,5 +4281,16 @@
   "statsExport.averageBytes": "平均（バイト）",
   "statsExport.sheetArchives": "アーカイブ",
   "statsExport.sheetTankoubons": "単行本",
-  "statsExport.volumes": "巻数"
+  "statsExport.volumes": "巻数",
+  "duplicates.reason.all": "すべて",
+  "duplicates.reason.contains": "包含",
+  "duplicates.reason.language": "言語違い",
+  "duplicates.reason.pages": "ページ数違い",
+  "duplicates.reason.quality": "画質違い",
+  "duplicates.reason.same": "同じ内容",
+  "duplicates.statusPending": "未処理",
+  "duplicates.statusHandled": "処理済み",
+  "duplicates.statusLabel": "処理状態",
+  "duplicates.reasonLabel": "グループの理由",
+  "duplicates.nothingHandled": "処理済みのグループはまだありません。"
 }

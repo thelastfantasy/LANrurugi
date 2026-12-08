@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
@@ -11,8 +12,9 @@ import {
   useScanDuplicates,
   useStopDuplicateScan,
 } from "@/api/hooks"
-import type { DuplicateGroupView, DuplicateMember, DuplicateScanStatus } from "@/api/types"
+import type { DuplicateGroupView, DuplicateMember, DuplicateReason, DuplicateScanStatus } from "@/api/types"
 import { Button, CheckboxField, NumberInput } from "@/components/common-ui/Form"
+import { Tabs } from "@/components/common-ui/Tabs"
 import { MemberTitleFilter, STATE_COLOR } from "@/components/Display"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -81,7 +83,18 @@ function ScanProgressPanel({ status }: { status: DuplicateScanStatus }) {
 export function Duplicates() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const groups = useDuplicateGroups()
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState<DuplicateReason | "all">("all")
+  const [status, setStatus] = useState<"pending" | "handled">("pending")
+  const [filter, setFilter] = useState("")
+  // The search runs on the server: sent once typing pauses, not on every key.
+  const [query, setQuery] = useState("")
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(filter), 300)
+    return () => clearTimeout(timer)
+  }, [filter])
+  const groups = useDuplicateGroups({ reason, status, q: query })
+  const first = groups.data?.pages[0]
   const scanDuplicates = useScanDuplicates()
   const stopScan = useStopDuplicateScan()
   const clearDuplicates = useClearDuplicates()
@@ -91,7 +104,6 @@ export function Duplicates() {
   const [threshold, setThreshold] = useState(7)
   const [deep, setDeep] = useState(false)
   const cacheWorkHeld = useSession().status?.cache_work_held === true
-  const [filter, setFilter] = useState("")
   const [coverPercent, setCoverPercent] = useState(() => {
     const stored = Number(localStorage.getItem(DUPLICATES_COVER_PERCENT_KEY))
     if (!Number.isFinite(stored) || stored <= 0) return DEFAULT_DUPLICATES_COVER_PERCENT
@@ -104,7 +116,7 @@ export function Duplicates() {
     localStorage.setItem(DUPLICATES_COVER_PERCENT_KEY, String(coverPercent))
   }, [coverPercent])
   const [liveStatus, setLiveStatus] = useState<DuplicateScanStatus | null>(null)
-  const scan = liveStatus ?? groups.data?.status ?? null
+  const scan = liveStatus ?? first?.status ?? null
   const busy = Boolean(scan?.scanning) || scanDuplicates.isPending
 
   // While a scan runs the controls show its own settings, not the page's, so a reload shows what
@@ -126,7 +138,9 @@ export function Duplicates() {
       } catch {
         return
       }
-      if (!last || status.revision !== last.revision || (last.scanning && !status.scanning)) void groups.refetch()
+      if (!last || status.revision !== last.revision || (last.scanning && !status.scanning)) {
+        void queryClient.invalidateQueries({ queryKey: ["duplicates", "groups"] })
+      }
       last = status
       setLiveStatus(status)
     })
@@ -145,14 +159,31 @@ export function Duplicates() {
   }
 
   // A group whose other members were deleted since the scan has nothing left to compare.
-  const list = (groups.data?.groups ?? []).filter((group) => group.members.length >= 2)
-  // A group whose members were all kept is handled; a rescan with the same members keeps it so.
-  const needle = filter.trim().toLowerCase()
-  const shown = needle
-    ? list.filter((group) => group.members.some((m) => (m.title ?? "").toLowerCase().includes(needle)))
-    : list
-  const pending = shown.filter((group) => !group.resolved)
-  const handled = shown.filter((group) => group.resolved)
+  const shown = (groups.data?.pages ?? []).flatMap((page) => page.groups).filter((group) => group.members.length >= 2)
+  const anyGroups = (first?.all_groups ?? 0) > 0
+  const reasonTabs = [
+    { key: "all", label: `${t("duplicates.reason.all")} ${status === "pending" ? (first?.pending ?? 0) : (first?.handled ?? 0)}` },
+    ...(["contains", "language", "pages", "quality", "same"] as const).map((key) => ({
+      key,
+      label: `${t(`duplicates.reason.${key}`)} ${first?.reasons[key] ?? 0}`,
+    })),
+  ]
+  // The next page loads when the end of the list comes into view.
+  const endRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const end = endRef.current
+    if (!end) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && groups.hasNextPage && !groups.isFetchingNextPage) {
+          void groups.fetchNextPage()
+        }
+      },
+      { rootMargin: "1200px" },
+    )
+    observer.observe(end)
+    return () => observer.disconnect()
+  }, [groups])
 
   return (
     <div className="ido duplicates-page">
@@ -206,7 +237,7 @@ export function Duplicates() {
               {t("duplicates.stopScan")}
             </button>
           )}
-          {list.length > 0 && (
+          {anyGroups && (
             <button
               className="stdbtn"
               onClick={async () => {
@@ -221,10 +252,10 @@ export function Duplicates() {
         </div>
       </div>
       <p className="mb-4 text-xs opacity-70">
-        {groups.data?.scanned_at
+        {first?.scanned_at
           ? t("duplicates.lastScan", {
-              count: list.filter((group) => !group.resolved).length,
-              chained: groups.data.chained_groups,
+              count: first.all_groups,
+              chained: first.chained_groups,
             })
           : busy
             ? t("duplicates.scanning")
@@ -247,29 +278,47 @@ export function Duplicates() {
         </div>
       )}
 
-      {list.length > 0 && (
-        <div className="mb-4">
-          <MemberTitleFilter value={filter} onChange={setFilter} matched={shown.length} total={list.length} />
+      {anyGroups && (
+        <div className="mb-4 flex flex-col gap-2">
+          <Tabs
+            items={[
+              { key: "pending", label: `${t("duplicates.statusPending")} ${first?.pending ?? 0}` },
+              { key: "handled", label: `${t("duplicates.statusHandled")} ${first?.handled ?? 0}` },
+            ]}
+            activeKey={status}
+            onChange={(key) => setStatus(key as "pending" | "handled")}
+            ariaLabel={t("duplicates.statusLabel")}
+          />
+          <Tabs
+            items={reasonTabs}
+            activeKey={reason}
+            onChange={(key) => setReason(key as DuplicateReason | "all")}
+            ariaLabel={t("duplicates.reasonLabel")}
+          />
+          <MemberTitleFilter value={filter} onChange={setFilter} matched={first?.total ?? 0} total={first?.all_groups ?? 0} />
         </div>
       )}
 
-      {needle && shown.length === 0 ? (
+      {anyGroups && !groups.isLoading && shown.length === 0 && (
         <p className="opacity-70">
-          {t("library.aiGroupingSearchNoMatch")}{" "}
-          <button type="button" className="underline" onClick={() => setFilter("")}>
-            {t("library.aiGroupingSearchClear")}
-          </button>
+          {query.trim() ? (
+            <>
+              {t("library.aiGroupingSearchNoMatch")}{" "}
+              <button type="button" className="underline" onClick={() => setFilter("")}>
+                {t("library.aiGroupingSearchClear")}
+              </button>
+            </>
+          ) : status === "pending" ? (
+            t("duplicates.nothingPending")
+          ) : (
+            t("duplicates.nothingHandled")
+          )}
         </p>
-      ) : (
-        !groups.isLoading &&
-        !busy &&
-        pending.length === 0 && (
-          <p className="opacity-70">{handled.length > 0 ? t("duplicates.nothingPending") : t("duplicates.empty")}</p>
-        )
       )}
+      {!anyGroups && !groups.isLoading && !busy && <p className="opacity-70">{t("duplicates.empty")}</p>}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {pending.map((group) => (
+        {shown.map((group) => (
           <GroupCard
             key={group.key}
             group={group}
@@ -279,18 +328,11 @@ export function Duplicates() {
           />
         ))}
       </div>
-
-      {handled.length > 0 && (
-        <details className="mt-6">
-          <summary className="cursor-pointer text-sm font-semibold">
-            {t("duplicates.handledSection", { count: handled.length })}
-          </summary>
-          <div className="mt-3 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {handled.map((group) => (
-              <GroupCard key={group.key} group={group} busy={scanDuplicates.isPending} coverPercent={coverPercent} />
-            ))}
-          </div>
-        </details>
+      <div ref={endRef} aria-hidden="true" />
+      {groups.isFetchingNextPage && (
+        <p className="my-3 text-center opacity-70">
+          <i className="fa fa-spinner fa-spin" aria-hidden="true" /> {t("common.loading")}
+        </p>
       )}
 
       <Button id="return" className="mt-4" onClick={() => navigate(routes.library())}>
@@ -439,10 +481,14 @@ function GroupCard({
               {t("duplicates.chained")}
             </span>
           )}
-          {group.containment && (
+          {group.containment ? (
             <span className="rounded bg-black/10 px-1.5 py-0.5">
               {t("duplicates.containment")}
             </span>
+          ) : (
+            group.reason && (
+              <span className="rounded bg-black/10 px-1.5 py-0.5">{t(`duplicates.reason.${group.reason}`)}</span>
+            )
           )}
           {/* A containment pair's "similarity" is how much of the anthology one chapter is: a low
               number that reads as a weak match, so the evidence block's coverages stand alone. */}
@@ -699,6 +745,7 @@ function MemberRow({
       </div>
       <img
         src={member.cover}
+        decoding="async"
         alt=""
         className="shrink-0 object-cover"
         style={{ width: `${coverPercent}%`, aspectRatio: "5 / 7", height: "auto" }}

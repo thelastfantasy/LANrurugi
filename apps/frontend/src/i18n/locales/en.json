@@ -4282,5 +4282,16 @@
   "statsExport.averageBytes": "Average (bytes)",
   "statsExport.sheetArchives": "Archives",
   "statsExport.sheetTankoubons": "Tankoubons",
-  "statsExport.volumes": "Volumes"
+  "statsExport.volumes": "Volumes",
+  "duplicates.reason.all": "All",
+  "duplicates.reason.contains": "Contains",
+  "duplicates.reason.language": "Different language",
+  "duplicates.reason.pages": "Different pages",
+  "duplicates.reason.quality": "Different quality",
+  "duplicates.reason.same": "Same content",
+  "duplicates.statusPending": "To decide",
+  "duplicates.statusHandled": "Handled",
+  "duplicates.statusLabel": "Status",
+  "duplicates.reasonLabel": "Reason",
+  "duplicates.nothingHandled": "No group has been handled yet."
 }
