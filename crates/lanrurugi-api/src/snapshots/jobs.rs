@@ -21,7 +21,6 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::{header, HeaderName, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use chrono::{SecondsFormat, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -104,7 +103,9 @@ impl BackupJob {
             started: Instant::now(),
             inner: Mutex::new(Inner {
                 state: "running",
-                started_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                started_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
                 finished_at: None,
                 finished_instant: None,
                 percent: 0.0,
@@ -166,7 +167,11 @@ impl BackupJob {
             }
             inner.state = "done";
             inner.percent = 100.0;
-            inner.finished_at = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
+            inner.finished_at = Some(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
+            );
             inner.finished_instant = Some(Instant::now());
             inner.result = Some(result.clone());
             json!({
@@ -193,7 +198,11 @@ impl BackupJob {
             inner.percent = 100.0;
             inner.bytes_written = entry.size_bytes;
             inner.bytes_expected = entry.size_bytes;
-            inner.finished_at = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
+            inner.finished_at = Some(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
+            );
             inner.finished_instant = Some(Instant::now());
             inner.entry = Some(entry_json(entry));
             json!({
@@ -216,7 +225,11 @@ impl BackupJob {
                 return;
             }
             inner.state = "failed";
-            inner.finished_at = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
+            inner.finished_at = Some(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
+            );
             inner.finished_instant = Some(Instant::now());
             inner.error = Some(message.clone());
             json!({

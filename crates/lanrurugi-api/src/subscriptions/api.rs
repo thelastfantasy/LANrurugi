@@ -195,12 +195,7 @@ async fn validate(state: &AppState, body: &SubscriptionBody) -> Result<(), Respo
     Ok(())
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_secs;
 
 async fn list(State(state): State<AppState>) -> Response {
     match state.subscriptions.list_all().await {

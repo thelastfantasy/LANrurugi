@@ -291,7 +291,7 @@ pub fn report(top: usize) -> Option<HeapReport> {
         drop(stacks_guard);
         let at_start = IN_USE_AT_START.load(Ordering::Relaxed);
         result = Some(HeapReport {
-            taken_at: chrono::Local::now().to_rfc3339(),
+            taken_at: jiff::Timestamp::now().to_string(),
             interval_bytes: INTERVAL.load(Ordering::Relaxed),
             in_use_bytes: super::memory::in_use_bytes(),
             in_use_at_start_bytes: (at_start != u64::MAX).then_some(at_start),
@@ -436,7 +436,7 @@ pub fn write_report(dir: &Path) -> std::io::Result<Option<PathBuf>> {
         return Ok(None);
     };
     std::fs::create_dir_all(dir)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     let raw = dir.join(format!("heap-{stamp}.raw.json"));
     let named = dir.join(format!("heap-{stamp}.json"));
     std::fs::write(&raw, serde_json::to_vec_pretty(&report)?)?;

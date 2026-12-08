@@ -17,10 +17,7 @@ use crate::common::error;
 use crate::AppState;
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// The pair labels one created suggestion yields: ticked–ticked positive, ticked–unticked

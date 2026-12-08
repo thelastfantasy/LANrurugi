@@ -35,12 +35,7 @@ use crate::auth_context::{AuthContext, AuthMethod};
 use crate::common::{error, ok};
 use crate::state::AppState;
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 /// `System`-actor display labels — fixed, not derived from anything per-call, since there's only
 /// ever one of each subsystem (unlike `Token`, which has as many identities as there are issued
@@ -870,7 +865,7 @@ pub async fn record_llm_call(
             model_pricing.map(|model_pricing| {
                 lanrurugi_translate::estimate_cost_usd(
                     model_pricing,
-                    chrono::Utc::now(),
+                    jiff::Timestamp::now(),
                     usage.prompt_tokens,
                     usage.cached_prompt_tokens,
                     usage.cache_creation_tokens,

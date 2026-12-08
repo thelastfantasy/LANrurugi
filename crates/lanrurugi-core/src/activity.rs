@@ -7,16 +7,12 @@
 //! middleware on every request and read by the scan loop.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 static LAST_REQUEST_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Milliseconds since the Unix epoch, or `0` if the clock is before it.
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    crate::clock::now_ms() as u64
 }
 
 /// Called once per HTTP request by the server's outermost middleware.

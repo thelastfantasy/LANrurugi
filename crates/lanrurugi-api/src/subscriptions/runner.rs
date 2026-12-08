@@ -405,12 +405,7 @@ async fn stored_revision_chains(state: &AppState) -> Vec<Vec<(String, String)>> 
     }
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_secs;
 
 /// Runs one check for one subscription: ask the source, decide, act, record.
 ///

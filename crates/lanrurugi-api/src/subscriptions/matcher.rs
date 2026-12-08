@@ -63,14 +63,19 @@ pub enum Outcome {
 pub fn parse_posted_at(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     // E-Hentai's listing format, verified live: "2026-10-03 13:25" (UTC).
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M") {
-        return Some(dt.and_utc().timestamp());
+    let utc = |dt: jiff::civil::DateTime| {
+        dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .ok()
+            .map(|z| z.timestamp().as_second())
+    };
+    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", raw) {
+        return utc(dt);
     }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
-        return Some(dt.and_utc().timestamp());
+    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", raw) {
+        return utc(dt);
     }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Some(dt.timestamp());
+    if let Ok(at) = raw.parse::<jiff::Timestamp>() {
+        return Some(at.as_second());
     }
     // Some sources hand back a bare epoch.
     raw.parse::<i64>().ok()

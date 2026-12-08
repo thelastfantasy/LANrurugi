@@ -1271,16 +1271,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chrono-tz"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
-dependencies = [
- "chrono",
- "phf 0.12.1",
-]
-
-[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2396,7 +2386,7 @@ dependencies = [
  "anyhow",
  "ferrous-opencc-compiler",
  "fst",
- "phf 0.13.1",
+ "phf",
  "phf_codegen",
  "rkyv",
  "serde",
@@ -3874,6 +3864,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
+]
+
+[[package]]
 name = "jixel"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4109,8 +4152,6 @@ dependencies = [
  "blake3",
  "bytes",
  "casbin",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "ed25519-dalek",
  "flate2",
@@ -4124,6 +4165,7 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "iroh-relay",
+ "jiff",
  "lanrurugi-backup",
  "lanrurugi-bench",
  "lanrurugi-book",
@@ -4283,6 +4325,7 @@ dependencies = [
  "blake3",
  "governor",
  "hmac",
+ "jiff",
  "libc",
  "rayon",
  "reqwest",
@@ -4414,9 +4457,9 @@ name = "lanrurugi-llm"
 version = "1.0.0-beta.16"
 dependencies = [
  "axum",
- "chrono",
  "deadpool-redis",
  "futures-util",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-storage",
  "reqwest",
@@ -4539,9 +4582,8 @@ dependencies = [
 name = "lanrurugi-search"
 version = "1.0.0-beta.16"
 dependencies = [
- "chrono",
- "chrono-tz",
  "deadpool-redis",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-equivalence",
  "lanrurugi-storage",
@@ -4565,12 +4607,11 @@ dependencies = [
  "base64 0.23.1",
  "blake3",
  "bytes",
- "chrono",
- "chrono-tz",
  "clap",
  "deadpool-redis",
  "futures",
  "iroh",
+ "jiff",
  "lanrurugi-api",
  "lanrurugi-backup",
  "lanrurugi-bench",
@@ -4610,8 +4651,6 @@ dependencies = [
  "bao-tree",
  "blake3",
  "bytes",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "ed25519-dalek",
  "futures-util",
@@ -4620,6 +4659,7 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "iroh-relay",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-scanner",
  "lanrurugi-share-proto",
@@ -4668,9 +4708,9 @@ name = "lanrurugi-storage"
 version = "1.0.0-beta.16"
 dependencies = [
  "blake3",
- "chrono",
  "deadpool-redis",
  "ipnet",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-share-proto",
  "lockable",
@@ -4693,12 +4733,11 @@ name = "lanrurugi-translate"
 version = "1.0.0-beta.16"
 dependencies = [
  "ab_glyph",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "harfrust 0.16.2",
  "icu_segmenter",
  "image",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-fontcache",
  "lanrurugi-inpaint",
@@ -6443,21 +6482,12 @@ dependencies = [
 
 [[package]]
 name = "phf"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
-dependencies = [
- "phf_shared 0.12.1",
-]
-
-[[package]]
-name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
 dependencies = [
  "phf_macros",
- "phf_shared 0.13.1",
+ "phf_shared",
  "serde",
 ]
 
@@ -6468,7 +6498,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49aa7f9d80421bca176ca8dbfebe668cc7a2684708594ec9f3c0db0805d5d6e1"
 dependencies = [
  "phf_generator",
- "phf_shared 0.13.1",
+ "phf_shared",
 ]
 
 [[package]]
@@ -6478,7 +6508,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "135ace3a761e564ec88c03a77317a7c6b80bb7f7135ef2544dbe054243b89737"
 dependencies = [
  "fastrand",
- "phf_shared 0.13.1",
+ "phf_shared",
 ]
 
 [[package]]
@@ -6488,19 +6518,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "812f032b54b1e759ccd5f8b6677695d5268c588701effba24601f6932f8269ef"
 dependencies = [
  "phf_generator",
- "phf_shared 0.13.1",
+ "phf_shared",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "phf_shared"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
-dependencies = [
- "siphasher",
 ]
 
 [[package]]

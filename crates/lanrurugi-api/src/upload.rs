@@ -133,10 +133,7 @@ fn session_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Same extension-carrying naming as [`staging_path_for`], with the session id in place of a random

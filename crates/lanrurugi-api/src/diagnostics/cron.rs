@@ -39,7 +39,7 @@ pub fn check_in(slug: &str, status: &str, elapsed: Duration, interval_minutes: u
     });
     let header = serde_json::json!({
         "event_id": event_id(),
-        "sent_at": chrono::Utc::now().to_rfc3339(),
+        "sent_at": jiff::Timestamp::now().to_string(),
     });
     let item = serde_json::json!({ "type": "check_in" });
     let body = format!("{header}\n{item}\n{payload}\n");

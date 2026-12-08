@@ -154,12 +154,7 @@ fn accept_times(value: &str) -> Vec<i64> {
 
 /// Epoch milliseconds, for ordering the blocked list. Local helper rather than a dependency on the
 /// jobs crate's own clock: this is the only timestamp this file needs.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 fn reservation_key(id: &str) -> String {
     format!("LANRURUGI_RESERVATION_{id}")

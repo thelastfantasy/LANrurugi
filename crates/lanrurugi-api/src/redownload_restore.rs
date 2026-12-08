@@ -11,8 +11,6 @@
 //! different item, produces the same content-addressed ID, and must NOT inherit the plan — otherwise
 //! an archive the user deleted on purpose would silently rejoin its old Tankoubon.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use lanrurugi_core::entities::ChapterNameEntry;
 use lanrurugi_core::ids::{ArchiveId, TankId};
 use serde::{Deserialize, Serialize};
@@ -51,10 +49,7 @@ const KEY: &str = "LANRURUGI_REDOWNLOAD_RESTORE";
 const TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Everything the plan needs, captured while the archive record still exists.

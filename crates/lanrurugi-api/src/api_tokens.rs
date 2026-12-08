@@ -37,12 +37,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 /// Never includes `token_hash` — see `lanrurugi_storage::api_tokens::ApiTokenRecord`'s own docs
 /// on why the raw value can't be recovered, and correspondingly why its hash has no business

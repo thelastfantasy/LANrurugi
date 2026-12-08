@@ -1329,12 +1329,7 @@ async fn replay(State(state): State<AppState>, body: Bytes) -> Response {
     Json(json!({ "sent": sent, "failed": errors.len(), "errors": errors })).into_response()
 }
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub use lanrurugi_core::clock::now_ms;
 
 #[cfg(test)]
 mod capture_spawn_tests {

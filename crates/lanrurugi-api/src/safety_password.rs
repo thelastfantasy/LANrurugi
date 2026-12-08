@@ -91,12 +91,7 @@ impl VerifyError {
     }
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_secs;
 
 /// One lockout bucket per login family; a session cookie without a family claim shares the
 /// historical `"session"` bucket.

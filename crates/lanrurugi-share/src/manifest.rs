@@ -193,8 +193,8 @@ mod tests {
         ) -> BoxFuture<'_, Option<(String, Vec<u8>)>> {
             Box::pin(async { None })
         }
-        fn timezone(&self) -> BoxFuture<'_, chrono_tz::Tz> {
-            Box::pin(async { chrono_tz::UTC })
+        fn timezone(&self) -> BoxFuture<'_, jiff::tz::TimeZone> {
+            Box::pin(async { jiff::tz::TimeZone::UTC })
         }
         fn categories(&self, _id: &ArchiveId) -> BoxFuture<'_, Vec<String>> {
             Box::pin(async { Vec::new() })

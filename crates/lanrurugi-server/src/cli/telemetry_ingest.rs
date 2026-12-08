@@ -222,7 +222,7 @@ async fn heartbeat(
         return (StatusCode::BAD_REQUEST, reason).into_response();
     }
     let country = country(&headers);
-    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let day = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
     match record(&app, &body, &country, ip, &day).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => {
@@ -295,11 +295,11 @@ async fn record_install(
     ip: IpAddr,
     ttl: i64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     // Nanoseconds, not seconds: the member of `HITS:<id>` *is* the timestamp, so two check-ins
     // within the same second have to stay distinct entries.
-    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-    let epoch = now.timestamp();
+    let at = format!("{now:.9}");
+    let epoch = now.as_second();
     let ip = ip.to_string();
     let install = format!("{INSTALL_PREFIX}{}", body.id);
 
@@ -361,8 +361,10 @@ const MAU_DAYS: i64 = 30;
 const MAX_ENTRIES: usize = 20;
 
 fn day(offset: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::days(offset))
-        .format("%Y-%m-%d")
+    let now = jiff::Timestamp::now();
+    now.checked_sub(jiff::SignedDuration::from_hours(24 * offset))
+        .unwrap_or(now)
+        .strftime("%Y-%m-%d")
         .to_string()
 }
 
@@ -440,7 +442,7 @@ async fn collect(app: &Ingest) -> Result<Stats, Box<dyn std::error::Error + Send
     let mau = union_count(&mut conn, &day_keys("DAY", MAU_DAYS).await).await?;
 
     Ok(Stats {
-        generated_at: chrono::Utc::now().to_rfc3339(),
+        generated_at: jiff::Timestamp::now().to_string(),
         dau,
         wau,
         mau,
@@ -486,7 +488,7 @@ fn session_valid(secret: &str, raw: &str) -> bool {
     let Ok(expires) = expires.parse::<i64>() else {
         return false;
     };
-    expires > chrono::Utc::now().timestamp()
+    expires > lanrurugi_core::clock::now_secs()
         && constant_time_eq(session_value(secret, expires).as_bytes(), raw.as_bytes())
 }
 
@@ -538,7 +540,7 @@ async fn login(
     if !constant_time_eq(body.password.trim().as_bytes(), secret.as_bytes()) {
         return (StatusCode::UNAUTHORIZED, "wrong password").into_response();
     }
-    let expires = chrono::Utc::now().timestamp() + SESSION_TTL_SECS;
+    let expires = lanrurugi_core::clock::now_secs() + SESSION_TTL_SECS;
     let cookie = format!(
         "{SESSION_COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={SESSION_TTL_SECS}",
         session_value(&secret, expires)
@@ -779,8 +781,8 @@ async fn records_purge(
         return unauthorized();
     }
     let days = q.older_than_days.unwrap_or(30).clamp(0, MAX_PURGE_DAYS);
-    let now = chrono::Utc::now();
-    let cutoff_epoch = now.timestamp() - days * 86_400;
+    let now = jiff::Timestamp::now();
+    let cutoff_epoch = now.as_second() - days * 86_400;
     let keep_from = keeps_from(now, days);
     let mut conn = match app.pool.get().await {
         Ok(conn) => conn,
@@ -793,7 +795,7 @@ async fn records_purge(
         Ok((installs, keys)) => no_store(
             axum::Json(serde_json::json!({
                 "older_than_days": days,
-                "keeps_from": keep_from.format("%Y-%m-%d").to_string(),
+                "keeps_from": keep_from.to_string(),
                 "installs": installs,
                 "keys": keys,
             }))
@@ -808,13 +810,16 @@ async fn records_purge(
 
 /// First day that survives `days` of retention: `days = 0` keeps nothing, so the cutoff lands on
 /// tomorrow and every existing day key is older than it.
-fn keeps_from(now: chrono::DateTime<chrono::Utc>, days: i64) -> chrono::NaiveDate {
-    now.date_naive() - chrono::Duration::days(days - 1)
+fn keeps_from(now: jiff::Timestamp, days: i64) -> jiff::civil::Date {
+    let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    today
+        .checked_sub(jiff::Span::new().days(days - 1))
+        .unwrap_or(today)
 }
 
 /// Every per-day key the sink could have written between `keeps_from` and the start of retention.
 fn stale_keys(
-    keeps_from: chrono::NaiveDate,
+    keeps_from: jiff::civil::Date,
     span: i64,
     versions: &[String],
     channels: &[String],
@@ -822,9 +827,9 @@ fn stale_keys(
 ) -> Vec<String> {
     let mut keys = Vec::new();
     for offset in 0..span {
-        let date = (keeps_from - chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
-            .to_string();
+        let Ok(date) = keeps_from.checked_sub(jiff::Span::new().days(offset)) else {
+            break;
+        };
         keys.push(format!("LANRURUGI_TELEMETRY:DAY:{date}"));
         for value in versions {
             keys.push(format!("LANRURUGI_TELEMETRY:VER:{date}:{value}"));
@@ -844,7 +849,7 @@ async fn purge(
     conn: &mut deadpool_redis::Connection,
     retention_secs: i64,
     cutoff_epoch: i64,
-    keeps_from: chrono::NaiveDate,
+    keeps_from: jiff::civil::Date,
 ) -> Result<(usize, usize), Box<dyn std::error::Error + Send + Sync>> {
     let ids: Vec<String> = conn
         .zrangebyscore(INSTALL_INDEX, "-inf", cutoff_epoch)
@@ -1061,7 +1066,7 @@ mod tests {
     #[test]
     fn a_session_cookie_is_scoped_to_the_configured_secret_and_expiry() {
         let secret = "s3cret";
-        let future = chrono::Utc::now().timestamp() + 60;
+        let future = lanrurugi_core::clock::now_secs() + 60;
 
         let value = session_value(secret, future);
         assert!(session_valid(secret, &value));
@@ -1076,7 +1081,7 @@ mod tests {
     #[test]
     fn a_session_cookie_opens_the_read_side_without_a_bearer() {
         let app = app_with_token(Some("s3cret"));
-        let expires = chrono::Utc::now().timestamp() + 60;
+        let expires = lanrurugi_core::clock::now_secs() + 60;
         let cookie = format!("{SESSION_COOKIE}={}", session_value("s3cret", expires));
 
         let mut headers = HeaderMap::new();
@@ -1154,9 +1159,7 @@ mod tests {
 
     #[test]
     fn retention_days_count_back_from_today_and_zero_keeps_nothing() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-06T12:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now: jiff::Timestamp = "2026-11-06T12:00:00Z".parse().unwrap();
         assert_eq!(keeps_from(now, 30).to_string(), "2026-10-08");
         assert_eq!(keeps_from(now, 1).to_string(), "2026-11-06");
         // `0` must not leave today behind: the cutoff is tomorrow, so every existing day is older.
@@ -1165,7 +1168,7 @@ mod tests {
 
     #[test]
     fn purge_keys_cover_each_day_and_each_value_of_the_window() {
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+        let date = jiff::civil::date(2026, 11, 6);
         let versions = vec!["1.0.0".to_string()];
         let channels = vec!["ghcr".to_string()];
         let countries = vec!["JP".to_string()];

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 deadpool-redis.workspace = true
 futures-util.workspace = true
 lanrurugi-storage.workspace = true

@@ -159,7 +159,7 @@ pub async fn run_with(
 
     let mut config = redis.config.get().await?;
     let _: () = config
-        .set(MARKER_KEY, chrono::Utc::now().to_rfc3339())
+        .set(MARKER_KEY, jiff::Timestamp::now().to_string())
         .await?;
     report.elapsed_ms = started.elapsed().as_millis();
     if report.changed_anything() {

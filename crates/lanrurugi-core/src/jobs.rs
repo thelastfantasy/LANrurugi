@@ -196,12 +196,7 @@ pub struct JobStatus {
 }
 
 /// Wall-clock milliseconds, the unit the frontend's own `created_at`/`metadata_preview_at` use.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ms;
 
 impl JobStatus {
     fn new(id: String, name: &str) -> Self {

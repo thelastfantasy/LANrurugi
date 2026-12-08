@@ -8,7 +8,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
-use chrono::{Duration, Utc};
 use lanrurugi_core::entities::Archive;
 use lanrurugi_core::ids::{ArchiveId, TankId};
 use lanrurugi_search::engine::{search, SearchParams};
@@ -170,7 +169,10 @@ async fn read_events(
 
 async fn today(state: &AppState) -> String {
     let tz = crate::settings::read_timezone(state).await;
-    Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string()
+    jiff::Timestamp::now()
+        .to_zoned_datetime(tz)
+        .strftime("%Y-%m-%d")
+        .to_string()
 }
 
 #[derive(Deserialize, Default)]
@@ -189,9 +191,10 @@ fn window_days(window: Option<&str>) -> (String, Option<i64>) {
 }
 
 /// The dates (`YYYY-MM-DD`, configured timezone) of the last `days` days, today included.
-fn dates_back(today: chrono::NaiveDate, days: i64) -> Vec<String> {
+fn dates_back(today: jiff::civil::Date, days: i64) -> Vec<String> {
     (0..days)
-        .map(|n| (today - Duration::days(n)).format("%Y-%m-%d").to_string())
+        .filter_map(|n| today.checked_sub(jiff::Span::new().days(n)).ok())
+        .map(|d| d.to_string())
         .collect()
 }
 
@@ -201,7 +204,10 @@ async fn resolve_window(state: &AppState, window: Option<&str>) -> (String, Wind
         None => Window::All,
         Some(days) => {
             let tz = crate::settings::read_timezone(state).await;
-            Window::Days(dates_back(Utc::now().with_timezone(&tz).date_naive(), days))
+            Window::Days(dates_back(
+                jiff::Timestamp::now().to_zoned_datetime(tz).date(),
+                days,
+            ))
         }
     };
     (name, window)
@@ -954,7 +960,7 @@ mod tests {
 
     #[test]
     fn windows_list_their_days_back_from_today() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let today = jiff::civil::date(2026, 3, 2);
         assert_eq!(
             dates_back(today, 3),
             ["2026-03-02", "2026-03-01", "2026-02-28"]

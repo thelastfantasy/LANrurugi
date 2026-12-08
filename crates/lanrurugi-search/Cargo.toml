@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-storage.workspace = true
 lanrurugi-equivalence = { workspace = true, features = ["full"] }
@@ -16,8 +17,6 @@ redis.workspace = true
 deadpool-redis.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
 unicode-properties.workspace = true
 
 [dev-dependencies]

@@ -126,7 +126,7 @@ pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<
 
     let mut config = redis.config.get().await?;
     let _: () = config
-        .set(MARKER_KEY, chrono::Utc::now().to_rfc3339())
+        .set(MARKER_KEY, jiff::Timestamp::now().to_string())
         .await?;
     tracing::info!(
         archives = pending.len(),

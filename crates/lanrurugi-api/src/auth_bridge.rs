@@ -47,12 +47,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/bridge/callback", get(bridge_callback))
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 fn normalize_origin(value: &str) -> Option<String> {
     crate::settings::normalize_origin(value)

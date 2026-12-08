@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{Datelike, Timelike, Utc};
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet, XlsxError};
 use serde::Deserialize;
 use serde_json::Value;
@@ -698,13 +697,17 @@ fn csv_field(value: &str) -> String {
     }
 }
 
-fn time_text(secs: u64, tz: chrono_tz::Tz) -> String {
-    chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|t| t.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())
+fn time_text(secs: u64, tz: &jiff::tz::TimeZone) -> String {
+    jiff::Timestamp::from_second(secs as i64)
+        .map(|t| {
+            t.to_zoned_datetime(tz.clone())
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
-fn cell_text(cell: &Cell, tz: chrono_tz::Tz) -> String {
+fn cell_text(cell: &Cell, tz: &jiff::tz::TimeZone) -> String {
     match cell {
         Cell::Text(s) => s.clone(),
         Cell::Int(n) | Cell::Bytes(n) => n.to_string(),
@@ -716,7 +719,7 @@ fn cell_text(cell: &Cell, tz: chrono_tz::Tz) -> String {
 }
 
 /// One table as CSV, with a byte-order mark so a spreadsheet reads it as UTF-8.
-fn to_csv(table: &Table, tz: chrono_tz::Tz) -> String {
+fn to_csv(table: &Table, tz: &jiff::tz::TimeZone) -> String {
     let mut out = String::from('\u{feff}');
     let line = |cells: Vec<String>| cells.join(",") + "\r\n";
     out.push_str(&line(table.header.iter().map(|h| csv_field(h)).collect()));
@@ -736,15 +739,21 @@ fn sheet_name(name: &str) -> String {
         .collect()
 }
 
-fn excel_time(secs: u64, tz: chrono_tz::Tz) -> Option<ExcelDateTime> {
-    let t = chrono::DateTime::from_timestamp(secs as i64, 0)?.with_timezone(&tz);
+fn excel_time(secs: u64, tz: &jiff::tz::TimeZone) -> Option<ExcelDateTime> {
+    let t = jiff::Timestamp::from_second(secs as i64)
+        .ok()?
+        .to_zoned_datetime(tz.clone());
     ExcelDateTime::from_ymd(t.year() as u16, t.month() as u8, t.day() as u8)
         .ok()?
         .and_hms(t.hour() as u16, t.minute() as u8, f64::from(t.second()))
         .ok()
 }
 
-fn write_sheet(sheet: &mut Worksheet, table: &Table, tz: chrono_tz::Tz) -> Result<(), XlsxError> {
+fn write_sheet(
+    sheet: &mut Worksheet,
+    table: &Table,
+    tz: &jiff::tz::TimeZone,
+) -> Result<(), XlsxError> {
     let bold = Format::new().set_bold();
     let int = Format::new().set_num_format("#,##0");
     let secs = Format::new().set_num_format("#,##0.0");
@@ -795,7 +804,7 @@ fn written(tables: &[Table]) -> impl Iterator<Item = &Table> {
     tables.iter().filter(|t| t.keep || !t.rows.is_empty())
 }
 
-fn to_xlsx(tables: &[Table], tz: chrono_tz::Tz) -> Result<Vec<u8>, XlsxError> {
+fn to_xlsx(tables: &[Table], tz: &jiff::tz::TimeZone) -> Result<Vec<u8>, XlsxError> {
     let mut workbook = Workbook::new();
     for table in written(tables) {
         write_sheet(workbook.add_worksheet(), table, tz)?;
@@ -804,7 +813,7 @@ fn to_xlsx(tables: &[Table], tz: chrono_tz::Tz) -> Result<Vec<u8>, XlsxError> {
 }
 
 /// Every table in one CSV, each under its name and separated by a blank line.
-fn to_csv_sections(tables: &[Table], tz: chrono_tz::Tz) -> String {
+fn to_csv_sections(tables: &[Table], tz: &jiff::tz::TimeZone) -> String {
     let mut out = String::from('\u{feff}');
     for table in written(tables) {
         out.push_str(&csv_field(&table.sheet));
@@ -816,7 +825,7 @@ fn to_csv_sections(tables: &[Table], tz: chrono_tz::Tz) -> String {
 }
 
 /// Every table as its own CSV, numbered in sheet order, in one zip.
-fn to_csv_zip(tables: &[Table], tz: chrono_tz::Tz) -> std::io::Result<Vec<u8>> {
+fn to_csv_zip(tables: &[Table], tz: &jiff::tz::TimeZone) -> std::io::Result<Vec<u8>> {
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
@@ -843,7 +852,7 @@ pub(super) async fn export(
     };
     let tz = crate::settings::read_timezone(&state).await;
     let w = Words(&body.labels);
-    let now = Utc::now().timestamp() as u64;
+    let now = lanrurugi_core::clock::now_secs() as u64;
     let meta = vec![
         vec![
             Cell::text(w.get("about_window", "period")),
@@ -855,7 +864,7 @@ pub(super) async fn export(
         ],
         vec![
             Cell::text(w.get("about_timezone", "timezone")),
-            Cell::text(tz.name()),
+            Cell::text(tz.iana_name().unwrap_or("UTC")),
         ],
         vec![
             Cell::text(w.get("about_items", "items")),
@@ -867,9 +876,9 @@ pub(super) async fn export(
     let mixed = rows.iter().any(|(s, ..)| s.kind == "tankoubon")
         && rows.iter().any(|(s, ..)| s.kind == "archive");
     let tables = tables(&state, &rows, &w, meta).await;
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     let (bytes, mime, ext) = match body.format.as_str() {
-        "csv" if mixed => match to_csv_zip(&tables, tz) {
+        "csv" if mixed => match to_csv_zip(&tables, &tz) {
             Ok(bytes) => (bytes, "application/zip", "zip"),
             Err(e) => {
                 return error(
@@ -880,11 +889,11 @@ pub(super) async fn export(
             }
         },
         "csv" => (
-            to_csv_sections(&tables, tz).into_bytes(),
+            to_csv_sections(&tables, &tz).into_bytes(),
             "text/csv; charset=utf-8",
             "csv",
         ),
-        "xlsx" => match to_xlsx(&tables, tz) {
+        "xlsx" => match to_xlsx(&tables, &tz) {
             Ok(bytes) => (
                 bytes,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -935,7 +944,7 @@ mod tests {
             ],
             keep: true,
         };
-        let csv = to_csv(&table, chrono_tz::UTC);
+        let csv = to_csv(&table, &jiff::tz::TimeZone::UTC);
         assert!(csv.starts_with('\u{feff}'));
         assert!(csv.contains("a,\"Vol, \"\"1\"\"\"\r\n"));
         assert!(csv.ends_with("50.0%,\r\n"));
