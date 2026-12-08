@@ -1,9 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { lazy, Suspense, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { useNavigate } from "react-router-dom"
+import { useBlocker, useNavigate } from "react-router-dom"
 
-import { fetchJson } from "@/api/client"
+import { ApiError, fetchJson } from "@/api/client"
 import { useAddToQueue, useCategories, useCreateCategory, useDownloadQueue, usePlugins } from "@/api/hooks"
 import type { PluginInfo } from "@/api/types"
 import { uploadResumable } from "@/api/uploadSession"
@@ -11,7 +11,7 @@ import { Drawer, Tooltip } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
 import { STATE_COLOR } from "@/components/Display"
 import { reportWarning } from "@/diagnostics/sdk"
-import { newCategoryDialog } from "@/dialog"
+import { confirmDialog, newCategoryDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
 import { routes } from "@/lib/routes"
@@ -21,6 +21,7 @@ import { FONT_SIZE_XS, useApplyTheme, Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
 
 import { DownloadQueuePanel } from "./DownloadQueuePanel"
+import { type DroppedFiles, isUploadable } from "./dropEntries"
 import type { PendingUpload } from "./PendingUploadRow"
 import { findMatchingPlugin, findPluginByDomain } from "./shared"
 import { SubscriptionStatus } from "./SubscriptionStatus"
@@ -99,6 +100,28 @@ export function Upload() {
   // A plain counter for row keys: `crypto.randomUUID` exists only on secure origins, and this page
   // is often opened over plain HTTP on a LAN address.
   const nextUploadKey = useRef(0)
+
+  // Leaving while files are still going up. Within the app the uploads carry on in the background,
+  // only out of sight, so the page asks with its own dialog (a bottom sheet on a phone); closing or
+  // reloading the tab would cut them off, and there the browser allows only its own prompt.
+  const uploading = pendingUploads.length > 0
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) => uploading && currentLocation.pathname !== nextLocation.pathname,
+  )
+  useEffect(() => {
+    if (blocker.state !== "blocked") return
+    void confirmDialog(t("upload.leaveWhileUploading", { count: pendingUploads.length })).then((leave) =>
+      leave ? blocker.proceed() : blocker.reset(),
+    )
+    // Asked once per blocked navigation; the count is read when it happens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blocker.state])
+  useEffect(() => {
+    if (!uploading) return
+    const hold = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener("beforeunload", hold)
+    return () => window.removeEventListener("beforeunload", hold)
+  }, [uploading])
   const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
     setPendingUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)))
   useApplyTheme()
@@ -150,10 +173,15 @@ export function Upload() {
         // *before* that (network, expired session, ingest refusal) has no queue row to show, so it
         // is reported here instead of vanishing. The session's staged bytes stay on the server, so
         // picking the same file again resumes it.
+        // A 409 at `complete` is the ingest's duplicate refusal: the queue row already says which
+        // kind and offers what can be done, so the toast only points there, in the reader's language.
+        const duplicate = err instanceof ApiError && err.status === 409
         toast({
-          heading: t("upload.uploadFailed"),
-          text: `${toUpload.name}: ${err instanceof Error ? err.message : String(err)}`,
-          icon: "error",
+          heading: duplicate ? t("upload.duplicateHeading") : t("upload.uploadFailed"),
+          text: duplicate
+            ? t("upload.duplicateSeeQueue", { name: toUpload.name })
+            : `${toUpload.name}: ${err instanceof Error ? err.message : String(err)}`,
+          icon: duplicate ? "warning" : "error",
         })
         return null
       })
@@ -168,7 +196,20 @@ export function Upload() {
     }
   }
 
-  const dragging = useFileDrop(uploadFiles)
+  /** Uploads what can be catalogued and says by name what was left out. */
+  function uploadDropped({ files, skipped }: DroppedFiles) {
+    uploadFiles(files)
+    if (skipped.length > 0) {
+      // Named, not only counted: "3 skipped" leaves one guessing which.
+      const shown = skipped.slice(0, 5).join("\n")
+      toast({
+        heading: t("upload.skippedUnsupported", { count: skipped.length }),
+        text: skipped.length > 5 ? `${shown}\n…` : shown,
+        icon: "info",
+      })
+    }
+  }
+  const dragging = useFileDrop(uploadDropped)
 
   const addToQueue = useAddToQueue()
 
@@ -323,7 +364,14 @@ export function Upload() {
           accept={UPLOAD_ACCEPT}
           multiple
           // Picks made while others upload join the line; nothing needs to wait for the button.
-          onChange={(e) => uploadFiles(Array.from(e.target.files ?? []))}
+          onChange={(e) => {
+            // The picker's own filter can be switched to "all files", so the same check applies.
+            const picked = Array.from(e.target.files ?? [])
+            uploadDropped({
+              files: picked.filter((file) => isUploadable(file.name, false)),
+              skipped: picked.filter((file) => !isUploadable(file.name, false)).map((file) => file.name),
+            })
+          }}
         />
       </span>
 

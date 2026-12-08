@@ -191,6 +191,7 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         blake3: archive.blake3.clone(),
         primary_source: archive.primary_source.clone(),
         progress_pages: archive.progress_pages,
+        furthest_page: archive.furthest_page,
         corrupted_pages: archive.corrupted_pages.clone(),
         heal_failed_at: archive.heal_failed_at,
         replaced_at: archive.replaced_at,
@@ -1130,6 +1131,7 @@ async fn restore_record(
         blake3: snap.blake3.clone(),
         primary_source: snap.primary_source.clone(),
         progress_pages: snap.progress_pages,
+        furthest_page: snap.furthest_page,
     };
     state
         .repos
@@ -1865,6 +1867,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         }
     }
 

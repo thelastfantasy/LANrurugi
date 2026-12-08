@@ -1,46 +1,93 @@
 import type { TFunction } from "i18next"
 import { z } from "zod"
 
-// Identifiers must stay unique per archive so the backend can dedup (`add_toc_entry`).
+import tocCodes from "@/lib/toc-codes.json"
+
+// Chapter presets are stored as language-neutral codes and translated when shown, so a preset
+// follows the interface language and never collides with a typed title. The codes, which a book
+// holds once, and the spellings they are recognised by live in `toc-codes.json`, which the server
+// reads too.
+
 /** How many chapters the quick-add menu lists. Any chapter number is valid; typing "第 25 章" in
- *  the title prompt stores the same identifier (`chapterIdentifierFromTitle`). */
+ *  the title prompt stores the same code (`tocIdentifierFromTitle`). */
 export const TOC_CHAPTER_COUNT = 20
+
+/** How many of each other numbered preset (描き下ろし, おまけ) the quick-add menu lists; the title
+ *  prompt takes any number. */
+export const TOC_NUMBERED_COUNT = 9
 
 export const TOC_IDENTIFIER_TABLE_OF_CONTENTS = "toc"
 
-export function tocChapterIdentifier(n: number): string {
-  return `c${n}`
+const MAX_NUMBER: number = tocCodes.max_number
+
+/** Unnumbered presets by code. */
+const PLAIN: Record<string, { key: string; aliases: string[] }> = Object.fromEntries(
+  tocCodes.plain.map(({ code, key, aliases }) => [code, { key, aliases }]),
+)
+
+/** `第{n}章` as a pattern over a typed title: the number captured, spacing around it optional. */
+function aliasPattern(alias: string): RegExp {
+  const [before, after] = alias.split("{n}").map((part) => part.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  return new RegExp(`^${before}\\s*([0-9]{1,4})\\s*${after}$`, "i")
 }
 
-/** The chapter number of a `c<n>` identifier, or `null`. */
-function chapterNumber(identifier: string): number | null {
-  const match = /^c([1-9][0-9]{0,3})$/.exec(identifier.trim().toLowerCase())
-  return match ? Number(match[1]) : null
+/** Numbered presets by kind: `<prefix><n>`, shown through `key` with `{{n}}`. */
+export const NUMBERED_TOC_KINDS = Object.fromEntries(
+  tocCodes.numbered.map(({ kind, prefix, key, aliases }) => [
+    kind,
+    { prefix, key, patterns: aliases.map(aliasPattern) },
+  ]),
+) as Record<NumberedTocKind, { prefix: string; key: string; patterns: RegExp[] }>
+
+export type NumberedTocKind = "chapter" | "kakioroshi" | "omake"
+
+export function numberedTocIdentifier(kind: NumberedTocKind, n: number): string {
+  return `${NUMBERED_TOC_KINDS[kind].prefix}${n}`
+}
+
+export function tocChapterIdentifier(n: number): string {
+  return numberedTocIdentifier("chapter", n)
+}
+
+/** The kind and number of a numbered code, or `null`. */
+function numbered(identifier: string): { kind: NumberedTocKind; n: number } | null {
+  const lower = identifier.trim().toLowerCase()
+  for (const kind of Object.keys(NUMBERED_TOC_KINDS) as NumberedTocKind[]) {
+    const match = new RegExp(`^${NUMBERED_TOC_KINDS[kind].prefix}([1-9][0-9]{0,3})$`).exec(lower)
+    if (match && Number(match[1]) <= MAX_NUMBER) return { kind, n: Number(match[1]) }
+  }
+  return null
 }
 
 export function isReservedTocIdentifier(value: string): boolean {
   const lower = value.trim().toLowerCase()
-  return lower === TOC_IDENTIFIER_TABLE_OF_CONTENTS || chapterNumber(lower) !== null
+  return Object.hasOwn(PLAIN, lower) || numbered(lower) !== null
 }
 
-/** A typed chapter title — "第3章", "第 3 章", "Chapter 3" — as the identifier the quick-add menu
- *  stores for it, so it shows translated and reads as a chapter everywhere; `null` for any other
- *  title. */
-export function chapterIdentifierFromTitle(title: string): string | null {
-  const match = /^(?:第\s*([0-9]{1,4})\s*章|chapter\s*([0-9]{1,4}))$/i.exec(title.trim())
-  const n = match ? Number(match[1] ?? match[2]) : 0
-  return n >= 1 ? tocChapterIdentifier(n) : null
+/** A typed title as the code it names — a preset's label in any language it was ever shown in, or
+ *  a numbered one ("第3章", "描き下ろし 2") — so it is translated and recognised everywhere; `null`
+ *  for any other title, which is stored as typed. */
+export function tocIdentifierFromTitle(title: string, t: TFunction): string | null {
+  const trimmed = title.trim()
+  const lower = trimmed.toLowerCase()
+  for (const [code, { key, aliases }] of Object.entries(PLAIN)) {
+    const own = (t(key) ?? "").trim().toLowerCase()
+    if (lower === code || lower === own || aliases.some((alias) => alias.toLowerCase() === lower)) return code
+  }
+  for (const kind of Object.keys(NUMBERED_TOC_KINDS) as NumberedTocKind[]) {
+    for (const pattern of NUMBERED_TOC_KINDS[kind].patterns) {
+      const n = Number(pattern.exec(trimmed)?.[1] ?? 0)
+      if (n >= 1 && n <= MAX_NUMBER) return numberedTocIdentifier(kind, n)
+    }
+  }
+  return null
 }
 
 export function displayTocName(name: string, t: TFunction): string {
   const lower = name.trim().toLowerCase()
-  // Reserved identifiers are stored language-neutrally and translated here — the semantic keys
-  // below are the same ones the quick-add menu offers, so both ends agree. (The literal English
-  // source sentences this used to pass never existed in any locale, so a quick-added chapter
-  // showed "Chapter {{n}}" verbatim.)
-  if (lower === TOC_IDENTIFIER_TABLE_OF_CONTENTS) return t("reader.tableOfContents") ?? "Table of Contents"
-  const n = chapterNumber(lower)
-  if (n !== null) return t("reader.chapterN", { n }) ?? `Chapter ${n}`
+  if (Object.hasOwn(PLAIN, lower)) return t(PLAIN[lower].key) ?? name
+  const found = numbered(lower)
+  if (found) return t(NUMBERED_TOC_KINDS[found.kind].key, { n: found.n }) ?? name
   return name
 }
 

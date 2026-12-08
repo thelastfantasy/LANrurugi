@@ -1,5 +1,13 @@
 import { lazy,Suspense } from "react"
-import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom"
+import {
+  createBrowserRouter,
+  createRoutesFromElements,
+  Navigate,
+  Outlet,
+  Route,
+  RouterProvider,
+  useParams,
+} from "react-router-dom"
 import { ToastContainer } from "react-toastify"
 
 import { AndroidToastTransition } from "@/toast"
@@ -63,9 +71,13 @@ function ReaderWithKey() {
   return <Reader key={archiveId ?? "new"} />
 }
 
-export function App() {
+/** Everything every page shares: the gates, toasts and dialogs that used to sit inside
+ *  `<BrowserRouter>`, with the matched page below. A data router (`createBrowserRouter`) rather than
+ *  `<BrowserRouter>` so a page can hold navigation back with `useBlocker` (the upload page does
+ *  while files are still going up). */
+function AppShell() {
   return (
-    <BrowserRouter>
+    <>
       <AuthBridgeGate />
       <CrossTabSync />
       <FirstRunWizardGate />
@@ -84,7 +96,15 @@ export function App() {
       <DialogHost />
       <ServerUpgradeNotice />
       <Suspense fallback={<RouteFallback />}>
-      <Routes>
+        <Outlet />
+      </Suspense>
+    </>
+  )
+}
+
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<AppShell />}>
         <Route
           path="/login"
           element={
@@ -147,8 +167,10 @@ export function App() {
             <Route path="/config" element={<Settings />} />
           </Route>
         </Route>
-      </Routes>
-      </Suspense>
-    </BrowserRouter>
-  )
+    </Route>,
+  ),
+)
+
+export function App() {
+  return <RouterProvider router={router} />
 }

@@ -49,7 +49,7 @@ import { routes } from "@/lib/routes"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
-import { chapterIdentifierFromTitle, displayTocName, isReservedTocIdentifier } from "@/lib/utils/tocValidation"
+import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from "@/lib/utils/tocValidation"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
@@ -559,8 +559,12 @@ export function ArchiveOverviewOverlay({
     let value = defaultValue
     for (;;) {
       const input = await promptDialog(message, value, {
+        // Each fills in the title with its number left to type; the result reads back as the same
+        // code the quick-add menu stores (`tocIdentifierFromTitle`).
         presets: [
           { id: "chapter", label: t("reader.tocPresetChapter"), value: t("reader.tocPresetChapter"), select: "..." },
+          { id: "kakioroshi", label: t("reader.tocPresetKakioroshi"), value: t("reader.tocPresetKakioroshi"), select: "..." },
+          { id: "omake", label: t("reader.tocPresetOmake"), value: t("reader.tocPresetOmake"), select: "..." },
         ],
         rememberKey: "lrr-toc-title-default-preset",
         required: true,
@@ -568,13 +572,16 @@ export function ArchiveOverviewOverlay({
       if (input === null) return null
       const trimmed = input.trim()
       if (trimmed === "") return null
+      // A preset's label in any language, or a numbered one ("第3章", "描き下ろし 12"), is stored as
+      // the code the quick-add menu uses, which every language then displays as its own.
+      const code = tocIdentifierFromTitle(trimmed, t)
+      if (code) return code
       if (isReservedTocIdentifier(trimmed)) {
         message = t("reader.isAReservedIdentifierAnd", { value: trimmed }) ?? ""
         value = trimmed
         continue
       }
-      // "第3章" is stored as the quick-add menu's `c3`, which every language displays as its own.
-      return chapterIdentifierFromTitle(trimmed) ?? trimmed
+      return trimmed
     }
   }
 
@@ -606,7 +613,7 @@ export function ArchiveOverviewOverlay({
   }
 
   /** Legacy's `.edit-toc` handler — re-prompts with the existing name, re-adds at the same page
-   * (upsert-by-page). Refuses to edit a reserved preset identifier (`c1`-`c20`/`toc`). */
+   * (upsert-by-page). Refuses to edit an entry stored as a preset code (`isReservedTocIdentifier`). */
   async function handleEditToc(entry = currentChapter) {
     if (!entry || isReservedTocIdentifier(entry.name)) return
     const title = await promptTocTitle(displayTocName(entry.name, t))

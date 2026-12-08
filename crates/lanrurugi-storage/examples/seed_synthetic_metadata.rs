@@ -168,6 +168,7 @@ fn synthetic_archive(index: usize, templates: &[SeriesTemplate]) -> Archive {
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
     }
 }
 

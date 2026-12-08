@@ -100,9 +100,19 @@ pub struct Archive {
     /// drop out, it tells which numbering a saved page is in — before or after (#302).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_pages: Option<u32>,
+    /// The furthest page ever reached; it does not drop when a finished work is re-read from the
+    /// start, and only "mark as unread" (progress 0) clears it. `lastreadpage` stays where to
+    /// resume. Read through [`Archive::furthest`], which also covers a record saved before it.
+    #[serde(default)]
+    pub furthest_page: u32,
 }
 
 impl Archive {
+    /// The furthest page reached — what "read", "finished" and every read percentage are judged by.
+    pub fn furthest(&self) -> u32 {
+        self.furthest_page.max(self.lastreadpage)
+    }
+
     /// Container format, derived from the file extension (never stored, per legacy `build_json`).
     pub fn extension(&self) -> String {
         self.file
@@ -801,6 +811,7 @@ mod tag_list_tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         archive.ensure_date_added();
         assert!(archive.date_added().is_some_and(|secs| secs > 0));

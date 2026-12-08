@@ -184,6 +184,7 @@ fn test_archive(id: &str, title: &str, tags: &str) -> lanrurugi_core::entities::
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
     }
 }
 

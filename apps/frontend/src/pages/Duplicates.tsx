@@ -107,6 +107,11 @@ export function Duplicates() {
   const scan = liveStatus ?? groups.data?.status ?? null
   const busy = Boolean(scan?.scanning) || scanDuplicates.isPending
 
+  // While a scan runs the controls show its own settings, not the page's, so a reload shows what
+  // it is following.
+  const runningThreshold = scan?.scanning ? scan.threshold : null
+  const runningMode = scan?.scanning ? scan.mode : null
+
   // The scan is a server job: it keeps running when this page is left or reloaded, and it publishes
   // the groups found so far as it goes. The server pushes its status on connect and on every change
   // (progress included, about once a second); the groups are refetched only when their revision
@@ -158,14 +163,14 @@ export function Duplicates() {
         <label className="flex items-center gap-2 whitespace-nowrap text-sm">
           {t("duplicates.threshold")}
           <div className="w-16">
-            <NumberInput value={threshold} min={0} max={7} onValueChange={setThreshold} />
+            <NumberInput value={runningThreshold ?? threshold} min={0} max={7} onValueChange={setThreshold} disabled={busy} />
           </div>
         </label>
         <span
           className="text-sm"
           title={(cacheWorkHeld ? t("duplicates.deepScanHeld") : t("duplicates.deepScanHint")) ?? undefined}
         >
-          <CheckboxField checked={deep && !cacheWorkHeld} onCheckedChange={setDeep} disabled={busy || cacheWorkHeld}>
+          <CheckboxField checked={runningMode ? runningMode === "deep" : deep && !cacheWorkHeld} onCheckedChange={setDeep} disabled={busy || cacheWorkHeld}>
             {t("duplicates.deepScan")}
           </CheckboxField>
         </span>

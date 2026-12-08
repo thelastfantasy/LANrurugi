@@ -1,5 +1,35 @@
 # Archive endpoints whose LANrurugi behaviour goes beyond the upstream contract. A sidecar entry
 # replaces the upstream operation as a whole, so each one here restates it in full.
+"/api/archives/{id}/read-state":
+  put:
+    operationId: setArchiveReadState
+    summary: Mark an archive as read or unread
+    description: |
+      LANrurugi only. `read: true` marks the archive finished now: its progress and furthest page
+      become its page count and its last-read time the current server time. `read: false` returns
+      it to never opened: progress, furthest page and last-read time are all cleared. Neither counts
+      towards the reading statistics, since no page was read.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: The archive id.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [read]
+            properties:
+              read: { type: boolean }
+    responses:
+      "200":
+        description: Saved.
+      "404":
+        description: No archive has this id.
 "/api/archives/{id}/progress/{page}":
   put:
     operationId: updateArchiveProgress

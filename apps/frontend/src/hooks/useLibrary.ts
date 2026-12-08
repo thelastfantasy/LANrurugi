@@ -15,13 +15,13 @@ import {
   useSearchHistory,
   useSearchSuggest,
   useServerInfo,
-  useSetArchiveProgress,
+  useSetArchiveReadState,
   useSettings,
   useStats,
   useTankoubons,
   useUpdatePreferences,
 } from "@/api/hooks";
-import type { ArchiveMetadata } from "@/api/types";
+import type { ArchiveMetadata, SearchResponse } from "@/api/types";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
@@ -290,9 +290,9 @@ const { t } = useTranslation();
     isTank: boolean;
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const setArchiveProgress = useSetArchiveProgress();
-  function handleSetProgress(archiveId: string, page: number) {
-    setArchiveProgress.mutate({ id: archiveId, page });
+  const setArchiveReadState = useSetArchiveReadState();
+  function handleSetReadState(archiveId: string, read: boolean) {
+    setArchiveReadState.mutate({ id: archiveId, read });
   }
 
   useEffect(() => {
@@ -681,30 +681,53 @@ const { t } = useTranslation();
     const endpoint = isTank
       ? `/api/tankoubons/${archiveId}`
       : `/api/archives/${archiveId}/metadata`;
-    const current = shown.find((a) => a.arcid === archiveId);
+    const current =
+      shown.find((a) => a.arcid === archiveId) ??
+      (contextMenu?.archive.arcid === archiveId ? contextMenu.archive : undefined);
     const tagsByNamespace = splitTagsByNamespace(current?.tags ?? "");
     if (rating === null) delete tagsByNamespace.rating;
     else tagsByNamespace.rating = [rating];
     const newTags = buildTagList(tagsByNamespace).join(", ");
-    if (isTank) {
-      // `PUT /api/tankoubons/{id}` expects `tags` nested under `metadata` — a bare top-level
-      // `{ tags }` deserializes as valid with `metadata: None` and silently no-ops instead of erroring.
-      await fetch(endpoint, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ metadata: { tags: newTags } }),
-      });
-    } else {
-      await sendJson(
-        "PUT",
-        `/archives/${archiveId}/metadata?tags=${encodeURIComponent(newTags)}`,
+    // Shown before the save: every list holding the archive (grid, carousels) and the open menu.
+    queryClient.setQueriesData<SearchResponse>(
+      { predicate: (query) => query.queryKey[0] === "search" },
+      (old) =>
+        old?.data?.some((a) => a.arcid === archiveId)
+          ? { ...old, data: old.data.map((a) => (a.arcid === archiveId ? { ...a, tags: newTags } : a)) }
+          : old,
+    );
+    setContextMenu((menu) =>
+      menu?.archive.arcid === archiveId ? { ...menu, archive: { ...menu.archive, tags: newTags } } : menu,
+    );
+    try {
+      if (isTank) {
+        // `PUT /api/tankoubons/{id}` expects `tags` nested under `metadata` — a bare top-level
+        // `{ tags }` deserializes as valid with `metadata: None` and silently no-ops instead of erroring.
+        await fetch(endpoint, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ metadata: { tags: newTags } }),
+        });
+      } else {
+        await sendJson(
+          "PUT",
+          `/archives/${archiveId}/metadata?tags=${encodeURIComponent(newTags)}`,
+        );
+      }
+    } catch (err) {
+      const before = current?.tags ?? "";
+      setContextMenu((menu) =>
+        menu?.archive.arcid === archiveId ? { ...menu, archive: { ...menu.archive, tags: before } } : menu,
       );
+      throw err;
+    } finally {
+      // Also after a failure, which brings the stored rating back.
+      queryClient.invalidateQueries({ queryKey: ["archive", archiveId] });
+      queryClient.invalidateQueries({ queryKey: ["archives"] });
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] === "search",
+      });
     }
-    queryClient.invalidateQueries({ queryKey: ["archive", archiveId] });
-    queryClient.invalidateQueries({ queryKey: ["archives"] });
-    queryClient.invalidateQueries({
-      predicate: (query) => query.queryKey[0] === "search",
-    });
   }
 
   /** This archive's `source:` tag, from whatever the page already holds. */
@@ -849,7 +872,7 @@ const { t } = useTranslation();
     setContextMenu,
     deleteTarget,
     setDeleteTarget,
-    handleSetProgress,
+    handleSetReadState,
     toggleCategory,
     toggleArchiveCategory,
     updateRating,
@@ -862,7 +885,7 @@ const { t } = useTranslation();
     filteredCount: search.data?.recordsFiltered ?? 0,
     mergeSelectionIntoTankoubon,
     searchInputRef,
-    setArchiveProgress,
+    setArchiveReadState,
     routes,
   };
 }

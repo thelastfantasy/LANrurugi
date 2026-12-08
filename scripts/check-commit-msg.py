@@ -10,6 +10,7 @@ Usage: scripts/check-commit-msg.py <path to the message file>
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 
 TYPES = ("feat", "fix", "perf", "refactor", "docs", "test", "bench", "ci", "build", "chore", "revert")
@@ -19,6 +20,22 @@ SCOPE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 #: A spec number (`029`) names a document, not a part of the program a user would recognise; it is
 #: fine on a `docs` commit, but not on one the release notes show.
 SPEC_NUMBER = re.compile(r"^\d+$")
+
+#: `Changelog-Replace: <sha>[#<n>] <type|none> [text]`.
+REPLACE = re.compile(r"^(?P<sha>[0-9a-f]{7,40})(?:#(?P<index>[1-9][0-9]*))?\s+(?P<kind>[a-z]+)(?:\s+(?P<text>.*))?$")
+
+
+def entry_count(sha: str) -> int | None:
+    """How many entries `Changelog-Replace` can address in commit `sha` — its `Changelog:` lines,
+    else its subject — or `None` when no such commit exists."""
+    result = subprocess.run(
+        ["git", "log", "-1", "--format=%B", f"{sha}^{{commit}}", "--"], capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        return None
+    count = sum(1 for line in result.stdout.splitlines() if line.startswith("Changelog:"))
+    return count or 1
+
 
 #: Messages git or GitHub writes itself.
 GENERATED = ("Merge ", "Revert \"", "fixup! ", "squash! ", "amend! ")
@@ -54,6 +71,20 @@ def problems(message: str) -> list[str]:
             found.append(
                 f"{line!r} 不对：写成「Changelog: <{'|'.join(CHANGELOG_TYPES)}> 说明」或「Changelog: none」"
             )
+    for line in lines:
+        if not line.startswith("Changelog-Replace:"):
+            continue
+        replace = REPLACE.match(line.split(":", 1)[1].strip())
+        usage = f"「Changelog-Replace: <提交哈希>#<第几条> <{'|'.join(CHANGELOG_TYPES)}> 新说明」或「… none」"
+        if not replace or (replace["kind"] != "none" and (replace["kind"] not in CHANGELOG_TYPES or not replace["text"])):
+            found.append(f"{line!r} 不对：写成{usage}")
+            continue
+        count = entry_count(replace["sha"])
+        index = int(replace["index"] or 1)
+        if count is None:
+            found.append(f"{line!r}：找不到提交 {replace['sha']}")
+        elif index > count:
+            found.append(f"{line!r}：提交 {replace['sha']} 只有 {count} 条更新说明，没有第 {index} 条")
     return found
 
 

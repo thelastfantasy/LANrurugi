@@ -78,6 +78,9 @@ pub struct RecycleSnapshot {
     /// Travels with `lastreadpage`: the page list length it was counted in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_pages: Option<u32>,
+    /// The archive's `furthest_page`, so a restored record keeps having finished it.
+    #[serde(default)]
+    pub furthest_page: u32,
     #[serde(default)]
     pub corrupted_pages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -596,6 +599,7 @@ mod tests {
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
                 corrupted_pages: vec![],
                 heal_failed_at: None,
                 replaced_at: None,
@@ -634,6 +638,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         }
     }
 

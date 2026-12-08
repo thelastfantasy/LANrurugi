@@ -309,12 +309,17 @@ export function SearchPanel({
                     fontFamily: "monospace",
                     fontSize: 11,
                     lineHeight: "16px",
+                    // Width and style always, colour only when off: with the whole `border` left to
+                    // the "on" class, the button fell back to the browser's 2px border, grew, and
+                    // pushed the chips after it onto the next line.
+                    borderWidth: 1,
+                    borderStyle: "solid",
                     ...(on
                       ? { opacity: 1 }
                       : {
                           background: "transparent",
                           color: palette.text,
-                          border: `1px solid ${palette.border}`,
+                          borderColor: palette.border,
                           opacity: 0.75,
                         }),
                   }}

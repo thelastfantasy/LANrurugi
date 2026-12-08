@@ -484,8 +484,16 @@ export function useUpdateProgress(id: string | null) {
       // The new values are already known, so write them into the cache instead.
       if (id !== null) {
         const lastreadtime = Math.floor(Date.now() / 1000)
+        // The furthest page follows the server's rule: it only rises, and page 0 clears it.
         queryClient.setQueryData<ArchiveMetadata>(["archive", id], (previous) =>
-          previous === undefined ? previous : { ...previous, progress: page, lastreadtime },
+          previous === undefined
+            ? previous
+            : {
+                ...previous,
+                progress: page,
+                lastreadtime,
+                furthest_page: page === 0 ? 0 : Math.max(previous.furthest_page ?? 0, previous.progress, page),
+              },
         )
       }
       // `['archives']` is left alone on purpose: it has no staleTime, so the library refetches it
@@ -494,11 +502,13 @@ export function useUpdateProgress(id: string | null) {
   })
 }
 
-/** Unbound `useUpdateProgress`; also invalidates `['search', ...]` queries via predicate. */
-export function useSetArchiveProgress() {
+/** "Mark as read" / "mark as unread" — not a page turn, so no reading statistic counts it; also
+ *  invalidates `['search', ...]` queries via predicate. */
+export function useSetArchiveReadState() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, page }: { id: string; page: number }) => sendJson("PUT", `/archives/${id}/progress/${page}`),
+    mutationFn: ({ id, read }: { id: string; read: boolean }) =>
+      sendJson("PUT", `/archives/${id}/read-state`, { read }),
     onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({ queryKey: ["archive", id] })
       queryClient.invalidateQueries({ queryKey: ["archives"] })

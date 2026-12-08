@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 
+import { type DroppedFiles, filesFromEntries, isUploadable } from "./dropEntries"
+
 /** Whether a drag carries files at all — dragging selected text or a link over the page must not
  *  light up the drop zone. During a drag the browser exposes the *types*, never the files. */
 function carriesFiles(event: DragEvent): boolean {
@@ -8,13 +10,14 @@ function carriesFiles(event: DragEvent): boolean {
 }
 
 /** Window-wide file drop for the upload page: `dragging` drives a drop zone overlay, and a drop
- *  hands the files to `onFiles`.
+ *  hands the files to `onFiles` — a dropped folder's files too, all filtered to what the library
+ *  can catalogue (`dropEntries.ts`).
  *
  *  Listening on `window` rather than one element is deliberate — the drop zone covers the page, so
  *  a file released anywhere on it lands, including over the queue list or an empty column below the
  *  form. `dragenter`/`dragleave` fire for every element crossed, hence the depth counter; without it
  *  the overlay flickers as the pointer passes over a child node. */
-export function useFileDrop(onFiles: (files: File[]) => void): boolean {
+export function useFileDrop(onFiles: (dropped: DroppedFiles) => void): boolean {
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   const latest = useRef(onFiles)
@@ -51,8 +54,23 @@ export function useFileDrop(onFiles: (files: File[]) => void): boolean {
       if (!carriesFiles(event)) return
       event.preventDefault()
       reset()
-      const files = Array.from(event.dataTransfer?.files ?? [])
-      if (files.length > 0) latest.current(files)
+      const transfer = event.dataTransfer
+      if (!transfer) return
+      // Entries are taken now: the drop's item list is emptied once this handler returns, and a
+      // dropped folder is only reachable through its entry (in `files` it is a 0-byte "file").
+      const entries = Array.from(transfer.items)
+        .filter((item) => item.kind === "file")
+        .map((item) => item.webkitGetAsEntry())
+      if (entries.length > 0 && entries.every((entry) => entry !== null)) {
+        void filesFromEntries(entries as FileSystemEntry[]).then((dropped) => latest.current(dropped))
+        return
+      }
+      // No entry API: plain files only, filtered the same way.
+      const all = Array.from(transfer.files)
+      latest.current({
+        files: all.filter((file) => isUploadable(file.name, false)),
+        skipped: all.filter((file) => !isUploadable(file.name, false)).map((file) => file.name),
+      })
     }
 
     window.addEventListener("dragenter", onDragEnter)

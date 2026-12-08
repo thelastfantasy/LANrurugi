@@ -515,6 +515,20 @@ fn tag_string(raw: &str) -> String {
     lanrurugi_core::entities::TagList::from_stored(raw).as_string()
 }
 
+/// The furthest page an archive reached: `furthest_page`, or `progress` for a record saved before
+/// that field existed (or when it is behind, which only an older writer could leave). Every read
+/// state and percentage goes by this, so re-reading a finished work from page one leaves it finished.
+async fn furthest_page(archive_conn: &mut deadpool_redis::Connection, id: &str) -> u32 {
+    let (progress, furthest): (Option<u32>, Option<u32>) = deadpool_redis::redis::cmd("HMGET")
+        .arg(id)
+        .arg("progress")
+        .arg("furthest_page")
+        .query_async(&mut **archive_conn)
+        .await
+        .unwrap_or((None, None));
+    progress.unwrap_or(0).max(furthest.unwrap_or(0))
+}
+
 fn parse_u32(value: &Option<String>) -> u32 {
     value
         .as_deref()
@@ -526,6 +540,17 @@ fn parse_u32(value: &Option<String>) -> u32 {
 /// of starting from a scan of the whole archive keyspace.
 const SMALL_RESTRICTION: usize = 64;
 
+/// Whether `filter` holds a positive `is:archive` or `in:tank` term (outside quotes, not negated).
+fn asks_for_archive_rows(filter: &str) -> bool {
+    filter
+        .split_whitespace()
+        .filter(|term| !term.starts_with('"'))
+        .any(|term| {
+            let term = term.trim_matches(|c| c == '(' || c == ')');
+            term.eq_ignore_ascii_case("is:archive") || term.eq_ignore_ascii_case("in:tank")
+        })
+}
+
 pub async fn search(
     archive_pool: &Pool,
     search_pool: &Pool,
@@ -533,6 +558,18 @@ pub async fn search(
     bookmarks: &BookmarksRepository,
     params: &SearchParams,
 ) -> Result<SearchResult> {
+    // `is:archive` and `in:tank` ask for archives as such: folded back into their tankoubons'
+    // rows they would come back as exactly what was excluded, so such a search lists them flat.
+    let flattened;
+    let params = if params.groupby_tanks && asks_for_archive_rows(&params.filter) {
+        flattened = SearchParams {
+            groupby_tanks: false,
+            ..params.clone()
+        };
+        &flattened
+    } else {
+        params
+    };
     let mut archive_conn = archive_pool.get().await?;
     let mut search_conn = search_pool.get().await?;
     let legacy_fallback = !crate::indexer::fold_fingerprint_matches(search_pool, eq)
@@ -674,16 +711,16 @@ pub async fn search(
             .map(String::as_str)
             .collect();
         let fields: &[&str] = if window_days.is_some() {
-            &["progress", "pagecount", "tags"]
+            &["progress", "furthest_page", "pagecount", "tags"]
         } else {
-            &["progress", "pagecount"]
+            &["progress", "furthest_page", "pagecount"]
         };
         let rows = hmget_many(&mut archive_conn, &ids, fields).await?;
         let mut stats: HashMap<&str, (u32, u32, Option<String>)> =
             HashMap::with_capacity(ids.len());
         for (id, row) in ids.iter().zip(rows) {
             let mut row = row.into_iter();
-            let progress = parse_u32(&row.next().flatten());
+            let progress = parse_u32(&row.next().flatten()).max(parse_u32(&row.next().flatten()));
             let pagecount = parse_u32(&row.next().flatten());
             let tags = row.next().flatten().map(|raw| tag_string(&raw));
             stats.insert(id, (progress, pagecount, tags));
@@ -748,11 +785,16 @@ pub async fn search(
             .filter(|id| !id.starts_with("TANK"))
             .map(String::as_str)
             .collect();
-        let rows = hmget_many(&mut archive_conn, &ids, &["progress", "pagecount"]).await?;
+        let rows = hmget_many(
+            &mut archive_conn,
+            &ids,
+            &["progress", "furthest_page", "pagecount"],
+        )
+        .await?;
         let mut completion: HashMap<&str, (u32, u32)> = HashMap::with_capacity(ids.len());
         for (id, row) in ids.iter().zip(rows) {
             let mut row = row.into_iter();
-            let progress = parse_u32(&row.next().flatten());
+            let progress = parse_u32(&row.next().flatten()).max(parse_u32(&row.next().flatten()));
             let pagecount = parse_u32(&row.next().flatten());
             completion.insert(id, (progress, pagecount));
         }
@@ -994,9 +1036,15 @@ async fn state_filter(
             }
             Ok(ids)
         }
-        "tank" => Ok(scope
+        "tank" | "tankoubon" => Ok(scope
             .iter()
             .filter(|id| id.starts_with("TANK_"))
+            .cloned()
+            .collect()),
+        // The complement of `is:tank`: archives only, whether or not some tankoubon holds them.
+        "archive" => Ok(scope
+            .iter()
+            .filter(|id| !id.starts_with("TANK_"))
             .cloned()
             .collect()),
         // "Completed" is deliberately the same 85% threshold `hidecompleted` uses
@@ -1012,7 +1060,7 @@ async fn state_filter(
                     // numeric filter here.
                     continue;
                 }
-                let progress: u32 = archive_conn.hget(id, "progress").await.unwrap_or(0);
+                let progress = furthest_page(archive_conn, id).await;
                 let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
                 let completed = pagecount > 0
                     && (progress as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
@@ -1032,7 +1080,7 @@ async fn state_filter(
                 if id.starts_with("TANK") {
                     continue;
                 }
-                let progress: u32 = archive_conn.hget(id, "progress").await.unwrap_or(0);
+                let progress = furthest_page(archive_conn, id).await;
                 let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
                 let completed = pagecount > 0
                     && (progress as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
@@ -1049,7 +1097,7 @@ async fn state_filter(
                 if id.starts_with("TANK") {
                     continue;
                 }
-                let progress: u32 = archive_conn.hget(id, "progress").await.unwrap_or(0);
+                let progress = furthest_page(archive_conn, id).await;
                 if (progress > 0) == want_read {
                     ids.insert(id.clone());
                 }
@@ -1138,6 +1186,7 @@ async fn has_filter(
         // sources, which is exactly when a per-id round trip would hurt most. Negation composes
         // like any other atom, so `-has:source` is "has no source at all".
         "source" => intersect_members(search_conn, SOURCE_TAGGED_KEY, scope).await,
+        "chapters" => chapters_filter(archive_conn, scope).await,
         "patch" => {
             let mut ids = HashSet::new();
             for id in scope {
@@ -1153,6 +1202,57 @@ async fn has_filter(
         }
         _ => Ok(HashSet::new()),
     }
+}
+
+/// `has:chapters` — an archive with at least one chapter (the table of contents counts), or a
+/// tankoubon one of whose members has one. Read in pipelined batches: a whole library's worth of
+/// `HGET toc` one round trip at a time would be most of the search.
+async fn chapters_filter(
+    archive_conn: &mut deadpool_redis::Connection,
+    scope: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    const BATCH: usize = 512;
+    let (tanks, archives): (Vec<&String>, Vec<&String>) =
+        scope.iter().partition(|id| id.starts_with("TANK_"));
+    let mut members: HashMap<String, Vec<String>> = HashMap::new();
+    for tank in &tanks {
+        let ids: Vec<String> = archive_conn
+            .zrangebyscore(tank.as_str(), 1, "+inf")
+            .await
+            .unwrap_or_default();
+        members.insert((*tank).clone(), ids);
+    }
+    let mut wanted: Vec<String> = archives.iter().map(|id| (*id).clone()).collect();
+    wanted.extend(members.values().flatten().cloned());
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut with_chapters: HashSet<String> = HashSet::new();
+    for chunk in wanted.chunks(BATCH) {
+        let mut pipe = deadpool_redis::redis::pipe();
+        for id in chunk {
+            pipe.hget(id, "toc");
+        }
+        let tocs: Vec<Option<String>> = pipe.query_async(&mut **archive_conn).await?;
+        for (id, toc) in chunk.iter().zip(tocs) {
+            let toc = toc.unwrap_or_default();
+            let toc = toc.trim();
+            if !toc.is_empty() && toc != "{}" && toc != "[]" {
+                with_chapters.insert(id.clone());
+            }
+        }
+    }
+    let mut ids: HashSet<String> = archives
+        .into_iter()
+        .filter(|id| with_chapters.contains(*id))
+        .cloned()
+        .collect();
+    ids.extend(
+        members
+            .into_iter()
+            .filter(|(_, ids)| ids.iter().any(|id| with_chapters.contains(id)))
+            .map(|(tank, _)| tank),
+    );
+    Ok(ids)
 }
 
 /// `in:tank` — a real archive currently folded into some Tankoubon. That is exactly "absent from
@@ -1979,7 +2079,7 @@ async fn token_matches(
             if id.starts_with("TANK") {
                 continue;
             }
-            let progress: u32 = archive_conn.hget(id, "progress").await.unwrap_or(0);
+            let progress = furthest_page(archive_conn, id).await;
             let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
             if pagecount == 0 {
                 continue;
@@ -1997,7 +2097,7 @@ async fn token_matches(
             if id.starts_with("TANK") {
                 continue;
             }
-            let progress: u32 = archive_conn.hget(id, "progress").await.unwrap_or(0);
+            let progress = furthest_page(archive_conn, id).await;
             let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
             if pagecount == 0 {
                 continue;

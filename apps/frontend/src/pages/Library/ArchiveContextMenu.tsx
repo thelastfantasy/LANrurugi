@@ -35,6 +35,11 @@ import { toast } from "@/toast";
 
 import { type ContextMenuState } from "./types";
 
+// The phone sheet's cover, and how far it rises above the sheet's top edge.
+const COVER_WIDTH = 74;
+const COVER_HEIGHT = 104;
+const COVER_RISE = 24;
+
 /** Ports legacy's right-click menu — same action set and login-gating (Edit/Delete/Rating/
  * Category only shown when logged in). Closes on any outside click or right-click. */
 export function ArchiveContextMenu({
@@ -49,7 +54,7 @@ export function ArchiveContextMenu({
   onRatingChange,
   onToggleSelection,
   isSelected,
-  onSetProgress,
+  onSetReadState,
   onShare,
 }: {
   state: ContextMenuState;
@@ -77,7 +82,7 @@ export function ArchiveContextMenu({
   isSelected: boolean;
   /** Mutation lives in the parent, not here — `onClose()` unmounts this menu immediately, which
    * would tear down a locally-owned mutation before its callback ever fires. */
-  onSetProgress: (archiveId: string, page: number) => void;
+  onSetReadState: (archiveId: string, read: boolean) => void;
   /** 017: opens the share dialog for this item (the parent widens it to the whole selection). */
   onShare: (archiveId: string) => void;
 }) {
@@ -229,15 +234,18 @@ export function ArchiveContextMenu({
       run();
     },
   });
+  const everRead = Math.max(archive.furthest_page ?? 0, archive.progress) > 0
   const primaryActions: Action[] = [
     act("read", "fa-book-open", t("common.read"), () => onOpen(archive.arcid)),
     ...(loggedIn && !isTank && archive.pagecount > 0
       ? [
+          // Read means read at some point (the furthest page), so a re-read work still offers
+          // "mark as unread" — which clears that too, along with when it was read.
           act(
             "progress",
-            archive.progress > 0 ? "fa-eye-slash" : "fa-eye",
-            archive.progress > 0 ? t("library.markAsUnread") : t("library.markAsRead"),
-            () => onSetProgress(archive.arcid, archive.progress > 0 ? 0 : archive.pagecount),
+            everRead ? "fa-eye-slash" : "fa-eye",
+            everRead ? t("library.markAsUnread") : t("library.markAsRead"),
+            () => onSetReadState(archive.arcid, !everRead),
           ),
         ]
       : []),
@@ -297,8 +305,11 @@ export function ArchiveContextMenu({
       ? [...primaryActions, editAction, categoryAction, deleteAction]
       : primaryActions;
     return (
-      <BottomSheet onClose={onClose} cancelLabel={t("common.cancel")}>
-        <div className="flex items-center gap-3" style={{ padding: "8px 0 12px", textAlign: "left" }}>
+      <BottomSheet
+        onClose={onClose}
+        cancelLabel={t("common.cancel")}
+        overhang={
+          // Rises above the sheet's edge, so the cover can be larger than the title block beside it.
           <img
             src={
               isTank
@@ -306,9 +317,13 @@ export function ArchiveContextMenu({
                 : `/api/archives/${archive.arcid}/thumbnail`
             }
             alt=""
-            className="shrink-0 rounded object-cover"
-            style={{ width: 48, height: 68 }}
+            className="rounded object-cover"
+            style={{ width: COVER_WIDTH, height: COVER_HEIGHT, marginTop: -COVER_RISE, boxShadow: "0 2px 8px rgba(0,0,0,0.35)" }}
           />
+        }
+      >
+        <div className="flex items-start gap-3" style={{ padding: "8px 0 12px", textAlign: "left", minHeight: COVER_HEIGHT - COVER_RISE + 6 }}>
+          <div className="shrink-0" style={{ width: COVER_WIDTH }} />
           <div className="min-w-0 flex-1">
             <SheetTitle title={archive.title} />
             {/* The id on one line, small: it is what logs, the API and a bug report name an archive

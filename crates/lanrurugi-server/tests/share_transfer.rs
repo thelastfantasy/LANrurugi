@@ -106,6 +106,7 @@ async fn an_archive_transfers_verified_and_revocation_stops_renewal() {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         })
         .await
         .unwrap();
@@ -337,6 +338,7 @@ fn archive_record(id: &str, file: &std::path::Path, size: u64) -> Archive {
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
     }
 }
 

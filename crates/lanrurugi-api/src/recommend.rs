@@ -255,7 +255,7 @@ impl RecommendService {
                     (
                         a.tags.as_string(),
                         a.pagecount,
-                        a.lastreadpage,
+                        a.furthest(),
                         a.lastreadtime,
                     ),
                 )
@@ -457,7 +457,7 @@ impl RecommendService {
 }
 
 fn reading_state(a: &lanrurugi_core::entities::Archive) -> ReadingState {
-    ReadingState::new(a.lastreadpage, a.pagecount, a.lastreadtime)
+    ReadingState::new(a.furthest(), a.pagecount, a.lastreadtime)
 }
 
 fn embed_err_from_repo(e: impl std::fmt::Display) -> crate::embed_worker_client::EmbedWorkerError {
@@ -555,7 +555,7 @@ async fn get_recommendations(
                     "score": r.score,
                     "isnew": meta.as_ref().map(|a| a.isnew).unwrap_or(false),
                     "is_read": meta.as_ref()
-                        .map(|a| a.lastreadpage > 0 && a.lastreadpage >= a.pagecount)
+                        .map(|a| a.furthest() > 0 && a.furthest() >= a.pagecount)
                         .unwrap_or(false),
                     "is_tank": r.id.starts_with("TANK_"),
                     "extension": meta.as_ref().map(|a| a.extension()).unwrap_or_default(),

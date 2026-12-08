@@ -55,6 +55,7 @@ fn test_archive(id: &str, title: &str) -> lanrurugi_core::entities::Archive {
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
     }
 }
 

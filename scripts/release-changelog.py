@@ -7,7 +7,9 @@ Why this file exists: GitHub Releases are the changelog the app itself reads (`G
 truth instead of a second, hand-maintained file.
 
 A commit's `Changelog:` lines (docs/dev/commits.md) take precedence: each `Changelog: <type> <text>`
-becomes one entry, and `Changelog: none` keeps the commit out. Otherwise only changes to the
+becomes one entry, and `Changelog: none` keeps the commit out. `Changelog-Replace: <sha>#<n> <type>
+<text>` rewrites entry n of an earlier commit in place (`none` drops it), so a feature finished
+over several commits of one release reads as one entry. Otherwise only changes to the
 program itself are listed: a commit must be of a type in `SHOWN_TYPES`, not
 scoped to the build/release pipeline alone (`PIPELINE_SCOPES`), and touch something that ships
 (`NOT_SHIPPED` lists what does not: the lrrg.dev sites, specs, CI, tests, developer tooling). Chinese comes straight from the commit subjects. English is a DeepSeek translation of those same
@@ -112,6 +114,19 @@ class Entry:
     type: str
     scope: str
     subject: str
+    #: 1-based position among the commit's own entries, what `Changelog-Replace` addresses.
+    index: int = 1
+    #: Later commits whose `Changelog-Replace` rewrote this entry, linked after it.
+    revised_by: tuple[str, ...] = ()
+
+
+@dataclass
+class Replacement:
+    sha: str
+    target: str
+    index: int
+    type: str
+    text: str
 
 
 def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -166,18 +181,68 @@ def parse_subject(shasubject: str) -> tuple[str, str, str] | None:
     return type_, scope.strip(), subject.strip()
 
 
-def changelog_lines(body: str) -> list[tuple[str, str]] | None:
-    """The commit's own `Changelog:` entries, `[]` for `Changelog: none`, `None` when it has none."""
+def changelog_lines(body: str) -> list[tuple[int, str, str]] | None:
+    """The commit's own `Changelog:` entries as `(index, type, text)`, the index counting every
+    `Changelog:` line as written; `[]` for `Changelog: none` or a commit that only replaces earlier
+    entries, `None` when it declares nothing."""
     lines = [line.split(":", 1)[1].strip() for line in body.splitlines() if line.startswith("Changelog:")]
     if not lines:
-        return None
+        return [] if replace_lines(body) else None
     if any(line == "none" for line in lines):
         return []
     entries = []
-    for line in lines:
+    for index, line in enumerate(lines, start=1):
         type_, _, text = line.partition(" ")
         if type_ in SHOWN_TYPES and text.strip():
-            entries.append((type_, text.strip()))
+            entries.append((index, type_, text.strip()))
+    return entries
+
+
+def replace_lines(body: str) -> list[tuple[str, int, str, str]]:
+    """`Changelog-Replace: <sha>[#<n>] <type> <text>` lines as `(sha, n, type, text)`; type `none`
+    drops the entry. Malformed lines are skipped (the commit-msg hook refuses them)."""
+    found = []
+    for line in body.splitlines():
+        if not line.startswith("Changelog-Replace:"):
+            continue
+        target, _, rest = line.split(":", 1)[1].strip().partition(" ")
+        sha, _, index = target.partition("#")
+        type_, _, text = rest.strip().partition(" ")
+        if not sha or (index and not index.isdigit()):
+            continue
+        if type_ != "none" and (type_ not in SHOWN_TYPES or not text.strip()):
+            continue
+        found.append((sha.lower(), int(index or 1), type_, text.strip()))
+    return found
+
+
+def apply_replacements(entries: list[Entry], replacements: list[Replacement]) -> list[Entry]:
+    """Rewrites the entries replacements point at, oldest replacement first so the newest wins. One
+    whose target is not in this range (already released, or a typo) is listed as an entry of its own."""
+    for replacement in reversed(replacements):
+        target = next(
+            (
+                e
+                for e in entries
+                if e.sha.startswith(replacement.target) and e.index == replacement.index
+            ),
+            None,
+        )
+        if target is None:
+            print(
+                f"warning: {replacement.sha[:7]} replaces {replacement.target}#{replacement.index}, "
+                "which is not in this range; listing it as its own entry",
+                file=sys.stderr,
+            )
+            if replacement.type != "none":
+                entries.append(Entry(sha=replacement.sha, type=replacement.type, scope="", subject=replacement.text))
+            continue
+        if replacement.type == "none":
+            entries.remove(target)
+            continue
+        target.type = replacement.type
+        target.subject = replacement.text
+        target.revised_by = (*target.revised_by, replacement.sha)
     return entries
 
 
@@ -195,6 +260,7 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         rev,
     ).stdout
     entries: list[Entry] = []
+    replacements: list[Replacement] = []
     for record in out.split("\x1e"):
         record = record.strip("\n")
         if not record:
@@ -202,10 +268,16 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         head, _, files = record.partition("\x1d")
         sha, _, rest = head.partition("\x1f")
         subject, _, body = rest.partition("\x1f")
+        replacements.extend(
+            Replacement(sha=sha, target=target, index=index, type=t, text=text)
+            for target, index, t, text in replace_lines(body)
+        )
         declared = changelog_lines(body)
         if declared is not None:
             scope = (parse_subject(subject) or ("", "", ""))[1]
-            entries.extend(Entry(sha=sha, type=t, scope=scope, subject=text) for t, text in declared)
+            entries.extend(
+                Entry(sha=sha, type=t, scope=scope, subject=text, index=index) for index, t, text in declared
+            )
             continue
         paths = [f for f in files.splitlines() if f.strip()]
         if paths and not any(ships(f) for f in paths):
@@ -218,7 +290,8 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         if type_ not in SHOWN_TYPES or (scopes and scopes <= PIPELINE_SCOPES):
             continue
         entries.append(Entry(sha=sha, type=type_, scope=scope, subject=text))
-    return entries
+    # `git log` lists newest first, so `replacements` runs newest to oldest.
+    return apply_replacements(entries, replacements)
 
 
 def group_key(type_: str) -> str:
@@ -245,9 +318,16 @@ def heading(type_: str) -> tuple[str, str]:
     return OTHER
 
 
+def links(entry: Entry, repo: str) -> str:
+    """The entry's commit, then each that revised it."""
+    return ", ".join(
+        f"[{sha[:7]}](https://github.com/{repo}/commit/{sha})" for sha in (entry.sha, *entry.revised_by)
+    )
+
+
 def line(entry: Entry, repo: str) -> str:
     scope = f"**{entry.scope}**: " if entry.scope else ""
-    return f"- {scope}{entry.subject} ([{entry.sha[:7]}](https://github.com/{repo}/commit/{entry.sha}))"
+    return f"- {scope}{entry.subject} ({links(entry, repo)})"
 
 
 def render_section(buckets: dict[str, list[Entry]], repo: str, language: int, max_per_group: int) -> list[str]:
@@ -375,7 +455,7 @@ def render_section_translated(
         for offset, entry in enumerate(shown):
             scope = f"**{entry.scope}**: " if entry.scope else ""
             subject = translated[cursor + offset]
-            lines.append(f"- {scope}{subject} ([{entry.sha[:7]}](https://github.com/{repo}/commit/{entry.sha}))")
+            lines.append(f"- {scope}{subject} ({links(entry, repo)})")
         if len(entries) > len(shown):
             lines.append(f"- _…and {len(entries) - len(shown)} more_")
         lines.append("")

@@ -20,6 +20,9 @@ export interface ArchiveMetadata {
   isnew: boolean
   extension: string
   progress: number
+  /** The furthest page ever reached; absent on a Tankoubon row. "Read" and "finished" go by it,
+   *  so re-reading a finished work from page one leaves it finished; `progress` is where to resume. */
+  furthest_page?: number
   pagecount: number
   lastreadtime: number
   size: number
@@ -1900,6 +1903,9 @@ export interface DuplicateScanStatus {
   interrupted: boolean
   /** Archives the last scan could not compare because they have no cover thumbnail. */
   no_cover: number
+  /** The running (or cut-short) scan's own settings; null when none is. */
+  threshold: number | null
+  mode: "cover" | "deep" | null
 }
 
 export interface DuplicateGroupsResponse {

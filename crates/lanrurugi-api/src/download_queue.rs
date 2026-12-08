@@ -2308,6 +2308,7 @@ mod tests {
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
         };
         state
             .repos

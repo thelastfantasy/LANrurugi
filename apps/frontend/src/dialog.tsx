@@ -324,7 +324,7 @@ function PromptPresets({
       <span className="backup-preset-label">{t("common.presets")}</span>
       <div className="backup-preset-row">
         {presets.map((preset) => (
-          <button key={preset.id} type="button" className="stdbtn backup-preset" onClick={() => onPick(preset)}>
+          <button key={preset.id} type="button" className="stdbtn backup-preset prompt-preset" onClick={() => onPick(preset)}>
             {preset.label}
           </button>
         ))}
