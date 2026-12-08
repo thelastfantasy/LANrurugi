@@ -1964,12 +1964,7 @@ async fn reingest(State(state): State<AppState>, Path(id): Path<String>) -> Resp
 
 /// Wall-clock milliseconds — the unit every other timestamp on the wire uses (`created_at`,
 /// `metadata_preview_at`), and the one the queue row renders its elapsed time from.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 #[cfg(test)]
 mod tests {

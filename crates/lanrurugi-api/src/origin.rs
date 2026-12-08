@@ -29,10 +29,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Runs `future` with `origin` as what any archive it catalogues came in as.

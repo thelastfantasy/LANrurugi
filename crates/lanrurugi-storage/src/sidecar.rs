@@ -25,8 +25,8 @@ pub const SIDECAR_VERSION: u32 = 1;
 /// Formats `t` as an RFC 3339 timestamp in UTC with millisecond precision
 /// (`2026-11-11T01:06:03.123Z`).
 fn stamp(t: SystemTime) -> String {
-    let at: chrono::DateTime<chrono::Utc> = t.into();
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    let at = jiff::Timestamp::try_from(t).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    format!("{at:.3}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,7 +449,7 @@ mod tests {
         // Timestamps are RFC 3339 UTC with milliseconds, not epoch seconds.
         assert!(read_back.written.ends_with('Z'), "{}", read_back.written);
         assert!(read_back.written.contains('.'), "{}", read_back.written);
-        assert!(chrono::DateTime::parse_from_rfc3339(&read_back.written).is_ok());
+        assert!(read_back.written.parse::<jiff::Timestamp>().is_ok());
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(paths::sidecar_path(library, id)).unwrap())
                 .unwrap();

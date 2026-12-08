@@ -1040,12 +1040,7 @@ fn response_to_result(response: Response) -> Result<serde_json::Value> {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 #[cfg(test)]
 mod tests {

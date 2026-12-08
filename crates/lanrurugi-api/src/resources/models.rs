@@ -38,7 +38,7 @@ pub async fn usage(state: &AppState) -> Vec<ModelUsage> {
         }
     }
 
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let date = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
     let mut pipe = deadpool_redis::redis::pipe();
     for feature in FeatureId::ALL {
         pipe.hgetall(lanrurugi_storage::keys::llm_usage_daily_key(

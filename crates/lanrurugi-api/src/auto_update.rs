@@ -14,8 +14,10 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use deadpool_redis::redis::AsyncCommands;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -138,38 +140,34 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-fn parse_at(at: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(at, "%H:%M").ok()
+fn parse_at(at: &str) -> Option<Time> {
+    Time::strptime("%H:%M", at).ok()
 }
 
-/// A local wall-clock time as an instant; a time skipped by a DST jump moves an hour later.
-fn instant<Tz: TimeZone>(tz: &Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
-    let naive = date.and_time(time);
-    tz.from_local_datetime(&naive)
-        .earliest()
-        .or_else(|| {
-            tz.from_local_datetime(&(naive + chrono::Duration::hours(1)))
-                .earliest()
-        })
-        .map(|t| t.with_timezone(&Utc))
+/// A local wall-clock time as an instant; a time skipped by a DST jump moves past the gap.
+fn instant(tz: &TimeZone, date: Date, time: Time) -> Option<Timestamp> {
+    lanrurugi_core::clock::instant_at(tz, date.to_datetime(time))
 }
 
 /// The first scheduled run strictly after `after`.
-pub fn next_run<Tz: TimeZone>(
-    entry: &AutoUpdate,
-    tz: &Tz,
-    after: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
+pub fn next_run(entry: &AutoUpdate, tz: &TimeZone, after: Timestamp) -> Option<Timestamp> {
     let at = parse_at(&entry.at)?;
     let every = entry.every_hours;
-    let start = after.with_timezone(tz).date_naive() - chrono::Duration::days(1);
+    let start = after
+        .to_zoned_datetime(tz.clone())
+        .date()
+        .yesterday()
+        .ok()?;
+    let day = |n: i64| start.checked_add(Span::new().days(n)).ok();
     if every < 24 {
         let per_day = 24 / every;
-        for day in 0..3 {
-            let date = start + chrono::Duration::days(day);
-            let mut runs: Vec<DateTime<Utc>> = (0..per_day)
+        for n in 0..3 {
+            let Some(date) = day(n) else {
+                continue;
+            };
+            let mut runs: Vec<Timestamp> = (0..per_day)
                 .filter_map(|i| {
-                    let time = at + chrono::Duration::hours(i64::from(i * every));
+                    let time = at.wrapping_add(SignedDuration::from_hours(i64::from(i * every)));
                     instant(tz, date, time)
                 })
                 .collect();
@@ -181,10 +179,13 @@ pub fn next_run<Tz: TimeZone>(
         None
     } else {
         let days = i64::from(every / 24);
-        let since = NaiveDate::parse_from_str(&entry.since, "%Y-%m-%d").ok()?;
+        let since = entry.since.parse::<Date>().ok()?;
         for offset in 0..=days + 2 {
-            let date = start + chrono::Duration::days(offset);
-            if (date - since).num_days().rem_euclid(days) != 0 {
+            let Some(date) = day(offset) else {
+                continue;
+            };
+            let elapsed = i64::from(date.since(since).ok()?.get_days());
+            if elapsed.rem_euclid(days) != 0 {
                 continue;
             }
             if let Some(run) = instant(tz, date, at).filter(|r| *r > after) {
@@ -262,7 +263,7 @@ pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
 }
 
 fn now() -> i64 {
-    Utc::now().timestamp()
+    lanrurugi_core::clock::now_secs()
 }
 
 /// What the next run counts from: the latest of the last check, the last schedule change and
@@ -274,16 +275,17 @@ fn counted_from(entry: &AutoUpdate) -> i64 {
         .fold(entry.created_at, i64::max)
 }
 
-fn view(entry: &AutoUpdate, tz: &chrono_tz::Tz, title: Option<String>) -> Value {
-    let after = DateTime::from_timestamp(counted_from(entry), 0)
-        .unwrap_or_else(Utc::now)
-        .max(Utc::now() - chrono::Duration::minutes(1));
+fn view(entry: &AutoUpdate, tz: &TimeZone, title: Option<String>) -> Value {
+    let now = Timestamp::now();
+    let after = Timestamp::from_second(counted_from(entry))
+        .unwrap_or(now)
+        .max(now.checked_sub(SignedDuration::from_mins(1)).unwrap_or(now));
     json!({
         "archive_id": entry.archive_id,
         "title": title,
         "at": entry.at,
         "every_hours": entry.every_hours,
-        "next_run": next_run(entry, tz, after).map(|t| t.timestamp()),
+        "next_run": next_run(entry, tz, after).map(|t| t.as_second()),
         "last_checked_at": entry.last_checked_at,
         "last_state": entry.last_state,
         "last_queued": entry.last_queued,
@@ -350,7 +352,7 @@ async fn put_one(
         return error(StatusCode::NOT_FOUND, "auto_update", "No such archive.");
     };
     let tz = crate::settings::read_timezone(&state).await;
-    let today = Utc::now().with_timezone(&tz).date_naive();
+    let today = Timestamp::now().to_zoned_datetime(tz.clone()).date();
     let previous = load(&state, &id).await;
     let before = previous
         .as_ref()
@@ -359,7 +361,7 @@ async fn put_one(
         Some(mut entry) => {
             entry.at = body.at;
             entry.every_hours = body.every_hours;
-            entry.since = today.format("%Y-%m-%d").to_string();
+            entry.since = today.to_string();
             // Counted from now, so the edit does not make a run due at once. The last check and its
             // result stay as they were.
             entry.rescheduled_at = Some(now());
@@ -369,7 +371,7 @@ async fn put_one(
             archive_id: id,
             at: body.at,
             every_hours: body.every_hours,
-            since: today.format("%Y-%m-%d").to_string(),
+            since: today.to_string(),
             created_at: now(),
             rescheduled_at: None,
             last_checked_at: None,
@@ -547,10 +549,10 @@ async fn run_due(state: &AppState) {
         return;
     }
     let tz = crate::settings::read_timezone(state).await;
-    let now_at = Utc::now();
+    let now_at = Timestamp::now();
     let mut due: Vec<AutoUpdate> = Vec::new();
     for entry in entries {
-        let after = DateTime::from_timestamp(counted_from(&entry), 0).unwrap_or(now_at);
+        let after = Timestamp::from_second(counted_from(&entry)).unwrap_or(now_at);
         if next_run(&entry, &tz, after).is_some_and(|run| run <= now_at) {
             due.push(entry);
         }
@@ -732,13 +734,13 @@ mod tests {
         }
     }
 
-    fn utc(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    fn utc(s: &str) -> Timestamp {
+        s.parse().unwrap()
     }
 
     #[test]
     fn a_daily_run_is_midnight_in_the_settings_timezone() {
-        let tz = chrono_tz::Asia::Tokyo;
+        let tz = lanrurugi_core::clock::time_zone("Asia/Tokyo");
         let e = entry("00:00", 24, "2026-12-01");
         // 2026-12-05 20:00 UTC is 12-06 05:00 in Tokyo: next midnight there is 12-07 00:00 JST.
         assert_eq!(
@@ -754,7 +756,7 @@ mod tests {
 
     #[test]
     fn shorter_intervals_repeat_within_the_day() {
-        let tz = chrono_tz::UTC;
+        let tz = TimeZone::UTC;
         let e = entry("03:00", 6, "2026-12-01");
         assert_eq!(
             next_run(&e, &tz, utc("2026-12-05T10:00:00Z")),
@@ -768,7 +770,7 @@ mod tests {
 
     #[test]
     fn multi_day_intervals_count_from_the_day_they_were_set() {
-        let tz = chrono_tz::UTC;
+        let tz = TimeZone::UTC;
         let e = entry("00:00", 72, "2026-12-01");
         // Runs on 12-01, 12-04, 12-07 …
         assert_eq!(
@@ -783,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_daily_run_keeps_its_clock_time_across_a_dst_change() {
-        let tz = chrono_tz::Europe::Berlin;
+        let tz = lanrurugi_core::clock::time_zone("Europe/Berlin");
         let e = entry("00:00", 24, "2026-10-20");
         // Berlin leaves summer time on 2026-10-25: midnight is 22:00 UTC before, 23:00 UTC after.
         assert_eq!(
@@ -801,8 +803,8 @@ mod tests {
         assert_eq!(
             next_run(
                 &entry("25:00", 24, "2026-12-01"),
-                &chrono_tz::UTC,
-                Utc::now()
+                &TimeZone::UTC,
+                Timestamp::now()
             ),
             None
         );

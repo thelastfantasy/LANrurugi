@@ -26,7 +26,7 @@ struct UsageQuery {
 }
 
 /// The UTC dates a window covers, newest first.
-fn window_dates(window: &str, today: chrono::NaiveDate) -> Option<Vec<String>> {
+fn window_dates(window: &str, today: jiff::civil::Date) -> Option<Vec<String>> {
     let days = match window {
         "day" => 1,
         "week" => 7,
@@ -34,11 +34,8 @@ fn window_dates(window: &str, today: chrono::NaiveDate) -> Option<Vec<String>> {
     };
     Some(
         (0..days)
-            .map(|back| {
-                (today - chrono::Duration::days(back))
-                    .format("%Y-%m-%d")
-                    .to_string()
-            })
+            .filter_map(|back| today.checked_sub(jiff::Span::new().days(back)).ok())
+            .map(|d| d.to_string())
             .collect(),
     )
 }
@@ -123,7 +120,12 @@ fn feature_row(feature: FeatureId, days: &[HashMap<String, u64>]) -> Value {
 
 async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery>) -> Response {
     let window = query.window.as_deref().unwrap_or("day");
-    let Some(dates) = window_dates(window, chrono::Utc::now().date_naive()) else {
+    let Some(dates) = window_dates(
+        window,
+        jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date(),
+    ) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_window", "detail": "window must be day or week" })),
@@ -228,7 +230,7 @@ mod tests {
 
     #[test]
     fn windows_cover_today_and_the_previous_six_days() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 3).unwrap();
+        let today = jiff::civil::date(2026, 10, 3);
         assert_eq!(window_dates("day", today).unwrap(), ["2026-10-03"]);
         let week = window_dates("week", today).unwrap();
         assert_eq!(week.len(), 7);

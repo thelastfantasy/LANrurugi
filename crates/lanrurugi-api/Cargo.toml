@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff.workspace = true
 backtrace.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-storage.workspace = true
@@ -79,8 +80,6 @@ woothee.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 maxminddb.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
 rust_xlsxwriter.workspace = true
 # Listing the host's network interfaces, so sharing can be pinned to one (a VPN tunnel, say).
 if-addrs = { workspace = true }

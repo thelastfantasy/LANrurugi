@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod clock;
 pub mod concurrency;
 pub mod crypto;
 pub mod display_timezone;

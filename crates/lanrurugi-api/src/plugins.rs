@@ -2281,12 +2281,7 @@ pub struct DownloadUrlParams {
 
 /// Wall-clock milliseconds, matching `created_at`/`metadata_preview_at` on the wire and the unit
 /// `lanrurugi_storage::download_queue` stamps its own `started_at`/`finished_at` in.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 /// The in-library revision the ones just catalogued supersede: per chain, the **newest** revision
 /// held besides them, and only when they are newer still. Older revisions coexisting with it (kept

@@ -334,10 +334,7 @@ fn stamp_millis(stamp_id: &StampId) -> Option<u64> {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 #[cfg(test)]

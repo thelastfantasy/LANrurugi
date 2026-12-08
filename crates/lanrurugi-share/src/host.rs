@@ -33,7 +33,7 @@ pub trait ShareHost: Send + Sync + 'static {
     /// An archive's cover as the share serves it: MIME type and bytes.
     fn thumbnail(&self, id: &ArchiveId, page: u32) -> BoxFuture<'_, Option<(String, Vec<u8>)>>;
     /// The zone the sharing schedule is evaluated in (UTC when unset).
-    fn timezone(&self) -> BoxFuture<'_, chrono_tz::Tz>;
+    fn timezone(&self) -> BoxFuture<'_, jiff::tz::TimeZone>;
     /// Admits one upload to `peer` under the group's current caps, reading this host's settings
     /// and zone. Defaulted here so both implementations cannot diverge in *which* settings view
     /// they judge against.
@@ -44,7 +44,7 @@ pub trait ShareHost: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<crate::limits::Caps, crate::limits::Held>> {
         Box::pin(async move {
             let settings = self.settings().await;
-            crate::limits::admit(&settings, self.timezone().await, group, &peer)
+            crate::limits::admit(&settings, &self.timezone().await, group, &peer)
         })
     }
     /// The names of the categories an archive belongs to, static ones only.
@@ -224,8 +224,8 @@ impl ShareHost for EmptyHost {
     fn thumbnail(&self, _id: &ArchiveId, _page: u32) -> BoxFuture<'_, Option<(String, Vec<u8>)>> {
         Box::pin(async { None })
     }
-    fn timezone(&self) -> BoxFuture<'_, chrono_tz::Tz> {
-        Box::pin(async { chrono_tz::UTC })
+    fn timezone(&self) -> BoxFuture<'_, jiff::tz::TimeZone> {
+        Box::pin(async { jiff::tz::TimeZone::UTC })
     }
     fn categories(&self, _id: &ArchiveId) -> BoxFuture<'_, Vec<String>> {
         Box::pin(async { Vec::new() })
@@ -338,7 +338,7 @@ impl<T: ShareHost + ?Sized> ShareHost for Arc<T> {
     fn thumbnail(&self, id: &ArchiveId, page: u32) -> BoxFuture<'_, Option<(String, Vec<u8>)>> {
         (**self).thumbnail(id, page)
     }
-    fn timezone(&self) -> BoxFuture<'_, chrono_tz::Tz> {
+    fn timezone(&self) -> BoxFuture<'_, jiff::tz::TimeZone> {
         (**self).timezone()
     }
     fn admit_upload(

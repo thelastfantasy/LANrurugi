@@ -29,7 +29,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_redis::redis;
 use deadpool_redis::redis::AsyncCommands;
@@ -536,10 +535,7 @@ pub struct HealSummary {
 }
 
 fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Detects and repairs archives whose `pagecount`/`arcsize` were corrupted by the double-ingest

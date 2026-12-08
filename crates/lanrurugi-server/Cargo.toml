@@ -9,6 +9,7 @@ name = "lanrurugi-server"
 path = "src/main.rs"
 
 [dependencies]
+jiff.workspace = true
 socket2.workspace = true
 lanrurugi-book.workspace = true
 lanrurugi-core.workspace = true
@@ -43,8 +44,6 @@ deadpool-redis.workspace = true
 # `telemetry-ingest`: the payload's id is a UUID, its keys are dated, and the dashboard's session
 # cookie is a keyed hash of its expiry rather than a second secret to keep in sync.
 uuid.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]

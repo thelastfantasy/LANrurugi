@@ -113,7 +113,7 @@ pub(crate) async fn compute(
         pages,
         changed,
         removed,
-        at: chrono::Utc::now().timestamp(),
+        at: lanrurugi_core::clock::now_secs(),
     })
 }
 

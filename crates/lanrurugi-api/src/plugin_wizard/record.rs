@@ -93,7 +93,7 @@ pub(super) async fn append(
     credential_values: &HashMap<String, String>,
 ) {
     if let Some(map) = element.as_object_mut() {
-        map.insert("at".into(), json!(chrono::Utc::now().timestamp_millis()));
+        map.insert("at".into(), json!(lanrurugi_core::clock::now_ms()));
     }
     let text = redact(&element.to_string(), credential_values);
     let key = generation_record_key(id);

@@ -66,7 +66,7 @@ async fn one_shot(State(state): State<AppState>) -> Response {
 
 /// The server process's memory breakdown. On request only: it walks `/proc/self/smaps`.
 async fn memory(State(state): State<AppState>) -> Response {
-    let at = chrono::Utc::now().timestamp_millis();
+    let at = lanrurugi_core::clock::now_ms();
     match tokio::task::spawn_blocking(move || crate::resources::memory::read(at)).await {
         Ok(mut memory) => {
             attach_usage(&state, &mut memory).await;

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
+use jiff::{SignedDuration, ZonedDateTime};
 use serde::Serialize;
 
 use crate::settings::{parse_hhmm, AltSchedule, ShareSettings};
@@ -51,12 +51,12 @@ pub struct ModeStatus {
 
 /// Whether the schedule puts `at` inside an alternative window. A window whose end is not after
 /// its start runs past midnight; the day filter applies to the day the window starts.
-pub fn schedule_active<Tz: TimeZone>(schedule: &AltSchedule, at: &DateTime<Tz>) -> bool {
+pub fn schedule_active(schedule: &AltSchedule, at: &ZonedDateTime) -> bool {
     if !schedule.enabled {
         return false;
     }
-    let minute = at.hour() * 60 + at.minute();
-    let today = at.weekday().number_from_monday() as u8;
+    let minute = u32::from(at.hour() as u8) * 60 + u32::from(at.minute() as u8);
+    let today = at.weekday().to_monday_one_offset() as u8;
     let yesterday = if today == 1 { 7 } else { today - 1 };
     let day_ok = |d: u8| schedule.days.is_empty() || schedule.days.contains(&d);
     schedule.windows.iter().any(|w| {
@@ -72,17 +72,20 @@ pub fn schedule_active<Tz: TimeZone>(schedule: &AltSchedule, at: &DateTime<Tz>) 
 }
 
 /// The first minute after `now` at which the schedule's state flips, searched up to eight days.
-pub fn next_switch<Tz: TimeZone>(
-    schedule: &AltSchedule,
-    now: &DateTime<Tz>,
-) -> Option<DateTime<Tz>> {
+pub fn next_switch(schedule: &AltSchedule, now: &ZonedDateTime) -> Option<ZonedDateTime> {
     if !schedule.enabled || schedule.windows.is_empty() {
         return None;
     }
     let current = schedule_active(schedule, now);
-    let start = now.clone() - ChronoDuration::seconds(now.second() as i64);
+    let start = now
+        .checked_sub(SignedDuration::from_secs(i64::from(now.second())))
+        .ok()?
+        .checked_sub(SignedDuration::from_nanos(i64::from(
+            now.subsec_nanosecond(),
+        )))
+        .ok()?;
     (1..=8 * 24 * 60)
-        .map(|m| start.clone() + ChronoDuration::minutes(m))
+        .filter_map(|m| start.checked_add(SignedDuration::from_mins(m)).ok())
         .find(|t| schedule_active(schedule, t) != current)
 }
 
@@ -91,10 +94,7 @@ fn cap(settings: &ShareSettings, name: &str) -> Option<u64> {
 }
 
 /// The mode and caps in force at `now` (in the instance's time zone).
-pub fn evaluate<Tz: TimeZone>(
-    settings: &ShareSettings,
-    now: &DateTime<Tz>,
-) -> (ModeStatus, Caps, Caps) {
+pub fn evaluate(settings: &ShareSettings, now: &ZonedDateTime) -> (ModeStatus, Caps, Caps) {
     let schedule = settings.alt_schedule();
     let manual = settings.flag("share_alt_manual");
     let scheduled = schedule_active(&schedule, now);
@@ -111,7 +111,7 @@ pub fn evaluate<Tz: TimeZone>(
         next_switch_at: if manual {
             None
         } else {
-            next_switch(&schedule, now).map(|t| t.timestamp())
+            next_switch(&schedule, now).map(|t| t.timestamp().as_second())
         },
     };
     let normal_own = Caps {
@@ -145,8 +145,11 @@ pub fn evaluate<Tz: TimeZone>(
 }
 
 /// The current mode and caps.
-pub fn current(settings: &ShareSettings, tz: chrono_tz::Tz) -> (ModeStatus, Caps, Caps) {
-    evaluate(settings, &Utc::now().with_timezone(&tz))
+pub fn current(settings: &ShareSettings, tz: &jiff::tz::TimeZone) -> (ModeStatus, Caps, Caps) {
+    evaluate(
+        settings,
+        &jiff::Timestamp::now().to_zoned_datetime(tz.clone()),
+    )
 }
 
 /// Why an upload cannot go ahead right now.
@@ -170,7 +173,7 @@ fn limiters() -> &'static RateLimiterMap {
 /// Admits one upload to `peer` under the group's current caps.
 pub fn admit(
     settings: &ShareSettings,
-    tz: chrono_tz::Tz,
+    tz: &jiff::tz::TimeZone,
     group: Group,
     peer: &str,
 ) -> Result<Caps, Held> {
@@ -217,7 +220,6 @@ pub async fn throttle(group: Group, caps: Caps, len: u64) {
 mod tests {
     use super::*;
     use crate::settings::ScheduleWindow;
-    use chrono::TimeZone;
 
     fn schedule(windows: &[(&str, &str)], days: &[u8]) -> AltSchedule {
         AltSchedule {
@@ -233,9 +235,12 @@ mod tests {
         }
     }
 
-    fn at(day: u32, h: u32, m: u32) -> DateTime<Utc> {
+    fn at(day: i8, h: i8, m: i8) -> ZonedDateTime {
         // 2026-10-19 is a Monday.
-        Utc.with_ymd_and_hms(2026, 10, 19 + day, h, m, 0).unwrap()
+        jiff::civil::date(2026, 10, 19 + day)
+            .at(h, m, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
     }
 
     #[test]

@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
 use serde::Serialize;
 use serde_json::json;
 
@@ -228,7 +227,9 @@ pub async fn restore_full_with(
     // The rollback copy is taken *before* the safety backup, because that backup's own BGSAVE
     // rewrites this very file; taking it afterwards would mean a failed reload put back bytes that
     // were never the starting state (same dataset, different file).
-    let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+    let stamp = jiff::Timestamp::now()
+        .strftime("%Y%m%dT%H%M%S%3fZ")
+        .to_string();
     let rollback = target_dir.join(format!(".lanrurugi-restore-backup-{stamp}.rdb"));
     let staged = target_dir.join(format!(".lanrurugi-restore-{stamp}.tmp"));
     let had_existing = target.is_file();

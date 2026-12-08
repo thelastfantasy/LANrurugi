@@ -2860,8 +2860,8 @@ async fn update_progress(
             // One pipelined round trip for all of it: this runs once per page turn, and the
             // commands were five sequential round trips.
             if let Ok(mut conn) = state.redis.config.get().await {
-                let day = chrono::DateTime::from_timestamp(now as i64, 0)
-                    .map(|t| t.format("%Y-%m-%d").to_string())
+                let day = jiff::Timestamp::from_second(now as i64)
+                    .map(|t| t.strftime("%Y-%m-%d").to_string())
                     .unwrap_or_default();
                 let mut pipe = deadpool_redis::redis::pipe();
                 pipe.cmd("INCR").arg(TOTAL_PAGES_STAT_KEY);

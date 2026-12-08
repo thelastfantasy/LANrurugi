@@ -68,7 +68,7 @@ impl ShareHost for AppState {
         })
     }
 
-    fn timezone(&self) -> BoxFuture<'_, chrono_tz::Tz> {
+    fn timezone(&self) -> BoxFuture<'_, jiff::tz::TimeZone> {
         let state = self.clone();
         Box::pin(async move { crate::share_net::limits::timezone(&state).await })
     }

@@ -6,7 +6,6 @@
 //! every library walker by `lanrurugi_scanner::watcher::is_watched_archive_path`.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
@@ -458,12 +457,7 @@ pub fn meta_path(entry_dir: &Path) -> PathBuf {
     entry_dir.join("meta.json")
 }
 
-pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+pub use lanrurugi_core::clock::now_secs;
 
 /// Writes `meta.json` through a temp file + rename so a crash never leaves half a journal.
 pub async fn write_meta(entry_dir: &Path, entry: &RecycleEntry) -> Result<()> {

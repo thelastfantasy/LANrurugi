@@ -32,7 +32,7 @@ fn cache_key(provider_id: &str) -> String {
 
 /// One [`PeakScheduleRule`] entry: a same-day local time-of-day window, `start_hour..end_hour`
 /// (24h, half-open — e.g. `9..12` means 09:00 up to but not including 12:00), active on the given
-/// ISO weekdays (1 = Monday .. 7 = Sunday, `chrono::Weekday::number_from_monday`'s own numbering,
+/// ISO weekdays (1 = Monday .. 7 = Sunday, `jiff::civil::Weekday::to_monday_one_offset`'s numbering,
 /// so no separate conversion is needed at lookup time).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeakWindow {
@@ -56,13 +56,13 @@ pub struct PeakSchedule {
 impl PeakSchedule {
     /// Whether `at` (any instant) falls inside one of this schedule's peak windows, evaluated in
     /// the schedule's own timezone.
-    fn contains(&self, at: chrono::DateTime<chrono::Utc>) -> bool {
-        let Ok(tz) = self.timezone.parse::<chrono_tz::Tz>() else {
+    fn contains(&self, at: jiff::Timestamp) -> bool {
+        let Ok(tz) = jiff::tz::TimeZone::get(&self.timezone) else {
             return false;
         };
-        let local = at.with_timezone(&tz);
-        let weekday = chrono::Datelike::weekday(&local).number_from_monday() as u8;
-        let hour = chrono::Timelike::hour(&local) as u8;
+        let local = at.to_zoned_datetime(tz);
+        let weekday = local.weekday().to_monday_one_offset() as u8;
+        let hour = local.hour() as u8;
         self.windows
             .iter()
             .any(|w| w.weekdays.contains(&weekday) && hour >= w.start_hour && hour < w.end_hour)
@@ -120,7 +120,7 @@ pub struct PeakRates {
 impl ModelPricing {
     /// The rates that actually apply `at` a given instant — [`Self::peak`]'s rates if `at` falls
     /// inside [`Self::peak_schedule`], this struct's own (off-peak) rates otherwise.
-    fn rates_at(&self, at: chrono::DateTime<chrono::Utc>) -> RatesRef {
+    fn rates_at(&self, at: jiff::Timestamp) -> RatesRef {
         if let (Some(peak), Some(schedule)) = (&self.peak, &self.peak_schedule)
             && schedule.contains(at)
         {
@@ -312,7 +312,7 @@ async fn fetch_and_derive(pool: &Pool, provider_id: &str) -> Result<ProviderPric
     Ok(ProviderPricing {
         provider_id: provider_id.to_string(),
         models: extracted.models,
-        fetched_at: chrono::Utc::now().timestamp(),
+        fetched_at: jiff::Timestamp::now().as_second(),
     })
 }
 
@@ -401,7 +401,7 @@ pub async fn get(pool: &Pool, provider_id: &str) -> Result<ProviderPricing, Stri
 /// was actually made — never "whatever the schedule says right now".
 pub fn estimate_cost_usd(
     pricing: &ModelPricing,
-    at: chrono::DateTime<chrono::Utc>,
+    at: jiff::Timestamp,
     prompt_tokens: Option<u64>,
     cached_prompt_tokens: Option<u64>,
     cache_creation_tokens: Option<u64>,
@@ -459,7 +459,7 @@ mod tests {
         assert!(check_prices(&[unnamed]).is_err());
     }
 
-    fn off_peak_instant() -> chrono::DateTime<chrono::Utc> {
+    fn off_peak_instant() -> jiff::Timestamp {
         // 2026-09-14 is a Monday; 20:00 Asia/Shanghai (12:00 UTC) is outside both DeepSeek peak
         // windows (09-12 / 14-18 Beijing time).
         "2026-09-14T12:00:00Z".parse().unwrap()
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn peak_hours_use_the_peak_rate() {
         // 2026-09-14 10:00 Asia/Shanghai (02:00 UTC) is inside the 09-12 Monday peak window.
-        let at: chrono::DateTime<chrono::Utc> = "2026-09-14T02:00:00Z".parse().unwrap();
+        let at: jiff::Timestamp = "2026-09-14T02:00:00Z".parse().unwrap();
         let cost = estimate_cost_usd(
             &sample_pricing_with_peak(),
             at,
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn weekend_is_never_peak_even_during_peak_hours() {
         // 2026-09-19 is a Saturday; 10:00 Asia/Shanghai (02:00 UTC) would be peak on a weekday.
-        let at: chrono::DateTime<chrono::Utc> = "2026-09-19T02:00:00Z".parse().unwrap();
+        let at: jiff::Timestamp = "2026-09-19T02:00:00Z".parse().unwrap();
         let cost = estimate_cost_usd(
             &sample_pricing_with_peak(),
             at,

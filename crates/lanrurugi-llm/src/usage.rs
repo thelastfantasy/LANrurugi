@@ -177,7 +177,7 @@ pub async fn record_prefix_break(redis_config: &Pool, feature: FeatureId) {
 }
 
 async fn write(redis_config: &Pool, feature: FeatureId, fields: &[(&'static str, u64)]) {
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let date = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
     let key = lanrurugi_storage::keys::llm_usage_daily_key(feature.as_str(), &date);
     let mut pipe = deadpool_redis::redis::pipe();
     for (field, amount) in fields {

@@ -77,12 +77,7 @@ pub(crate) struct Finding {
     pub size_on_disk: Option<u64>,
 }
 
-pub(crate) fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+pub(crate) use lanrurugi_core::clock::now_secs;
 
 /// What one check of a file found.
 pub(crate) enum Inspection {

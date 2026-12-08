@@ -588,9 +588,11 @@ fn extracted_latest(latest: &Value) -> (String, String) {
 
 /// Epoch seconds of a GitHub `{"date": "..."}` object (commit author/committer, tag commit).
 fn date_secs(value: &Value) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value["date"].as_str()?)
+    value["date"]
+        .as_str()?
+        .parse::<jiff::Timestamp>()
         .ok()
-        .map(|at| at.timestamp())
+        .map(|at| at.as_second())
 }
 
 /// Epoch seconds a release was published at. `created_at` is the fallback because `published_at`
@@ -600,9 +602,7 @@ fn release_secs(release: &Value) -> Option<i64> {
     let raw = release["published_at"]
         .as_str()
         .or(release["created_at"].as_str())?;
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|at| at.timestamp())
+    raw.parse::<jiff::Timestamp>().ok().map(|at| at.as_second())
 }
 
 /// One section of the changelog, as the overlay renders it. The tag's commit sha comes from the
@@ -695,7 +695,7 @@ async fn changelog_since(
         None => None,
     }
     .or(identity_instant(version, &releases, &tags).await)
-    .unwrap_or_else(|| chrono::Utc::now().timestamp());
+    .unwrap_or_else(lanrurugi_core::clock::now_secs);
 
     Ok(releases
         .iter()

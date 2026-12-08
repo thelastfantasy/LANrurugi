@@ -27,12 +27,7 @@ use crate::common::error;
 use crate::AppState;
 use lanrurugi_storage::keys::CONFIG_KEY;
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 /// `NUMBER_FIELDS`' own defaults, re-exported so other modules' fallbacks (when a value is missing
 /// from `LRR_CONFIG` entirely, e.g. a fresh install before the Settings page's own defaulting
@@ -402,7 +397,7 @@ pub(crate) async fn read_deletion_guard_min(state: &AppState) -> i64 {
 /// The IANA timezone the operator chose (`Asia/Tokyo`, `UTC`, …). Read live like every other
 /// scheduling input; an unset, empty or unparseable value falls back to UTC, matching the search
 /// side's own fallback (`lanrurugi_search::engine`).
-pub async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
+pub async fn read_timezone(state: &AppState) -> jiff::tz::TimeZone {
     let stored = match state.redis.config.get().await {
         Ok(mut conn) => conn
             .hget::<_, _, Option<String>>(CONFIG_KEY, "timezone")
@@ -416,18 +411,18 @@ pub async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
         .map(str::trim)
         .filter(|name| !name.is_empty())
     else {
-        return chrono_tz::UTC;
+        return jiff::tz::TimeZone::UTC;
     };
-    match name.parse::<chrono_tz::Tz>() {
+    match jiff::tz::TimeZone::get(name) {
         Ok(tz) => {
-            lanrurugi_core::display_timezone::set(tz.name());
+            lanrurugi_core::display_timezone::set(name);
             tz
         }
         Err(_) => {
             // A stored but unreadable value schedules snapshots at the wrong hour, so it is
             // reported rather than silently treated as "no timezone configured".
             tracing::warn!(timezone = %name, "stored timezone is not a valid IANA name; using UTC");
-            chrono_tz::UTC
+            jiff::tz::TimeZone::UTC
         }
     }
 }

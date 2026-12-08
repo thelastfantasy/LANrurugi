@@ -1704,7 +1704,9 @@ fn round3(value: f64) -> f64 {
 }
 
 fn day_of(timestamp: u64) -> Option<String> {
-    chrono::DateTime::from_timestamp(timestamp as i64, 0).map(|t| t.format("%Y-%m-%d").to_string())
+    jiff::Timestamp::from_second(timestamp as i64)
+        .ok()
+        .map(|t| t.strftime("%Y-%m-%d").to_string())
 }
 
 fn today(now: u64) -> String {
@@ -1714,13 +1716,16 @@ fn today(now: u64) -> String {
 /// The `days` calendar days ending at `end` (inclusive), oldest first. Empty when `end` is not a
 /// date (which only happens if the system clock is before the Unix epoch).
 fn day_range(end: &str, days: u32) -> Vec<String> {
-    let Ok(end) = chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d") else {
+    let Ok(end) = end.parse::<jiff::civil::Date>() else {
         return Vec::new();
     };
     (0..days)
         .rev()
-        .filter_map(|back| end.checked_sub_days(chrono::Days::new(back as u64)))
-        .map(|d| d.format("%Y-%m-%d").to_string())
+        .filter_map(|back| {
+            end.checked_sub(jiff::Span::new().days(i64::from(back)))
+                .ok()
+        })
+        .map(|d| d.to_string())
         .collect()
 }
 
@@ -2253,12 +2258,11 @@ mod tests {
 
     #[test]
     fn dense_days_covers_every_calendar_day_inclusive_and_ordered() {
-        let from = chrono::NaiveDate::from_ymd_opt(2026, 3, 1)
+        let from = jiff::civil::date(2026, 3, 1)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp() as u64;
+            .timestamp()
+            .as_second() as u64;
         let to = from + 2 * 86_400;
         assert_eq!(
             dense_days(from, to),

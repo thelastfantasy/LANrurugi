@@ -145,7 +145,7 @@ async fn send_once(redis: &RedisDbs, url: &str) -> Result<(), Box<dyn std::error
     };
 
     let marker = sent_marker(
-        &chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        &jiff::Timestamp::now().strftime("%Y-%m-%d").to_string(),
         crate::version::current_version(),
     );
     let last: Option<String> = conn.get(LAST_SENT_KEY).await?;

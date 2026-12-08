@@ -1,4 +1,4 @@
-import { formatDate, formatDateTime, fromSeconds } from "@/lib/dateFormat"
+import { formatDate, formatDateTime, formatTimeZoneName, fromSeconds, parenthesized } from "@/lib/dateFormat"
 
 import { expandNamespace } from "./namespaceAliases"
 
@@ -110,7 +110,8 @@ export function formatTimestampForDisplay(value: string, timezone: string, withT
 }
 
 /** A tag value's hover text. A time tag shows only its date in the chip; the hover gives the full
- *  local time to the second, in the same timezone as the chip, with the zone's name. */
+ *  local time to the second, in the same timezone as the chip, with the zone's name in the
+ *  interface language. */
 export function tagValueTitle(namespace: string, value: string, timezone: string): string {
   if (!TIMESTAMP_NAMESPACE.test(namespace)) return value
   const seconds = Number(value)
@@ -125,7 +126,8 @@ export function tagValueTitle(namespace: string, value: string, timezone: string
       // Keeps the browser's zone.
     }
   }
-  return `${formatDateTime(fromSeconds(seconds), { timeZone: zone })} (${zone})`
+  const at = fromSeconds(seconds)
+  return `${formatDateTime(at, { timeZone: zone })}${parenthesized(formatTimeZoneName(zone, at))}`
 }
 
 export function tagValueForSearch(namespace: string, value: string, timezone: string): string {

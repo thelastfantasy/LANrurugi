@@ -523,10 +523,7 @@ async fn read_date_added_settings(conn: &mut deadpool_redis::Connection) -> Date
 }
 
 fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Deletes an existing archive's record and its on-disk file (best-effort — a missing/already-

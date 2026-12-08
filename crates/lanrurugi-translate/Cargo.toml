@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-ocr.workspace = true
 lanrurugi-inpaint.workspace = true
@@ -23,8 +24,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
