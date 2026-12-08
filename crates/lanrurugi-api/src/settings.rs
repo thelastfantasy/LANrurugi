@@ -402,7 +402,7 @@ pub(crate) async fn read_deletion_guard_min(state: &AppState) -> i64 {
 /// The IANA timezone the operator chose (`Asia/Tokyo`, `UTC`, …). Read live like every other
 /// scheduling input; an unset, empty or unparseable value falls back to UTC, matching the search
 /// side's own fallback (`lanrurugi_search::engine`).
-pub(crate) async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
+pub async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
     let stored = match state.redis.config.get().await {
         Ok(mut conn) => conn
             .hget::<_, _, Option<String>>(CONFIG_KEY, "timezone")
@@ -419,7 +419,10 @@ pub(crate) async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
         return chrono_tz::UTC;
     };
     match name.parse::<chrono_tz::Tz>() {
-        Ok(tz) => tz,
+        Ok(tz) => {
+            lanrurugi_core::display_timezone::set(tz.name());
+            tz
+        }
         Err(_) => {
             // A stored but unreadable value schedules snapshots at the wrong hour, so it is
             // reported rather than silently treated as "no timezone configured".
@@ -1807,6 +1810,8 @@ async fn put_settings(
         }
     }
 
+    // Log rotation and other Redis-less readers follow the timezone as soon as it changes.
+    read_timezone(&state).await;
     let mut body = json!({ "operation": "put_settings", "success": 1 });
     if !warnings.is_empty() {
         body["warnings"] = json!(warnings);

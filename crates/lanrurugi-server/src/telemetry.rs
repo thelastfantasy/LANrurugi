@@ -215,8 +215,15 @@ fn set_rotation(rotation: Rotation) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = rotation;
 }
 
+/// The calendar day `at` falls on in the configured timezone, so logs roll over at the user's
+/// midnight rather than the container's (usually UTC).
 fn local_date(at: std::time::SystemTime) -> chrono::NaiveDate {
-    chrono::DateTime::<chrono::Local>::from(at).date_naive()
+    let tz: chrono_tz::Tz = lanrurugi_core::display_timezone::get()
+        .and_then(|name| name.parse().ok())
+        .unwrap_or(chrono_tz::UTC);
+    chrono::DateTime::<chrono::Utc>::from(at)
+        .with_timezone(&tz)
+        .date_naive()
 }
 
 fn positive_env(name: &str) -> Option<u64> {
@@ -273,7 +280,7 @@ impl CategorizedMakeWriter {
             .files
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let today = chrono::Local::now().date_naive();
+        let today = local_date(std::time::SystemTime::now());
         if let Some(state) = files.get(category) {
             let new_day = state.day != today;
             let too_big = state.bytes.load(Ordering::Relaxed) >= self.rotation().max_file_bytes;
@@ -495,7 +502,7 @@ mod tests {
                 keep_files: 5,
             },
         );
-        let yesterday = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+        let yesterday = local_date(std::time::SystemTime::now()) - chrono::Duration::days(1);
         std::fs::write(dir.path().join("shinobu.log"), b"yesterday\n").unwrap();
         let previous = Arc::new(CategoryFile {
             file: Arc::new(Mutex::new(

@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod concurrency;
 pub mod crypto;
+pub mod display_timezone;
 pub mod entities;
 pub mod filename;
 pub mod filename_lock;

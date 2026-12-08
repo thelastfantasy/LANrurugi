@@ -781,6 +781,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             lanrurugi_api::revision_carryover::backfill_replaced_at(&state).await;
         });
     }
+    // Log rotation needs the configured timezone without asking Redis on every write.
+    lanrurugi_api::settings::read_timezone(&state).await;
     // 035: origins for archives catalogued before they were recorded, once.
     tokio::spawn(lanrurugi_api::origin::backfill_once(state.clone()));
 
