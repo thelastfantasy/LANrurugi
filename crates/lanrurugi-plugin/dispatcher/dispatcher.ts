@@ -1029,6 +1029,13 @@ if (Deno.env.get("LANRURUGI_EGRESS_ACTIVE") === "1") {
   }
 }
 
+// V8 keeps the heap it grew to while parsing pages: 1,500 fetch-and-parse calls left a worker at
+// ~90 MiB that never came down, against ~17 MiB when collecting after each call (about 1 ms each).
+// The host starts workers with `--expose-gc` (V8 makes `gc` undeletable; a plugin calling it only
+// spends its own time).
+const collectGarbage = (globalThis as { gc?: () => void }).gc;
+let requestsInFlight = 0;
+
 const modulePromise = import(`file://${pluginsDir}/${namespace}.ts`);
 
 const encoder = new TextEncoder();
@@ -1195,6 +1202,9 @@ while (true) {
       continue;
     }
     // Intentionally not awaited: lets requests run concurrently.
-    handleRequest(request as PluginRequest);
+    requestsInFlight++;
+    handleRequest(request as PluginRequest).finally(() => {
+      if (--requestsInFlight === 0) collectGarbage?.();
+    });
   }
 }
