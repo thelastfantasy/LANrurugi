@@ -495,6 +495,8 @@ flowchart LR
 - mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
   也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。Deno 与 book/gpu/embed worker
   是别的程序，不受影响；`job-worker` 与主服务是同一个程序，同样如此。
+- 插件的常驻 Deno 进程（每个插件一个）闲置 15 分钟就停掉（`pool::IDLE_WORKER_TIMEOUT`，每分钟检查一次），
+  下次调用再启动；连续调用中的插件不受影响。
 - Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
   一直占着用过的栈（约 1 MB）。
 - 服务端错误上报（Sentry）只给错误级别的事件附调用栈，警告不附；每个事件处理完就清掉 `backtrace` 的符号

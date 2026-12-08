@@ -429,7 +429,14 @@ struct TransientWorker {
 /// so a cold start of one plugin never blocks a call into another.
 struct WorkerSlot {
     worker: Option<Worker>,
+    /// When the last call into `worker` answered; [`PluginPool::stop_idle_workers`] reads it.
+    idle_since: Option<std::time::Instant>,
 }
+
+/// How long a persistent worker may sit unused before it is stopped. Long enough that a batch of
+/// downloads or metadata fetches keeps its process; short enough that a plugin used once (a login)
+/// does not hold its Deno process until the server restarts.
+pub const IDLE_WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Per-namespace call counters, kept outside the slot's lock so the resource monitor can read them
 /// while a call is in flight (030: a busy plugin must still report its history, not zeros).
@@ -619,21 +626,23 @@ impl PluginPool {
         };
         let mut out: Vec<WorkerProcess> = slots
             .into_iter()
-            .map(|(namespace, slot)| {
+            .filter_map(|(namespace, slot)| {
                 let (pid, busy) = match slot.try_lock() {
-                    Ok(guard) => (guard.worker.as_ref().and_then(Worker::pid), false),
+                    // A slot whose process was stopped (idle, failed) has nothing running to show.
+                    Ok(guard) => (Some(guard.worker.as_ref()?.pid()), false),
                     Err(_) => (None, true),
                 };
+                let pid = pid.flatten();
                 let counts = counters.get(&namespace).cloned().unwrap_or_default();
                 let last = counts.last_call_ms.load(Ordering::Relaxed);
-                WorkerProcess {
+                Some(WorkerProcess {
                     namespace,
                     pid,
                     busy,
                     calls: counts.calls.load(Ordering::Relaxed),
                     failures: counts.failures.load(Ordering::Relaxed),
                     last_call_at: (last > 0).then_some(last),
-                }
+                })
             })
             .collect();
         out.sort_by(|a, b| a.namespace.cmp(&b.namespace));
@@ -1003,6 +1012,7 @@ impl PluginPool {
 
         let worker = slot.worker.as_mut().expect("just spawned or present");
         let result = worker.call(namespace, method, args).await;
+        slot.idle_since = Some(std::time::Instant::now());
 
         // Failure isolation: drop this plugin's worker on any error so the next call gets a
         // fresh process, without touching any other plugin's worker or in-flight request.
@@ -1020,8 +1030,39 @@ impl PluginPool {
         let mut workers = self.workers.lock().await;
         workers
             .entry(namespace.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(WorkerSlot { worker: None })))
+            .or_insert_with(|| {
+                Arc::new(tokio::sync::Mutex::new(WorkerSlot {
+                    worker: None,
+                    idle_since: None,
+                }))
+            })
             .clone()
+    }
+
+    /// Stops every persistent worker no call has used for `idle`, returning how many. The slot
+    /// stays in the map (only its process goes), so a call already holding it spawns a fresh
+    /// process rather than one nobody can see; a slot in use is skipped, not waited for.
+    pub async fn stop_idle_workers(&self, idle: std::time::Duration) -> usize {
+        let slots: Vec<(String, Arc<tokio::sync::Mutex<WorkerSlot>>)> = {
+            let workers = self.workers.lock().await;
+            workers
+                .iter()
+                .map(|(namespace, slot)| (namespace.clone(), slot.clone()))
+                .collect()
+        };
+        let mut stopped = 0;
+        for (namespace, slot) in slots {
+            let Ok(mut slot) = slot.try_lock() else {
+                continue;
+            };
+            let expired = slot.idle_since.is_some_and(|since| since.elapsed() >= idle);
+            if slot.worker.is_some() && expired {
+                slot.worker = None;
+                stopped += 1;
+                tracing::info!(namespace, "stopped idle plugin worker");
+            }
+        }
+        stopped
     }
 }
 
@@ -1542,6 +1583,31 @@ mod tests {
             .unwrap();
         assert_eq!(result["tags"], "source:sample,archive:deadbeef");
         assert_eq!(result["summary"], "Enriched by sample-metadata-plugin.");
+    }
+
+    #[tokio::test]
+    async fn an_idle_worker_is_stopped_and_the_next_call_starts_a_fresh_one() {
+        let Some((dispatcher, samples)) = samples_and_dispatcher() else {
+            eprintln!("skipping: deno not found on PATH");
+            return;
+        };
+        let pool = PluginPool::new("deno", dispatcher, samples);
+        let call = || {
+            pool.execute(
+                "sample-metadata-plugin",
+                "exec_metadata",
+                serde_json::json!({ "archive_id": "deadbeef" }),
+            )
+        };
+        call().await.unwrap();
+        assert_eq!(pool.worker_processes().await.len(), 1);
+
+        assert_eq!(pool.stop_idle_workers(IDLE_WORKER_TIMEOUT).await, 0);
+        assert_eq!(pool.stop_idle_workers(std::time::Duration::ZERO).await, 1);
+        assert!(pool.worker_processes().await.is_empty());
+
+        call().await.unwrap();
+        assert_eq!(pool.worker_processes().await.len(), 1);
     }
 
     #[tokio::test]

@@ -63,8 +63,8 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   descriptor cache keyed by `mtime`+`size`+`ctime`+`inode` (so a `cp -p`-style replacement still
   invalidates it; the 10-minute TTL is only a backstop), single-flight plus an automatic cap on
   transient declaration processes (`worker_limit()` in `crates/lanrurugi-plugin/src/pool.rs` —
-  cores/2 clamped to 2–8; persistent per-plugin workers are deliberately never evicted, and they
-  have no idle timeout either), one lock **per plugin namespace** rather than one
+  cores/2 clamped to 2–8; persistent per-plugin workers are never evicted for count, but one
+  unused for 15 minutes is stopped — `IDLE_WORKER_TIMEOUT`, checked once a minute), one lock **per plugin namespace** rather than one
   for the whole worker table (so a plugin waiting on its site cannot delay another plugin's calls, while
   one namespace still answers one call at a time from one process), skipping the metadata plugin whose
   answer the queue row already carries, a `download_url` transaction with one span per phase, and the

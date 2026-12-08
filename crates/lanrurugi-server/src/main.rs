@@ -1341,6 +1341,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
     });
     {
+        let plugins = state.plugins.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                plugins
+                    .stop_idle_workers(lanrurugi_plugin::pool::IDLE_WORKER_TIMEOUT)
+                    .await;
+            }
+        });
+    }
+    {
         let jobs = state.jobs.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
