@@ -2495,24 +2495,15 @@ fn parse_date_filter(tag: &str, timezone: &str) -> Option<DateFilter> {
     let upper = rest.to_ascii_uppercase();
     let (window_start, window_end) =
         if let Ok(at) = chrono::NaiveDateTime::parse_from_str(&upper, "%Y-%m-%dT%H:%M:%S") {
-            let start = at.and_local_timezone(tz).single()?.timestamp() as u64;
+            let start = local_instant(at, tz)?;
             (start, start + 1)
         } else if let Ok(at) = chrono::NaiveDateTime::parse_from_str(&upper, "%Y-%m-%dT%H:%M") {
-            let start = at.and_local_timezone(tz).single()?.timestamp() as u64;
+            let start = local_instant(at, tz)?;
             (start, start + 60)
         } else {
             let date = chrono::NaiveDate::parse_from_str(rest, "%Y-%m-%d").ok()?;
-            let start = date
-                .and_hms_opt(0, 0, 0)?
-                .and_local_timezone(tz)
-                .single()?
-                .timestamp() as u64;
-            let end = date
-                .succ_opt()?
-                .and_hms_opt(0, 0, 0)?
-                .and_local_timezone(tz)
-                .single()?
-                .timestamp() as u64;
+            let start = local_instant(date.and_hms_opt(0, 0, 0)?, tz)?;
+            let end = local_instant(date.succ_opt()?.and_hms_opt(0, 0, 0)?, tz)?;
             (start, end)
         };
     // Half-open `[start, end)` in every case, using the timestamp bounds the caller already
@@ -2595,6 +2586,21 @@ fn redis_match_pattern(pattern: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// A wall-clock time in `tz` as Unix seconds. One skipped by a daylight-saving jump (a zone whose
+/// clocks go from 23:59 to 01:00, so a day has no midnight) becomes the first instant after the gap;
+/// one that happens twice takes the earlier. Without this, such a date's whole condition vanished.
+fn local_instant(at: chrono::NaiveDateTime, tz: chrono_tz::Tz) -> Option<u64> {
+    use chrono::TimeZone;
+    let earliest = |t: chrono::NaiveDateTime| tz.from_local_datetime(&t).earliest();
+    let instant = earliest(at).or_else(|| {
+        // Gaps are at most a few hours; step forward until the clock exists again.
+        (1..=24 * 4)
+            .map(|q| at + chrono::Duration::minutes(15 * q))
+            .find_map(earliest)
+    })?;
+    u64::try_from(instant.timestamp()).ok()
 }
 
 /// Minimal glob matcher supporting `*` (any run) and `?` (single char) — the two wildcard forms
@@ -5725,5 +5731,46 @@ mod tests {
         ] {
             let _ = crate::indexer::remove_archive_index(&search_pool, &eq, id, title, tags).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod local_instant_tests {
+    use super::local_instant;
+    use chrono::{NaiveDate, TimeZone};
+
+    #[test]
+    fn a_midnight_skipped_by_daylight_saving_still_starts_the_day() {
+        // Chile moved its clocks from 00:00 to 01:00 on 2026-09-06: that day has no midnight.
+        let tz = chrono_tz::America::Santiago;
+        let midnight = NaiveDate::from_ymd_opt(2026, 9, 6)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert!(
+            tz.from_local_datetime(&midnight).earliest().is_none(),
+            "the gap moved; pick another day"
+        );
+        let one_am = NaiveDate::from_ymd_opt(2026, 9, 6)
+            .unwrap()
+            .and_hms_opt(1, 0, 0)
+            .unwrap();
+        let expected = tz
+            .from_local_datetime(&one_am)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(local_instant(midnight, tz), Some(expected));
+    }
+
+    #[test]
+    fn an_hour_that_happens_twice_takes_the_earlier() {
+        let tz = chrono_tz::America::New_York;
+        let at = NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(1, 30, 0)
+            .unwrap();
+        let first = tz.from_local_datetime(&at).earliest().unwrap().timestamp() as u64;
+        assert_eq!(local_instant(at, tz), Some(first));
     }
 }

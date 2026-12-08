@@ -44,6 +44,7 @@ deadpool-redis.workspace = true
 # cookie is a keyed hash of its expiry rather than a second secret to keep in sync.
 uuid.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
