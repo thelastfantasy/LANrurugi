@@ -32,7 +32,8 @@ Docker 用 `-e` 或 compose 的 `environment`。注意镜像的启动命令里�
 | `LANRURUGI_LIBRARY_PATH`<br>`--library-path` | `./library` | 书库目录，可以直接指向旧版 LANraragi 的 `content` |
 | `LANRURUGI_THUMB_DIR`<br>`--thumb-dir` | `./thumb` | 缩略图缓存 |
 | `LANRURUGI_CACHE_DIR`<br>`--cache-dir` | 缩略图目录旁边的 `cache` | 可以重新生成的派生数据：页面指纹，以后还有搜索索引等，每个功能一个子目录。随时可以整个删掉，用到时会重新生成，不需要备份；但容器部署要挂载到宿主机，否则每次重建容器都要重算（第一次深度重复扫描在大书库上要几十分钟）。beta.15 起新增 |
-| `LANRURUGI_DATA_DIR` | 未设置 | 设了就把缩略图、缓存、Redis 数据库、模型、日志都放到它下面的同名子目录，容器只需挂一个卷（见下方说明） |
+| `LANRURUGI_ACTIVITY_DIR` | 缩略图目录下的 `activity` | 活动记录的冷归档目录：超过保留期的记录按月写成 `activity-YYYY-MM.jsonl.gz` 后从 Redis 删除。保留期在「活动记录」页的设置里改（默认 30 天），不设这个变量时归档和缩略图放在一起 |
+| `LANRURUGI_DATA_DIR` | 未设置 | 设了就把缩略图、缓存、Redis 数据库、模型、日志、活动归档都放到它下面的同名子目录，容器只需挂一个卷；同时会覆盖上面这些逐路径变量（见下方说明） |
 | `LANRURUGI_TEMP_DIR`<br>`--temp-dir` | `./temp` | 上传暂存、转码与渲染缓存（缓存部分受 `tempmaxsize` 限制）；分享导入的未完成文件也在这里，只受磁盘剩余空间限制。容器部署建议把它挂载到宿主机目录，否则大文件会写进容器可写层，重建容器后导入进度也会丢失 |
 | `LANRURUGI_LOG_DIRECTORY`<br>`--log-dir` | `./log` | 设置 → 日志页面读的分类日志 |
 | `LANRURUGI_PLUGINS_DIR`<br>`--plugins-dir` | `./plugins` | 插件 `.ts` 所在目录，按子目录分命名空间 |
@@ -43,7 +44,7 @@ Docker 用 `-e` 或 compose 的 `environment`。注意镜像的启动命令里�
 
 `LANRURUGI_DATA_DIR` 是给容器用的「一个目录装下所有运行数据」开关：设成 `/data` 时，缩略图在
 `/data/thumb`、缓存在 `/data/cache`、Redis 数据在 `/data/database`（入口脚本会给 `redis-server` 传 `--dir`）、模型在
-`/data/models`、日志在 `/data/log`，compose 里只需要
+`/data/models`、日志在 `/data/log`、活动归档在 `/data/activity`，compose 里只需要
 
 ```yaml
 volumes:
@@ -52,6 +53,10 @@ volumes:
 environment:
   - LANRURUGI_DATA_DIR=/data
 ```
+
+设了它之后，容器入口脚本会用 `/data` 下的子目录**覆盖** `LANRURUGI_THUMB_DIR`、`LANRURUGI_CACHE_DIR`、
+`LANRURUGI_LOG_DIRECTORY`、`LANRURUGI_TEMP_DIR`、`LANRURUGI_ACTIVITY_DIR`（包括镜像里写死的默认值），
+所以这些变量和 `LANRURUGI_DATA_DIR` 不要同时出现——写了也会被覆盖，避免出现"一半跟着新目录走、一半留在旧路径"。
 
 **不设这个变量时，各路径的默认值与以前完全一致**，老部署不用改；想分层存放（缩略图在 HDD、数据库在
 SSD）也继续用逐条挂载的布局。

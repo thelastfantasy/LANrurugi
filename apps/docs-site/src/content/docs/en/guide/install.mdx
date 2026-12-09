@@ -46,7 +46,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # Instance state: thumbnails, the bundled Redis, models and logs
+      # Instance state: thumbnails, the bundled Redis, models, logs and archived activity
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -64,7 +64,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # Instance state: thumbnails, the bundled Redis, models and logs
+      # Instance state: thumbnails, the bundled Redis, models, logs and archived activity
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -88,12 +88,15 @@ container is needed. Two mounts:
 | Host path | Path in the container | Purpose |
 |---|---|---|
 | `./data/manga` | `/home/koyomi/lanrurugi/content` | Your library |
-| `./data/lanrurugi` | `/data` | Everything the instance persists: thumbnails, the bundled Redis database, recommendation models, categorized logs |
+| `./data/lanrurugi` | `/data` | Everything the instance persists: thumbnails, the bundled Redis database, recommendation models, categorized logs, archived activity records (`activity`) |
 
 `LANRURUGI_DATA_DIR=/data` puts all of those under one directory (the container's entrypoint also
 repoints Redis' `dir`), so an upgrade or a container recreate keeps the data as long as that one
-volume survives. Want them on different storage tiers instead? Drop the variable and mount each
-path separately — both layouts are supported.
+volume survives. Setting it also makes the entrypoint override `LANRURUGI_THUMB_DIR`,
+`LANRURUGI_CACHE_DIR`, `LANRURUGI_LOG_DIRECTORY`, `LANRURUGI_TEMP_DIR` and `LANRURUGI_ACTIVITY_DIR`
+with subdirectories of `/data` — including the image's own baked-in defaults — so do not set those
+alongside it; they would simply be overwritten. Want them on different storage tiers instead? Drop
+the variable and mount each path separately — both layouts are supported.
 
 To serve it on a domain over HTTPS, see [Reverse proxy](../reverse-proxy/).
 
@@ -102,9 +105,8 @@ To serve it on a domain over HTTPS, see [Reverse proxy](../reverse-proxy/).
 ```sh
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
-  -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
-  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
-  -v /path/to/database:/home/koyomi/lanrurugi/database \
+  -v /path/to/data:/data \
+  -e LANRURUGI_DATA_DIR=/data \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```
 

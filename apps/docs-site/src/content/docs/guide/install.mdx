@@ -39,7 +39,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志都在这个目录里
+      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志 / 活动记录归档都在这个目录里
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -57,7 +57,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志都在这个目录里
+      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志 / 活动记录归档都在这个目录里
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -79,11 +79,13 @@ docker compose up -d      # 或 podman compose up -d
 | 宿主机路径 | 容器内路径 | 用途 |
 |---|---|---|
 | `./data/manga` | `/home/koyomi/lanrurugi/content` | 你的档案库 |
-| `./data/lanrurugi` | `/data` | 所有运行数据：缩略图、Redis 数据库、推荐模型、分类日志 |
+| `./data/lanrurugi` | `/data` | 所有运行数据：缩略图、Redis 数据库、推荐模型、分类日志、活动记录归档（`activity`） |
 
 `LANRURUGI_DATA_DIR=/data` 让服务端把这些都放进同一个目录（Redis 的 `dir` 由容器入口脚本一并改掉），
-所以**升级/重建容器只要这个卷还在，数据就都在**。想分层存放（比如缩略图放 HDD、数据库放 SSD）不用这个
-变量，改回按路径单独挂载即可，两种布局都支持。
+所以**升级/重建容器只要这个卷还在，数据就都在**。设了它之后，容器入口脚本会用 `/data` 下的子目录覆盖
+`LANRURUGI_THUMB_DIR`、`LANRURUGI_CACHE_DIR`、`LANRURUGI_LOG_DIRECTORY`、`LANRURUGI_TEMP_DIR`、
+`LANRURUGI_ACTIVITY_DIR`（包括镜像里写死的默认值）——所以这两个变量不要同时写，写了也会被覆盖。
+想分层存放（比如缩略图放 HDD、数据库放 SSD）不用这个变量，改回按路径单独挂载即可，两种布局都支持。
 
 要通过域名和 HTTPS 访问，见[反向代理](../reverse-proxy/)。
 
@@ -92,9 +94,8 @@ docker compose up -d      # 或 podman compose up -d
 ```sh
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
-  -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
-  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
-  -v /path/to/database:/home/koyomi/lanrurugi/database \
+  -v /path/to/data:/data \
+  -e LANRURUGI_DATA_DIR=/data \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```
 

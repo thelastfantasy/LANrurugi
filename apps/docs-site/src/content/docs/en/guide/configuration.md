@@ -34,7 +34,8 @@ for how to change the port.
 | `LANRURUGI_LIBRARY_PATH`<br>`--library-path` | `./library` | The library; may point straight at LANraragi's `content` |
 | `LANRURUGI_THUMB_DIR`<br>`--thumb-dir` | `./thumb` | Thumbnail cache |
 | `LANRURUGI_CACHE_DIR`<br>`--cache-dir` | `cache` next to the thumbnail directory | Data that can always be rebuilt: page fingerprints now, search indexes later, one subdirectory per feature. Safe to delete at any time and needs no backup, but mount it in a container deployment — otherwise it is rebuilt after every recreate (a first deep duplicate scan takes tens of minutes on a large library). New in beta.15 |
-| `LANRURUGI_DATA_DIR` | unset | Puts thumbnails, the cache, the Redis database, models and logs under one directory, so the container needs a single volume (see below) |
+| `LANRURUGI_ACTIVITY_DIR` | `activity` under the thumbnail directory | Cold archive for activity records: entries past the retention window are written to `activity-YYYY-MM.jsonl.gz` (one per month) and then deleted from Redis. The window is set on the Activity page (default 30 days); unset keeps the archive next to the thumbnails |
+| `LANRURUGI_DATA_DIR` | unset | Puts thumbnails, the cache, the Redis database, models, logs and the activity archive under one directory, so the container needs a single volume; it also overrides the per-path variables above (see below) |
 | `LANRURUGI_TEMP_DIR`<br>`--temp-dir` | `./temp` | Upload staging, transcoding and render cache (the cache is bounded by `tempmaxsize`); a share import's partial files also live here, bounded only by free disk space. In a container, mount it from the host: otherwise large files land in the container's writable layer and an import's progress is lost when the container is recreated |
 | `LANRURUGI_LOG_DIRECTORY`<br>`--log-dir` | `./log` | The categorised logs behind Settings → Logs |
 | `LANRURUGI_PLUGINS_DIR`<br>`--plugins-dir` | `./plugins` | Plugin `.ts` files, namespaced by subdirectory |
@@ -46,7 +47,7 @@ packaging or to relocate the files.
 
 `LANRURUGI_DATA_DIR` is the container's "one directory for everything this instance keeps" switch:
 with `/data`, thumbnails live in `/data/thumb`, the cache in `/data/cache`, Redis data in `/data/database` (the entrypoint
-passes `--dir` to `redis-server`), models in `/data/models` and logs in `/data/log`, so the compose
+passes `--dir` to `redis-server`), models in `/data/models`, logs in `/data/log` and archived activity in `/data/activity`, so the compose
 file only needs
 
 ```yaml
@@ -56,6 +57,12 @@ volumes:
 environment:
   - LANRURUGI_DATA_DIR=/data
 ```
+
+Setting it also makes the entrypoint **override** `LANRURUGI_THUMB_DIR`, `LANRURUGI_CACHE_DIR`,
+`LANRURUGI_LOG_DIRECTORY`, `LANRURUGI_TEMP_DIR` and `LANRURUGI_ACTIVITY_DIR` with subdirectories of
+`/data` (including the image's baked-in defaults), so never set those alongside it — they would be
+overwritten, which is deliberate: half an instance following the new directory while the other half
+stays on an old path is worse than not being able to override a single path.
 
 **Unset, every path keeps exactly its previous default**, so existing deployments need no change;
 mounting each path separately (thumbnails on the HDD, the database on an SSD) still works too.

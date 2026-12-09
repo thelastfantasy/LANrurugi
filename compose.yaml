@@ -32,8 +32,9 @@ services:
       # own doc comments).
       - ./data/manga:/home/koyomi/lanrurugi/content
       # Everything else the instance keeps — thumbnails, the bundled Redis database, the ONNX
-      # embedding model + tokenizer (auto-downloaded on first use), the categorized logs and the
-      # temp/render cache — under one directory, selected by `LANRURUGI_DATA_DIR` below. Mounting
+      # embedding model + tokenizer (auto-downloaded on first use), the categorized logs, the
+      # temp/render cache and the activity archive — under one directory, selected by
+      # `LANRURUGI_DATA_DIR` below. Mounting
       # each path individually still works (the image's own defaults are unchanged); this file just
       # demonstrates the one-volume layout the docs now recommend.
       - ./data/lanrurugi:/data
