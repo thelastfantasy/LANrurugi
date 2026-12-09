@@ -3141,7 +3141,20 @@ components:
           description: Size of the archive in bytes
         toc:
           type: array
-          description: Table of contents for the archive
+          description: >-
+            Table of contents for the archive. Each entry may carry an `anchor` (page
+            identity) so a revision update can relocate the chapter even when its page
+            number changes.
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              page:
+                type: integer
+              anchor:
+                type: object
+                description: Optional page identity recorded when the entry was added.
       example:
         arcid: 28697b96f0ac5858be2614ed10ca47742c9522fd
         isnew: false

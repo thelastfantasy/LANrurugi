@@ -4143,6 +4143,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
 
 [[package]]
+name = "lanrurugi-anchoring"
+version = "1.0.0-beta.16"
+dependencies = [
+ "image",
+ "lanrurugi-core",
+ "lanrurugi-imgcompare",
+ "lanrurugi-scanner",
+ "serde",
+ "tracing",
+]
+
+[[package]]
 name = "lanrurugi-api"
 version = "1.0.0-beta.16"
 dependencies = [
@@ -4166,6 +4178,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "iroh-relay",
  "jiff",
+ "lanrurugi-anchoring",
  "lanrurugi-backup",
  "lanrurugi-bench",
  "lanrurugi-book",

@@ -1097,13 +1097,22 @@ async fn add_toc_entry(
             archive.toc.push(TocEntry {
                 page,
                 name: title.clone(),
+                anchor: None,
             });
             archive.toc.sort_by_key(|t| t.page);
         })
         .await;
     match updated {
         Ok(None) => not_found("update_toc", format!("{id} does not exist.")),
-        Ok(Some(_)) => {
+        Ok(Some(archive)) => {
+            // Record which page this chapter is on, in the background, exactly like a bookmark or
+            // a stamp: a later revision can then put it back on the same page.
+            crate::page_relocate::anchor_later(
+                &state,
+                &archive,
+                page,
+                crate::page_relocate::AnchorTarget::Toc(title.clone()),
+            );
             let unchanged = replaced_at_page.as_deref() == Some(title.as_str())
                 && moved_from.is_none_or(|from| from == page);
             if !unchanged {

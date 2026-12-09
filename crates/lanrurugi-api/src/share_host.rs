@@ -232,6 +232,7 @@ impl ImportHost for AppState {
                             .map(|c| lanrurugi_core::entities::TocEntry {
                                 page: c.page,
                                 name: c.name.clone(),
+                                anchor: None,
                             })
                             .collect();
                     }

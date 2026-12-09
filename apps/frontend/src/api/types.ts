@@ -9,6 +9,9 @@ export interface TocEntry {
   /** `true` for auto-generated archive-boundary markers in Tankoubon mode — not real ToC
    *  data, not editable or deletable. */
   synthetic?: boolean
+  /** Page identity recorded when the entry was added, used to follow the chapter across a
+   *  revision update. Read-only for the UI. */
+  anchor?: { name: string; size?: number; sha1?: string; phash?: string }
 }
 
 export interface ArchiveMetadata {

@@ -352,12 +352,12 @@ impl ArchiveRepository {
             ("progress", Some(archive.lastreadpage.to_string())),
             ("furthest_page", Some(archive.furthest_page.to_string())),
             ("lastreadtime", Some(archive.lastreadtime.to_string())),
+            // An array since 031's anchor work: the legacy map could not carry a page's identity,
+            // so every chapter lost its anchor on the way to Redis. The reader still accepts the
+            // map, and legacy's own exported backups keep that shape.
             (
                 "toc",
-                Some(json(
-                    "toc",
-                    serde_json::to_string(&toc_to_legacy_map(&archive.toc)),
-                )?),
+                Some(json("toc", serde_json::to_string(&archive.toc))?),
             ),
             (
                 "stamps",
@@ -962,10 +962,12 @@ pub fn unreadable_tags(raw: &str) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with('[')
 }
 
-fn toc_to_legacy_map(toc: &[TocEntry]) -> std::collections::BTreeMap<String, String> {
-    toc.iter()
-        .map(|e| (e.page.to_string(), e.name.clone()))
-        .collect()
+/// The stored ToC: entries with anchors (the current array form), or legacy's `{page: name}` map.
+fn toc_from_stored(raw: &str) -> Vec<TocEntry> {
+    if let Ok(entries) = serde_json::from_str::<Vec<TocEntry>>(raw) {
+        return entries;
+    }
+    toc_from_legacy_json(raw)
 }
 
 fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
@@ -974,7 +976,13 @@ fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
     };
     let mut entries: Vec<TocEntry> = map
         .into_iter()
-        .filter_map(|(page, name)| page.parse().ok().map(|page| TocEntry { page, name }))
+        .filter_map(|(page, name)| {
+            page.parse().ok().map(|page| TocEntry {
+                page,
+                name,
+                anchor: None,
+            })
+        })
         .collect();
     entries.sort_by_key(|e| e.page);
     entries
@@ -1031,7 +1039,7 @@ fn archive_from_fields(
         thumbhash: fields.remove("thumbhash"),
         toc: fields
             .get("toc")
-            .map(|raw| toc_from_legacy_json(raw))
+            .map(|raw| toc_from_stored(raw))
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
@@ -1969,6 +1977,7 @@ mod tests {
             toc: vec![TocEntry {
                 page: 1,
                 name: "Chapter 1".to_string(),
+                anchor: None,
             }],
             stamp_ids: vec![],
             heal_failed_at: Some(1_700_000_500),

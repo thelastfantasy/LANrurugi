@@ -401,6 +401,88 @@ mod tests {
         assert_eq!(marker_after_removal(50, 101, 60, 1), 50);
     }
 
+    /// Membership changes happen on the grouping only: a member's own bookmarks, chapters and
+    /// stamps (and the anchors that let relocation find them again) must survive another member
+    /// being recycled and re-added.
+    #[tokio::test]
+    async fn another_members_marks_and_chapters_survive_a_membership_change() {
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let a = archive(&"3032".repeat(10), 10);
+        let mut b = archive(&"3033".repeat(10), 10);
+        let anchor = lanrurugi_core::entities::PageIdentity {
+            name: "0003.jpg".into(),
+            size: Some(7),
+            sha1: Some("ab".repeat(20)),
+            phash: Some(format!("{}/{}", "cd".repeat(8), "ef".repeat(8))),
+        };
+        b.toc = vec![lanrurugi_core::entities::TocEntry {
+            page: 3,
+            name: "characters1".into(),
+            anchor: Some(anchor.clone()),
+        }];
+        state.repos.archives.create_or_replace(&a).await.unwrap();
+        state.repos.archives.create_or_replace(&b).await.unwrap();
+        state
+            .bookmarks
+            .put(b.id.as_str(), 3, 111, Some("mark"), Some(&anchor))
+            .await
+            .unwrap();
+        let stamp = state
+            .repos
+            .stamps
+            .create(
+                &b.id,
+                3,
+                "data:image/png;base64,x",
+                "0 0",
+                "fa-star",
+                "0 0 10 10",
+                5,
+            )
+            .await
+            .unwrap();
+        let tank_id = TankId("TANK_3020000005".to_string());
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 0, &[&a, &b]))
+            .await
+            .unwrap();
+
+        // First member removed, then put back: B is untouched either way.
+        state.repos.archives.delete(&a.id).await.unwrap();
+        super::after_recycle(&state, &a).await;
+        state.repos.archives.create_or_replace(&a).await.unwrap();
+        let mut g = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        g.archives = vec![a.id.clone(), b.id.clone()];
+        state.repos.groupings.create_or_replace(&g).await.unwrap();
+
+        let now = state.repos.archives.get(&b.id).await.unwrap().unwrap();
+        assert_eq!(now.toc, b.toc);
+        let bookmarks = state
+            .bookmarks
+            .list_for_archive(b.id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].page, 3);
+        assert_eq!(bookmarks[0].anchor.as_ref(), Some(&anchor));
+        assert!(state.repos.stamps.get(&stamp).await.unwrap().is_some());
+
+        state
+            .bookmarks
+            .remove_all_for_archive(b.id.as_str())
+            .await
+            .unwrap();
+        let _ = state.repos.stamps.delete(&stamp).await;
+        let _ = state.repos.groupings.delete(&tank_id).await;
+        for a in [&a, &b] {
+            let _ = state.repos.archives.delete(&a.id).await;
+        }
+    }
+
     #[test]
     fn a_newer_revision_takes_its_predecessor_s_slot_chapter_and_cover() {
         let (a, b, c) = (archive("a", 5), archive("b", 5), archive("c", 5));

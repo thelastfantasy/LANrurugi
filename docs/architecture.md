@@ -89,6 +89,7 @@ flowchart LR
 | `lanrurugi-plugin-converter` | 把 LANraragi 的 Perl 插件转成 TS 插件的工具 |
 | `lanrurugi-book` / `-book-worker` | 电子书（PDF/EPUB/MOBI/DjVu/FB2/TXT）：客户端与渲染子进程 |
 | `lanrurugi-imgcompare` | 页面感知哈希、两档案逐页对齐（重复档案比较） |
+| `lanrurugi-anchoring` | 页面特征定位：书签、图章、目录条目在版本更新后的四级重定位（内容 → 图片 → 名字 → 页数不变时的页码） |
 | `lanrurugi-recommend` / `-embed-ipc` / `-embed-worker` | 阅读推荐：本地向量 + LLM 精排 |
 | `lanrurugi-ocr` / `-inpaint` / `-translate` / `-fontcache` / `-gpu-ipc` / `-gpu-worker` | 漫画翻译（004/012） |
 | `lanrurugi-llm` | 所有模型调用的统一入口（`CallSpec`：超时、重试、用量记录） |
@@ -234,13 +235,16 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
 `progress_pages` / `replaced_at` / `origin` 不会清掉已有值，`progress` / `furthest_page` 等阅读字段只在原来没有值时写入。详见 `docs/dev/data-writes.md`。
 
-### 4.2 书签与图章（031）
+### 4.2 书签、图章与目录（031/035）
 
 - **书签**：`LANRURUGI_BOOKMARKS`（db2）的一个字段，`<档案ID>:<页>` →
   `{"at":<秒>,"name"?:"…","anchor"?:{页身份}}`。只能经 `BookmarksRepository` 里那一个 Lua 脚本读改写，
   跨进程原子。
 - **图章**：`STAMPS_<页>_<毫秒>` Hash（db0），字段 `content` / `position` / `icon` / `rect` /
   `archive_id`，另有可缺的 `anchor`。页号在键名里，档案记录的 `stamps` 列出它拥有的图章。
+- **目录**：档案记录的 `toc` 是一个条目数组（035 起；此前是 legacy 的 `{页: 名字}` 映射，读取时两种都认，
+  写入时自然是数组），每条 `{page, name, anchor?}`。锚点在添加/移动章节时后台补上，版本更新时与书签、
+  图章走同一套重定位（`lanrurugi_anchoring::relocate`），跟着内容走的条目会带着新页号和新锚点写回。
 - **页身份**（`lanrurugi_core::entities::PageIdentity`）：`name`（条目名）、`size`（字节数）、
   `sha1`、`phash`（图片特征：静图 `<原哈希>/<裁白边并均衡后的哈希>` 各 16 位十六进制，比较取两者中较近的；
   034 之前记下的只有原哈希，照样可比；动图 `a<帧数>:<4 个抽样帧哈希>`）。

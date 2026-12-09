@@ -21,6 +21,7 @@ tarpc.workspace = true
 lanrurugi-llm.workspace = true
 lanrurugi-backup.workspace = true
 lanrurugi-scanner.workspace = true
+lanrurugi-anchoring.workspace = true
 lanrurugi-book.workspace = true
 lanrurugi-plugin.workspace = true
 lanrurugi-bench.workspace = true
