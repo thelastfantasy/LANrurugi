@@ -20,6 +20,11 @@ use crate::AppState;
 const SCAN_MARKER_KEY: &str = "LANRURUGI_DUP_SCAN_RUNNING";
 /// How many archives the last scan could not compare because they have no thumbnail yet.
 const NO_COVER_KEY: &str = "LANRURUGI_DUP_NO_COVER";
+
+/// When a scan last ran to completion, whether or not it stored any group. The groups' own
+/// `built_at` cannot answer that: a library with no duplicates stores no group, and the page
+/// would keep saying it had never been scanned.
+const SCANNED_AT_KEY: &str = "LANRURUGI_DUP_SCANNED_AT";
 /// A scan that keeps dying (say, the process runs out of memory mid-scan) is not restarted forever.
 const MAX_RESUME_ATTEMPTS: u32 = 2;
 /// A leftover patch temp file is only removed once it is this old, so a write in flight is safe.
@@ -195,7 +200,10 @@ async fn start_scan_attempt(
             clear_marker(&state).await;
         }
         match result {
-            Ok(found) => state.jobs.finish(&job, found).await,
+            Ok(found) => {
+                super::scan::mark_scanned(&state).await;
+                state.jobs.finish(&job, found).await
+            }
             Err(_) if restore_stopped.load(std::sync::atomic::Ordering::Relaxed) => {
                 state
                     .jobs
@@ -285,6 +293,28 @@ async fn clear_marker(state: &AppState) {
     if let Ok(mut conn) = state.redis.config.get().await {
         let _: Result<(), _> = conn.del(SCAN_MARKER_KEY).await;
     }
+}
+
+/// Marks a finished scan. Written even when the scan stores no group.
+pub(crate) async fn mark_scanned(state: &AppState) {
+    if let Ok(mut conn) = state.redis.config.get().await {
+        let _: Result<(), _> = conn
+            .set(SCANNED_AT_KEY, lanrurugi_core::clock::now_secs())
+            .await;
+    }
+}
+
+/// The load time of the last finished scan, falling back to the stored groups' `built_at` for
+/// tables written before the timestamp existed.
+pub(crate) async fn scanned_at(state: &AppState, fallback: i64) -> i64 {
+    let Ok(mut conn) = state.redis.config.get().await else {
+        return fallback;
+    };
+    conn.get::<_, Option<i64>>(SCANNED_AT_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(fallback)
 }
 
 pub async fn store_no_cover(ctx: &crate::job_worker::JobContext, count: usize) {

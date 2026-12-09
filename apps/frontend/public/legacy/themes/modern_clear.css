@@ -1896,3 +1896,15 @@ div.gt.tag-manual:hover {
   background: #ed2553;
   opacity: 0.22;
 }
+
+/* Duplicate-review cover placeholder, shown until the real thumbnail's bytes arrive. Theme-aware
+   by design: `Duplicates.tsx`'s `CoverImage` renders this box so a still-loading row doesn't look
+   like a broken cover, and the sweeping highlight is the theme's own light/dark direction.
+   Appended (not edited into legacy rules) — legacy has no such state. */
+.dup-cover-skeleton {
+    background-color: #E1E7E9;
+}
+
+.dup-cover-skeleton::after {
+    background-image: linear-gradient(100deg, transparent 25%, rgba(0, 0, 0, 0.05) 50%, transparent 75%);
+}

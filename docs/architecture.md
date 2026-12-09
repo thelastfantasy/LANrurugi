@@ -148,16 +148,17 @@ flowchart LR
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
 | `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
 | `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
-| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引 | `storage::activity` |
+| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期取 `LANRURUGI_ACTIVITY_RETENTION_SECS`，缺失时按 30 天，`serve` 启动时分批清理过期项（先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除）；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
-| `LANRURUGI_RECOMMEND_*` | 2 | String | 推荐向量与 Top-N 缓存 | `api::recommend*` |
+| `LANRURUGI_RECOMMEND_VECTOR_<档案ID>` | 2 | String | 推荐向量：标题的原始 `f32` 小端字节（384 维 = 1536 B）+ 标题字节，供推荐请求全库排序；不再有每档案 Top-N 表（每本 150 条曾占 83 MiB，而请求本来就要重算，见 5.11 例外） | `api::recommend*` |
 | `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
 | `LANRURUGI_READSTAT:<档案ID>` / `…:<YYYY-MM-DD>` | 2 | Hash | 阅读统计（035）：按读者（`s:<登录设备>` / `t:<令牌>` / `g:<访客编号>` / `g:other`）的打开次数 `v:` 与停留毫秒 `a:`，按页的进入次数 `p:` 与停留 `d:`；全部时间一份不过期，按设置时区的日期一份 35 天过期。每档案最多区分 50 个访客；只经 `POST /archives/{id}/read-events` 写，不碰进度 | `storage::read_stats`、`api::read_stats` |
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
 
 **一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_034`、
-`LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`。格式变更的做法见 5.11。
+`LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`、
+`LANRURUGI_RECOMMEND_TOPN_DROPPED`。格式变更的做法见 5.11。
 
 ### 3.3 文件系统布局
 
@@ -526,6 +527,10 @@ flowchart LR
 
 例：033 升级（`lanrurugi-server/src/upgrade_033.rs`：逗号标签 → JSON、031 之前的书签、LANraragi 算法的档案 ID、
 只为兼容存在的键；完成后写 `LANRURUGI_UPGRADE_033`）、诊断库修复（`DiagnosticsRepo::repair_once`）。
+
+例外：**纯派生缓存**（全部内容可由配置与库重算）不写快照，转换时无法解析的单个键直接丢弃，由后台补算重建；
+旧版本读到不认识的格式只会当作缓存未命中重算，恢复快照没有意义。例：旧版本的推荐 Top-N 表
+（`recommend_cache::drop_topn_lists` 启动时整体 `UNLINK`，完成后写 `LANRURUGI_RECOMMEND_TOPN_DROPPED`）。
 
 ---
 

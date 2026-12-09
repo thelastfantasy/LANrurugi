@@ -125,6 +125,9 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
                 if let Err(e) = state.repos.groupings.delete(&tank_id).await {
                     tracing::warn!(tank = %tank_id, error = %e, "failed to delete a tank whose only member was deleted");
                 }
+                // `sync_tank_membership` deliberately keeps an empty tank's own id grouped, so an
+                // outright delete has to take its title and summary index entries too.
+                forget_tank_in_index(state, &g).await;
             }
             Ok(_) => {}
             Err(e) => {
@@ -211,6 +214,39 @@ fn marker_after_removal(progress: u32, start: u32, pagecount: u32, index: usize)
         }
     } else {
         progress
+    }
+}
+
+/// Removes a tank's own entries from the search index when its record is gone for good. The
+/// membership sync leaves the tank id alone on purpose, so skipping this leaves a ghost the
+/// grouped search counts but cannot resolve.
+async fn forget_tank_in_index(state: &AppState, grouping: &Grouping) {
+    let index = &state.redis.search;
+    let id = grouping.tankid.to_string();
+    if let Err(e) = lanrurugi_search::indexer::remove_tank_from_index(index, &id).await {
+        tracing::warn!(tank = %id, error = %e, "failed to remove a deleted tank from the grouped search index");
+    }
+    if !grouping.summary.is_empty()
+        && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
+            index,
+            &state.equivalence,
+            &id,
+            &grouping.summary,
+        )
+        .await
+    {
+        tracing::warn!(tank = %id, error = %e, "failed to remove a deleted tank's summary from the search index");
+    }
+    if !grouping.name.is_empty()
+        && let Err(e) = lanrurugi_search::indexer::remove_title_index(
+            index,
+            &state.equivalence,
+            &id,
+            &grouping.name,
+        )
+        .await
+    {
+        tracing::warn!(tank = %id, error = %e, "failed to remove a deleted tank's title from the search index");
     }
 }
 

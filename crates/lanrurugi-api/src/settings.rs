@@ -748,12 +748,10 @@ const STRING_FIELDS: &[(&str, &str)] = &[
     // regardless of whether it was ever opened). Consumed by `archives::effective_isnew` (badge
     // display) and `lanrurugi_search::engine`'s `newonly` filter so both stay consistent.
     ("newbadgemode", "until_opened"),
-    // Reader recommendation-cache precision (`low`/`medium`/`high` — see
-    // `recommend_precompute::RecommendPrecision`) — how many candidates
-    // `recommend_precompute.rs`'s background rebuild keeps per archive's cached Top-N similar-
-    // archive list. Changing this bumps `LANRURUGI_RECOMMEND_META`'s `rebuild_generation` and
-    // queues a full rebuild job (see the side-effect branch in `put_settings` below) since a
-    // tier change can't be applied retroactively by the incremental one-way backfill alone.
+    // How many of the similarity-ranked archives a recommendation request hydrates and hands to
+    // the rerank (`recommend::RecommendPrecision::candidate_pool`): `low` 150, `medium` 300,
+    // `high` 600, floored at `recommend_llm::PREFILTER_COUNT`. Nothing is persisted per archive,
+    // so changing it takes effect on the next request and needs no rebuild.
     ("recommendprecision", "medium"),
     // specs/028 follow-up: the scheduled snapshots — a JSON array of
     // `{id, label, enabled, preset, cron}`, each cron a crontab expression
@@ -1544,21 +1542,6 @@ async fn put_settings(
         .map(|v| v != "0")
         .unwrap_or(true);
 
-    // Same "captured before the write loop" pattern as `enablewebp` above — a tier change can't
-    // be applied retroactively by `precompute_one`'s incremental one-way backfill (it only ever
-    // widens/narrows the *one* archive it's called for), so it needs its own full rebuild,
-    // exactly like flipping `enablewebp` needs a full thumbnail regen rather than only affecting
-    // thumbnails generated from here on.
-    let new_recommend_precision = fields
-        .get("recommendprecision")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string());
-    let previous_recommend_precision: Option<String> = conn
-        .hget(CONFIG_KEY, "recommendprecision")
-        .await
-        .ok()
-        .flatten();
-
     // Same "captured before the write loop" pattern again — `artist_backfill.rs`'s per-archive
     // ingest hook only ever reaches archives ingested *after* an LLM key exists; a key added days
     // into using the app leaves every already-ingested archive permanently unbackfilled unless
@@ -1703,33 +1686,6 @@ async fn put_settings(
     let jxlthumbpages_changed = new_jxlthumbpages.is_some_and(|v| v != previous_jxlthumbpages);
     if enablewebp_changed || jxlthumbpages_changed {
         crate::archives::spawn_regen_thumbnails_job(&state, true).await;
-    }
-
-    if new_recommend_precision.is_some_and(|v| Some(&v) != previous_recommend_precision.as_ref()) {
-        // Avoid double-queueing if a rebuild (from this same tier change, or a still-running
-        // first-time backfill) is already in flight — matches the "check `by_name` before
-        // spawning" guard `duplicates.rs`'s own job-creation callers use elsewhere.
-        let already_running = state
-            .jobs
-            .by_name("recommend_precompute")
-            .await
-            .iter()
-            .any(|j| {
-                matches!(
-                    j.state,
-                    lanrurugi_core::jobs::JobState::Queued | lanrurugi_core::jobs::JobState::Active
-                )
-            });
-        if !already_running {
-            if let Err(e) = state.recommend_cache.bump_rebuild_generation().await {
-                tracing::warn!(error = %e, "failed to bump recommend-cache rebuild generation");
-            }
-            crate::recommend_precompute::spawn_full_precompute_job(
-                &state,
-                "precision tier changed",
-            )
-            .await;
-        }
     }
 
     if !had_llm_api_key_before && new_llm_api_key.is_some_and(|k| !k.trim().is_empty()) {

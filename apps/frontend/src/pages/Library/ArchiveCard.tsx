@@ -227,7 +227,23 @@ export function ArchiveCard({
           {!thumbLoaded && !thumbFailed && (
             <>
               <img style={{ position: "relative" }} src="/legacy/img/wait_warmly.jpg" alt="" />
-              <i className="fa fa-4x fa-cog fa-spin ttspinner" aria-hidden="true"></i>
+              {/* Legacy `.ttspinner` is a fixed `top: -162px` tuned for the old thumbnail size, so
+                  it drifts off-centre as the card resizes. Centre it over the whole thumbnail box
+                  instead: the wrapper is flex because `fa-spin` animates `transform`, which would
+                  override a translate on the icon itself. */}
+              <span
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  pointerEvents: "none",
+                }}
+              >
+                <i className="fa fa-4x fa-cog fa-spin" />
+              </span>
             </>
           )}
           <img

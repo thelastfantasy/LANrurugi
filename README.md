@@ -56,8 +56,9 @@ docker run -d --name lanrurugi -p 3000:3000 \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```
 
-两个挂载点：书库，和一个 `data` 目录（缩略图、缓存、Redis 数据库、模型、日志都在里面）。不设
-`LANRURUGI_DATA_DIR` 时仍然按原来的单条路径（`/home/koyomi/lanrurugi/{thumb,cache,database}`、`/log`）走；
+两个挂载点：书库，和一个 `data` 目录（缩略图、缓存、Redis 数据库、模型、日志、活动记录归档都在里面）。
+设了 `LANRURUGI_DATA_DIR` 就以它为准，镜像里那几条单路径变量（`LANRURUGI_THUMB_DIR` 等）会被覆盖，
+不需要再手工清空；不设时仍按原来的单条路径（`/home/koyomi/lanrurugi/{thumb,cache,database}`、`/log`）走；
 其中 `cache`（页面指纹等可重建的数据）是 beta.15 新增的，老部署请在 compose 里补一行挂载，不挂也能用，只是重建容器后要重新生成。
 
 打开 `http://<服务器地址>:3000`。镜像自带 Redis，不需要额外的数据库容器；更完整的 compose（含 NAS 面板、

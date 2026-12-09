@@ -1052,6 +1052,7 @@ pub struct TocParams {
 async fn add_toc_entry(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<TocParams>,
 ) -> Response {
     if id.0.starts_with("TANK_") {
@@ -1065,6 +1066,24 @@ async fn add_toc_entry(
         return error(StatusCode::BAD_REQUEST, "update_toc", "title is required.");
     };
     let page = params.page;
+    // Snapshot what the write is about to change before touching the record: the activity entry
+    // must name the marker and the page it came from, and a unique code moving pages is one
+    // update, not a remove plus an add (see `ARCHIVE_TOC_UPDATE`).
+    let before_archive = state.repos.archives.get(&id).await.ok().flatten();
+    let label = before_archive.as_ref().map(|a| a.title.clone());
+    let replaced_at_page = before_archive
+        .as_ref()
+        .and_then(|a| a.toc.iter().find(|t| t.page == page))
+        .map(|t| t.name.clone());
+    let moved_from = if lanrurugi_core::toc_codes::is_unique(&title) {
+        before_archive
+            .as_ref()
+            .and_then(|a| a.toc.iter().find(|t| t.name == title))
+            .map(|t| t.page)
+    } else {
+        None
+    };
+
     let updated = state
         .repos
         .archives
@@ -1075,19 +1094,56 @@ async fn add_toc_entry(
             if lanrurugi_core::toc_codes::is_unique(&title) {
                 archive.toc.retain(|t| t.name != title);
             }
-            archive.toc.push(TocEntry { page, name: title });
+            archive.toc.push(TocEntry {
+                page,
+                name: title.clone(),
+            });
             archive.toc.sort_by_key(|t| t.page);
         })
         .await;
     match updated {
         Ok(None) => not_found("update_toc", format!("{id} does not exist.")),
-        Ok(Some(_)) => ok(
-            "update_toc",
-            [(
-                "successMessage",
-                json!(format!("Added ToC entry for page {}.", params.page)),
-            )],
-        ),
+        Ok(Some(_)) => {
+            let unchanged = replaced_at_page.as_deref() == Some(title.as_str())
+                && moved_from.is_none_or(|from| from == page);
+            if !unchanged {
+                let action = if moved_from.is_some() || replaced_at_page.is_some() {
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_UPDATE
+                } else {
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_ADD
+                };
+                // A move names the marker that moved, from its old page; a same-page replace
+                // names the marker it displaced. Never mix the two into one misleading pair.
+                let before = moved_from
+                    .map(|from| json!({ "page": from, "name": title }))
+                    .or_else(|| {
+                        replaced_at_page
+                            .as_ref()
+                            .map(|prev| json!({ "page": page, "name": prev }))
+                    });
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    action,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(id.to_string()),
+                        label,
+                        kind: Some("archive".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    before,
+                    Some(json!({ "page": page, "name": title })),
+                )
+                .await;
+            }
+            ok(
+                "update_toc",
+                [(
+                    "successMessage",
+                    json!(format!("Added ToC entry for page {}.", params.page)),
+                )],
+            )
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "update_toc",
@@ -1104,6 +1160,7 @@ pub struct TocDeleteParams {
 async fn remove_toc_entry(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<TocDeleteParams>,
 ) -> Response {
     if id.0.starts_with("TANK_") {
@@ -1114,6 +1171,12 @@ async fn remove_toc_entry(
         );
     }
     let page = params.page;
+    let before_archive = state.repos.archives.get(&id).await.ok().flatten();
+    let label = before_archive.as_ref().map(|a| a.title.clone());
+    let removed = before_archive
+        .as_ref()
+        .and_then(|a| a.toc.iter().find(|t| t.page == page))
+        .cloned();
     match state
         .repos
         .archives
@@ -1121,13 +1184,31 @@ async fn remove_toc_entry(
         .await
     {
         Ok(None) => not_found("remove_toc", format!("{id} does not exist.")),
-        Ok(Some(_)) => ok(
-            "remove_toc",
-            [(
-                "successMessage",
-                json!(format!("Removed ToC entry for page {}.", params.page)),
-            )],
-        ),
+        Ok(Some(_)) => {
+            if let Some(entry) = removed {
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_REMOVE,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(id.to_string()),
+                        label,
+                        kind: Some("archive".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    Some(json!({ "page": entry.page, "name": entry.name })),
+                    None,
+                )
+                .await;
+            }
+            ok(
+                "remove_toc",
+                [(
+                    "successMessage",
+                    json!(format!("Removed ToC entry for page {}.", params.page)),
+                )],
+            )
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "remove_toc",

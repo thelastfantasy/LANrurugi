@@ -547,12 +547,17 @@ export function PageGridCell({
         </div>
       )}
       {quickAddAt && (
-        <QuickAddTocPopover
-          anchor={quickAddAt}
-          onPick={(title) => onQuickAddToc(page, title)}
-          onRemove={tocHere && onRemoveToc ? () => onRemoveToc(tocHere) : undefined}
-          onClose={() => setQuickAddAt(null)}
-        />
+        // Portalled to body, but React still bubbles its clicks through this component tree, so
+        // anything in the menu that isn't a preset row would otherwise land on the cell's own
+        // `onClick` and jump pages. Covers the header, separators and the numbered rows' padding.
+        <div style={{ display: "contents" }} onClick={stopCellClick} onContextMenu={stopCellClick}>
+          <QuickAddTocPopover
+            anchor={quickAddAt}
+            onPick={(title) => onQuickAddToc(page, title)}
+            onRemove={tocHere && onRemoveToc ? () => onRemoveToc(tocHere) : undefined}
+            onClose={() => setQuickAddAt(null)}
+          />
+        </div>
       )}
     </div>
   )

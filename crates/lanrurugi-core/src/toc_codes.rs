@@ -92,6 +92,7 @@ mod tests {
                 && is_unique("C3")
                 && is_unique("omake12")
                 && is_unique("kakioroshi1")
+                && is_unique("characters3")
         );
         assert!(is_code("omake") && !is_unique("omake"));
         assert!(is_code("color") && !is_unique("color"));

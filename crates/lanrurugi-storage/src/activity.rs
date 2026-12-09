@@ -29,6 +29,8 @@ pub enum ActivityStorageError {
     Json(String, #[source] serde_json::Error),
     #[error("malformed cursor {0:?}")]
     Cursor(String),
+    #[error("activity archive: {0}")]
+    Archive(String),
 }
 
 type Result<T> = std::result::Result<T, ActivityStorageError>;
@@ -65,6 +67,14 @@ pub mod action_types {
     /// `metadata.json` is exactly what broke, so this entry is the only surviving provenance.
     pub const ARCHIVE_PATCH_UNREADABLE: &str = "archive.patch_unreadable";
     pub const ARCHIVE_THUMB_REGEN: &str = "archive.thumb_regen";
+    /// Quick-add preset wrote a chapter marker: a new marker at a page (`before` absent), or one
+    /// already there replaced. Moving a unique code (`characters2`) from one page to another is
+    /// this same action with both `before` and `after` pages — never a remove plus an add.
+    pub const ARCHIVE_TOC_ADD: &str = "archive.toc_add";
+    /// A chapter marker changed page, or was replaced by another marker at the same page.
+    pub const ARCHIVE_TOC_UPDATE: &str = "archive.toc_update";
+    /// A chapter marker was removed.
+    pub const ARCHIVE_TOC_REMOVE: &str = "archive.toc_remove";
     pub const ARCHIVE_UPLOAD: &str = "archive.upload";
     /// 019 recycle bin: an archive was moved into the bin (the user-visible delete).
     pub const ARCHIVE_RECYCLE: &str = "archive.recycle";
@@ -451,6 +461,45 @@ pub struct ActivityEntry {
     pub caused_by: Option<CausedBy>,
 }
 
+/// What one retention sweep archived and removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionSweep {
+    pub archived: u64,
+    pub pruned: u64,
+}
+
+/// Appends `entries` to one `activity-YYYY-MM.jsonl.gz` per UTC month, creating the directory on
+/// first use. Blocking IO, called through `spawn_blocking`.
+fn append_archive(dir: &std::path::Path, entries: &[(i64, String)]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut by_month: std::collections::BTreeMap<String, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for (timestamp, stored) in entries {
+        let month = jiff::Timestamp::from_second(*timestamp)
+            .map(|at| at.strftime("%Y-%m").to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        by_month.entry(month).or_default().push(stored.as_str());
+    }
+    for (month, lines) in by_month {
+        let path = dir.join(format!("activity-{month}.jsonl.gz"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        for line in lines {
+            encoder.write_all(line.as_bytes())?;
+            encoder.write_all(b"\n")?;
+        }
+        encoder.finish()?;
+    }
+    Ok(())
+}
+
 fn entry_key(id: &str) -> String {
     format!("LANRURUGI_ACTIVITY_{id}")
 }
@@ -608,6 +657,190 @@ impl ActivityRepository {
             }
         }
         Ok(())
+    }
+
+    /// How long a record stays when nothing has configured a window: long enough to answer
+    /// "who did what lately", short enough that a home server's log does not grow forever
+    /// (~1,000 records/day at 1.5 KB each is 500 MB/year).
+    pub const DEFAULT_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
+
+    /// Deletes every record older than the configured window (default
+    /// [`DEFAULT_RETENTION_SECS`]), including its index members. [`append`](Self::append)'s TTL
+    /// only reaches the primary key — the shared zsets cannot expire a single member — so without
+    /// this sweep every index would keep pointing at expired records, which `list_page` then has
+    /// to skip one by one. Batched so one call never blocks Redis for long.
+    pub async fn prune_expired(&self) -> Result<u64> {
+        let secs = self
+            .retention_secs()
+            .await?
+            .unwrap_or(Self::DEFAULT_RETENTION_SECS);
+        if secs <= 0 {
+            return Ok(0);
+        }
+        let cutoff = lanrurugi_core::clock::now_secs() as i64 - secs;
+        let mut total = 0u64;
+        loop {
+            let mut conn = self.pool.get().await?;
+            let ids: Vec<String> = conn
+                .zrangebyscore_limit(ORDER_KEY, "-inf", cutoff, 0, 500)
+                .await?;
+            if ids.is_empty() {
+                break;
+            }
+            total += delete_records(&mut conn, &ids).await?;
+        }
+        Ok(total)
+    }
+
+    /// Prunes expired entries, first appending them to a gzipped JSONL archive under
+    /// `archive_dir` (one file per UTC month, `activity-YYYY-MM.jsonl.gz`). Gzip members
+    /// concatenate, so a later sweep appends rather than rewriting the month's file, and
+    /// `MultiGzDecoder` reads the result as one stream. Archiving failure aborts the sweep before
+    /// anything is deleted: the in-memory copy may be expendable, the only copy is not.
+    pub async fn sweep_expired(
+        &self,
+        archive_dir: Option<&std::path::Path>,
+    ) -> Result<RetentionSweep> {
+        let secs = self
+            .retention_secs()
+            .await?
+            .unwrap_or(Self::DEFAULT_RETENTION_SECS);
+        if secs <= 0 {
+            return Ok(RetentionSweep::default());
+        }
+        let cutoff = lanrurugi_core::clock::now_secs() as i64 - secs;
+        let mut sweep = RetentionSweep::default();
+        loop {
+            let mut conn = self.pool.get().await?;
+            let ids: Vec<String> = conn
+                .zrangebyscore_limit(ORDER_KEY, "-inf", cutoff, 0, 500)
+                .await?;
+            if ids.is_empty() {
+                break;
+            }
+            if let Some(dir) = archive_dir {
+                let keys: Vec<String> = ids.iter().map(|id| entry_key(id)).collect();
+                let raw: Vec<Option<String>> = conn.mget(keys).await?;
+                let entries: Vec<(i64, String)> = raw
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|stored| {
+                        let entry: ActivityEntry = serde_json::from_str(&stored).ok()?;
+                        Some((entry.timestamp, stored))
+                    })
+                    .collect();
+                let dir = dir.to_path_buf();
+                let count = entries.len() as u64;
+                tokio::task::spawn_blocking(move || append_archive(&dir, &entries))
+                    .await
+                    .map_err(|e| ActivityStorageError::Archive(e.to_string()))?
+                    .map_err(|e| ActivityStorageError::Archive(e.to_string()))?;
+                sweep.archived += count;
+            }
+            sweep.pruned += delete_records(&mut conn, &ids).await?;
+        }
+        Ok(sweep)
+    }
+
+    /// Drops the per-file records a bulk library scan used to write: one `archive.ingest` per
+    /// catalogued file (`after.source == "scanner"`) and the `metadata_plugin.autorun` record that
+    /// linked back to it. On a 12k library that pair was ~22k of ~36k records. Uploads and
+    /// downloads write their own ingest record with the real path/source, so no arrival is lost.
+    /// Runs once (marker), because scanning every record is not free.
+    pub async fn drop_scanner_ingest_noise(&self) -> Result<u64> {
+        const DONE: &str = "LANRURUGI_ACTIVITY_SCANNER_CLEANED";
+        {
+            let mut conn = self.pool.get().await?;
+            let done: bool = conn.exists(DONE).await?;
+            if done {
+                return Ok(0);
+            }
+        }
+
+        // Pass 1: which ingest entries came from the scanner. Pass 2: the autorun records that
+        // name one of them in `caused_by`.
+        let mut scanner_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut doomed: Vec<String> = Vec::new();
+        let mut cursor = "0".to_string();
+        loop {
+            let mut conn = self.pool.get().await?;
+            let (next, keys): (String, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
+                .arg(&cursor)
+                .arg("MATCH")
+                .arg("LANRURUGI_ACTIVITY_*")
+                .arg("COUNT")
+                .arg(500)
+                .query_async(&mut *conn)
+                .await?;
+            cursor = next;
+            let record_keys: Vec<&String> = keys
+                .iter()
+                .filter(|k| {
+                    !k.starts_with("LANRURUGI_ACTIVITY_BY_")
+                        && !k.starts_with("LANRURUGI_ACTIVITY_KNOWN")
+                        // A `list_page` query's short-lived zsets: `MGET` on one is a WRONGTYPE
+                        // error, not a missing record.
+                        && !k.starts_with("LANRURUGI_ACTIVITY_TMP_")
+                        && k.as_str() != ORDER_KEY
+                        && k.as_str() != RETENTION_SECS_KEY
+                        && k.as_str() != DONE
+                })
+                .collect();
+            if record_keys.is_empty() {
+                if cursor == "0" {
+                    break;
+                }
+                continue;
+            }
+            let owned: Vec<String> = record_keys.iter().map(|k| (*k).clone()).collect();
+            let raws: Vec<Option<String>> = conn.mget(&owned).await?;
+            for raw in raws.into_iter().flatten() {
+                let Ok(entry) = serde_json::from_str::<ActivityEntry>(&raw) else {
+                    continue;
+                };
+                match entry.action_type.as_str() {
+                    action_types::ARCHIVE_INGEST
+                        if entry
+                            .after
+                            .as_ref()
+                            .and_then(|a| a.get("source"))
+                            .and_then(|v| v.as_str())
+                            == Some("scanner") =>
+                    {
+                        scanner_ids.insert(entry.id.clone());
+                        doomed.push(entry.id);
+                    }
+                    action_types::METADATA_PLUGIN_AUTORUN => {
+                        if let Some(caused) = entry.caused_by.as_ref()
+                            && caused
+                                .source_entry_id
+                                .as_deref()
+                                .is_some_and(|id| scanner_ids.contains(id))
+                        {
+                            doomed.push(entry.id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if cursor == "0" {
+                break;
+            }
+        }
+        if doomed.is_empty() {
+            let mut conn = self.pool.get().await?;
+            let _: () = conn.set(DONE, lanrurugi_core::clock::now_secs()).await?;
+            return Ok(0);
+        }
+
+        let mut removed = 0u64;
+        for chunk in doomed.chunks(500) {
+            let mut conn = self.pool.get().await?;
+            removed += delete_records(&mut conn, chunk).await?;
+        }
+        let mut conn = self.pool.get().await?;
+        let _: () = conn.set(DONE, lanrurugi_core::clock::now_secs()).await?;
+        Ok(removed)
     }
 
     /// Writes `entry` plus every index it participates in. `ttl_secs` (from
@@ -1007,9 +1240,48 @@ impl ActivityRepository {
     }
 }
 
+/// Removes `ids`' records and every index member that names them, in one atomic pipeline.
+async fn delete_records(conn: &mut deadpool_redis::Connection, ids: &[String]) -> Result<u64> {
+    let keys: Vec<String> = ids.iter().map(|id| entry_key(id)).collect();
+    let raws: Vec<Option<String>> = conn.mget(&keys).await?;
+    let mut pipe = deadpool_redis::redis::pipe();
+    pipe.atomic();
+    for (id, raw) in ids.iter().zip(raws) {
+        pipe.zrem(ORDER_KEY, id).ignore();
+        pipe.del(entry_key(id)).ignore();
+        if let Some(raw) = raw
+            && let Ok(entry) = serde_json::from_str::<ActivityEntry>(&raw)
+        {
+            pipe.zrem(by_actor_key(&actor_index_key(&entry.actor)), id)
+                .ignore();
+            pipe.zrem(by_action_type_key(&entry.action_type), id)
+                .ignore();
+            pipe.zrem(by_outcome_key(outcome_index_key(&entry.outcome)), id)
+                .ignore();
+        }
+    }
+    let _: () = pipe.query_async(conn).await?;
+    Ok(ids.len() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_archive_appends_one_gzip_member_per_sweep() {
+        use std::io::Read as _;
+        let dir = tempfile::tempdir().unwrap();
+        let at = 1_700_000_000; // 2023-11-14, UTC
+        append_archive(dir.path(), &[(at, r#"{"id":"a"}"#.to_string())]).unwrap();
+        append_archive(dir.path(), &[(at, r#"{"id":"b"}"#.to_string())]).unwrap();
+        let path = dir.path().join("activity-2023-11.jsonl.gz");
+        let mut text = String::new();
+        flate2::read::MultiGzDecoder::new(std::fs::File::open(path).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "{\"id\":\"a\"}\n{\"id\":\"b\"}\n");
+    }
 
     async fn test_pool() -> Option<Pool> {
         crate::test_support::test_pool().await
@@ -1524,5 +1796,126 @@ mod tests {
 
         repo.set_retention_secs(None).await.unwrap();
         assert_eq!(repo.retention_secs().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn deleting_records_removes_the_record_and_every_index_member() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let _lock =
+            crate::test_support::RedisTestLock::acquire(&pool, "activity-delete-records").await;
+        let repo = ActivityRepository::new(pool.clone());
+        let now = lanrurugi_core::clock::now_secs() as i64;
+        let doomed = sample_entry(
+            "activity-doomed-delete",
+            now,
+            session_actor(),
+            "session.login",
+        );
+        let kept = sample_entry(
+            "activity-kept-delete",
+            now,
+            session_actor(),
+            "session.login",
+        );
+        repo.append(&doomed, None).await.unwrap();
+        repo.append(&kept, None).await.unwrap();
+
+        let mut conn = pool.get().await.unwrap();
+        assert_eq!(
+            delete_records(&mut conn, std::slice::from_ref(&doomed.id))
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(repo.get(&doomed.id).await.unwrap().is_none());
+        assert!(repo.get(&kept.id).await.unwrap().is_some());
+
+        // The shared indexes must forget the deleted id too, or `list_page` keeps crawling a
+        // dead member on every page.
+        let score: Option<i64> = conn
+            .zscore(by_action_type_key("session.login"), &doomed.id)
+            .await
+            .unwrap();
+        assert_eq!(score, None);
+        let kept_score: Option<i64> = conn
+            .zscore(by_action_type_key("session.login"), &kept.id)
+            .await
+            .unwrap();
+        assert_eq!(kept_score, Some(now));
+
+        delete_records(&mut conn, std::slice::from_ref(&kept.id))
+            .await
+            .unwrap();
+        _lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn the_scanner_noise_cleanup_drops_ingest_and_its_linked_autorun_only() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let _lock =
+            crate::test_support::RedisTestLock::acquire(&pool, "activity-scanner-cleanup").await;
+        let repo = ActivityRepository::new(pool.clone());
+        let now = lanrurugi_core::clock::now_secs() as i64;
+
+        let mut scanned = sample_entry(
+            "activity-scanned-noisy",
+            now,
+            session_actor(),
+            action_types::ARCHIVE_INGEST,
+        );
+        scanned.after = Some(serde_json::json!({ "source": "scanner" }));
+        let mut uploaded = sample_entry(
+            "activity-uploaded-keep",
+            now,
+            session_actor(),
+            action_types::ARCHIVE_INGEST,
+        );
+        uploaded.after = Some(serde_json::json!({ "source": "upload" }));
+        let mut linked = sample_entry(
+            "activity-autorun-noisy",
+            now,
+            session_actor(),
+            action_types::METADATA_PLUGIN_AUTORUN,
+        );
+        linked.caused_by = Some(CausedBy {
+            reason: "archive_ingest".to_string(),
+            source_entry_id: Some(scanned.id.clone()),
+            description: "Ran automatically after scanner ingestion".to_string(),
+        });
+
+        for entry in [&scanned, &uploaded, &linked] {
+            repo.append(entry, None).await.unwrap();
+        }
+        let mut conn = pool.get().await.unwrap();
+        let _: () = conn
+            .del("LANRURUGI_ACTIVITY_SCANNER_CLEANED")
+            .await
+            .unwrap();
+        drop(conn);
+
+        let removed = repo.drop_scanner_ingest_noise().await.unwrap();
+        assert!(
+            removed >= 2,
+            "both scanner records had to go, got {removed}"
+        );
+        assert!(repo.get(&scanned.id).await.unwrap().is_none());
+        assert!(repo.get(&linked.id).await.unwrap().is_none());
+        assert!(repo.get(&uploaded.id).await.unwrap().is_some());
+
+        let mut conn = pool.get().await.unwrap();
+        delete_records(&mut conn, std::slice::from_ref(&uploaded.id))
+            .await
+            .unwrap();
+        let _: () = conn
+            .del("LANRURUGI_ACTIVITY_SCANNER_CLEANED")
+            .await
+            .unwrap();
+        _lock.release().await;
     }
 }

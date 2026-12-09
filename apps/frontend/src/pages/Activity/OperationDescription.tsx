@@ -5,6 +5,7 @@ import { Link } from "react-router-dom"
 import type { ActivityEntry } from "@/api/types"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
 import { parseRating } from "@/lib/utils/rating"
+import { displayTocName } from "@/lib/utils/tocValidation"
 
 import {
   actionTypeLabel,
@@ -69,6 +70,21 @@ function readPage(value: unknown): number | undefined {
 }
 
 const BOOKMARK_ACTION_TYPES = new Set(["bookmark.add", "bookmark.remove"])
+
+/** A ToC activity entry's `{ page, name }` side — `name` is the stored preset code
+ *  (`characters2`), translated for display by the caller. */
+function readTocPoint(value: unknown): { page: number; name: string } | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const record = value as { page?: unknown; name?: unknown }
+  if (typeof record.page !== "number" || typeof record.name !== "string") return undefined
+  return { page: record.page, name: record.name }
+}
+
+const TOC_ACTION_TYPES = new Set([
+  "archive.toc_add",
+  "archive.toc_update",
+  "archive.toc_remove",
+])
 
 /** `translation.settings_update`'s own `after.{provider,targetLanguage,lookaheadPages}` — never
  * the stored credential itself (FR-006), just the non-secret fields worth surfacing. */
@@ -371,6 +387,28 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
           <TargetTitle entry={entry} title={title} />
           {" → "}
           {translation}
+        </>
+      )
+    }
+  }
+
+  if (TOC_ACTION_TYPES.has(entry.action_type)) {
+    const before = readTocPoint(entry.before)
+    const after = readTocPoint(entry.after)
+    const point = after ?? before
+    if (point) {
+      const name = displayTocName(point.name, t)
+      const pageLabel = (page: number) => t("bookmarks.pageLabel", { page })
+      // A move is a single `toc_update` with both sides; add/remove only carry one.
+      const detail =
+        before && after && before.page !== after.page
+          ? `${name} · ${pageLabel(before.page)} → ${pageLabel(after.page)}`
+          : `${name} · ${pageLabel(point.page)}`
+      return (
+        <>
+          <TargetTitle entry={entry} title={title} />
+          {" — "}
+          {detail}
         </>
       )
     }

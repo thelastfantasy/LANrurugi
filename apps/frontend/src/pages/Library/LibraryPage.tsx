@@ -311,7 +311,15 @@ function LibraryContent() {
               onContextMenu={lib.handleContextMenu}
             />
           ) : (
-            <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
+            <div
+              id="thumbs_container"
+              className="library-thumb-grid"
+              style={{
+                textAlign: "center",
+                opacity: lib.search.isPlaceholderData ? 0.55 : 1,
+                transition: "opacity 120ms",
+              }}
+            >
               {drawn.map((a) => (
                 <ArchiveCard
                   key={a.arcid}

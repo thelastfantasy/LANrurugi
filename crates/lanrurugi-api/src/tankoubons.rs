@@ -62,15 +62,48 @@ async fn other_groupings(state: &AppState, exclude: &TankId) -> Vec<Grouping> {
         .collect()
 }
 
+/// The stored members whose archive record still exists, in stored order. A recycled member keeps
+/// its id in the listing on purpose (a restore puts it back), so every reader that would show or
+/// re-save the list has to filter here — otherwise a deleted id is rendered as a bare id, or
+/// written back by the edit form and outlives the deletion.
+async fn live_members(state: &AppState, ids: &[ArchiveId]) -> Vec<ArchiveId> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    // Archive records live in the archive database; the config pool has no archive keys at all.
+    let Ok(mut conn) = state.redis.archive.get().await else {
+        return ids.to_vec();
+    };
+    let mut pipe = deadpool_redis::redis::pipe();
+    for id in ids {
+        pipe.exists(id.as_str());
+    }
+    match pipe.query_async::<Vec<bool>>(&mut conn).await {
+        Ok(flags) => ids
+            .iter()
+            .zip(flags)
+            .filter(|(_, live)| *live)
+            .map(|(id, _)| id.clone())
+            .collect(),
+        // Losing the filter is better than refusing the page; the reader skips missing members.
+        Err(_) => ids.to_vec(),
+    }
+}
+
 fn tankoubon_summary_json(g: &Grouping) -> serde_json::Value {
+    tankoubon_summary_json_with(g, &g.archives)
+}
+
+fn tankoubon_summary_json_with(g: &Grouping, archives: &[ArchiveId]) -> serde_json::Value {
+    let keep: std::collections::HashSet<&str> = archives.iter().map(|id| id.as_str()).collect();
     json!({
         "id": g.tankid,
         "name": g.name,
         "summary": g.summary,
         "tags": g.tags,
-        "archives": g.archives,
+        "archives": archives,
         "progress": g.progress,
-        "chapter_names": g.chapter_names,
+        "chapter_names": g.chapter_names.iter().filter(|c| keep.contains(c.id.as_str())).cloned().collect::<Vec<_>>(),
     })
 }
 
@@ -520,7 +553,10 @@ async fn create_or_rename_tankoubon(
 
 async fn get_tankoubon(State(state): State<AppState>, Path(id): Path<TankId>) -> Response {
     match state.repos.groupings.get(&id).await {
-        Ok(Some(g)) => axum::Json(tankoubon_summary_json(&g)).into_response(),
+        Ok(Some(g)) => {
+            let archives = live_members(&state, &g.archives).await;
+            axum::Json(tankoubon_summary_json_with(&g, &archives)).into_response()
+        }
         Ok(None) => not_found(
             "get_tankoubon",
             format!("{id} doesn't exist in the database!"),
@@ -555,14 +591,18 @@ async fn get_tankoubon_full(
         }
     };
 
-    let total = grouping.archives.len();
+    // The stored list may still name archives that are only in the recycle bin (or whose purge
+    // raced the marker); a reader asked for the tank's archives, not for the file ids.
+    let members = live_members(&state, &grouping.archives).await;
+    let member_ids: std::collections::HashSet<String> =
+        members.iter().map(|id| id.to_string()).collect();
+    let total = members.len();
     let page = q.page.unwrap_or(-1);
     let page_ids: Vec<ArchiveId> = if page < 0 {
-        grouping.archives.clone()
+        members
     } else {
         let start = (page as usize) * DEFAULT_PAGE_SIZE;
-        grouping
-            .archives
+        members
             .iter()
             .skip(start)
             .take(DEFAULT_PAGE_SIZE)
@@ -599,7 +639,12 @@ async fn get_tankoubon_full(
             "tags": grouping.tags,
             "progress": grouping.progress,
             "archives": page_ids,
-            "chapter_names": grouping.chapter_names,
+            "chapter_names": grouping
+                .chapter_names
+                .iter()
+                .filter(|c| member_ids.contains(&c.id))
+                .cloned()
+                .collect::<Vec<_>>(),
             "full_data": full_data,
         },
         "total": total,
@@ -1287,9 +1332,15 @@ async fn update_tankoubon(
 ) -> Response {
     // Captured before `body.metadata` is moved out of below.
     let tags_set_explicitly = body.metadata.as_ref().is_some_and(|m| m.tags.is_some());
-    let archive_ids: Option<Vec<ArchiveId>> = body
-        .archives
-        .map(|archives| archives.into_iter().map(ArchiveId).collect());
+    // A stale edit page can post ids whose archives are gone; dropping them here keeps a save from
+    // resurrecting a dead member in the listing.
+    let archive_ids: Option<Vec<ArchiveId>> = match body.archives {
+        Some(archives) => {
+            let ids: Vec<ArchiveId> = archives.into_iter().map(ArchiveId).collect();
+            Some(live_members(&state, &ids).await)
+        }
+        None => None,
+    };
     // Auto-fills the Tankoubon's own tags with whatever's common across all the member archives
     // being set here (e.g. the same `artist:` tag on every volume) — but only when tags haven't
     // been given a real value yet and this same request isn't itself setting them, so this fires

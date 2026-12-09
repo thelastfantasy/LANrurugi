@@ -557,6 +557,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let recommend_cache = Arc::new(
         lanrurugi_storage::recommend_cache::RecommendCacheRepository::new(redis.config.clone()),
     );
+    // Recommendations no longer keep a per-archive Top-N table; a build that still wrote one
+    // leaves ~83 MiB of dead lists in Redis, so drop them once before serving.
+    match recommend_cache.drop_topn_lists().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(keys = n, "recommendation Top-N lists dropped"),
+        Err(e) => tracing::warn!(error = %e, "could not drop the old recommendation Top-N lists"),
+    }
     let ignored_group_suggestions = Arc::new(
         lanrurugi_storage::ignored_group_suggestions::IgnoredGroupSuggestionsRepository::new(
             redis.config.clone(),
@@ -637,6 +644,17 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .parent()
         .unwrap_or(&args.thumb_dir)
         .join("models");
+    // The activity log's cold archive. Inside the thumbnail directory on purpose: it is the one
+    // data directory every existing deployment already mounts, so the archive survives a container
+    // replacement. (`thumb/../activity` did not: with `database`, `thumb`, `cache` and `log` each
+    // bind-mounted separately, the parent is the container's writable layer.) `LANRURUGI_DATA_DIR`
+    // still wins in the entrypoint, which sets this variable to `<DATA_DIR>/activity` directly.
+    let activity_dir = std::env::var("LANRURUGI_ACTIVITY_DIR")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| args.thumb_dir.join("activity"));
+    std::fs::create_dir_all(&activity_dir)?;
     let recommender = Arc::new(lanrurugi_api::recommend::RecommendService::new(models_dir));
     tokio::spawn(recommender.embed_worker_client().run_idle_reaper());
 
@@ -1072,7 +1090,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 // The vectors are derived data computed from the old normalization rules, and the
                 // rebuild's own reuse check compares raw titles — which a rule change never
                 // touches — so they have to go, or the change would be inert against an existing
-                // library. The Top-N lists stay; the generation bump re-ranks them from scratch.
+                // library.
                 match state.recommend_cache.purge_vectors().await {
                     Ok(removed) => tracing::info!(
                         removed,
@@ -1084,10 +1102,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                         tracing::warn!(error = %e, "failed to purge recommend-cache vectors, leaving them in place");
                         return;
                     }
-                }
-                if let Err(e) = state.recommend_cache.bump_rebuild_generation().await {
-                    tracing::warn!(error = %e, "failed to bump recommend-cache rebuild generation");
-                    return;
                 }
             }
 
@@ -1140,47 +1154,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             while let Some(event) = new_archive_rx.recv().await {
                 match event {
                     lanrurugi_scanner::events::IngestEvent::Catalogued { id } => {
-                        // Fetched once for both the activity target's label and the `after`
-                        // payload's filename/path — the consumer previously only needed the title.
-                        let archive = state
-                            .repos
-                            .archives
-                            .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
-                            .await
-                            .ok()
-                            .flatten();
-                        let label = archive
-                            .as_ref()
-                            .map(|a| a.title.clone())
-                            .filter(|title| !title.is_empty())
-                            .unwrap_or_else(|| id.clone());
-                        let filename = archive
-                            .as_ref()
-                            .and_then(|a| std::path::Path::new(&a.file).file_name())
-                            .map(|name| name.to_string_lossy().to_string());
-                        let target = lanrurugi_storage::activity::ActivityTarget {
-                            id: Some(id.clone()),
-                            label: Some(label.clone()),
-                            kind: Some("archive".to_string()),
-                        };
-                        // The unified `archive.ingest` record (source "scanner"), with
-                        // `metadata_plugin.autorun` below linking back to it causally.
-                        let ingest_entry_id = lanrurugi_api::activity::record_archive_ingest(
-                            &state,
-                            lanrurugi_api::activity::IngestActor::Automatic("scanner"),
-                            "scanner",
-                            &label,
-                            lanrurugi_storage::activity::Outcome::Success,
-                            Some(&id),
-                            serde_json::json!({
-                                "archive_id": id,
-                                "is_new": true,
-                                "filename": filename,
-                                "path": archive.as_ref().map(|a| a.file.clone()),
-                            }),
-                        )
-                        .await;
-
+                        // Deliberately no per-file activity record: a first scan catalogues
+                        // thousands of files, and one "the scanner found this" row per file
+                        // (plus the autorun row that linked back to it) was more than half of
+                        // everything the log ever held. An arrival that matters writes its own
+                        // richer record — upload and download both do — and the archive's own
+                        // `origin` already says `scan`. Existing rows of that shape are removed
+                        // once at startup (`ActivityRepository::drop_scanner_ingest_noise`).
+                        //
                         // Recommendation-cache precompute for the final, plugin-enriched title
                         // happens inside this call itself (once, after every enabled plugin has
                         // run) — see its own doc comment.
@@ -1191,22 +1172,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
                         lanrurugi_api::archive_split::maybe_auto_analyze(state.clone(), id.clone())
                             .await;
-
-                        lanrurugi_api::activity::record_automatic(
-                            &state,
-                            "metadata_plugin",
-                            lanrurugi_storage::activity::action_types::METADATA_PLUGIN_AUTORUN,
-                            target,
-                            lanrurugi_storage::activity::Outcome::Success,
-                            None,
-                            Some(lanrurugi_storage::activity::CausedBy {
-                                reason: "archive_ingest".to_string(),
-                                source_entry_id: ingest_entry_id,
-                                description: "Ran automatically after scanner ingestion"
-                                    .to_string(),
-                            }),
-                        )
-                        .await;
                     }
                     lanrurugi_scanner::events::IngestEvent::Failed { path, reason } => {
                         let label = path
@@ -1522,6 +1487,32 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 }),
             )
             .await;
+        });
+    }
+
+    // Activity log housekeeping: drop the per-file scanner records an older build wrote, then
+    // enforce the retention window (the primary key's TTL cannot reach the shared indexes, so
+    // without this sweep they would point at expired records forever). Both are batched and
+    // idempotent; running them in the background keeps startup snappy.
+    {
+        let activity = state.activity.clone();
+        let activity_dir = activity_dir.clone();
+        tokio::spawn(async move {
+            match activity.drop_scanner_ingest_noise().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(records = n, "dropped scanner per-file activity records"),
+                Err(e) => tracing::warn!(error = %e, "activity log cleanup skipped"),
+            }
+            match activity.sweep_expired(Some(&activity_dir)).await {
+                Ok(sweep) if sweep.archived == 0 && sweep.pruned == 0 => {}
+                Ok(sweep) => tracing::info!(
+                    archived = sweep.archived,
+                    pruned = sweep.pruned,
+                    dir = %activity_dir.display(),
+                    "activity retention sweep"
+                ),
+                Err(e) => tracing::warn!(error = %e, "activity log retention sweep failed"),
+            }
         });
     }
 

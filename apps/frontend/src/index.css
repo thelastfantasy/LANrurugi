@@ -6183,3 +6183,40 @@ div.gt.gt-single > span {
         gap: 2px;
     }
 }
+
+/* Duplicate-review cover placeholder (`Duplicates.tsx`'s `CoverImage`): the box keeps the row's
+ * height while the thumbnail decodes, and a sweep across it reads as "loading" rather than as a
+ * missing cover. The colours live in each theme file; this block is layout/motion only. */
+.dup-cover-skeleton {
+  /* Absolute, not relative: it is the overlay inside the fixed-aspect cover box. Written here
+     rather than as a Tailwind `absolute inset-0` utility because this unlayered rule wins over
+     the utilities layer, which silently left the placeholder 0px tall. */
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.dup-cover-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  animation: dup-cover-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes dup-cover-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dup-cover-skeleton::after {
+    animation: none;
+    transform: none;
+    opacity: 0;
+  }
+}

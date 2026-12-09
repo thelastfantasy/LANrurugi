@@ -568,6 +568,12 @@ export function ArchiveOverviewOverlay({
           { id: "chapter", label: t("reader.tocPresetChapter"), value: t("reader.tocPresetChapter"), select: "..." },
           { id: "kakioroshi", label: t("reader.tocPresetKakioroshi"), value: t("reader.tocPresetKakioroshi"), select: "..." },
           { id: "omake", label: t("reader.tocPresetOmake"), value: t("reader.tocPresetOmake"), select: "..." },
+          {
+            id: "characters",
+            label: t("reader.tocPresetCharacters"),
+            value: t("reader.tocPresetCharacters"),
+            select: "...",
+          },
         ],
         rememberKey: "lrr-toc-title-default-preset",
         required: true,

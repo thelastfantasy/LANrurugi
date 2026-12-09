@@ -1923,9 +1923,11 @@ export interface DuplicateGroupsResponse {
   chained_groups: number
   /** Every group with two or more members, before any filter. */
   all_groups: number
-  /** Groups the filters leave; `groups` is the page from `offset`. */
+  /** Groups the filters leave; `groups` is the page from `cursor` (or `offset`). */
   total: number
   offset: number
+  /** First member id of the next page's first group; `null` on the last page. */
+  next_cursor?: string | null
   /** Groups per reason, with the status and text filters applied. */
   reasons: Record<DuplicateReason, number>
   /** Groups to decide and groups already decided, with the reason and text filters applied. */

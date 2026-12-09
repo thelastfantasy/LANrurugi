@@ -46,13 +46,20 @@ export function SortBySelector({
   const options = ["date_added", "lastread_all", RELEVANCE_SORT, "title", ...namespaces]
 
   return (
-    <div className="thumbnail-options" style={{ display: "flex", alignItems: "center" }}>
-      {t("library.sortBy")}{" "}
+    // `flexShrink: 0` + nowrap on the label: the toolbar row is a `flex-wrap` container, and a
+    // shrinkable left group let the CJK label break mid-word ("排序方 / 式：") whenever the row ran
+    // a few pixels short (a scrollbar appearing after paging does exactly that). Wrapping the row
+    // is the intended behaviour; wrapping a single word is not.
+    <div
+      className="thumbnail-options"
+      style={{ display: "flex", alignItems: "center", flexShrink: 0 }}
+    >
+      <span style={{ whiteSpace: "nowrap" }}>{t("library.sortBy")}</span>{" "}
       <select
         className="favtag-btn"
         value={sortby}
         onChange={(e) => onSortBy(e.target.value)}
-        style={{ margin: 0 }}
+        style={{ margin: 0, flexShrink: 0 }}
       >
         {options.map((key) => (
           <option key={key} value={key}>

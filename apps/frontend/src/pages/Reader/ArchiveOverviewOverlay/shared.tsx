@@ -94,7 +94,7 @@ export function useAnchoredMenuPosition(anchor: DOMRect) {
 
 /** The quick-add chapter presets (封面/封底/目录/彩页…), shared by the popover, the lightbox and the
  * phone sheet, each stored as its code and translated when shown; the numbered ones (第N章,
- * 描き下ろしN, おまけN) come after them, see [`useNumberedTocPresets`]. */
+ * 描き下ろしN, おまけN, 人物介绍N) come after them, see [`useNumberedTocPresets`]. */
 export function useQuickTocPresets(): { icon: string; title: string; value: string }[] {
   const { t } = useTranslation()
   const preset = (icon: string, code: string) => ({ icon, title: displayTocName(code, t), value: code })
@@ -103,7 +103,6 @@ export function useQuickTocPresets(): { icon: string; title: string; value: stri
     preset("fa-file-image", "backcover"),
     preset("fa-list", TOC_IDENTIFIER_TABLE_OF_CONTENTS),
     preset("fa-palette", "color"),
-    preset("fa-users", "characters"),
     preset("fa-image", "illust"),
     preset("fa-pen-nib", "afterword"),
     preset("fa-forward", "nextvol"),
@@ -120,6 +119,7 @@ export function useNumberedTocPresets(): { kind: NumberedTocKind; count: number;
     { kind: "chapter", count: TOC_CHAPTER_COUNT, icon: "fa-book-medical", label: t("reader.chapter") },
     { kind: "kakioroshi", count: TOC_NUMBERED_COUNT, icon: "fa-paintbrush", label: t("reader.kakioroshi") },
     { kind: "omake", count: TOC_NUMBERED_COUNT, icon: "fa-gift", label: t("reader.omakeNumbered") },
+    { kind: "characters", count: TOC_NUMBERED_COUNT, icon: "fa-users", label: t("reader.charactersNumbered") },
   ]
 }
 
@@ -127,11 +127,13 @@ export function useNumberedTocPresets(): { kind: NumberedTocKind; count: number;
 function NumberedTocSelect({
   kind,
   count,
+  icon,
   label,
   onPick,
 }: {
   kind: NumberedTocKind
   count: number
+  icon: string
   label: string
   onPick: (title: string) => void
 }) {
@@ -139,6 +141,7 @@ function NumberedTocSelect({
   // Native `<select>` styled with `.favtag-btn` leaves the browser's own arrow sitting above the
   // text's optical centre; the shared Select centres its icon and matches every other dropdown.
   const [pick, setPick] = useState("")
+  const [open, setOpen] = useState(false)
   const items = [
     { value: "", label },
     ...Array.from({ length: count }, (_, i) => i + 1).map((n) => ({
@@ -146,9 +149,22 @@ function NumberedTocSelect({
       label: displayTocName(numberedTocIdentifier(kind, n), t),
     })),
   ]
+  // The icon belongs to the dropdown, not to a row around it: the whole row's background opens
+  // the menu (clicking it used to fall through to the page cell underneath and jump pages), and
+  // the click must never reach that cell even when the menu is already open.
   return (
-    <div style={{ marginLeft: 4 }} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      style={{ display: "flex", alignItems: "center", gap: 2, cursor: "pointer" }}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!open) setOpen(true)
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <i className={`fa ${icon}`} style={{ width: 18 }} aria-hidden="true"></i>
       <Select
+        open={open}
+        onOpenChange={setOpen}
         value={pick}
         onValueChange={(value) => {
           setPick("")
@@ -185,13 +201,12 @@ export function QuickAddTocOptions({ onPick, asMenuItems }: { onPick: (title: st
       {numberedPresets.map(({ kind, count, icon, label }) => (
         <Row
           key={kind}
-          // The dropdown sits beside its icon, as each preset's label does.
+          // The icon lives in NumberedTocSelect so the whole row opens the dropdown.
           {...(asMenuItems
             ? { style: { cursor: "default", display: "flex", alignItems: "center" } }
             : { style: { padding: "4px 8px", display: "flex", alignItems: "center" } })}
         >
-          <i className={`fa ${icon}`} style={{ width: 18 }}></i>
-          <NumberedTocSelect kind={kind} count={count} label={label} onPick={onPick} />
+          <NumberedTocSelect kind={kind} count={count} icon={icon} label={label} onPick={onPick} />
         </Row>
       ))}
     </>

@@ -19,6 +19,15 @@
   "reader.aHrefUrlLogin": "<a href='${url}'>登入</a>以啟用書籤功能。",
   "reader.bookmarkAdded": "已新增書籤 · 第 {{page}} 頁",
   "reader.bookmarkRemoved": "已移除書籤 · 第 {{page}} 頁",
+  "reader.tableOfContents": "目錄",
+  "reader.cover": "封面",
+  "reader.backCover": "封底",
+  "reader.colorPages": "彩頁",
+  "reader.omake": "番外／附贈",
+  "reader.afterword": "作者留言",
+  "reader.illustration": "插圖",
+  "reader.chapterN": "第 {{n}} 章",
+  "reader.charactersN": "人物介紹 {{n}}",
   "settings.bnamespaceBRemoves": "<b>-namespace:*</b>：刪除此命名空間下的所有標籤",
   "settings.btagTagB": "<b>-tag | tag</b>：刪除指定標籤（類似黑名單）",
   "settings.bNamespaceNewnamespace": "<b>namespace:* -> new-namespace:*</b>：將整個命名空間替換為另一個命名空間",
@@ -825,6 +834,9 @@
   "reader.splitDeleteWarningStillKeepOriginal": "（目前設定：保留原檔）",
   "activity.actionType.archive.split_execute": "拆包執行",
   "activity.actionType.archive.split_zip_created": "產生拆分壓縮包",
+  "activity.actionType.archive.toc_add": "新增章節標記",
+  "activity.actionType.archive.toc_update": "更新章節標記",
+  "activity.actionType.archive.toc_remove": "刪除章節標記",
   "reader.splitDeleteOriginalCheckbox": "拆包後刪除原始檔",
   "reader.splitCompleteWithDelete": "拆包完成",
   "reader.splitCompleteWithDeleteDescription": "原檔已刪除，已產生 {{count}} 個 zip，請返回首頁查看。",
@@ -2081,5 +2093,6 @@
   "duplicates.statusHandled": "已處理",
   "duplicates.statusLabel": "處理狀態",
   "duplicates.reasonLabel": "分組理由",
-  "duplicates.nothingHandled": "還沒有已處理的分組。"
+  "duplicates.nothingHandled": "還沒有已處理的分組。",
+  "common.loadMore": "載入更多"
 }

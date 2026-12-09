@@ -1,29 +1,24 @@
 {
-  "$comment": "Chapter preset codes, the one list both the frontend (lib/utils/tocValidation.ts) and the server (lanrurugi-core::toc_codes) read. A ToC entry stores the code and each language shows it through `key`. `unique`: a book holds it once, so setting it on another page moves it. `aliases`: typed titles read as this code, besides the code itself and the current language's label; in a numbered kind `{n}` stands for the number, and spacing around it is optional. Adding a code here needs only its translations in the four locale files.",
+  "$comment": "Chapter preset codes, the one list both the frontend (lib/utils/tocValidation.ts) and the server (lanrurugi-core::toc_codes) read. A ToC entry stores the code and each language shows it through `key`. `unique`: a book holds it once, so setting it on another page moves it. `aliases` are the spellings a typed title is recognised by, grouped by language — all of them match whatever the interface language is, because a reader may type a Japanese chapter name while the UI is Chinese; in a numbered kind `{n}` stands for the number and spacing around it is optional. Adding a code here needs its translations in the four complete locale files (a test checks they exist).",
   "max_number": 9999,
   "plain": [
-    { "code": "toc", "unique": true, "key": "reader.tableOfContents", "aliases": ["目录", "目次", "table of contents"] },
-    { "code": "cover", "unique": true, "key": "reader.cover", "aliases": ["封面", "表紙", "cover"] },
-    { "code": "backcover", "unique": true, "key": "reader.backCover", "aliases": ["封底", "裏表紙", "back cover"] },
-    { "code": "color", "unique": false, "key": "reader.colorPages", "aliases": ["彩页", "カラーページ", "口絵", "color pages"] },
-    { "code": "omake", "unique": false, "key": "reader.omake", "aliases": ["番外／附赠"] },
-    { "code": "afterword", "unique": true, "key": "reader.afterword", "aliases": ["作者留言", "あとがき", "あと書き", "後書き", "afterword"] },
-    { "code": "illust", "unique": false, "key": "reader.illustration", "aliases": ["插图", "イラスト", "illustration"] },
-    { "code": "colophon", "unique": true, "key": "reader.colophon", "aliases": ["版权页", "奥付", "colophon"] },
-    { "code": "characters", "unique": true, "key": "reader.characters", "aliases": ["人物介绍", "登場人物紹介", "キャラクター紹介", "characters"] },
-    { "code": "nextvol", "unique": true, "key": "reader.nextVolume", "aliases": ["下卷预告", "次巻予告", "next volume"] },
-    { "code": "ads", "unique": false, "key": "reader.ads", "aliases": ["广告", "広告", "宣伝", "ads"] },
-    { "code": "catalog", "unique": false, "key": "reader.catalog", "aliases": ["既刊案内", "新刊案内", "既刊・新刊案内", "catalog"] }
+    { "code": "toc", "unique": true, "key": "reader.tableOfContents", "aliases": { "zh": ["目录"], "ja": ["目次"], "en": ["table of contents"] } },
+    { "code": "cover", "unique": true, "key": "reader.cover", "aliases": { "zh": ["封面"], "ja": ["表紙"], "en": ["cover"] } },
+    { "code": "backcover", "unique": true, "key": "reader.backCover", "aliases": { "zh": ["封底"], "ja": ["裏表紙"], "en": ["back cover"] } },
+    { "code": "color", "unique": false, "key": "reader.colorPages", "aliases": { "zh": ["彩页"], "ja": ["カラーページ", "口絵"], "en": ["color pages"] } },
+    { "code": "omake", "unique": false, "key": "reader.omake", "aliases": { "zh": ["附赠"], "ja": ["番外"] } },
+    { "code": "afterword", "unique": true, "key": "reader.afterword", "aliases": { "zh": ["作者留言"], "ja": ["あとがき", "あと書き", "後書き"], "en": ["afterword"] } },
+    { "code": "illust", "unique": false, "key": "reader.illustration", "aliases": { "zh": ["插图"], "ja": ["イラスト"], "en": ["illustration"] } },
+    { "code": "colophon", "unique": true, "key": "reader.colophon", "aliases": { "zh": ["版权页"], "ja": ["奥付"], "en": ["colophon"] } },
+    { "code": "characters", "unique": true, "key": "reader.characters", "aliases": { "zh": ["人物介绍"], "ja": ["登場人物紹介", "キャラクター紹介"], "en": ["characters"] } },
+    { "code": "nextvol", "unique": true, "key": "reader.nextVolume", "aliases": { "zh": ["下卷预告"], "ja": ["次巻予告"], "en": ["next volume"] } },
+    { "code": "ads", "unique": false, "key": "reader.ads", "aliases": { "zh": ["广告"], "ja": ["広告", "宣伝"], "en": ["ads"] } },
+    { "code": "catalog", "unique": false, "key": "reader.catalog", "aliases": { "zh": ["既刊·新刊介绍"], "ja": ["既刊案内", "新刊案内", "既刊・新刊案内"], "en": ["catalog"] } }
   ],
   "numbered": [
-    { "kind": "chapter", "prefix": "c", "unique": true, "key": "reader.chapterN", "aliases": ["第{n}章", "chapter {n}"] },
-    {
-      "kind": "kakioroshi",
-      "prefix": "kakioroshi",
-      "unique": true,
-      "key": "reader.kakioroshiN",
-      "aliases": ["描き下ろし{n}", "描きおろし{n}", "書き下ろし{n}", "書きおろし{n}", "かきおろし{n}", "新绘{n}", "新繪{n}", "kakioroshi {n}", "newly drawn {n}"]
-    },
-    { "kind": "omake", "prefix": "omake", "unique": true, "key": "reader.omakeN", "aliases": ["おまけ{n}", "オマケ{n}", "附赠{n}", "附贈{n}", "omake {n}"] }
+    { "kind": "chapter", "prefix": "c", "unique": true, "key": "reader.chapterN", "aliases": { "zh": ["第{n}章"], "ja": ["第{n}章"], "en": ["chapter {n}"] } },
+    { "kind": "kakioroshi", "prefix": "kakioroshi", "unique": true, "key": "reader.kakioroshiN", "aliases": { "zh": ["新绘{n}", "新繪{n}"], "ja": ["描き下ろし{n}", "描きおろし{n}", "書き下ろし{n}", "書きおろし{n}", "かきおろし{n}"], "en": ["kakioroshi {n}", "newly drawn {n}"] } },
+    { "kind": "omake", "prefix": "omake", "unique": true, "key": "reader.omakeN", "aliases": { "zh": ["附赠{n}", "附贈{n}"], "ja": ["おまけ{n}", "オマケ{n}"], "en": ["omake {n}"] } },
+    { "kind": "characters", "prefix": "characters", "unique": true, "key": "reader.charactersN", "aliases": { "zh": ["人物介绍{n}", "人物介紹{n}"], "ja": ["登場人物紹介{n}", "キャラクター紹介{n}"], "en": ["characters {n}", "character intro {n}"] } }
   ]
 }

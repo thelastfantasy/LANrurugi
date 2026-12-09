@@ -159,7 +159,17 @@ export function Duplicates() {
   }
 
   // A group whose other members were deleted since the scan has nothing left to compare.
-  const shown = (groups.data?.pages ?? []).flatMap((page) => page.groups).filter((group) => group.members.length >= 2)
+  // A scan can rewrite the table between two pages, so the same group may arrive twice; the first
+  // copy wins and React never sees a duplicated key.
+  const seenGroups = new Set<string>()
+  const shown = (groups.data?.pages ?? [])
+    .flatMap((page) => page.groups)
+    .filter((group) => group.members.length >= 2)
+    .filter((group) => {
+      if (seenGroups.has(group.key)) return false
+      seenGroups.add(group.key)
+      return true
+    })
   const anyGroups = (first?.all_groups ?? 0) > 0
   const reasonTabs = [
     { key: "all", label: `${t("duplicates.reason.all")} ${status === "pending" ? (first?.pending ?? 0) : (first?.handled ?? 0)}` },
@@ -168,18 +178,45 @@ export function Duplicates() {
       label: `${t(`duplicates.reason.${key}`)} ${first?.reasons[key] ?? 0}`,
     })),
   ]
-  // The next page loads when the end of the list comes into view.
+  // The next page loads when the end of the list comes into view *and* the reader has scrolled
+  // since the last page arrived. Without that second condition a scan would page itself in: every
+  // published revision grows the result set, which pushes the sentinel into view again as soon as
+  // the previous page lands. The list still fills its first page as the scan finds groups, which is
+  // what makes the count climb instead of freezing.
   const endRef = useRef<HTMLDivElement>(null)
+  const scrollTick = useRef(0)
+  const fetchedAtTick = useRef(-1)
+  useEffect(() => {
+    const bump = () => {
+      scrollTick.current += 1
+    }
+    window.addEventListener("scroll", bump, { passive: true })
+    window.addEventListener("wheel", bump, { passive: true })
+    window.addEventListener("touchmove", bump, { passive: true })
+    return () => {
+      window.removeEventListener("scroll", bump)
+      window.removeEventListener("wheel", bump)
+      window.removeEventListener("touchmove", bump)
+    }
+  }, [])
+  const loadMore = () => {
+    if (!groups.hasNextPage || groups.isFetchingNextPage) return
+    fetchedAtTick.current = scrollTick.current + 1
+    scrollTick.current += 1
+    void groups.fetchNextPage()
+  }
   useEffect(() => {
     const end = endRef.current
     if (!end) return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting) && groups.hasNextPage && !groups.isFetchingNextPage) {
-          void groups.fetchNextPage()
-        }
+        if (!entries.some((e) => e.isIntersecting)) return
+        if (!groups.hasNextPage || groups.isFetchingNextPage) return
+        if (scrollTick.current <= fetchedAtTick.current) return
+        fetchedAtTick.current = scrollTick.current
+        void groups.fetchNextPage()
       },
-      { rootMargin: "1200px" },
+      { rootMargin: "600px" },
     )
     observer.observe(end)
     return () => observer.disconnect()
@@ -332,6 +369,15 @@ export function Duplicates() {
       {groups.isFetchingNextPage && (
         <p className="my-3 text-center opacity-70">
           <i className="fa fa-spinner fa-spin" aria-hidden="true" /> {t("common.loading")}
+        </p>
+      )}
+      {/* Scrolling to the end already pages in; this is for lists too short to scroll (a scan that
+          has found only a handful of groups), where no scroll event can ever fire. */}
+      {groups.hasNextPage && !groups.isFetchingNextPage && (
+        <p className="my-3 text-center">
+          <button className="stdbtn" onClick={loadMore}>
+            {t("common.loadMore")}
+          </button>
         </p>
       )}
 
@@ -704,6 +750,31 @@ function bestPair(group: DuplicateGroupView): [string, string] | null {
   return recommendedIsB ? [pair.b, pair.a] : [pair.a, pair.b]
 }
 
+/** A cover that keeps its box while the bytes arrive. `loading="lazy"` already defers far-off
+ *  covers, but a visible row's `<img>` is blank until decode finishes, so the row visibly reflowed
+ *  row by row — a plain skeleton box of the same size (`.dup-cover-skeleton`, one colour per
+ *  theme) makes the placeholder look intentional instead of like a missing cover. */
+function CoverImage({ src, percent }: { src: string; percent: number }) {
+  const [loaded, setLoaded] = useState(false)
+  return (
+    <div
+      className="relative shrink-0 overflow-hidden"
+      style={{ width: `${percent}%`, aspectRatio: "5 / 7" }}
+    >
+      {!loaded && <div className="dup-cover-skeleton" aria-hidden="true" />}
+      <img
+        src={src}
+        decoding="async"
+        alt=""
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        className="h-full w-full object-cover transition-opacity duration-200"
+        style={{ opacity: loaded ? 1 : 0 }}
+      />
+    </div>
+  )
+}
+
 function MemberRow({
   member,
   checked,
@@ -743,14 +814,7 @@ function MemberRow({
           <i className="fa fa-book-open" aria-hidden="true" />
         </a>
       </div>
-      <img
-        src={member.cover}
-        decoding="async"
-        alt=""
-        className="shrink-0 object-cover"
-        style={{ width: `${coverPercent}%`, aspectRatio: "5 / 7", height: "auto" }}
-        loading="lazy"
-      />
+      <CoverImage src={member.cover} percent={coverPercent} />
       <div className="min-w-0 flex-1 text-left text-sm">
         <span
           className="break-words text-left"

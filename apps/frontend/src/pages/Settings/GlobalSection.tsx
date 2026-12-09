@@ -347,8 +347,6 @@ export function GlobalSection({
             </select>
             <br />
             {t("settings.controlsHowManySimilarArchives")}
-            <br />
-            {t("settings.changingThisTriggersABackground")}
           </Row>
           <CheckboxRow
             id="enableresize"

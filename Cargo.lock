@@ -4709,6 +4709,7 @@ version = "1.0.0-beta.16"
 dependencies = [
  "blake3",
  "deadpool-redis",
+ "flate2",
  "ipnet",
  "jiff",
  "lanrurugi-core",

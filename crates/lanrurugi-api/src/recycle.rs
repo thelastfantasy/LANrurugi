@@ -1532,6 +1532,9 @@ pub(crate) async fn purge_entry(state: &AppState, entry: &RecycleEntry) -> Resul
     // A recycled archive kept its Tankoubon membership so a restore could put it back; purging the
     // bin entry is the point where that is no longer possible, so the member goes too.
     crate::tank_members::after_permanent_delete_with(state, &entry.id, entry.page_count).await;
+    if let Err(e) = crate::duplicates::forget_archive(state, entry.id.as_str()).await {
+        tracing::warn!(id = %entry.id, error = %e, "failed to drop a purged archive from its duplicate groups");
+    }
     forget_usage(state, entry.id.as_str()).await;
     Ok(())
 }
@@ -1551,9 +1554,6 @@ async fn forget_usage(state: &AppState, id: &str) {
         tracing::warn!(%id, error = %e, "failed to drop a purged archive's reading statistics");
     }
     crate::download_sources::forget(state, id).await;
-    if let Err(e) = state.recommend_cache.forget_in_topn(&[id]).await {
-        tracing::warn!(%id, error = %e, "failed to drop a purged archive from cached recommendations");
-    }
 }
 
 /// Reconciles the bin inventory against what is on disk (research §3). Runs once at startup:
