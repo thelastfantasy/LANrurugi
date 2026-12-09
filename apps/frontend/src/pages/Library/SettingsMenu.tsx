@@ -61,18 +61,22 @@ export function SettingsMenu({
           </PopupMenuItem>
         </RadioGroup>
         <PopupMenuSeparator />
-        <PopupMenuItem onClick={() => setCropThumbs(!cropThumbs)}>
-          <CheckboxField checked={cropThumbs} onCheckedChange={setCropThumbs} size="inherit">
+        {/* No `onClick` on the row: `CheckboxField` already renders a `<label>`, so a click
+            anywhere in it toggles the box. Having the row toggle as well applied the change
+            twice (the label's click reached the input after the row had re-rendered it), which
+            made every one of these look like a no-op. `fill` makes the label span the row. */}
+        <PopupMenuItem>
+          <CheckboxField fill checked={cropThumbs} onCheckedChange={setCropThumbs} size="inherit">
             {t("library.cropThumbnails")}
           </CheckboxField>
         </PopupMenuItem>
-        <PopupMenuItem onClick={() => setHideCompleted(!hideCompleted)}>
-          <CheckboxField checked={hideCompleted} onCheckedChange={setHideCompleted} size="inherit">
+        <PopupMenuItem>
+          <CheckboxField fill checked={hideCompleted} onCheckedChange={setHideCompleted} size="inherit">
             {t("library.hideCompletedArchives")}
           </CheckboxField>
         </PopupMenuItem>
-        <PopupMenuItem onClick={() => setGroupbyTanks(!groupbyTanks)}>
-          <CheckboxField checked={groupbyTanks} onCheckedChange={setGroupbyTanks} size="inherit">
+        <PopupMenuItem>
+          <CheckboxField fill checked={groupbyTanks} onCheckedChange={setGroupbyTanks} size="inherit">
             {t("library.groupTankoubons")}
           </CheckboxField>
         </PopupMenuItem>

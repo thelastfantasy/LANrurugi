@@ -13,6 +13,7 @@ import {
   useStopDuplicateScan,
 } from "@/api/hooks"
 import type { DuplicateGroupView, DuplicateMember, DuplicateReason, DuplicateScanStatus } from "@/api/types"
+import { ImagePlaceholder } from "@/components/common-ui/Display"
 import { Button, CheckboxField, NumberInput } from "@/components/common-ui/Form"
 import { Tabs } from "@/components/common-ui/Tabs"
 import { MemberTitleFilter, STATE_COLOR } from "@/components/Display"
@@ -752,8 +753,7 @@ function bestPair(group: DuplicateGroupView): [string, string] | null {
 
 /** A cover that keeps its box while the bytes arrive. `loading="lazy"` already defers far-off
  *  covers, but a visible row's `<img>` is blank until decode finishes, so the row visibly reflowed
- *  row by row — a plain skeleton box of the same size (`.dup-cover-skeleton`, one colour per
- *  theme) makes the placeholder look intentional instead of like a missing cover. */
+ *  row by row — the shared `ImagePlaceholder` keeps the box the right size and shape. */
 function CoverImage({ src, percent }: { src: string; percent: number }) {
   const [loaded, setLoaded] = useState(false)
   return (
@@ -761,7 +761,7 @@ function CoverImage({ src, percent }: { src: string; percent: number }) {
       className="relative shrink-0 overflow-hidden"
       style={{ width: `${percent}%`, aspectRatio: "5 / 7" }}
     >
-      {!loaded && <div className="dup-cover-skeleton" aria-hidden="true" />}
+      {!loaded && <ImagePlaceholder />}
       <img
         src={src}
         decoding="async"

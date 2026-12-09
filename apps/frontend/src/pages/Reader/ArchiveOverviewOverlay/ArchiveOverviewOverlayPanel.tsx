@@ -1627,6 +1627,7 @@ export function ArchiveOverviewOverlay({
           url={overviewPages ? (overviewPages[pin.page - 1]?.url ?? null) : undefined}
           total={overviewPages?.length}
           initialZoom={pin.zoom}
+          size="large"
           pinned={{
             left: pin.left,
             top: pin.top,
@@ -1655,6 +1656,7 @@ export function ArchiveOverviewOverlay({
           page={peekPage}
           url={overviewPages ? (overviewPages[peekPage - 1]?.url ?? null) : undefined}
           total={overviewPages?.length}
+          size="large"
         />
       )}
 

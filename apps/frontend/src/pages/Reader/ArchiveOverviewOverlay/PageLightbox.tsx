@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { useArchivePages } from "@/api/hooks"
 import type { ArchivePage } from "@/api/types"
-import { Tooltip } from "@/components/common-ui/Display"
+import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
 import { useBackToClose, useHorizontalScroll, useSupportsHover, useSwipeToDismiss } from "@/hooks"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import { fetchContentLengthKb } from "@/lib/utils/imageMeta"
@@ -58,7 +58,7 @@ function LightboxFilmstripFrame({
           outlineOffset: -1,
         }}
       >
-        {!loaded && <div className="reader-thumb-skeleton" aria-hidden="true" />}
+        {!loaded && <ImagePlaceholder />}
         <img
           src={`/api/archives/${archiveId}/thumbnail?page=${page}`}
           alt={`${page}`}
@@ -330,8 +330,8 @@ export function PageLightbox({
             }}
           >
             {loadedUrl !== pageUrl && (
-              <div className="reader-lightbox-skeleton" aria-hidden="true">
-                <i className="fa fa-circle-notch fa-spin" />
+              <div className="reader-lightbox-skeleton-box">
+                <ImagePlaceholder />
               </div>
             )}
             {pageUrl && (

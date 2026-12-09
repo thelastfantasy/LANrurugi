@@ -4,7 +4,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { ArchiveMetadata } from "@/api/types"
-import { Tooltip } from "@/components/common-ui/Display"
+import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
 import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { fullTitleOverlayStyle, useFullTitle } from "@/hooks/useFullTitle"
@@ -224,28 +224,7 @@ export function ArchiveCard({
           />
         )}
         <Link to={routes.reader(id)} title={archive.title} onClick={handleOpen}>
-          {!thumbLoaded && !thumbFailed && (
-            <>
-              <img style={{ position: "relative" }} src="/legacy/img/wait_warmly.jpg" alt="" />
-              {/* Legacy `.ttspinner` is a fixed `top: -162px` tuned for the old thumbnail size, so
-                  it drifts off-centre as the card resizes. Centre it over the whole thumbnail box
-                  instead: the wrapper is flex because `fa-spin` animates `transform`, which would
-                  override a translate on the icon itself. */}
-              <span
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  pointerEvents: "none",
-                }}
-              >
-                <i className="fa fa-4x fa-cog fa-spin" />
-              </span>
-            </>
-          )}
+          {!thumbLoaded && !thumbFailed && <ImagePlaceholder className="image-placeholder--cover" />}
           <img
             src={thumbFailed ? "/legacy/img/noThumb.png" : thumbSrc}
             alt={archive.title}

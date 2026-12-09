@@ -1797,13 +1797,13 @@ div.gt.tag-manual:hover {
 }
 
 /* Duplicate-review cover placeholder, shown until the real thumbnail's bytes arrive. Theme-aware
-   by design: `Duplicates.tsx`'s `CoverImage` renders this box so a still-loading row doesn't look
-   like a broken cover, and the sweeping highlight is the theme's own light/dark direction.
+   by design: the shared `ImagePlaceholder` component renders this box wherever a cover, thumbnail
+   or page is still loading, and the sweeping highlight is the theme's own light/dark direction.
    Appended (not edited into legacy rules) — legacy has no such state. */
-.dup-cover-skeleton {
+.image-placeholder {
     background-color: #E0DED3;
 }
 
-.dup-cover-skeleton::after {
+.image-placeholder-sheen {
     background-image: linear-gradient(100deg, transparent 25%, rgba(0, 0, 0, 0.07) 50%, transparent 75%);
 }

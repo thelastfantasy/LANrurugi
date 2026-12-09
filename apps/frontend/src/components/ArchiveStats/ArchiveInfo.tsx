@@ -156,7 +156,9 @@ function ChapterCount({ count, toc }: { count: number; toc?: { page: number; nam
         </button>
       }
     >
-      <div style={{ maxHeight: 320, overflowY: "auto", padding: "6px 10px", minWidth: 200 }}>
+      {/* As wide as the entries need, not the 200px minimum it used to reserve: two short rows
+          left most of that bubble empty. Long names wrap instead of widening it past the cap. */}
+      <div style={{ maxHeight: 320, overflowY: "auto", padding: "6px 10px", maxWidth: "min(72vw, 360px)" }}>
         <table>
           <tbody>
             {toc.map((entry) => (
@@ -164,7 +166,7 @@ function ChapterCount({ count, toc }: { count: number; toc?: { page: number; nam
                 <td style={{ textAlign: "right", paddingRight: 10, opacity: 0.75, whiteSpace: "nowrap" }}>
                   {t("readStats.pageN", { n: entry.page })}
                 </td>
-                <td>{displayTocName(entry.name, t)}</td>
+                <td style={{ overflowWrap: "anywhere" }}>{displayTocName(entry.name, t)}</td>
               </tr>
             ))}
           </tbody>

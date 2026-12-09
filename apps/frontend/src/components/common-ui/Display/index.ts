@@ -12,6 +12,8 @@ export * from "./Drawer"
 
 export * from "./ErrorBoundary"
 
+export * from "./ImagePlaceholder"
+
 export * from "./SectionErrorBoundary"
 
 export * from "./Menu"

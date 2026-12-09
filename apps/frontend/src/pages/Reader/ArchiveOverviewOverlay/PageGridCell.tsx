@@ -2,7 +2,7 @@ import type { MouseEvent, ReactNode } from "react"
 import { Fragment, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { BottomSheet, SheetGrid, SheetTile, Tooltip } from "@/components/common-ui/Display"
+import { BottomSheet, ImagePlaceholder, SheetGrid, SheetTile, Tooltip } from "@/components/common-ui/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import { displayTocName, numberedTocIdentifier } from "@/lib/utils/tocValidation"
@@ -35,18 +35,7 @@ function OverviewThumbnail({ src, alt, cropLong }: { src: string; alt: string | 
   const crop = cropLong && long
   return (
     <div style={{ height: "100%", width: "100%", display: "flex", justifyContent: "center" }}>
-      {!loaded && (
-        <span
-          style={{
-            position: "absolute",
-            top: "50%",
-            left: "50%",
-            transform: "translate(-50%, -50%)",
-          }}
-        >
-          <i className="fa fa-4x fa-circle-notch fa-spin" aria-hidden="true"></i>
-        </span>
-      )}
+      {!loaded && <ImagePlaceholder className="rounded-[7px]" />}
       <img
         loading="lazy"
         alt={alt}
