@@ -66,10 +66,13 @@ describe("AllowGuest", () => {
     useSessionMock.mockReset()
   })
 
-  it("renders children when the session query is still resolving (optimistic render for guest pages)", () => {
+  // Deliberately blank rather than optimistic: commit 22050d05 ("主页加载时不再一闪显示未登录
+  // 界面") replaced the earlier optimistic render, because drawing the guest UI first and then
+  // redrawing it as the administrator's was exactly the flash this guard exists to prevent.
+  it("renders nothing while the session query is still resolving (no guest-UI flash)", () => {
     mockSession(undefined, false)
     renderAllowGuest()
-    expect(screen.getByText("protected content")).toBeInTheDocument()
+    expect(screen.queryByText("protected content")).not.toBeInTheDocument()
   })
 
   it("renders children for a real logged-in session", () => {
