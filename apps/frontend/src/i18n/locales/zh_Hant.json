@@ -232,6 +232,8 @@
   "EPUB support in LANrurugi is minimal": "LANrurugi 對 EPUB 的支援相當有限",
   "tankoubonEdit.edit": "編輯",
   "reader.editArchiveMetadata": "編輯檔案中繼資料",
+  "library.showSummary": "顯示摘要",
+  "library.hideSummary": "隱藏摘要",
   "library.editMetadata": "編輯中繼資料",
   "library.editThisColumn": "編輯此欄位",
   "edit.editing1": "正在編輯 %1",

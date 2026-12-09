@@ -414,6 +414,8 @@
   "reader.editArchiveMetadata": "编辑档案元数据",
   "common.editChapterName": "编辑章节名称",
   "reader.editMarker": "编辑标记",
+  "library.showSummary": "显示摘要",
+  "library.hideSummary": "隐藏摘要",
   "library.editMetadata": "编辑元数据",
   "common.editTankoubon": "编辑单行本",
   "library.editThisColumn": "编辑此栏",

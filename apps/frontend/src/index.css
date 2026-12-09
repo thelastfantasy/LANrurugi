@@ -6204,6 +6204,44 @@ div.gt.gt-single > span {
   animation: image-placeholder-sweep 1.6s ease-in-out infinite;
 }
 
+/* Sheets only ever move down. Base UI writes the drag offset inline, so this needs `!important`
+   to beat it: an upward drag would otherwise lift the sheet, which reads as a glitch on a sheet
+   that opens upward. The ending/starting overrides keep Base UI's own entry and exit slides. */
+.sheet-popup {
+  transform: translateY(max(0px, var(--drawer-swipe-movement-y, 0px))) !important;
+}
+
+.sheet-popup[data-starting-style],
+.sheet-popup[data-ending-style] {
+  transform: translateY(100%) !important;
+}
+
+/* Base UI leaves `transition: none` on the popup while a finger is down; without this the
+   swipe-dismiss would jump off-screen instead of sliding. */
+.sheet-popup[data-ending-style] {
+  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1) !important;
+}
+
+/* Thin scrollbar for the sheet's folded summary: the bar must not eat one of its three lines. */
+.sheet-summary-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar {
+  width: 2px;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar-thumb {
+  background: currentColor;
+  opacity: 0.35;
+  border-radius: 2px;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 .image-placeholder > i {
   opacity: 0.25;
 }

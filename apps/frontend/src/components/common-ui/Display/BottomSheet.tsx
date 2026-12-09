@@ -77,7 +77,7 @@ export function BottomSheet({
           }
         >
           <BaseDrawer.Popup
-            className="relative flex w-full flex-col outline-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(100%)] data-[starting-style]:[transform:translateY(100%)] data-[swiping]:select-none data-[swiping]:duration-0"
+            className="sheet-popup relative flex w-full flex-col outline-none transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(100%)] data-[starting-style]:[transform:translateY(100%)] data-[swiping]:select-none data-[swiping]:duration-0"
             style={{
               // Above the keyboard the room is what the keyboard leaves; the content scrolls in it.
               maxHeight: keyboardBox ? `min(85dvh, ${keyboardBox.height - 12}px)` : "85dvh",

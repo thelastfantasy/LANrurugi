@@ -395,6 +395,8 @@
   "reader.editArchiveMetadata": "Edit Archive Metadata",
   "common.editChapterName": "Edit Chapter name",
   "reader.editMarker": "Edit Marker",
+  "library.showSummary": "Show summary",
+  "library.hideSummary": "Hide summary",
   "library.editMetadata": "Edit Metadata",
   "common.editTankoubon": "Edit Tankoubon",
   "library.editThisColumn": "Edit this column",

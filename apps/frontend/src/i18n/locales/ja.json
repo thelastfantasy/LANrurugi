@@ -215,6 +215,8 @@
   "EPUB support in LANrurugi is minimal": "LANrurugi の EPUB サポートは限定的です",
   "reader.editArchiveMetadata": "アーカイブメタデータを編集",
   "common.editChapterName": "区切り名を編集",
+  "library.showSummary": "あらすじを表示",
+  "library.hideSummary": "あらすじを隠す",
   "library.editMetadata": "メタデータを編集",
   "common.editTankoubon": "単行本を編集する",
   "library.editThisColumn": "この列を編集",
