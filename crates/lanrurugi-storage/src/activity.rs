@@ -540,9 +540,24 @@ const KNOWN_ACTORS_KEY: &str = "LANRURUGI_ACTIVITY_KNOWN_ACTORS";
 const KNOWN_ACTION_TYPES_KEY: &str = "LANRURUGI_ACTIVITY_KNOWN_ACTION_TYPES";
 
 /// Single Redis value (a plain integer string, not JSON) holding the configured retention window
-/// in seconds — `None`/absent means "keep forever", mirroring `ApiTokenRepository::issue`'s own
-/// `expires_in_secs: Option<i64>` convention.
+/// in seconds. Absent means "no window chosen here"; see [`RETENTION_CONFIGURED_KEY`] for why
+/// that is not the same as "keep forever".
 const RETENTION_SECS_KEY: &str = "LANRURUGI_ACTIVITY_RETENTION_SECS";
+
+/// Set whenever an admin saves the retention setting, including "keep forever" (which stores no
+/// [`RETENTION_SECS_KEY`]). Without it an untouched install and a deliberate "forever" are both
+/// simply "key absent", and the sweep has no way to tell the default window from no window at
+/// all — it used to apply the 30-day default to both, which silently archived and deleted records
+/// an admin had asked to keep.
+const RETENTION_CONFIGURED_KEY: &str = "LANRURUGI_ACTIVITY_RETENTION_CONFIGURED";
+
+/// When the retention sweep last ran. Lets [`ActivityRepository::sweep_if_due`] skip the walk on
+/// a restart storm instead of re-scanning the index on every boot.
+const SWEPT_AT_KEY: &str = "LANRURUGI_ACTIVITY_SWEPT_AT";
+
+/// How often a long-running `serve` re-runs the sweep: daily is finer than any retention option
+/// (the shortest is a week), and a restart inside the same day is free.
+pub const SWEEP_INTERVAL_SECS: i64 = 24 * 60 * 60;
 
 /// `actor_key` mirrors `AuthContext::trace_label()`'s own format ("session" / "token:<id>"), with
 /// a "system:<subsystem>" prefix added for the two kinds that format doesn't otherwise produce.
@@ -636,16 +651,46 @@ impl ActivityRepository {
         }
     }
 
-    /// Reads the currently configured retention window — `None` means "keep forever". Read fresh
-    /// on every [`append`](Self::append) call rather than cached in memory: writes are far less
-    /// frequent than an admin's occasional retention-setting change would need to propagate, so
-    /// the extra `GET` costs nothing that matters and guarantees the value is never stale.
+    /// Reads the stored retention window — `None` means nothing has been stored, which is *not*
+    /// by itself "keep forever"; use [`retention_window`](Self::retention_window) for the window
+    /// actually enforced. Read fresh on every [`append`](Self::append) call rather than cached in
+    /// memory: writes are far less frequent than an admin's occasional retention-setting change
+    /// would need to propagate, so the extra `GET` costs nothing that matters.
     pub async fn retention_secs(&self) -> Result<Option<i64>> {
         let mut conn = self.pool.get().await?;
         let raw: Option<i64> = conn.get(RETENTION_SECS_KEY).await?;
         Ok(raw)
     }
 
+    /// Whether an admin has saved the setting at all — including "keep forever", which stores no
+    /// window. This is what the settings popover needs to tell a fresh install's default window
+    /// apart from a deliberate "forever".
+    pub async fn retention_configured(&self) -> Result<bool> {
+        let mut conn = self.pool.get().await?;
+        let window: Option<i64> = conn.get(RETENTION_SECS_KEY).await?;
+        if window.is_some() {
+            return Ok(true);
+        }
+        let marked: bool = conn.exists(RETENTION_CONFIGURED_KEY).await?;
+        Ok(marked)
+    }
+
+    /// The window actually enforced — `None` keeps every record forever.
+    ///
+    /// A stored window wins; otherwise an admin's explicit "forever" wins; otherwise the install
+    /// has never been configured and gets [`DEFAULT_RETENTION_SECS`].
+    pub async fn retention_window(&self) -> Result<Option<i64>> {
+        if let Some(secs) = self.retention_secs().await? {
+            return Ok((secs > 0).then_some(secs));
+        }
+        if self.retention_configured().await? {
+            return Ok(None);
+        }
+        Ok(Some(Self::DEFAULT_RETENTION_SECS))
+    }
+
+    /// Stores a window (`Some`) or an explicit "keep forever" (`None`). Both mark the setting as
+    /// configured so a later sweep cannot mistake "forever" for "never touched".
     pub async fn set_retention_secs(&self, secs: Option<i64>) -> Result<()> {
         let mut conn = self.pool.get().await?;
         match secs {
@@ -656,6 +701,7 @@ impl ActivityRepository {
                 let _: () = conn.del(RETENTION_SECS_KEY).await?;
             }
         }
+        let _: () = conn.set(RETENTION_CONFIGURED_KEY, 1).await?;
         Ok(())
     }
 
@@ -670,13 +716,9 @@ impl ActivityRepository {
     /// this sweep every index would keep pointing at expired records, which `list_page` then has
     /// to skip one by one. Batched so one call never blocks Redis for long.
     pub async fn prune_expired(&self) -> Result<u64> {
-        let secs = self
-            .retention_secs()
-            .await?
-            .unwrap_or(Self::DEFAULT_RETENTION_SECS);
-        if secs <= 0 {
+        let Some(secs) = self.retention_window().await? else {
             return Ok(0);
-        }
+        };
         let cutoff = lanrurugi_core::clock::now_secs() as i64 - secs;
         let mut total = 0u64;
         loop {
@@ -701,13 +743,9 @@ impl ActivityRepository {
         &self,
         archive_dir: Option<&std::path::Path>,
     ) -> Result<RetentionSweep> {
-        let secs = self
-            .retention_secs()
-            .await?
-            .unwrap_or(Self::DEFAULT_RETENTION_SECS);
-        if secs <= 0 {
+        let Some(secs) = self.retention_window().await? else {
             return Ok(RetentionSweep::default());
-        }
+        };
         let cutoff = lanrurugi_core::clock::now_secs() as i64 - secs;
         let mut sweep = RetentionSweep::default();
         loop {
@@ -740,6 +778,42 @@ impl ActivityRepository {
             sweep.pruned += delete_records(&mut conn, &ids).await?;
         }
         Ok(sweep)
+    }
+
+    /// [`sweep_expired`](Self::sweep_expired), but at most once per `interval_secs`.
+    ///
+    /// `serve` calls this at boot and again from a periodic tick; without the gate a supervisor
+    /// that restarts the process would re-walk the whole index on every start for no benefit.
+    /// `Ok(None)` means "not due yet".
+    pub async fn sweep_if_due(
+        &self,
+        archive_dir: Option<&std::path::Path>,
+        interval_secs: i64,
+    ) -> Result<Option<RetentionSweep>> {
+        if let Some(last) = self.swept_at().await? {
+            let now = lanrurugi_core::clock::now_secs() as i64;
+            if now.saturating_sub(last) < interval_secs {
+                return Ok(None);
+            }
+        }
+        let sweep = self.sweep_expired(archive_dir).await?;
+        self.mark_swept().await?;
+        Ok(Some(sweep))
+    }
+
+    /// When the last sweep finished — `None` when this install has never run one.
+    pub async fn swept_at(&self) -> Result<Option<i64>> {
+        let mut conn = self.pool.get().await?;
+        let raw: Option<i64> = conn.get(SWEPT_AT_KEY).await?;
+        Ok(raw)
+    }
+
+    async fn mark_swept(&self) -> Result<()> {
+        let mut conn = self.pool.get().await?;
+        let _: () = conn
+            .set(SWEPT_AT_KEY, lanrurugi_core::clock::now_secs() as i64)
+            .await?;
+        Ok(())
     }
 
     /// Drops the per-file records a bulk library scan used to write: one `archive.ingest` per
@@ -783,6 +857,8 @@ impl ActivityRepository {
                         && !k.starts_with("LANRURUGI_ACTIVITY_TMP_")
                         && k.as_str() != ORDER_KEY
                         && k.as_str() != RETENTION_SECS_KEY
+                        && k.as_str() != RETENTION_CONFIGURED_KEY
+                        && k.as_str() != SWEPT_AT_KEY
                         && k.as_str() != DONE
                 })
                 .collect();
@@ -1013,18 +1089,29 @@ impl ActivityRepository {
         let has_more = raw.len() as isize > limit;
         let page_ids = &raw[..raw.len().min(limit as usize)];
 
+        // One `MGET` for the whole page instead of one `GET` per entry: the page is 30 records,
+        // and over the network those 30 round-trips — not the index walk — were its dominant
+        // cost.
+        let keys: Vec<String> = page_ids.iter().map(|(id, _score)| entry_key(id)).collect();
         let mut entries = Vec::with_capacity(page_ids.len());
-        for (id, _score) in page_ids {
-            match self.get(id).await? {
-                Some(entry) => entries.push(entry),
-                None => {
+        let mut dangling: Vec<String> = Vec::new();
+        if !keys.is_empty() {
+            let raws: Vec<Option<String>> = conn.mget(&keys).await?;
+            for ((id, _score), raw) in page_ids.iter().zip(raws) {
+                match raw {
                     // The primary record has expired since this id was indexed — lazily prune it
-                    // from every index it could still be sitting in rather than surfacing a hole
-                    // in the page. Doesn't count against `limit`; the caller only ever sees real
-                    // entries.
-                    self.prune_dangling_index_entry(id).await?;
+                    // rather than surfacing a hole in the page. Doesn't count against `limit`;
+                    // the caller only ever sees real entries.
+                    None => dangling.push(id.clone()),
+                    Some(stored) => match serde_json::from_str::<ActivityEntry>(&stored) {
+                        Ok(entry) => entries.push(entry),
+                        Err(_) => dangling.push(id.clone()),
+                    },
                 }
             }
+        }
+        for id in &dangling {
+            self.prune_dangling_index_entry(id).await?;
         }
 
         let next_cursor = if has_more {
@@ -1786,6 +1873,7 @@ mod tests {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
         };
+        let lock = crate::test_support::RedisTestLock::acquire(&pool, "activity-retention").await;
         let repo = ActivityRepository::new(pool);
 
         repo.set_retention_secs(None).await.unwrap();
@@ -1796,6 +1884,117 @@ mod tests {
 
         repo.set_retention_secs(None).await.unwrap();
         assert_eq!(repo.retention_secs().await.unwrap(), None);
+
+        // Leave the shared Redis as we found it: `set_retention_secs(None)` now also marks the
+        // setting as configured, which would change what other tests see.
+        let mut conn = repo.pool.get().await.unwrap();
+        let _: () = conn
+            .del((RETENTION_SECS_KEY, RETENTION_CONFIGURED_KEY))
+            .await
+            .unwrap();
+        lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn an_untouched_window_is_the_default_but_an_explicit_forever_is_forever() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let lock = crate::test_support::RedisTestLock::acquire(&pool, "activity-retention").await;
+        let repo = ActivityRepository::new(pool.clone());
+        let mut conn = repo.pool.get().await.unwrap();
+        let _: () = conn
+            .del((RETENTION_SECS_KEY, RETENTION_CONFIGURED_KEY))
+            .await
+            .unwrap();
+
+        assert!(!repo.retention_configured().await.unwrap());
+        assert_eq!(
+            repo.retention_window().await.unwrap(),
+            Some(ActivityRepository::DEFAULT_RETENTION_SECS)
+        );
+
+        repo.set_retention_secs(None).await.unwrap();
+        assert!(repo.retention_configured().await.unwrap());
+        assert_eq!(repo.retention_window().await.unwrap(), None);
+
+        repo.set_retention_secs(Some(7 * 86_400)).await.unwrap();
+        assert_eq!(repo.retention_window().await.unwrap(), Some(7 * 86_400));
+
+        // 0 (and anything negative) has always meant "no window", not "expire immediately".
+        repo.set_retention_secs(Some(0)).await.unwrap();
+        assert_eq!(repo.retention_window().await.unwrap(), None);
+
+        let _: () = conn
+            .del((RETENTION_SECS_KEY, RETENTION_CONFIGURED_KEY))
+            .await
+            .unwrap();
+        lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn an_explicit_forever_window_is_not_swept_away() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let lock = crate::test_support::RedisTestLock::acquire(&pool, "activity-retention").await;
+        let repo = ActivityRepository::new(pool.clone());
+        let old = lanrurugi_core::clock::now_secs() as i64 - 100 * 86_400;
+        let entry = sample_entry(
+            "activity-forever-old",
+            old,
+            session_actor(),
+            "session.login",
+        );
+        // Saved as "keep forever": no stored window, but the configured marker is what stops the
+        // sweep from applying the 30-day default to it.
+        repo.set_retention_secs(None).await.unwrap();
+        repo.append(&entry, None).await.unwrap();
+
+        let sweep = repo.sweep_expired(None).await.unwrap();
+        assert_eq!(sweep.pruned, 0, "a forever window must not delete anything");
+        assert_eq!(sweep.archived, 0);
+        assert!(repo.get(&entry.id).await.unwrap().is_some());
+
+        let _ = repo.delete(&entry.id).await.unwrap();
+        let mut conn = repo.pool.get().await.unwrap();
+        let _: () = conn
+            .del((RETENTION_SECS_KEY, RETENTION_CONFIGURED_KEY))
+            .await
+            .unwrap();
+        lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn the_retention_sweep_runs_at_most_once_per_interval() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let lock = crate::test_support::RedisTestLock::acquire(&pool, "activity-retention").await;
+        let repo = ActivityRepository::new(pool.clone());
+        // A window nothing can be older than, so the sweep walks the index without deleting
+        // anything other tests may still be using.
+        repo.set_retention_secs(Some(100 * 365 * 86_400))
+            .await
+            .unwrap();
+        let mut conn = repo.pool.get().await.unwrap();
+        let _: () = conn.del(SWEPT_AT_KEY).await.unwrap();
+
+        assert!(repo.sweep_if_due(None, 3_600).await.unwrap().is_some());
+        assert!(repo.sweep_if_due(None, 3_600).await.unwrap().is_none());
+
+        let long_ago = lanrurugi_core::clock::now_secs() as i64 - 7_200;
+        let _: () = conn.set(SWEPT_AT_KEY, long_ago).await.unwrap();
+        assert!(repo.sweep_if_due(None, 3_600).await.unwrap().is_some());
+
+        let _: () = conn
+            .del((SWEPT_AT_KEY, RETENTION_SECS_KEY, RETENTION_CONFIGURED_KEY))
+            .await
+            .unwrap();
+        lock.release().await;
     }
 
     #[tokio::test]

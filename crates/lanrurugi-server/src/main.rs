@@ -883,6 +883,39 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
+    {
+        // Activity retention: a server that never restarts would otherwise never archive anything
+        // older than its window, so the boot sweep above is backed by a periodic one. The tick is
+        // short and the sweep's own marker enforces "at most once a day", which keeps a restart
+        // storm from re-walking the index on every boot.
+        let activity = state.activity.clone();
+        let activity_dir = activity_dir.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await; // consume the immediate first tick; startup already swept
+            loop {
+                interval.tick().await;
+                match activity
+                    .sweep_if_due(
+                        Some(&activity_dir),
+                        lanrurugi_storage::activity::SWEEP_INTERVAL_SECS,
+                    )
+                    .await
+                {
+                    Ok(Some(sweep)) if sweep.archived > 0 || sweep.pruned > 0 => tracing::info!(
+                        archived = sweep.archived,
+                        pruned = sweep.pruned,
+                        dir = %activity_dir.display(),
+                        "activity retention sweep"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "activity log retention sweep failed"),
+                }
+            }
+        });
+    }
+
     // Error telemetry: one background writer, so an envelope never costs a request a Redis round
     // trip (specs/018, research.md §1/§5).
     lanrurugi_api::diagnostics::start_writer(state.clone());
@@ -1503,14 +1536,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 Ok(n) => tracing::info!(records = n, "dropped scanner per-file activity records"),
                 Err(e) => tracing::warn!(error = %e, "activity log cleanup skipped"),
             }
-            match activity.sweep_expired(Some(&activity_dir)).await {
-                Ok(sweep) if sweep.archived == 0 && sweep.pruned == 0 => {}
-                Ok(sweep) => tracing::info!(
+            match activity
+                .sweep_if_due(
+                    Some(&activity_dir),
+                    lanrurugi_storage::activity::SWEEP_INTERVAL_SECS,
+                )
+                .await
+            {
+                Ok(Some(sweep)) if sweep.archived == 0 && sweep.pruned == 0 => {}
+                Ok(Some(sweep)) => tracing::info!(
                     archived = sweep.archived,
                     pruned = sweep.pruned,
                     dir = %activity_dir.display(),
                     "activity retention sweep"
                 ),
+                Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "activity log retention sweep failed"),
             }
         });

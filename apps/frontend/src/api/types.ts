@@ -1604,6 +1604,9 @@ export interface ActivityFilter {
 
 export interface ActivityRetention {
   retention_secs: number | null
+  /** Whether an admin has saved this setting. `false` means the install-wide default window is
+   *  in effect (30 days) — `retention_secs: null` alone would otherwise look like "keep forever". */
+  configured: boolean
 }
 
 export interface HoverPageOrderResponse {
