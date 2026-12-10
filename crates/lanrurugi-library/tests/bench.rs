@@ -14,7 +14,9 @@ use deadpool_redis::Pool;
 use lanrurugi_core::entities::{Archive, Grouping, TagList};
 use lanrurugi_core::ids::{ArchiveId, TankId};
 use lanrurugi_library::Library;
-use lanrurugi_search::grouping::{archive_ids, TankView, ARCHIVE_KEY_GLOB, TANK_KEY_GLOB};
+use lanrurugi_search::grouping::{
+    archive_ids, scan_keys, TankView, ARCHIVE_KEY_GLOB, TANK_KEY_GLOB,
+};
 use lanrurugi_search::Equivalence;
 use lanrurugi_storage::repository::{ArchiveRepository, GroupingRepository};
 
@@ -262,6 +264,68 @@ async fn reconcile_on_a_hundred_thousand_archives() {
         first.elapsed_ms as f64 / 1e3,
         first.records_refreshed
     );
+
+    // A search's walk over the archive keys: KEYS holds Redis for all of it, SCAN in steps.
+    {
+        let mut a = archive.get().await.unwrap();
+        let mut keys = Vec::new();
+        let mut scans = Vec::new();
+        for _ in 0..20 {
+            let started = Instant::now();
+            let _: Vec<String> = a.keys(ARCHIVE_KEY_GLOB).await.unwrap();
+            keys.push(started.elapsed());
+            let started = Instant::now();
+            let found = scan_keys(&mut a, ARCHIVE_KEY_GLOB).await.unwrap();
+            scans.push(started.elapsed());
+            assert_eq!(found.len(), ARCHIVES);
+        }
+        eprintln!(
+            "archive key walk, median of 20: KEYS {:.1} ms (one blocking command), SCAN {:.1} ms",
+            median(keys).as_secs_f64() * 1e3,
+            median(scans).as_secs_f64() * 1e3
+        );
+    }
+
+    // The default grouped search and `has:new`-style `newonly` at this size.
+    {
+        let config = pool(12).await.unwrap();
+        flush(&[&config]).await;
+        let bookmarks = lanrurugi_storage::bookmarks::BookmarksRepository::new(config.clone());
+        let eq = Equivalence::default();
+        for (label, params) in [
+            (
+                "default grouped search",
+                lanrurugi_search::engine::SearchParams {
+                    groupby_tanks: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "grouped newonly search",
+                lanrurugi_search::engine::SearchParams {
+                    groupby_tanks: true,
+                    newonly: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut runs = Vec::with_capacity(20);
+            for _ in 0..20 {
+                let started = Instant::now();
+                lanrurugi_search::engine::search(&archive, &search, &eq, &bookmarks, &params)
+                    .await
+                    .unwrap();
+                runs.push(started.elapsed());
+            }
+            runs.sort_unstable();
+            eprintln!(
+                "{label}, 20 runs: p50 {:.0} ms, p95 {:.0} ms",
+                runs[10].as_secs_f64() * 1e3,
+                runs[18].as_secs_f64() * 1e3
+            );
+        }
+        flush(&[&config]).await;
+    }
     // Steady state: everything already matches.
     let second = library.reconcile().await.unwrap();
     eprintln!(

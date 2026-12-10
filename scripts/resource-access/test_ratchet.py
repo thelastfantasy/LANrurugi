@@ -42,6 +42,8 @@ class RatchetTest(unittest.TestCase):
         for p in self.patches:
             p.start()
         ratchet._cache.clear()
+        ratchet._range_problems.clear()
+        ratchet._sites.clear()
 
     def tearDown(self):
         for p in self.patches:
@@ -71,6 +73,7 @@ class RatchetTest(unittest.TestCase):
         ])
         self.assertEqual(code, 1)
         self.assertIn("1 > baseline 0", out)
+        self.assertIn("(lines 1)", out)
         code, _ = self.run_check([message("crates/x/src/lib.rs", 2, "unused_variables", "u")])
         self.assertEqual(code, 1)
 
@@ -98,12 +101,45 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_an_exception_counts_against_the_baseline(self):
+        # --force-warn makes clippy report the site under its `expect`.
         path = ratchet.ROOT / "crates/x/src/lib.rs"
         path.write_text('#[expect(clippy::disallowed_methods, reason = "resource-exception: fs-write: why")]\nfn a() {}\n')
-        code, out = self.run_check([])
+        code, out = self.run_check([
+            message("crates/x/src/lib.rs", 2, "clippy::disallowed_methods", "m", "fs-write"),
+        ])
         self.assertEqual(code, 1)
         self.assertIn("[fs-write] 1 > baseline 0", out)
 
+    def test_an_owner_skips_only_its_own_rules_in_its_own_scope(self):
+        ratchet.OWNERS.write_text('"crates/x/src/lib.rs" = ["redis-conn"]\n'
+                                  '"crates/y/src/repo.rs" = ["library-write"]\n')
+        counts, _ = ratchet.read(io.StringIO("\n".join([
+            message("crates/x/src/deep/m.rs", 1, "clippy::disallowed_methods", "m", "redis-conn"),
+            message("crates/x/src/deep/m.rs", 2, "clippy::disallowed_methods", "m", "library-write"),
+            message("crates/x/src/main.rs", 1, "clippy::disallowed_methods", "m", "redis-conn"),
+            message("crates/y/src/repo.rs", 1, "clippy::disallowed_methods", "m", "library-write"),
+            message("crates/y/src/repo/sub.rs", 1, "clippy::disallowed_methods", "m", "library-write"),
+            message("crates/y/src/other.rs", 1, "clippy::disallowed_methods", "m", "library-write"),
+        ])))
+        self.assertEqual(counts, {("crates/x/src/deep/m.rs", "library-write"): 1,
+                                  ("crates/x/src/main.rs", "redis-conn"): 1,
+                                  ("crates/y/src/other.rs", "library-write"): 1})
+
+    def test_braces_in_comments_and_raw_strings_do_not_move_a_test_module(self):
+        src = ("#[cfg(test)]\nmod tests {\n    // {\n    const S: &str = r#\"{\"#;\n"
+               "    const C: char = '{';\n    fn t<'a>(_: &'a str) {}\n}\nfn prod() {}\n")
+        ranges, problems = ratchet.test_ranges(src)
+        self.assertEqual(problems, [])
+        self.assertEqual(src[ranges[0][1]:], "\nfn prod() {}\n")
+
+    def test_an_unreadable_test_module_fails_instead_of_exempting_code(self):
+        (ratchet.ROOT / "crates/x/src/lib.rs").write_text(
+            "#[cfg(test)]\nmod tests {\n    fn t() {}\n    } fn prod() {}\n")
+        code, out = self.run_check([
+            message("crates/x/src/lib.rs", 4, "clippy::disallowed_methods", "m", "redis-conn"),
+        ])
+        self.assertEqual(code, 1)
+        self.assertIn("plainly formatted", out)
 
 if __name__ == "__main__":
     unittest.main()

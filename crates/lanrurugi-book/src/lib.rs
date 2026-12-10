@@ -3,7 +3,10 @@
 //! `lanrurugi-book-worker` subprocesses; this crate is format detection, the protocol, and the
 //! synchronous pooled client the page functions in `lanrurugi_scanner::archive_format` call.
 
-#![allow(clippy::disallowed_methods, reason = "resource-owner: subprocess")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "resource-owner: subprocess, fs-write"
+)]
 
 mod client;
 pub mod format;

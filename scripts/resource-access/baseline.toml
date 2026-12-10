@@ -193,7 +193,9 @@ fs-write = 3
 plugin-pool = 9
 
 ["crates/lanrurugi-api/src/plugins.rs"]
+fs-write = 9
 key-literal = 1
+redis-conn = 8
 
 ["crates/lanrurugi-api/src/preferences.rs"]
 key-literal = 1
@@ -406,6 +408,10 @@ key-literal = 1
 
 ["crates/lanrurugi-llm/src/lib.rs"]
 key-literal = 1
+redis-conn = 1
+
+["crates/lanrurugi-llm/src/usage.rs"]
+redis-conn = 2
 
 ["crates/lanrurugi-ocr/src/bubble_model_discovery.rs"]
 key-literal = 1
@@ -433,12 +439,24 @@ subprocess = 1
 ["crates/lanrurugi-plugin/src/egress.rs"]
 key-literal = 1
 
+["crates/lanrurugi-plugin/src/http.rs"]
+http-client = 2
+
 ["crates/lanrurugi-plugin/src/pool.rs"]
 key-literal = 1
 
 ["crates/lanrurugi-recommend/src/model_download.rs"]
 fs-write = 4
 key-literal = 4
+
+["crates/lanrurugi-scanner/src/full_scan.rs"]
+redis-conn = 4
+
+["crates/lanrurugi-scanner/src/pipeline.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-scanner/src/relocate.rs"]
+redis-conn = 1
 
 ["crates/lanrurugi-server/src/capabilities.rs"]
 key-literal = 2
@@ -516,9 +534,6 @@ redis-conn = 1
 
 ["crates/lanrurugi-share/src/shares.rs"]
 redis-conn = 2
-
-["crates/lanrurugi-translate/src/anthropic.rs"]
-http-client = 1
 
 ["crates/lanrurugi-translate/src/budget.rs"]
 key-literal = 5

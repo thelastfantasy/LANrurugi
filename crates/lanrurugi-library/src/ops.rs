@@ -40,6 +40,8 @@ impl Library {
     }
 
     /// [`Self::update_archive`], then `then(before, after)` under the same lock when it changed.
+    /// The lock is not reentrant: `then` must not change this archive again (or anything else that
+    /// takes its lock) — spawn that work instead.
     pub async fn update_archive_then<F, A, Fut>(
         &self,
         id: &ArchiveId,
@@ -124,6 +126,7 @@ impl Library {
     }
 
     /// [`Self::update_tank`], then `then(before, after)` under the same lock when it changed.
+    /// As with [`Self::update_archive_then`], `then` must not take this Tankoubon's lock again.
     pub async fn update_tank_then<F, A, Fut>(
         &self,
         id: &TankId,

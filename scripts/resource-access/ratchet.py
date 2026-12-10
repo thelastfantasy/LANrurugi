@@ -10,7 +10,9 @@ Reads `cargo clippy --message-format=json` on stdin.
   keys FILE…  only the Redis key literals of the given files (pre-commit's fast pass).
 
 Test code is not counted: files under tests/, examples/, benches/, and `#[cfg(test)] mod` blocks.
-`resource-owner` opt-outs must be listed in owners.toml.
+`resource-owner` opt-outs must be listed in owners.toml. Clippy runs with `--force-warn` for the
+disallowed_* lints, so it reports sites under an owner's `allow` and a `resource-exception`
+`expect` too: a site is skipped only when an owner of its file owns that site's rule.
 """
 import json
 import pathlib
@@ -28,40 +30,93 @@ OWNER_ATTR = re.compile(r'reason\s*=\s*"resource-owner:\s*([^"]*)"')
 KEY_LITERAL = re.compile(r'"(?:LRR_|LANRURUGI_|TANK_|INDEX_)[^"]*"')
 # Crates that own Redis may spell its keys; everyone else uses their constants and functions.
 KEY_OWNERS = ("crates/lanrurugi-storage/", "crates/lanrurugi-search/", "crates/lanrurugi-library/")
-EXCEPTION_ATTR = re.compile(r'reason\s*=\s*"resource-exception:\s*([a-z][a-z0-9-]*)\s*:')
 TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+RAW_STRING = re.compile(r'b?r(#*)"')
+CHAR_LITERAL = re.compile(r"b?'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.))'")
+
+
+def _skip_literal(src, j):
+    """If a comment, string or char literal starts at `j`, the index just past it; else None."""
+    if src.startswith("//", j):
+        end = src.find("\n", j)
+        return len(src) if end < 0 else end
+    if src.startswith("/*", j):
+        depth, k = 0, j
+        while k < len(src):
+            if src.startswith("/*", k):
+                depth, k = depth + 1, k + 2
+            elif src.startswith("*/", k):
+                depth, k = depth - 1, k + 2
+                if depth == 0:
+                    return k
+            else:
+                k += 1
+        return len(src)
+    raw = RAW_STRING.match(src, j)
+    if raw and (j == 0 or not (src[j - 1].isalnum() or src[j - 1] == "_")):
+        close = '"' + raw.group(1)
+        end = src.find(close, raw.end())
+        return len(src) if end < 0 else end + len(close)
+    if src[j] == '"':
+        k = j + 1
+        while k < len(src):
+            if src[k] == "\\":
+                k += 2
+                continue
+            if src[k] == '"':
+                return k + 1
+            k += 1
+        return len(src)
+    if src[j] == "'":
+        char = CHAR_LITERAL.match(src, j)
+        if char:
+            return char.end()
+    return None
 
 
 def test_ranges(src):
-    """Byte ranges of `#[cfg(test)] mod x { … }` blocks (strings and char literals skipped)."""
-    out = []
+    """Byte ranges of `#[cfg(test)] mod x { … }` blocks, and problems: a block whose closing brace
+    is not alone at the attribute's indentation is reported rather than guessed, since a range
+    that ends too late would silently exempt production code."""
+    out, problems = [], []
     for m in TEST_MOD.finditer(src):
-        depth, j, in_str = 0, m.end() - 1, False
+        line_start = src.rfind("\n", 0, m.start()) + 1
+        indent = m.start() - line_start
+        depth, j, end = 0, m.end() - 1, None
         while j < len(src):
-            c = src[j]
-            if in_str:
-                if c == "\\":
-                    j += 2
-                    continue
-                if c == '"':
-                    in_str = False
-            elif c == '"':
-                in_str = True
-            elif c == "'" and j + 2 < len(src) and src[j + 2] == "'":
-                j += 3
+            skipped = _skip_literal(src, j)
+            if skipped is not None:
+                j = skipped
                 continue
-            elif c == "{":
+            c = src[j]
+            if c == "{":
                 depth += 1
             elif c == "}":
                 depth -= 1
                 if depth == 0:
-                    out.append((m.start(), j + 1))
+                    end = j
                     break
             j += 1
-    return out
+        line = src.count("\n", 0, m.start()) + 1
+        if end is None:
+            problems.append((line, "test module never closes"))
+            continue
+        close_start = src.rfind("\n", 0, end) + 1
+        close_end = src.find("\n", end)
+        close_line = src[close_start:len(src) if close_end < 0 else close_end]
+        if close_line.strip() != "}" or end - close_start != indent:
+            problems.append((line, f"test module seems to close at line {src.count(chr(10), 0, end) + 1}, "
+                                   "not on a line of its own at the attribute's indentation"))
+            continue
+        out.append((m.start(), end + 1))
+    return out, problems
 
 
 _cache = {}
+# (file, rule) -> lines of the counted clippy sites, for pointing at a raise.
+_sites = {}
+# (file, line, what) for test modules whose extent could not be read reliably.
+_range_problems = []
 
 
 def is_test_code(path, line):
@@ -76,7 +131,9 @@ def is_test_code(path, line):
             offsets = [0]
             for text in src.split("\n"):
                 offsets.append(offsets[-1] + len(text) + 1)
-            _cache[path] = (offsets, test_ranges(src))
+            ranges, problems = test_ranges(src)
+            _range_problems.extend((path, line, what) for line, what in problems)
+            _cache[path] = (offsets, ranges)
     offsets, ranges = _cache[path]
     pos = offsets[min(line, len(offsets)) - 1]
     return any(a <= pos < b for a, b in ranges)
@@ -92,9 +149,37 @@ def rule_of(message):
     return "unlabelled"
 
 
+def owner_scopes():
+    """[(file prefix, excluded prefixes, rules)]: what each owners.toml entry's opt-out covers. A
+    crate root's inner attribute covers its crate (not the binaries beside it); a module file's
+    covers the file and its submodule directory."""
+    owners = tomllib.loads(OWNERS.read_text()) if OWNERS.exists() else {}
+    scopes = []
+    for path, rules in owners.items():
+        p = pathlib.PurePosixPath(path)
+        if p.name == "lib.rs":
+            scopes.append((f"{p.parent}/", (f"{p.parent}/main.rs", f"{p.parent}/bin/"), set(rules)))
+        elif p.name in ("main.rs", "mod.rs"):
+            scopes.append((f"{p.parent}/", (), set(rules)))
+        else:
+            scopes.append((path, (), set(rules)))
+            scopes.append((f"{p.with_suffix('')}/", (), set(rules)))
+    return scopes
+
+
+def owned(scopes, path, rule):
+    return any(
+        (path == prefix or (prefix.endswith("/") and path.startswith(prefix)))
+        and not path.startswith(excluded)
+        and rule in rules
+        for prefix, excluded, rules in scopes
+    )
+
+
 def read(stream):
     """(counts {(file, rule): n}, other diagnostics [rendered])."""
     counts, others, seen = {}, [], set()
+    scopes = owner_scopes()
     for raw in stream:
         raw = raw.strip()
         if not raw.startswith("{"):
@@ -124,11 +209,20 @@ def read(stream):
         if code in DISALLOWED:
             if is_test_code(span["file_name"], span["line_start"]):
                 continue
-            k = (span["file_name"], rule_of(msg))
+            rule = rule_of(msg)
+            if owned(scopes, span["file_name"], rule):
+                continue
+            k = (span["file_name"], rule)
             counts[k] = counts.get(k, 0) + 1
+            _sites.setdefault(k, []).append(span["line_start"])
         else:
             others.append(msg.get("rendered") or msg.get("message", ""))
     return counts, others
+
+
+def where(key):
+    lines = sorted(_sites.get(key, []))
+    return f" (lines {', '.join(map(str, lines))})" if lines else ""
 
 
 def load_baseline():
@@ -172,20 +266,6 @@ def owner_problems():
     return problems
 
 
-def add_exceptions(counts):
-    """`resource-exception` opt-outs hide their site from clippy, so they are counted from the
-    source: an exception is still a violation, and it is in the baseline like any other."""
-    for path in sorted((ROOT / "crates").rglob("*.rs")):
-        rel = path.relative_to(ROOT).as_posix()
-        src = path.read_text()
-        for m in EXCEPTION_ATTR.finditer(src):
-            line = src.count("\n", 0, m.start()) + 1
-            if is_test_code(rel, line):
-                continue
-            k = (rel, m.group(1))
-            counts[k] = counts.get(k, 0) + 1
-
-
 def key_literals(paths=None):
     """`key-literal` counts per file, from the source: clippy cannot see inside strings."""
     counts = {}
@@ -224,7 +304,6 @@ def keys_only(paths):
 
 def check(stream):
     counts, others = read(stream)
-    add_exceptions(counts)
     counts.update(key_literals())
     failed = False
     for text in others:
@@ -235,13 +314,17 @@ def check(stream):
         have, allowed = counts.get(key, 0), baseline.get(key, 0)
         f, r = key
         if have > allowed:
-            print(f"{f}: [{r}] {have} > baseline {allowed} — see docs/dev/resource-access.md#{r}")
+            print(f"{f}: [{r}] {have} > baseline {allowed} — see docs/dev/resource-access.md#{r}"
+                  f"{where(key)}")
             failed = True
         elif have < allowed:
             print(f"{f}: [{r}] {have} < baseline {allowed} — run `mise run resource-baseline`")
             failed = True
     for p in owner_problems():
         print(p)
+        failed = True
+    for f, line, what in _range_problems:
+        print(f"{f}:{line}: {what} — keep `#[cfg(test)] mod` blocks plainly formatted")
         failed = True
     if failed:
         print("resource-access ratchet: FAILED")
@@ -251,8 +334,9 @@ def check(stream):
 
 def rebaseline(stream):
     counts, others = read(stream)
-    add_exceptions(counts)
     counts.update(key_literals())
+    for f, line, what in _range_problems:
+        others.append(f"{f}:{line}: {what}")
     if others:
         for text in others:
             sys.stdout.write(text if text.endswith("\n") else text + "\n")
@@ -267,7 +351,7 @@ def rebaseline(stream):
     if raised:
         for (f, r), have, allowed in raised:
             print(f"{f}: [{r}] {have} > {allowed}: the baseline only shrinks (edit it by hand, "
-                  "with `Resource-Baseline-Raise:` in the commit message)")
+                  f"with `Resource-Baseline-Raise:` in the commit message){where((f, r))}")
         return 1
     write_baseline(counts)
     print(f"baseline: {sum(counts.values())} counted sites in {len({f for f, _ in counts})} files")

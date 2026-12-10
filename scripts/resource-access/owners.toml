@@ -17,7 +17,8 @@
 "crates/lanrurugi-search/src/lib.rs" = ["redis-conn"]
 "crates/lanrurugi-scanner/src/lib.rs" = ["fs-write"]
 "crates/lanrurugi-plugin/src/lib.rs" = ["subprocess", "plugin-pool", "fs-write"]
-"crates/lanrurugi-book/src/lib.rs" = ["subprocess"]
+# Its render cache (<temp>/book/) is its own: written only here.
+"crates/lanrurugi-book/src/lib.rs" = ["subprocess", "fs-write"]
 "crates/lanrurugi-gpu-ipc/src/lib.rs" = ["subprocess"]
 "crates/lanrurugi-embed-ipc/src/lib.rs" = ["subprocess"]
 "crates/lanrurugi-egress/src/lib.rs" = ["http-client"]

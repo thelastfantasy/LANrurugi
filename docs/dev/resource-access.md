@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `library-write` | 档案、单行本记录与其派生数据 | `lanrurugi-library`、`storage::repository`、`search::indexer` | 调 `state.lifecycle` 的方法，见 [library-lifecycle.md](library-lifecycle.md) |
 | `redis-conn` | Redis 连接与命令 | `lanrurugi-storage`、`lanrurugi-search`、`lanrurugi-library` | 用对应仓储 / 模块的方法；缺方法就在所属模块里加 |
-| `fs-write` | 书库目录与缓存目录里的写、删、改名、建目录 | `storage::fsutil`、`lanrurugi-scanner`、各缓存模块 | 经 `fsutil::in_dir` 或所属缓存模块 |
+| `fs-write` | 书库目录与缓存目录里的写、删、改名、建目录 | `storage::fsutil`、`lanrurugi-scanner`、`lanrurugi-plugin`、各缓存模块（如 `lanrurugi-book` 的渲染缓存） | 经 `fsutil::in_dir` 或所属缓存模块 |
 | `subprocess` | 子进程 | `lanrurugi-plugin`、`lanrurugi-book`、各 `*-ipc`、`api::job_worker` | 调这些模块的客户端 |
 | `http-client` | 对外 HTTP | `lanrurugi-egress`、`lanrurugi-llm` | 用 egress 提供的客户端（遵守代理与出站策略） |
 | `plugin-pool` | 插件运行时 | `api::plugins` | 调 `plugins.rs` 的业务函数 |
@@ -25,11 +25,11 @@
   - 其他任何警告照旧失败（等于原来的 `-D warnings`）；
   - `disallowed_*` 按「文件 × 规则」计数，与 `scripts/resource-access/baseline.toml` 比：**超出就失败**；**少了也失败**，提示运行 `mise run resource-baseline` 把基线降下来——修掉的空位不能留给别人再用。
 - Redis 键名字面量由 `scripts/resource-access/key-literals.py` 检查（clippy 看不到字符串内容），提交前只查暂存的文件，CI 查全仓，同样计入基线。
-- 测试代码不计：`tests/`、`examples/`、`benches/` 下的文件，以及文件里第一个 `#[cfg(test)]` 之后的部分。
+- 测试代码不计：`tests/`、`examples/`、`benches/` 下的文件，以及 `#[cfg(test)] mod … { … }` 块（按大括号配对，跳过注释、字符串和 raw string）。块的结尾 `}` 必须单独一行、与属性同样缩进，否则检查失败——宁可报错，也不让范围算错而把正式代码当成测试豁免掉。
 
 ## 豁免的写法
 
-- **所属模块**：模块顶部 `#![allow(clippy::disallowed_methods, reason = "resource-owner: <规则 id>")]`（用 allow 而不是 expect：有的所属模块只在测试里调用被禁止的方法，正式构建时 expect 会落空），并在 `scripts/resource-access/owners.toml` 登记这个文件和它拥有的规则。没登记的豁免、或登记的模块用了不属于它的规则，检查失败。
+- **所属模块**：模块顶部 `#![allow(clippy::disallowed_methods, reason = "resource-owner: <规则 id>")]`（用 allow 而不是 expect：有的所属模块只在测试里调用被禁止的方法，正式构建时 expect 会落空），并在 `scripts/resource-access/owners.toml` 登记这个文件和它拥有的规则。没登记的豁免、或登记的模块用了不属于它的规则，检查失败。clippy 带 `--force-warn` 运行，所以 allow 底下的调用照样报出来，由脚本按规则判断：只有调用所在文件属于某个所属模块的范围（`lib.rs` 是整个 crate，不含旁边的 `main.rs` 和 `bin/`；普通模块文件是它自己和同名子目录），**并且**这次调用的规则正是该模块登记的规则，才不计数。比如 `lanrurugi-search` 只拥有 `redis-conn`，它要是调了 `ArchiveRepository::update`（`library-write`），照样计入。
 - **确有理由的单点例外**：在那一行上方写 `#[expect(clippy::disallowed_methods, reason = "resource-exception: <规则 id>: <一句理由>")]`。例外照样计入该文件的基线，评审时逐条看理由。
 
 ## 基线只减不增

@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use deadpool_redis::redis::{AsyncCommands, RedisResult};
+use deadpool_redis::redis::RedisResult;
 
 /// Every Tankoubon key.
 pub const TANK_KEY_GLOB: &str = "TANK_??????????";
@@ -26,11 +26,10 @@ pub struct TankView {
 }
 
 impl TankView {
-    /// One `KEYS` and one pipeline of `ZRANGEBYSCORE`s (scores ≥ 1 are members; lower scores are
-    /// the Tankoubon's own fields).
+    /// One `SCAN` walk and one pipeline of `ZRANGEBYSCORE`s (scores ≥ 1 are members; lower scores
+    /// are the Tankoubon's own fields).
     pub async fn load(archive_conn: &mut deadpool_redis::Connection) -> RedisResult<Self> {
-        let mut tanks: Vec<String> = archive_conn.keys(TANK_KEY_GLOB).await?;
-        tanks.sort_unstable();
+        let tanks = scan_keys(archive_conn, TANK_KEY_GLOB).await?;
         if tanks.is_empty() {
             return Ok(Self::default());
         }
@@ -67,7 +66,39 @@ impl TankView {
 pub async fn archive_ids(
     archive_conn: &mut deadpool_redis::Connection,
 ) -> RedisResult<Vec<String>> {
-    archive_conn.keys(ARCHIVE_KEY_GLOB).await
+    scan_keys(archive_conn, ARCHIVE_KEY_GLOB).await
+}
+
+/// Keys each `SCAN` step looks at.
+const SCAN_COUNT: usize = 1000;
+
+/// Every key matching `pattern`, sorted and without repeats. `SCAN` rather than `KEYS`, which
+/// holds Redis for the whole walk — tens of milliseconds per search on a 100k-archive library.
+pub async fn scan_keys(
+    conn: &mut deadpool_redis::Connection,
+    pattern: &str,
+) -> RedisResult<Vec<String>> {
+    let mut cursor = 0u64;
+    let mut keys = Vec::new();
+    loop {
+        let (next, batch): (u64, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pattern)
+            .arg("COUNT")
+            .arg(SCAN_COUNT)
+            .query_async(&mut **conn)
+            .await?;
+        keys.extend(batch);
+        cursor = next;
+        if cursor == 0 {
+            break;
+        }
+    }
+    // SCAN may return a key twice when the keyspace is rehashed mid-walk.
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
 }
 
 /// Archives no Tankoubon lists — the grouped rows without the Tankoubons themselves.
@@ -85,6 +116,7 @@ pub async fn standalone_archives(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deadpool_redis::redis::AsyncCommands;
 
     fn view(tanks: &[(&str, &[&str])]) -> TankView {
         let members: HashMap<String, Vec<String>> = tanks

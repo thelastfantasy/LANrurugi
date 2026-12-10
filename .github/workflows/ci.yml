@@ -191,6 +191,7 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy --locked --workspace --all-targets --message-format=json \
+            -- --force-warn clippy::disallowed_methods --force-warn clippy::disallowed_types \
             | python3 scripts/resource-access/ratchet.py check
 
       - name: resource-access scripts' own tests

@@ -1010,10 +1010,18 @@ pub fn legacy_toc(raw: &str) -> bool {
     raw.trim_start().starts_with('{')
 }
 
-/// The stored ToC, an entry array. Anything else reads as no chapters: the object shape older
-/// versions wrote is converted at start-up, before requests.
-fn toc_from_stored(raw: &str) -> Vec<TocEntry> {
-    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_default()
+/// The stored ToC, an entry array. Anything else reads as no chapters, logged at error level so it
+/// reaches the diagnostics capture: the object shape older versions wrote is converted at start-up,
+/// before requests, so finding one here means something wrote it since. The stored value is left
+/// alone; only a chapter edit replaces it, since `update` writes changed fields only.
+fn toc_from_stored(id: &ArchiveId, raw: &str) -> Vec<TocEntry> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_else(|e| {
+        tracing::error!(archive = %id, error = %e, legacy = legacy_toc(raw), "unreadable stored toc; shown as none, kept as stored");
+        Vec::new()
+    })
 }
 
 fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
@@ -1085,7 +1093,7 @@ fn archive_from_fields(
         thumbhash: fields.remove("thumbhash"),
         toc: fields
             .get("toc")
-            .map(|raw| toc_from_stored(raw))
+            .map(|raw| toc_from_stored(id, raw))
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
@@ -1966,13 +1974,14 @@ mod tests {
 
     #[test]
     fn only_the_array_toc_is_read_at_runtime() {
+        let id = ArchiveId("0".repeat(40));
         let array = r#"[{"page":3,"name":"c1"}]"#;
         assert!(!legacy_toc(array));
-        assert_eq!(toc_from_stored(array).len(), 1);
+        assert_eq!(toc_from_stored(&id, array).len(), 1);
 
         let object = r#"{"3":"c1","10":"c2"}"#;
         assert!(legacy_toc(object));
-        assert!(toc_from_stored(object).is_empty());
+        assert!(toc_from_stored(&id, object).is_empty());
         let converted = toc_from_legacy_json(object);
         assert_eq!(
             converted.iter().map(|e| e.page).collect::<Vec<_>>(),

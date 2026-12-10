@@ -184,7 +184,7 @@ impl SearchEngine {
     }
 }
 
-use crate::grouping::ARCHIVE_KEY_GLOB;
+use crate::grouping::{scan_keys, ARCHIVE_KEY_GLOB};
 
 /// Archives that are catalogued but not published yet (spec 025, written by
 /// `lanrurugi_api::visibility`). Every result must be a subset of the published archives.
@@ -229,13 +229,12 @@ pub async fn search_exists(
         // A query with no conditions matches everything — "does anything exist" reduces to "is the
         // library non-empty at all", the one case this function doesn't otherwise have a fast path
         // for.
-        let any: Vec<String> = archive_conn.keys(ARCHIVE_KEY_GLOB).await?;
+        let any = scan_keys(&mut archive_conn, ARCHIVE_KEY_GLOB).await?;
         let unpublished = pending_visibility(&mut archive_conn).await?;
         return Ok(any.iter().any(|id| !unpublished.contains(id)));
     }
 
-    let mut candidates: HashSet<String> = archive_conn
-        .keys::<_, Vec<String>>(ARCHIVE_KEY_GLOB)
+    let mut candidates: HashSet<String> = scan_keys(&mut archive_conn, ARCHIVE_KEY_GLOB)
         .await?
         .into_iter()
         .collect();
@@ -492,19 +491,23 @@ async fn hmget_many(
     ids: &[&str],
     fields: &[&str],
 ) -> Result<Vec<Vec<Option<String>>>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut pipe = deadpool_redis::redis::pipe();
-    for id in ids {
-        let mut cmd = deadpool_redis::redis::cmd("HMGET");
-        cmd.arg(*id);
-        for field in fields {
-            cmd.arg(*field);
+    // In chunks, like `ArchiveRepository::list_all`: one pipeline for a 100k-archive library
+    // outlasts the client's response timeout.
+    let mut rows = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(1000) {
+        let mut pipe = deadpool_redis::redis::pipe();
+        for id in chunk {
+            let mut cmd = deadpool_redis::redis::cmd("HMGET");
+            cmd.arg(*id);
+            for field in fields {
+                cmd.arg(*field);
+            }
+            pipe.add_command(cmd);
         }
-        pipe.add_command(cmd);
+        let part: Vec<Vec<Option<String>>> = pipe.query_async(&mut *conn).await?;
+        rows.extend(part);
     }
-    Ok(pipe.query_async(conn).await?)
+    Ok(rows)
 }
 
 /// An archive's tags as the legacy comma string.
@@ -622,8 +625,7 @@ pub async fn search(
             .map(|(id, _)| id.as_str().to_string())
             .collect()
     } else {
-        archive_conn
-            .keys::<_, Vec<String>>(ARCHIVE_KEY_GLOB)
+        scan_keys(&mut archive_conn, ARCHIVE_KEY_GLOB)
             .await?
             .into_iter()
             .collect()
@@ -4374,7 +4376,7 @@ mod tests {
         let mut aconn = archive_pool.get().await.unwrap();
 
         let id_jp = "a1".repeat(20);
-        let id_cn = "b1".repeat(20);
+        let id_cn = "f3".repeat(20); // not "b1": the `id_old` test above uses it in the same DB
         let id_half = "c1".repeat(20);
         let id_latin = "d1".repeat(20);
 
