@@ -12,8 +12,12 @@
 //! - **Permanently deleted**: the member and its chapter name are dropped, later pages move down
 //!   by its page count, and a tank whose only member this was is deleted along with it.
 
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
 use lanrurugi_core::entities::{Archive, Grouping};
 use lanrurugi_core::ids::ArchiveId;
+use lanrurugi_scanner::fingerprints::FingerprintStore;
 
 use crate::AppState;
 
@@ -149,6 +153,68 @@ async fn pagecount(state: &AppState, id: &ArchiveId) -> Option<u32> {
         .map(|archive| archive.pagecount)
 }
 
+/// Where `progress` sits inside the member that starts at `start` and has `pages` pages, as a
+/// 1-based page inside that member. `None` when the marker is not inside it.
+fn member_local_page(progress: u32, start: u32, pages: u32) -> Option<u32> {
+    let end = start.checked_add(pages)?;
+    (progress >= start && progress < end).then(|| progress - start + 1)
+}
+
+/// Follows one page of `old` into `new` with the same cascade bookmarks and stamps use: content,
+/// then picture, then name, then page number when the count is unchanged.
+///
+/// A newer revision is not always the same length — a re-encode can add or drop a page anywhere —
+/// so the arithmetic in [`marker_after_resize`] is only the fallback for markers that are not
+/// inside the replaced member.
+async fn page_inside_member(
+    state: &AppState,
+    old: &ArchiveId,
+    new: &ArchiveId,
+    local: u32,
+) -> Option<u32> {
+    let old_archive = state.repos.archives.get(old).await.ok().flatten()?;
+    let new_archive = state.repos.archives.get(new).await.ok().flatten()?;
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let old_id = old.as_str().to_string();
+    let old_file = old_archive.file.clone();
+    let old_blake3 = old_archive.blake3.clone();
+    let anchor = tokio::task::spawn_blocking(move || {
+        let path = Path::new(&old_file);
+        let pages = crate::page_relocate::new_pages(&store, &old_id, path, old_blake3.as_deref());
+        let identity = crate::page_relocate::page_identity(&store, &old_id, path, &pages, local)?;
+        let mut stored = HashMap::new();
+        stored.insert(local, identity);
+        let wanted = BTreeSet::from([local]);
+        crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored)
+            .0
+            .into_iter()
+            .next()
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let new_id = new.as_str().to_string();
+    let new_file = new_archive.file.clone();
+    let new_blake3 = new_archive.blake3.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = Path::new(&new_file);
+        let pages = crate::page_relocate::new_pages(&store, &new_id, path, new_blake3.as_deref());
+        let placements = crate::page_relocate::relocate(
+            std::slice::from_ref(&anchor),
+            None,
+            &pages,
+            |wanted| crate::page_relocate::hash_new_pages(&store, &new_id, path, &pages, wanted),
+            |wanted| crate::page_relocate::picture_new_pages(&store, &new_id, path, &pages, wanted),
+        );
+        placements.get(&local).map(|placement| placement.page)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
 /// tanks — same position, chapter name and cover source. Called before `old` is deleted, which then
 /// finds it in no tank; otherwise the delete would drop the member, or the whole tank when it was
@@ -171,6 +237,15 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             Some(index) => start_page(state, &grouping, index).await,
             None => 0,
         };
+        // A marker inside this member follows the page it was on; one after it only slides by the
+        // length difference.
+        let anchored = match (
+            old_pages,
+            member_local_page(grouping.progress, start, old_pages.unwrap_or(0)),
+        ) {
+            (Some(_), Some(local)) => page_inside_member(state, old, new, local).await,
+            _ => None,
+        };
         let (from, to) = (old.clone(), new.clone());
         let result = state
             .repos
@@ -179,7 +254,10 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
                 &tank_id,
                 move |g| {
                     swap_member(g, &from, &to);
-                    if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
+                    if let Some(local) = anchored {
+                        // `start` is 1-based, so a 1-based local page maps back by -1.
+                        g.progress = start.saturating_add(local).saturating_sub(1);
+                    } else if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
                         g.progress = marker_after_resize(g.progress, start, old_pages, new_pages);
                     }
                 },
@@ -295,11 +373,26 @@ async fn forget_tank_in_index(state: &AppState, grouping: &Grouping) {
 
 #[cfg(test)]
 mod tests {
-    use super::{marker_after_removal, marker_after_resize, swap_member};
+    use super::{
+        marker_after_removal, marker_after_resize, member_local_page, replace_member, swap_member,
+    };
 
     use crate::AppState;
     use lanrurugi_core::entities::{Archive, Grouping};
     use lanrurugi_core::ids::{ArchiveId, TankId};
+
+    fn zip_with(dir: &std::path::Path, name: &str, pages: &[(&str, &str)]) -> String {
+        use std::io::Write as _;
+        let path = dir.join(name);
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+        for (entry, content) in pages {
+            writer.start_file(*entry, options).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        path.to_string_lossy().into_owned()
+    }
 
     fn archive(id: &str, pagecount: u32) -> Archive {
         Archive {
@@ -565,5 +658,72 @@ mod tests {
     #[test]
     fn a_marker_inside_the_replaced_member_stays() {
         assert_eq!(marker_after_resize(130, 101, 60, 70), 130);
+    }
+
+    /// A page inserted before the held one: the marker has to follow its bytes, not its number.
+    #[tokio::test]
+    async fn a_replaced_members_marker_follows_the_page_it_was_on() {
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let old_file = zip_with(
+            dir.path(),
+            "old.zip",
+            &[
+                ("01.jpg", "a"),
+                ("02.jpg", "b"),
+                ("03.jpg", "c"),
+                ("04.jpg", "d"),
+            ],
+        );
+        // A page inserted before 02 pushes everything after it down by one.
+        let new_file = zip_with(
+            dir.path(),
+            "new.zip",
+            &[
+                ("01.jpg", "a"),
+                ("01b.jpg", "new"),
+                ("02.jpg", "b"),
+                ("03.jpg", "c"),
+                ("04.jpg", "d"),
+            ],
+        );
+        let old_id = ArchiveId(format!("tank-old-{}", uuid::Uuid::new_v4()));
+        let new_id = ArchiveId(format!("tank-new-{}", uuid::Uuid::new_v4()));
+        let mut old = archive(old_id.as_str(), 4);
+        old.file = old_file;
+        let mut new = archive(new_id.as_str(), 5);
+        new.file = new_file;
+        state.repos.archives.create_or_replace(&old).await.unwrap();
+        state.repos.archives.create_or_replace(&new).await.unwrap();
+
+        let tank_id = TankId(format!("TANK_{}", uuid::Uuid::new_v4()));
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 4, &[&old]))
+            .await
+            .unwrap();
+
+        replace_member(&state, &old_id, &new_id).await;
+
+        let after = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        assert_eq!(after.archives, vec![new_id]);
+        assert_eq!(
+            after.progress, 5,
+            "the marker should follow 04.jpg to page 5"
+        );
+    }
+
+    #[test]
+    fn a_marker_is_localised_to_the_member_it_falls_in() {
+        // 1-based pages: a 60-page member starting at 101 owns 101..=160.
+        assert_eq!(member_local_page(101, 101, 60), Some(1));
+        assert_eq!(member_local_page(130, 101, 60), Some(30));
+        assert_eq!(member_local_page(160, 101, 60), Some(60));
+        assert_eq!(member_local_page(100, 101, 60), None);
+        assert_eq!(member_local_page(161, 101, 60), None);
+        assert_eq!(member_local_page(5, 1, 0), None);
     }
 }
