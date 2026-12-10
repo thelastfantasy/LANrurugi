@@ -6,7 +6,13 @@
 //!
 //! Development rules: `docs/dev/library-lifecycle.md`.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "resource-owner: library-write, redis-conn"
+)]
+
 pub mod derived;
+mod ops;
 pub mod reconcile;
 
 use std::collections::BTreeSet;
@@ -49,11 +55,17 @@ pub struct Library {
 
 impl Library {
     pub fn new(redis: &RedisDbs, eq: Arc<Equivalence>) -> Self {
+        Self::with_pools(redis.archive.clone(), redis.search.clone(), eq)
+    }
+
+    /// On given pools — the scanner's own, so its writes queue behind other scan writes instead of
+    /// behind requests (#206).
+    pub fn with_pools(archive: Pool, search: Pool, eq: Arc<Equivalence>) -> Self {
         Library {
-            archives: ArchiveRepository::new(redis.archive.clone()),
-            groupings: GroupingRepository::new(redis.archive.clone()),
-            archive_pool: redis.archive.clone(),
-            search_pool: redis.search.clone(),
+            archives: ArchiveRepository::new(archive.clone()),
+            groupings: GroupingRepository::new(archive.clone()),
+            archive_pool: archive,
+            search_pool: search,
             eq,
         }
     }
@@ -86,5 +98,15 @@ impl Library {
 
     pub fn equivalence(&self) -> &Equivalence {
         &self.eq
+    }
+
+    /// The archive repository, for reads. Its writes are the library's own (`library-write`).
+    pub fn archives(&self) -> &ArchiveRepository {
+        &self.archives
+    }
+
+    /// The Tankoubon repository, for reads.
+    pub fn groupings(&self) -> &GroupingRepository {
+        &self.groupings
     }
 }

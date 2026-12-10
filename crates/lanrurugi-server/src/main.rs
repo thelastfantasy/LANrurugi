@@ -574,12 +574,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ));
     // 033 (constitution 2.0.0): LANraragi-era shapes still in the library are converted once, after a
     // snapshot, before anything reads them. A failure is fatal: the runtime reads only new shapes.
-    let upgrade = lanrurugi_server::upgrade_033::run(
-        &redis,
-        &args.library_path,
-        &lanrurugi_search::Equivalence::default(),
-    )
-    .await?;
+    let upgrade = lanrurugi_server::upgrade_033::run(&redis, &args.library_path).await?;
     // Chapters stored as a `{page: name}` object become the entry array, then preset labels become
     // codes; each once, after a snapshot (see those modules).
     lanrurugi_server::upgrade_toc_array::run(&redis, &args.library_path).await?;
@@ -1477,8 +1472,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             let diagnostics = scan_summary.diagnostics_json();
             lanrurugi_core::memory::release_free_heap_soon("startup scan finished");
             // Same pools as the scan above — this is background work, not a request.
-            let heal_summary =
-                lanrurugi_scanner::full_scan::heal_pagecounts(&redis.scanner.archives()).await;
+            let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(
+                &lanrurugi_library::Library::with_pools(
+                    redis.scanner.archive.clone(),
+                    redis.scanner.search.clone(),
+                    state.equivalence.clone(),
+                ),
+            )
+            .await;
             // Every derived set checked against the records (spec 036): drift is rewritten one
             // record at a time and reported. It is also the rebuild a folding-rule change needs —
             // a stale fingerprint just means every index entry disagrees — so it runs after the
@@ -1742,9 +1743,8 @@ async fn resolve_pending_renames(state: &AppState) {
 
         if new_exists {
             let renamed = state
-                .repos
-                .archives
-                .update(&id, |archive| {
+                .lifecycle
+                .update_archive(&id, |archive| {
                     archive.file = new_path.to_string();
                     if let Some(new_name) = std::path::Path::new(new_path)
                         .file_stem()
@@ -1866,9 +1866,8 @@ async fn repair_zombie_archives(state: &AppState) {
             let old_file = std::mem::take(&mut archive.file);
             archive.file = candidate.to_string_lossy().to_string();
             if let Err(e) = state
-                .repos
-                .archives
-                .update(&archive.id, |a| a.file = archive.file.clone())
+                .lifecycle
+                .update_archive(&archive.id, |a| a.file = archive.file.clone())
                 .await
             {
                 tracing::warn!(id = %archive.id, error = %e, "failed to save repaired archive file path");
@@ -1900,29 +1899,7 @@ async fn repair_zombie_archives(state: &AppState) {
             file = %archive.file,
             "deleting zombie archive record whose file is gone"
         );
-        if let Err(e) = lanrurugi_search::indexer::remove_archive_index(
-            &state.redis.search,
-            &state.equivalence,
-            archive.id.as_str(),
-            &archive.title,
-            &archive.tags.as_string(),
-        )
-        .await
-        {
-            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive from search index");
-        }
-        if !archive.summary.is_empty()
-            && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-                &state.redis.search,
-                &state.equivalence,
-                archive.id.as_str(),
-                &archive.summary,
-            )
-            .await
-        {
-            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive summary from search index");
-        }
-        if let Err(e) = state.repos.archives.delete(&archive.id).await {
+        if let Err(e) = state.lifecycle.delete_archive(&archive.id).await {
             tracing::warn!(id = %archive.id, error = %e, "failed to delete zombie archive record");
         }
         // The record is gone, so nothing can ever ask for its thumbnail again; keeping the entry

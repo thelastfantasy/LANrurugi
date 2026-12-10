@@ -36,6 +36,7 @@ use deadpool_redis::Pool;
 use lanrurugi_core::jobs::JobRegistry;
 use lanrurugi_search::Equivalence;
 use lanrurugi_storage::redis::ScannerPools;
+#[cfg(test)]
 use lanrurugi_storage::repository::ArchiveRepository;
 use serde::Serialize;
 use tokio::sync::Semaphore;
@@ -193,7 +194,11 @@ pub async fn full_scan(
     // scan writes rather than behind (or in front of) the API's requests — issue #206.
     let archives = pools.archives();
     let config_pool = &pools.config;
-    let search_pool = &pools.search;
+    let library = Arc::new(lanrurugi_library::Library::with_pools(
+        pools.archive.clone(),
+        pools.search.clone(),
+        equivalence.clone(),
+    ));
     let mut paths = Vec::new();
     walk(library_path, &mut paths);
     // Newest first. The library view is sorted by date added, so a first scan that starts at the
@@ -307,10 +312,8 @@ pub async fn full_scan(
     for path in paths {
         let semaphore = semaphore.clone();
         let floor = floor.clone();
-        let archives = archives.clone();
+        let library = library.clone();
         let config_pool = config_pool.clone();
-        let search_pool = search_pool.clone();
-        let equivalence = equivalence.clone();
         let thumb_dir = thumb_dir.to_path_buf();
         let jobs = jobs.clone();
         let job_id = job_id.to_string();
@@ -342,15 +345,7 @@ pub async fn full_scan(
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-            let result = ingest_file(
-                &archives,
-                &config_pool,
-                &search_pool,
-                &equivalence,
-                &thumb_dir,
-                &path,
-            )
-            .await;
+            let result = ingest_file(&library, &config_pool, &thumb_dir, &path).await;
             let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
             jobs.set_progress(&job_id, done as f32 / total as f32).await;
             if done.is_multiple_of(progress_every) || done == total_files {
@@ -436,7 +431,7 @@ pub async fn full_scan(
     // Everything catalogued by filename — pre-020 records and files dropped into the mount since the
     // last scan — belongs under `_byname/`. One pass at the end covers both; a failure is counted,
     // never fatal: a file left in place is still readable, it just sits outside the convention.
-    match crate::relocate::relocate_library(&archives, config_pool, library_path).await {
+    match crate::relocate::relocate_library(&library, config_pool, library_path).await {
         Ok(report) => {
             summary.relocated = report.moved as usize;
             summary.relocation_skipped =
@@ -551,8 +546,8 @@ fn now_unix_secs() -> u64 {
 /// the same failure. Only a fresh catalogue of that exact archive ID (e.g. deleting it and
 /// re-downloading, which produces a brand-new `Archive` record with `heal_failed_at: None`) clears
 /// the marker and makes it eligible again.
-pub async fn heal_pagecounts(archives: &ArchiveRepository) -> HealSummary {
-    let all = match archives.list_all().await {
+pub async fn heal_pagecounts(library: &lanrurugi_library::Library) -> HealSummary {
+    let all = match library.archives().list_all().await {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(error = %e, "heal_pagecounts: failed to list archives, skipping this run");
@@ -595,8 +590,8 @@ pub async fn heal_pagecounts(archives: &ArchiveRepository) -> HealSummary {
                 let outline = (is_book && archive.toc.is_empty())
                     .then(|| crate::pipeline::book_outline_toc(Path::new(&archive.file)));
                 // Onto the record as it is now: listing the pages took a while.
-                let healed = archives
-                    .update(&archive.id, |a| {
+                let healed = library
+                    .update_archive(&archive.id, |a| {
                         a.pagecount = new_pagecount;
                         a.arcsize = new_arcsize;
                         a.heal_failed_at = None;
@@ -652,8 +647,8 @@ pub async fn heal_pagecounts(archives: &ArchiveRepository) -> HealSummary {
                 // fixtures left in a library turned into 173 identical warning events in a few
                 // hours, which drowns the issues list (2026-11-01).
                 let already_failing = archive.heal_failed_at.is_some();
-                let marked = archives
-                    .update(&archive.id, |a| a.heal_failed_at = Some(now_unix_secs()))
+                let marked = library
+                    .update_archive(&archive.id, |a| a.heal_failed_at = Some(now_unix_secs()))
                     .await;
                 if let Err(e) = marked {
                     tracing::warn!(archive_id = %archive.id, error = %e, "heal_pagecounts: failed to persist heal_failed_at marker");
@@ -1368,7 +1363,12 @@ mod tests {
             .await
             .unwrap();
 
-        let summary = heal_pagecounts(&archives).await;
+        let summary = heal_pagecounts(&lanrurugi_library::Library::with_pools(
+            archives.pool().clone(),
+            archives.pool().clone(),
+            std::sync::Arc::new(Equivalence::default()),
+        ))
+        .await;
 
         assert_eq!(summary.checked, 1);
         assert_eq!(summary.healed, 1);
@@ -1412,7 +1412,12 @@ mod tests {
             .await
             .unwrap();
 
-        let first = heal_pagecounts(&archives).await;
+        let first = heal_pagecounts(&lanrurugi_library::Library::with_pools(
+            archives.pool().clone(),
+            archives.pool().clone(),
+            std::sync::Arc::new(Equivalence::default()),
+        ))
+        .await;
         assert_eq!(first.checked, 1);
         assert_eq!(first.healed, 0);
         assert_eq!(first.failed, 1);
@@ -1434,7 +1439,12 @@ mod tests {
 
         // A second run must not attempt `list_pages` on this archive again — it's already marked
         // failed, so it's skipped outright (counted separately from a fresh failure).
-        let second = heal_pagecounts(&archives).await;
+        let second = heal_pagecounts(&lanrurugi_library::Library::with_pools(
+            archives.pool().clone(),
+            archives.pool().clone(),
+            std::sync::Arc::new(Equivalence::default()),
+        ))
+        .await;
         assert_eq!(second.checked, 1);
         assert_eq!(second.healed, 0);
         assert_eq!(second.failed, 0);

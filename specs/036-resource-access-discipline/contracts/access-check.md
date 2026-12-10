@@ -40,7 +40,7 @@ crates/lanrurugi-api/src/archives.rs redis-conn 基线 23，实测 21 —— 运
 
 ## 豁免标注
 
-- 所属模块：模块顶部 `#![expect(clippy::disallowed_methods, reason = "resource-owner: <rule-id>[, <rule-id>]")]`，且路径登记在 `owners.toml`。
+- 所属模块：模块顶部 `#![allow(clippy::disallowed_methods, reason = "resource-owner: <rule-id>[, <rule-id>]")]`，且路径登记在 `owners.toml`。
 - 单点例外（跨模块但确属合理）：该行上方 `#[expect(clippy::disallowed_methods, reason = "resource-exception: <rule-id>: <一句理由>")]`；`ratchet.py` 把它计入该文件该规则的基线数（例外也只减不增），评审清单要求逐条看理由。
 
 ## 提交消息

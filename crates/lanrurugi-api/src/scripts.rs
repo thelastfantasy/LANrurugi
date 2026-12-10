@@ -485,35 +485,10 @@ async fn create_tankoubon_from_folder(
     };
 
     state
-        .repos
-        .groupings
-        .create_or_replace(&grouping)
+        .lifecycle
+        .put_tank(&grouping)
         .await
         .map_err(|e| e.to_string())?;
-
-    if let Err(e) = lanrurugi_search::indexer::update_title_index(
-        &state.redis.search,
-        &state.equivalence,
-        &candidate,
-        "",
-        &name,
-    )
-    .await
-    {
-        tracing::warn!(%candidate, error = %e, "failed to write new tank title index entry");
-    }
-    if !tags.is_empty()
-        && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-            &state.redis.search,
-            &state.equivalence,
-            &candidate,
-            "",
-            &tags,
-        )
-        .await
-    {
-        tracing::warn!(%candidate, error = %e, "failed to index new tank tags");
-    }
 
     crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(state, &grouping, None).await;
 

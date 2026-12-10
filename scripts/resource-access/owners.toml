@@ -1,0 +1,14 @@
+# Modules allowed to opt out of a resource-access rule with
+#   #![expect(clippy::disallowed_methods, reason = "resource-owner: <rule>[, <rule>]")]
+# and the rules each one owns. docs/dev/resource-access.md explains why each is an owner.
+"crates/lanrurugi-library/src/lib.rs" = ["library-write", "redis-conn"]
+"crates/lanrurugi-storage/src/repository.rs" = ["library-write"]
+# Whole-library re-keying (033) and the tag tidy pass: storage-internal bulk writers; the library's
+# check rewrites the derived data after them.
+"crates/lanrurugi-storage/src/rebuild.rs" = ["library-write"]
+"crates/lanrurugi-storage/src/tidy_tags.rs" = ["library-write"]
+"crates/lanrurugi-search/src/indexer.rs" = ["library-write"]
+# Backup restore and LANraragi import write records in bulk; their callers run Library::reconcile
+# once afterwards (database.rs `run_rebuild_sequence` / restore).
+"crates/lanrurugi-backup/src/import_legacy.rs" = ["library-write"]
+"crates/lanrurugi-backup/src/restore.rs" = ["library-write"]

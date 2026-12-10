@@ -120,8 +120,12 @@ description = "Measure one imgcompare synthetic comparison: peak RSS (VmHWM) plu
 run = "scripts/cargo-container-run.sh cargo run -p lanrurugi-imgcompare --example measure_compare"
 
 [tasks.clippy]
-description = "cargo clippy --workspace inside the dev container (see scripts/cargo-container-run.sh for the resource guardrails)"
-run = "scripts/cargo-container-run.sh cargo clippy --workspace --all-targets -- -D warnings"
+description = "cargo clippy --workspace inside the dev container (see scripts/cargo-container-run.sh for the resource guardrails). Every warning fails, as -D warnings did, except the resource-access rules, which scripts/resource-access/ratchet.py counts against their baseline (docs/dev/resource-access.md)"
+run = "bash -o pipefail -c 'scripts/cargo-container-run.sh cargo clippy --workspace --all-targets --message-format=json | python3 scripts/resource-access/ratchet.py check'"
+
+[tasks.resource-baseline]
+description = "Lower scripts/resource-access/baseline.toml to the resource-access violations that remain (never raises it; see docs/dev/resource-access.md)"
+run = "bash -o pipefail -c 'scripts/cargo-container-run.sh cargo clippy --workspace --all-targets --message-format=json | python3 scripts/resource-access/ratchet.py rebaseline'"
 
 [tasks.fmt-check]
 description = "cargo fmt --all --check inside the dev container (pre-commit's rust-check hook; see scripts/cargo-container-run.sh for the resource guardrails)"

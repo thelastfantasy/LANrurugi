@@ -182,18 +182,16 @@ jobs:
             exit 1
           fi
 
-      # PRs and `dev` merges: a compile-only check (`--all-targets` still covers every test and
-      # bench target). `main`: the full lint gate, since that is the only place a lint can still
-      # stop a release. The pre-commit hook runs clippy locally, so a warning usually never gets
-      # this far. `--locked` as in `release.yml`: two lockfile PRs merged one after the other can
-      # leave a `Cargo.lock` cargo would silently rewrite, and the release build refuses it.
-      - name: cargo check
-        if: github.ref != 'refs/heads/main'
-        run: cargo check --locked --workspace --all-targets
-
-      - name: cargo clippy
-        if: github.ref == 'refs/heads/main'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # `--locked` as in `release.yml`: two lockfile PRs merged one after the other can leave a
+      # `Cargo.lock` cargo would silently rewrite, and the release build refuses it.
+      # Every branch: clippy compiles the same graph `cargo check` did, and the resource-access
+      # ratchet (constitution Principle VIII, docs/dev/resource-access.md) fails any warning other
+      # than the counted resource rules, and any count above or below its baseline.
+      - name: cargo clippy + resource-access ratchet
+        run: |
+          set -o pipefail
+          cargo clippy --locked --workspace --all-targets --message-format=json \
+            | python3 scripts/resource-access/ratchet.py check
 
       # Three tiers, because the expensive part of this job is *linking* test binaries, not running
       # them (620 s on a warm cache: 175 s executing, the rest linking 80+ integration binaries):

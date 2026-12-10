@@ -189,9 +189,8 @@ pub(crate) async fn apply(state: &AppState, queue_item_id: &str, new_id: &Archiv
         let old_id = plan.old_id.clone();
         let new_id_owned = new_id.to_string();
         let result = state
-            .repos
-            .groupings
-            .update(&tank_id, move |g| {
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
                 // A member taken out of the tank meanwhile stays out, and its page marker is no
                 // longer this archive's business.
                 let Some(pos) = g.archives.iter().position(|a| a.as_str() == old_id) else {

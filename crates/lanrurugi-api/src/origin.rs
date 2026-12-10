@@ -202,9 +202,8 @@ pub async fn backfill_once(state: AppState) {
     for (id, origin) in known {
         let id = ArchiveId(id);
         let result = state
-            .repos
-            .archives
-            .update(&id, |archive| {
+            .lifecycle
+            .update_archive(&id, |archive| {
                 if archive.origin.is_none() {
                     archive.origin = Some(origin);
                 }

@@ -58,9 +58,8 @@ pub(crate) async fn after_recycle(state: &AppState, archive: &Archive) {
         let tank_id = grouping.tankid.clone();
         // Decided on the tank as it is now: the reader may have moved on since the listing above.
         let result = state
-            .repos
-            .groupings
-            .update(&tank_id, move |g| {
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
                 // The member moved since the listing: the page range above no longer describes it,
                 // so the marker is left where it is rather than moved on a guess.
                 if g.archives.iter().position(|a| *a == member) != Some(index) {
@@ -107,9 +106,8 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
         let removed_id = old_id.clone();
         let removed_str = old_id.to_string();
         let result = state
-            .repos
-            .groupings
-            .update(&tank_id, move |g| {
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
                 // Decided on the tank as it is now. The page numbers come from the listing above,
                 // so a member that moved since is only taken out, its marker left alone.
                 let same_slot = g.archives.iter().position(|a| *a == removed_id) == Some(index);
@@ -126,11 +124,9 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
             // The tank's last member is gone, so the tank goes too. Judged after the removal, not
             // from the listing: a member added in the meantime keeps the tank.
             Ok(Some(g)) if g.archives.is_empty() => {
-                if let Err(e) = state.repos.groupings.delete(&tank_id).await {
+                if let Err(e) = state.lifecycle.delete_tank(&g.tankid).await {
                     tracing::warn!(tank = %tank_id, error = %e, "failed to delete a tank whose only member was deleted");
                 }
-                // An outright delete has to take the tank's own title and summary entries too.
-                forget_tank_in_index(state, &g).await;
             }
             Ok(_) => {}
             Err(e) => {
@@ -249,25 +245,18 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
         let (from, to) = (old.clone(), new.clone());
         let read_progress = grouping.progress;
         let result = state
-            .repos
-            .groupings
-            .update_then(
-                &tank_id,
-                move |g| {
-                    swap_member(g, &from, &to);
-                    // The anchor was worked out from the marker read before the lock; a reader who
-                    // turned the page since then keeps their page, adjusted only by the length.
-                    if let Some(local) = anchored.filter(|_| g.progress == read_progress) {
-                        // `start` is 1-based, so a 1-based local page maps back by -1.
-                        g.progress = start.saturating_add(local).saturating_sub(1);
-                    } else if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
-                        g.progress = marker_after_resize(g.progress, start, old_pages, new_pages);
-                    }
-                },
-                |before, after| {
-                    crate::tankoubons::reindex_tankoubon(state, &tank_id, before, after)
-                },
-            )
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
+                swap_member(g, &from, &to);
+                // The anchor was worked out from the marker read before the lock; a reader who
+                // turned the page since then keeps their page, adjusted only by the length.
+                if let Some(local) = anchored.filter(|_| g.progress == read_progress) {
+                    // `start` is 1-based, so a 1-based local page maps back by -1.
+                    g.progress = start.saturating_add(local).saturating_sub(1);
+                } else if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
+                    g.progress = marker_after_resize(g.progress, start, old_pages, new_pages);
+                }
+            })
             .await;
         if let Err(e) = result {
             tracing::warn!(tank = %tank_id, error = %e, "failed to put a newer revision in its predecessor's place");
@@ -341,34 +330,6 @@ fn marker_after_removal(progress: u32, start: u32, pagecount: u32, index: usize)
         }
     } else {
         progress
-    }
-}
-
-/// Removes a tank's own entries from the search index when its record is gone for good.
-async fn forget_tank_in_index(state: &AppState, grouping: &Grouping) {
-    let index = &state.redis.search;
-    let id = grouping.tankid.to_string();
-    if !grouping.summary.is_empty()
-        && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-            index,
-            &state.equivalence,
-            &id,
-            &grouping.summary,
-        )
-        .await
-    {
-        tracing::warn!(tank = %id, error = %e, "failed to remove a deleted tank's summary from the search index");
-    }
-    if !grouping.name.is_empty()
-        && let Err(e) = lanrurugi_search::indexer::remove_title_index(
-            index,
-            &state.equivalence,
-            &id,
-            &grouping.name,
-        )
-        .await
-    {
-        tracing::warn!(tank = %id, error = %e, "failed to remove a deleted tank's title from the search index");
     }
 }
 

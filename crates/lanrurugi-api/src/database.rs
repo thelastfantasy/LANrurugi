@@ -413,14 +413,7 @@ pub(crate) async fn start_restore_job(
                 restore_share_identity(&state_for_task, &doc).await;
                 // The restore rewrote titles, tags and summaries straight into the records; without
                 // this the search kept answering from what they were before.
-                if let Err(e) = lanrurugi_search::indexer::rebuild_folded_indexes(
-                    &repos.archives,
-                    &repos.groupings,
-                    &state_for_task.redis.search,
-                    &state_for_task.equivalence,
-                )
-                .await
-                {
+                if let Err(e) = state_for_task.lifecycle.reconcile().await {
                     tracing::warn!(error = %e, "failed to rebuild the search indexes after a restore");
                 }
 
@@ -510,14 +503,8 @@ async fn clear_new_all(
     let mut cleared = 0u32;
     for archive in archives {
         if archive.isnew {
-            if let Err(e) = state.repos.archives.set_isnew(&archive.id, false).await {
+            if let Err(e) = state.lifecycle.set_new(&archive.id, false).await {
                 tracing::warn!(error = %e, id = %archive.id, "failed to clear the new flag");
-            }
-            if let Err(e) =
-                lanrurugi_search::indexer::set_isnew_index(&state.redis.search, &archive.id, false)
-                    .await
-            {
-                tracing::warn!(error = %e, id = %archive.id, "failed to clear the new flag index");
             }
             cleared += 1;
         }
@@ -611,27 +598,7 @@ async fn drop_database(
 /// another import or restore, and re-running it on a clean library is a read-only scan that writes
 /// nothing back. That matters more than the few seconds it costs on a large library.
 async fn tidy_tags(State(state): State<AppState>) -> Response {
-    // Dropping an empty-value tag removes its `INDEX_<namespace>:` key; every other rewrite folds
-    // to the same key, so this is a no-op for them. Warnings rather than a failure: the archive is
-    // already written, and re-running the tidy does not repair a stale index.
-    let reindex = |id: String, old_tags: String, new_tags: String| {
-        let state = state.clone();
-        async move {
-            if let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-                &state.redis.search,
-                &state.equivalence,
-                &id,
-                &old_tags,
-                &new_tags,
-            )
-            .await
-            {
-                tracing::warn!(%id, error = %e, "tidy tags: search index update failed");
-            }
-        }
-    };
-    let report = match lanrurugi_storage::tidy_tags::tidy_tags(&state.repos.archives, reindex).await
-    {
+    let report = match lanrurugi_storage::tidy_tags::tidy_tags(&state.repos.archives).await {
         Ok(report) => report,
         Err(e) => {
             return error(
@@ -641,6 +608,11 @@ async fn tidy_tags(State(state): State<AppState>) -> Response {
             )
         }
     };
+
+    // Each changed archive's indexes, rewritten from its record now that the pass is done.
+    for change in &report.changes {
+        state.lifecycle.reindex(&change.id).await;
+    }
 
     axum::Json(json!({
         "scanned": report.scanned,
@@ -801,9 +773,8 @@ async fn clean_database(
         }
         if !std::path::Path::new(&archive.file).exists() {
             let cleared = state
-                .repos
-                .archives
-                .update(&archive.id, |a| a.file.clear())
+                .lifecycle
+                .update_archive(&archive.id, |a| a.file.clear())
                 .await;
             if let Err(e) = &cleared {
                 tracing::warn!(error = %e, id = %archive.id, "clean_database failed to clear a missing archive's file field");
@@ -923,17 +894,9 @@ async fn run_rebuild_sequence(
         return Err(lanrurugi_core::restore_gate::RESTORE_ABORTED_MESSAGE.to_string());
     }
 
-    // Rewrite canonical title/tag indexes for every existing archive/tank. Without this,
-    // `full_scan` alone only catalogs genuinely new files and existing archives would never get
-    // `INDEX_<fold(tag)>` / `LRR_TITLES_FOLDED` entries.
-    if let Err(e) = lanrurugi_search::indexer::rebuild_folded_indexes(
-        &repos.archives,
-        &repos.groupings,
-        &state.redis.search,
-        &state.equivalence,
-    )
-    .await
-    {
+    // Every existing archive's and tank's indexes checked against its record and rewritten where
+    // they differ: `full_scan` alone only catalogs genuinely new files.
+    if let Err(e) = state.lifecycle.reconcile().await {
         tracing::error!(error = %e, "rebuilding folded indexes failed");
         record_manual(
             state,
@@ -954,17 +917,7 @@ async fn run_rebuild_sequence(
         return Err(e.to_string());
     }
 
-    // Record the canonical-index fingerprint only after the reindex actually succeeded.
-    if let Err(e) = lanrurugi_search::indexer::set_fold_fingerprint(
-        &state.redis.search,
-        &state.equivalence.fingerprint(),
-    )
-    .await
-    {
-        tracing::warn!(error = %e, "failed to record fold fingerprint after rebuild");
-    }
-
-    let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(&repos.archives).await;
+    let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(&state.lifecycle).await;
 
     // 020 T021: sidecars are a derived snapshot, so a disagreement cannot fail the rebuild — it is
     // reported, because "how much of this library could be rebuilt from disk alone" is exactly what

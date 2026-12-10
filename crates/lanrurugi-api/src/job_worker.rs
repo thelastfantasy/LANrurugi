@@ -33,6 +33,7 @@ pub struct JobContext {
     pub redis: RedisDbs,
     pub repos: Repositories,
     pub library: LibraryPaths,
+    pub lifecycle: std::sync::Arc<lanrurugi_library::Library>,
 }
 
 impl JobContext {
@@ -41,6 +42,7 @@ impl JobContext {
             redis: state.redis.clone(),
             repos: state.repos.clone(),
             library: state.library.clone(),
+            lifecycle: state.lifecycle.clone(),
         }
     }
 }
@@ -294,6 +296,10 @@ pub async fn child_main() -> i32 {
     lanrurugi_scanner::fingerprints::set_cache_dir(&task.cache_dir);
     let ctx = JobContext {
         repos: Repositories::new(&redis),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         redis,
         library: LibraryPaths {
             archive_dir: task.archive_dir.clone(),

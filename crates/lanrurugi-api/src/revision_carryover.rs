@@ -138,9 +138,8 @@ pub(crate) async fn apply(
     };
     if let Some(old_origin) = &plan.origin {
         let _ = state
-            .repos
-            .archives
-            .update(new_id, |a| {
+            .lifecycle
+            .update_archive(new_id, |a| {
                 a.origin = Some(match &a.origin {
                     Some(newer) => old_origin.replaced_by(newer),
                     None => old_origin.clone(),
@@ -300,9 +299,8 @@ pub(crate) async fn apply(
         carried.sort_by_key(|e| e.page);
         carried.dedup_by_key(|e| e.page);
         if let Err(e) = state
-            .repos
-            .archives
-            .update(new_id, |archive| archive.toc = carried.clone())
+            .lifecycle
+            .update_archive(new_id, |archive| archive.toc = carried.clone())
             .await
         {
             tracing::warn!(%new_id, error = %e, "could not carry the table of contents across a revision");
@@ -366,9 +364,8 @@ pub async fn backfill_replaced_at(state: &AppState) {
     for (id, at) in targets {
         let at = at.max(0) as u64;
         if let Ok(Some(_)) = state
-            .repos
-            .archives
-            .update(&ArchiveId(id), |a| {
+            .lifecycle
+            .update_archive(&ArchiveId(id), |a| {
                 // The newest replacement wins when the log has several for one archive.
                 a.replaced_at = Some(a.replaced_at.map_or(at, |old| old.max(at)));
             })

@@ -8,6 +8,8 @@
 //! `archives.rs::has_meaningful_tags`'s list exactly — kept in one place there and mirrored here
 //! only for the untagged-set bookkeeping, not duplicated search logic.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
 use thiserror::Error;

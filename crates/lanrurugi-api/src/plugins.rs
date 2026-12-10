@@ -1626,9 +1626,8 @@ async fn script_tag_updates(state: &AppState, data: &Value) {
             continue;
         };
         let _ = state
-            .repos
-            .archives
-            .update(&lanrurugi_core::ids::ArchiveId(id.to_string()), |archive| {
+            .lifecycle
+            .update_archive(&lanrurugi_core::ids::ArchiveId(id.to_string()), |archive| {
                 archive.tags.set_from(tags);
             })
             .await;
@@ -1824,9 +1823,8 @@ pub async fn run_enabled_metadata_plugins_on_archive(
     // (`source:`/`date_added:`/`timestamp:`) nobody types, which are protected by namespace.
     if replace_auto {
         let stripped = state
-            .repos
-            .archives
-            .update_then(
+            .lifecycle
+            .update_archive(
                 &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
                 |archive| {
                     // A hand-typed tag is kept; plugin output goes, except the system namespaces,
@@ -1835,7 +1833,6 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                         .tags
                         .retain(|tag| tag.is_manual || is_system_tag(&tag.tag));
                 },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
             )
             .await;
         if let Err(e) = stripped {
@@ -1947,9 +1944,8 @@ pub async fn run_enabled_metadata_plugins_on_archive(
 
         // Merged onto the record as it is now (the plugin run took a while), under its lock.
         let updated = state
-            .repos
-            .archives
-            .update_then(
+            .lifecycle
+            .update_archive(
                 &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
                 |archive| {
                     // `set_tags($id, $newtags, 1)`'s append+dedupe semantics (`Utils/Database.pm`):
@@ -1974,7 +1970,6 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                         }
                     }
                 },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
             )
             .await;
         if updated.as_ref().is_ok_and(|a| a.is_some()) {
@@ -3311,9 +3306,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
                             if let Err(e) = state_for_task
-                                .repos
-                                .archives
-                                .update(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
+                                .lifecycle.update_archive(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
                                     a.replaced_at = Some(now)
                                 })
                                 .await
@@ -4227,9 +4220,8 @@ pub(crate) async fn ensure_metadata_cached(
 /// already present, leaves existing ones untouched. Updates the archive record + search index.
 pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, metadata_tags: &str) {
     let updated = state
-        .repos
-        .archives
-        .update_then(
+        .lifecycle
+        .update_archive(
             &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
             |archive| {
                 // `seen` starts from the archive's own tags and then absorbs each accepted input
@@ -4248,8 +4240,6 @@ pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, meta
                     archive.tags.merge_from(tag);
                 }
             },
-            // Re-indexed under the lock, so the new tags are searchable immediately and in order.
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
         .await;
     if let Err(e) = updated {

@@ -4,6 +4,8 @@
 //! normal ingestion pipeline, User Story 2) since a backup carries no file-path/content
 //! information, only metadata keyed by archive ID.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use lanrurugi_core::entities::{Category, Grouping, Stamp};
 use lanrurugi_core::ids::{ArchiveId, CategoryId, StampId, TankId};
 use lanrurugi_storage::bookmarks::BookmarksRepository;

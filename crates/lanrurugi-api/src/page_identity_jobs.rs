@@ -403,9 +403,8 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
                     let name = name.clone();
                     let anchor = anchor.clone();
                     state
-                        .repos
-                        .archives
-                        .update(&archive_id, move |archive| {
+                        .lifecycle
+                        .update_archive(&archive_id, move |archive| {
                             if let Some(entry) = archive.toc.iter_mut().find(|t| t.name == name) {
                                 entry.anchor = Some(anchor);
                             }

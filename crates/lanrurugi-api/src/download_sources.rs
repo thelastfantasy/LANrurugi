@@ -172,9 +172,8 @@ pub async fn backfill_primary_sources(state: &AppState) -> usize {
         let tag = format!("source:{source}");
         let mut set = false;
         let updated = state
-            .repos
-            .archives
-            .update(&lanrurugi_core::ids::ArchiveId::from(id), |a| {
+            .lifecycle
+            .update_archive(&lanrurugi_core::ids::ArchiveId::from(id), |a| {
                 if a.primary_source.is_none()
                     && a.tags.as_string().split(',').any(|t| t.trim() == tag)
                 {

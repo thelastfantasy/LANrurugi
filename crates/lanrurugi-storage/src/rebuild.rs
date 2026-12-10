@@ -12,6 +12,8 @@
 //! scanner crate), orchestrated together by whichever caller drives the full rebuild
 //! (the LANraragi import's rebuild sequence and `lanrurugi-server`'s 033 upgrade).
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::path::Path;
 
 use lanrurugi_core::concurrency::parallel_map;

@@ -1,0 +1,24 @@
+# Resource access rules (constitution Principle VIII, docs/dev/resource-access.md). Every reason starts
+# with its rule id, which scripts/resource-access/ratchet.py counts against baseline.toml.
+disallowed-methods = [
+    # [library-write] archive and Tankoubon records and their derived data change only through lanrurugi-library.
+    { path = "lanrurugi_storage::repository::ArchiveRepository::create_or_replace", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::ArchiveRepository::update", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::ArchiveRepository::update_then", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::ArchiveRepository::delete", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::ArchiveRepository::rename_id", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::ArchiveRepository::set_isnew", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::GroupingRepository::create_or_replace", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::GroupingRepository::update", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::GroupingRepository::update_then", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_storage::repository::GroupingRepository::delete", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::index_new_archive", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::remove_archive_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::remove_title_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::remove_summary_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::update_summary_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::update_title_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::update_tag_indexes", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::set_isnew_index", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+    { path = "lanrurugi_search::indexer::rebuild_folded_indexes", reason = "[library-write] use state.lifecycle (docs/dev/library-lifecycle.md)" },
+]

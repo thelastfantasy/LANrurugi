@@ -135,12 +135,12 @@ pub(crate) fn check_file(path: &std::path::Path) -> Option<Finding> {
 /// Brings the archive record in line with a check: a finding sets `heal_failed_at` (if not set
 /// already), a file that opens clears it and restores the page count and size.
 async fn apply_to_record(
-    archives: &lanrurugi_storage::repository::ArchiveRepository,
+    library: &lanrurugi_library::Library,
     id: &ArchiveId,
     inspection: &Inspection,
 ) {
-    let updated = archives
-        .update(id, |archive| match inspection {
+    let updated = library
+        .update_archive(id, |archive| match inspection {
             Inspection::Damaged(_) if archive.heal_failed_at.is_none() => {
                 archive.heal_failed_at = Some(now_secs().max(0) as u64);
             }
@@ -202,12 +202,7 @@ pub(crate) async fn note_damage(
             )
             .await;
     }
-    apply_to_record(
-        &state.repos.archives,
-        &archive.id,
-        &Inspection::Damaged(finding),
-    )
-    .await;
+    apply_to_record(&state.lifecycle, &archive.id, &Inspection::Damaged(finding)).await;
 }
 
 /// The container opened, so an earlier verdict against it no longer holds: drop the finding and
@@ -230,7 +225,7 @@ pub(crate) async fn note_readable(
         .map(|metadata| metadata.len())
         .unwrap_or(archive.arcsize);
     apply_to_record(
-        &state.repos.archives,
+        &state.lifecycle,
         &archive.id,
         &Inspection::Readable {
             pages: pages.max(1) as usize,
@@ -291,7 +286,7 @@ async fn recheck(State(state): State<AppState>, Path(id): Path<ArchiveId>) -> Re
     {
         tracing::warn!(%id, error = %e, "could not store an integrity finding");
     }
-    apply_to_record(&state.repos.archives, &id, &inspection).await;
+    apply_to_record(&state.lifecycle, &id, &inspection).await;
     let (damaged, finding) = match &inspection {
         Inspection::Damaged(f) => (true, Some(f)),
         Inspection::Unknown => (true, None),
@@ -652,7 +647,7 @@ where
                 tracing::warn!(%id, error = %e, "could not store an integrity finding");
             }
             if needs_record(marked, pagecount, &inspection) {
-                apply_to_record(&ctx.repos.archives, &id, &inspection).await;
+                apply_to_record(&ctx.lifecycle, &id, &inspection).await;
             }
         }
         progress(summary.checked, total).await;

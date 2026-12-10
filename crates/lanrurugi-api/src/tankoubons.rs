@@ -146,41 +146,10 @@ pub(crate) async fn create_tankoubon_with(
         updated_at: Some(now),
     };
     state
-        .repos
-        .groupings
-        .create_or_replace(&grouping)
+        .lifecycle
+        .put_tank(&grouping)
         .await
         .map_err(|e| e.to_string())?;
-    let search = &state.redis.search;
-    let indexed = async {
-        lanrurugi_search::indexer::update_title_index(
-            search,
-            &state.equivalence,
-            tankid.as_str(),
-            "",
-            name,
-        )
-        .await?;
-        lanrurugi_search::indexer::update_tag_indexes(
-            search,
-            &state.equivalence,
-            tankid.as_str(),
-            "",
-            tags,
-        )
-        .await?;
-        lanrurugi_search::indexer::update_summary_index(
-            search,
-            &state.equivalence,
-            tankid.as_str(),
-            "",
-            summary,
-        )
-        .await
-    };
-    if let Err(e) = indexed.await {
-        tracing::warn!(%tankid, error = %e, "failed to index an imported tankoubon");
-    }
     sync_tankoubon_thumbnail_with_first_archive(state, &grouping, None).await;
     Ok(tankid)
 }
@@ -397,17 +366,15 @@ async fn create_or_rename_tankoubon(
     let saved = if is_new {
         grouping.name = params.name;
         state
-            .repos
-            .groupings
-            .create_or_replace(&grouping)
+            .lifecycle
+            .put_tank(&grouping)
             .await
             .map(|()| Some(grouping))
     } else {
         // A rename of an existing tank changes only its name, onto the tank as it is now.
         state
-            .repos
-            .groupings
-            .update(&tankid, |g| {
+            .lifecycle
+            .update_tank(&tankid, |g| {
                 old_name = std::mem::replace(&mut g.name, params.name)
             })
             .await
@@ -418,22 +385,6 @@ async fn create_or_rename_tankoubon(
             format!("{tankid} doesn't exist in the database!"),
         ),
         Ok(Some(grouping)) => {
-            // Legacy's own `create_tankoubon` (`Model/Tankoubon.pm`) unconditionally writes the
-            // tank's (possibly brand-new) name into `LRR_TITLES` here — without it, a Tankoubon
-            // never survives the default `sortby=title` search path's own `LRR_TITLES ∩ filtered`
-            // step.
-            if old_name != grouping.name
-                && let Err(e) = lanrurugi_search::indexer::update_title_index(
-                    &state.redis.search,
-                    &state.equivalence,
-                    &tankid,
-                    &old_name,
-                    &grouping.name,
-                )
-                .await
-            {
-                tracing::warn!(%tankid, error = %e, "failed to update tank title search index");
-            }
             let target = ActivityTarget {
                 id: Some(tankid.0.clone()),
                 label: Some(grouping.name.clone()),
@@ -882,9 +833,8 @@ pub(crate) async fn sync_tankoubon_thumbnail_with_first_archive(
             return;
         }
         let reset = state
-            .repos
-            .groupings
-            .update(&grouping.tankid, |g| {
+            .lifecycle
+            .update_tank(&grouping.tankid, |g| {
                 g.thumbnail_manual = false;
                 g.thumbnail_source_archive = None;
                 g.thumbnail_source_page = None;
@@ -1150,9 +1100,8 @@ async fn update_tankoubon_thumbnail(
 
     // The cover render took a while: only these fields, onto the tank as it is now.
     let marked = state
-        .repos
-        .groupings
-        .update(&id, |g| {
+        .lifecycle
+        .update_tank(&id, |g| {
             g.thumbnail_manual = true;
             g.thumbnail_source_archive = Some(arc_id);
             g.thumbnail_source_page = Some(local_page);
@@ -1182,50 +1131,7 @@ pub async fn clean_tankoubon_date_tags(state: &AppState) {
         .filter(|g| lanrurugi_core::entities::without_single_valued_tags(&g.tags) != g.tags)
     {
         let id = grouping.tankid.clone();
-        let _ = state
-            .repos
-            .groupings
-            .update_then(
-                &id,
-                |_| {},
-                |old, new| reindex_tankoubon(state, &id, old, new),
-            )
-            .await;
-    }
-}
-
-pub(crate) async fn reindex_tankoubon(state: &AppState, id: &TankId, old: Grouping, new: Grouping) {
-    // A Tankoubon's own `tags` (a real, independent field — either auto-filled from common
-    // member tags at creation or explicitly set/appended here) were never written into
-    // `INDEX_<tag>` under the tank's own id — only member archives' individual `tags` are.
-    // Confirmed live, 2026-08-27: a tag genuinely visible on the Tankoubon itself (e.g.
-    // `female:high heels`, shown in its own metadata) returned zero search results for that
-    // tag, the Tankoubon never among them — "what you see is what you can find" broke
-    // silently. This makes tag search actually reach what the tank's own metadata already
-    // displays, independent of whether any individual member also happens to carry it.
-    if old.tags != new.tags
-        && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-            &state.redis.search,
-            &state.equivalence,
-            id.as_str(),
-            &old.tags,
-            &new.tags,
-        )
-        .await
-    {
-        tracing::warn!(%id, error = %e, "failed to update tank tag search index");
-    }
-    if old.name != new.name
-        && let Err(e) = lanrurugi_search::indexer::update_title_index(
-            &state.redis.search,
-            &state.equivalence,
-            id,
-            &old.name,
-            &new.name,
-        )
-        .await
-    {
-        tracing::warn!(%id, error = %e, "failed to update tank title search index");
+        let _ = state.lifecycle.update_tank(&id, |_| {}).await;
     }
 }
 
@@ -1238,9 +1144,8 @@ async fn update_tankoubon_progress(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     match state
-        .repos
-        .groupings
-        .update(&id, |g| {
+        .lifecycle
+        .update_tank(&id, |g| {
             g.progress = page;
             // `sortby=lastread` (the library's "recently read" panel) ranks a Tankoubon by its own
             // `lastreadtime`: reading a tank says nothing about reading one of its volumes
@@ -1304,71 +1209,65 @@ async fn update_tankoubon(
     let mut old_tags = String::new();
     let mut non_rating_change = false;
     let updated = state
-        .repos
-        .groupings
-        .update_then(
-            &id,
-            |grouping| {
-                old_name = grouping.name.clone();
-                old_summary = grouping.summary.clone();
-                old_archives = grouping.archives.clone();
-                // `updated_at` is bumped below, but only if something other than a bare rating change
-                // actually happened — see that check's own comment for why a rating alone is excluded.
-                old_tags = grouping.tags.clone();
+        .lifecycle
+        .update_tank(&id, |grouping| {
+            old_name = grouping.name.clone();
+            old_summary = grouping.summary.clone();
+            old_archives = grouping.archives.clone();
+            // `updated_at` is bumped below, but only if something other than a bare rating change
+            // actually happened — see that check's own comment for why a rating alone is excluded.
+            old_tags = grouping.tags.clone();
 
-                if let Some(metadata) = body.metadata {
-                    if let Some(name) = metadata.name {
-                        non_rating_change = true;
-                        grouping.name = name;
-                    }
-                    if let Some(summary) = metadata.summary {
-                        non_rating_change = true;
-                        grouping.summary = summary;
-                    }
-                    if let Some(tags) = metadata.tags {
-                        grouping.tags =
-                            if metadata.append.unwrap_or(false) && !grouping.tags.is_empty() {
-                                format!("{},{}", grouping.tags, tags)
-                            } else {
-                                tags
-                            };
-                    }
-                    if let Some(chapter_names) = metadata.chapter_names {
-                        non_rating_change = true;
-                        grouping.chapter_names = chapter_names;
-                    }
-                }
-                if let Some(archive_ids) = archive_ids {
+            if let Some(metadata) = body.metadata {
+                if let Some(name) = metadata.name {
                     non_rating_change = true;
-                    if grouping.tags.is_empty()
-                        && let Some(common_tags) = common_tags
+                    grouping.name = name;
+                }
+                if let Some(summary) = metadata.summary {
+                    non_rating_change = true;
+                    grouping.summary = summary;
+                }
+                if let Some(tags) = metadata.tags {
+                    grouping.tags = if metadata.append.unwrap_or(false) && !grouping.tags.is_empty()
                     {
-                        grouping.tags = common_tags;
-                    }
-                    grouping.archives = archive_ids;
+                        format!("{},{}", grouping.tags, tags)
+                    } else {
+                        tags
+                    };
                 }
-
-                // A rating-only change (the reader's star widget, right-click-to-clear included) must
-                // not bump `updated_at` — rating a Tankoubon you've already read/sorted shouldn't kick
-                // it back to the top of a date-sorted library view the way an actual content edit
-                // should. Compares the tags with their `rating:` entries stripped, so a request that
-                // changes both rating AND another tag still counts as an edit.
-                if !non_rating_change
-                    && strip_rating_tag(&old_tags) != strip_rating_tag(&grouping.tags)
-                {
+                if let Some(chapter_names) = metadata.chapter_names {
                     non_rating_change = true;
+                    grouping.chapter_names = chapter_names;
                 }
-                if non_rating_change {
-                    grouping.updated_at = Some(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0),
-                    );
+            }
+            if let Some(archive_ids) = archive_ids {
+                non_rating_change = true;
+                if grouping.tags.is_empty()
+                    && let Some(common_tags) = common_tags
+                {
+                    grouping.tags = common_tags;
                 }
-            },
-            |old, new| reindex_tankoubon(&state, &id, old, new),
-        )
+                grouping.archives = archive_ids;
+            }
+
+            // A rating-only change (the reader's star widget, right-click-to-clear included) must
+            // not bump `updated_at` — rating a Tankoubon you've already read/sorted shouldn't kick
+            // it back to the top of a date-sorted library view the way an actual content edit
+            // should. Compares the tags with their `rating:` entries stripped, so a request that
+            // changes both rating AND another tag still counts as an edit.
+            if !non_rating_change && strip_rating_tag(&old_tags) != strip_rating_tag(&grouping.tags)
+            {
+                non_rating_change = true;
+            }
+            if non_rating_change {
+                grouping.updated_at = Some(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                );
+            }
+        })
         .await;
     let old_first = old_archives.first().cloned();
 
@@ -1378,18 +1277,6 @@ async fn update_tankoubon(
             format!("{id} doesn't exist in the database!"),
         ),
         Ok(Some(grouping)) => {
-            if old_summary != grouping.summary
-                && let Err(e) = lanrurugi_search::indexer::update_summary_index(
-                    &state.redis.search,
-                    &state.equivalence,
-                    id.as_str(),
-                    &old_summary,
-                    &grouping.summary,
-                )
-                .await
-            {
-                tracing::warn!(%id, error = %e, "failed to update tankoubon summary search index");
-            }
             sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, old_first.as_ref())
                 .await;
 
@@ -1633,14 +1520,12 @@ async fn dissolve_tankoubon(
     auth: Option<&AuthContext>,
     record_activity: bool,
 ) -> Result<(), String> {
-    // Fetched before delete for the members' translation scope and the tank's own index entries —
-    // a missing/already-gone grouping just means nothing to clean up.
-    let old = state.repos.groupings.get(id).await.ok().flatten();
-    let old_archives = old.as_ref().map(|g| g.archives.clone()).unwrap_or_default();
-    let old_name = old.as_ref().map(|g| g.name.clone()).unwrap_or_default();
-    let old_summary = old.as_ref().map(|g| g.summary.clone()).unwrap_or_default();
-    match state.repos.groupings.delete(id).await {
-        Ok(()) => {
+    // For a failure's activity record: the delete itself returns the record only when it worked.
+    let name_before = state.repos.groupings.name(id).await.ok().flatten();
+    match state.lifecycle.delete_tank(id).await {
+        Ok(old) => {
+            let old_archives = old.as_ref().map(|g| g.archives.clone()).unwrap_or_default();
+            let old_name = old.as_ref().map(|g| g.name.clone()).unwrap_or_default();
             // Push this Tankoubon's translation switch down onto each former member's own key
             // before it's gone — otherwise every member would silently revert to "off" the instant
             // it loses the collection it inherited its setting from.
@@ -1651,28 +1536,6 @@ async fn dissolve_tankoubon(
                 tracing::warn!(%id, error = %e, "failed to push translation scope down to former tankoubon members");
             }
 
-            if !old_summary.is_empty()
-                && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-                    &state.redis.search,
-                    &state.equivalence,
-                    id,
-                    &old_summary,
-                )
-                .await
-            {
-                tracing::warn!(%id, error = %e, "failed to remove tankoubon summary search index");
-            }
-            if !old_name.is_empty()
-                && let Err(e) = lanrurugi_search::indexer::remove_title_index(
-                    &state.redis.search,
-                    &state.equivalence,
-                    id,
-                    &old_name,
-                )
-                .await
-            {
-                tracing::warn!(%id, error = %e, "failed to remove tank title search index");
-            }
             if record_activity {
                 record_manual(
                     state,
@@ -1701,7 +1564,7 @@ async fn dissolve_tankoubon(
                     action_types::TANKOUBON_DELETE,
                     ActivityTarget {
                         id: Some(id.0.clone()),
-                        label: Some(old_name).filter(|n| !n.is_empty()),
+                        label: name_before.filter(|n| !n.is_empty()),
                         kind: Some("tankoubon".to_string()),
                     },
                     Outcome::Failure {
@@ -1740,9 +1603,8 @@ async fn add_to_tankoubon(
     let mut old_first = None;
     let mut newly_added = false;
     let updated = state
-        .repos
-        .groupings
-        .update(&id, |grouping| {
+        .lifecycle
+        .update_tank(&id, |grouping| {
             old_first = grouping.archives.first().cloned();
             newly_added = !grouping.archives.contains(&archive);
             if newly_added {
@@ -1817,9 +1679,8 @@ async fn remove_from_tankoubon(
     let mut old_first = None;
     let mut was_present = false;
     let updated = state
-        .repos
-        .groupings
-        .update(&id, |grouping| {
+        .lifecycle
+        .update_tank(&id, |grouping| {
             old_first = grouping.archives.first().cloned();
             was_present = grouping.archives.contains(&archive);
             grouping.archives.retain(|a| a != &archive);

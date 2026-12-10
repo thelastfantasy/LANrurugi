@@ -8,6 +8,8 @@
 //! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, ...) live in `lanrurugi-search` and
 //! `lanrurugi-scanner`, which call into this module rather than duplicating its Redis access.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::path::Path;
 
 use deadpool_redis::redis::AsyncCommands;
@@ -57,7 +59,7 @@ pub enum RepositoryError {
     },
 }
 
-type Result<T> = std::result::Result<T, RepositoryError>;
+pub type Result<T> = std::result::Result<T, RepositoryError>;
 
 /// Shared shape behind `ArchiveRepository`/`CategoryRepository`/`GroupingRepository`'s own
 /// `list_all`: list every key matching `glob`, then fetch+collect each one that still exists by
@@ -127,6 +129,11 @@ pub struct ArchiveRepository {
 impl ArchiveRepository {
     pub fn new(pool: Pool) -> Self {
         Self { pool }
+    }
+
+    /// The pool this repository reads and writes, for building a `Library` on the same one.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     pub async fn get(&self, id: &ArchiveId) -> Result<Option<Archive>> {

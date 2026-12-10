@@ -235,9 +235,8 @@ pub async fn create_patch(
     if outcome.added > 0 {
         if !target.has_patch
             && let Err(e) = state
-                .repos
-                .archives
-                .update(&target.id, |a| a.has_patch = true)
+                .lifecycle
+                .update_archive(&target.id, |a| a.has_patch = true)
                 .await
         {
             tracing::warn!(id = %body.target, error = %e, "patch written but has_patch flag not saved");

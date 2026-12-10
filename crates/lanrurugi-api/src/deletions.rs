@@ -266,7 +266,7 @@ pub async fn restore_one(state: &AppState, id: &str) -> RestoreOne {
             tracing::warn!(%id, error = %reason, "could not restore from the recycle bin; restoring the journal record only");
         }
     }
-    if let Err(e) = state.repos.archives.create_or_replace(&entry.record).await {
+    if let Err(e) = state.lifecycle.put_archive(&entry.record).await {
         return RestoreOne::Failed(e.to_string());
     }
     if let Err(e) = forget_journal_entry(state, id).await {
@@ -315,36 +315,9 @@ pub async fn clear_restored_missing(state: &AppState, id: &str) {
     }
 }
 
-/// Re-adds a restored record to the search index and the filemap. Best-effort, matching every
-/// other derived-index write: the record itself is already safely back.
+/// Re-adds a restored record's path to the filemap (the library already re-indexed it). Best-effort:
+/// the record itself is already safely back.
 async fn reindex_restored(state: &AppState, record: &Archive) {
-    let search = &state.redis.search;
-    if let Err(e) = lanrurugi_search::indexer::index_new_archive(
-        search,
-        &state.equivalence,
-        record.id.as_str(),
-        &record.title,
-    )
-    .await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to re-index a restored archive");
-    }
-    if let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-        search,
-        &state.equivalence,
-        record.id.as_str(),
-        "",
-        &record.tags.as_string(),
-    )
-    .await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to re-index a restored archive's tags");
-    }
-    if let Err(e) =
-        lanrurugi_search::indexer::set_isnew_index(search, record.id.as_str(), record.isnew).await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to restore the new flag index");
-    }
     // The path was dropped from the filemap when the record was deleted; restoring it before a
     // scan sees the file avoids re-hashing bytes that are already catalogued.
     if !record.file.is_empty()
