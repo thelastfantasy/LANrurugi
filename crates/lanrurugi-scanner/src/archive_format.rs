@@ -134,6 +134,39 @@ fn is_supported_archive(path: &Path) -> bool {
     ARCHIVE_EXTENSIONS.contains(&extension_of(path).as_str())
 }
 
+/// The extension a container's leading bytes imply, when this build can open it.
+///
+/// A download arrives named by whatever the site sent; when that name has no extension the file
+/// used to be refused outright ("unsupported archive extension"). The bytes still say what it is,
+/// so the caller can name it before the format dispatch runs.
+pub fn sniff_extension(head: &[u8]) -> Option<&'static str> {
+    let extension = if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+        // A zip; an EPUB is one too, and its own extension is what tells them apart.
+        "zip"
+    } else if head.starts_with(b"Rar!\x1a\x07") {
+        "rar"
+    } else if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        "7z"
+    } else if head.starts_with(b"\x1f\x8b") {
+        "gz"
+    } else if head.starts_with(b"BZh") {
+        "bz2"
+    } else if head.starts_with(b"\xfd7zXZ\x00") {
+        "xz"
+    } else if head.len() > 60 && &head[60..68] == b"BOOKMOBI" {
+        "mobi"
+    } else if head.starts_with(b"%PDF-") {
+        "pdf"
+    } else if head.starts_with(b"AT&TFORM") {
+        "djvu"
+    } else if head.len() > 262 && &head[257..262] == b"ustar" {
+        "tar"
+    } else {
+        return None;
+    };
+    Some(extension)
+}
+
 /// Whether files with this (lowercase) extension can be catalogued at all: an archive libarchive
 /// reads, or an e-book.
 pub fn is_supported_extension(ext: &str) -> bool {
@@ -2149,5 +2182,23 @@ mod tests {
             matches!(err, ArchiveFormatError::Libarchive(_)),
             "expected Libarchive error for bogus .rar, got {err:?}"
         );
+    }
+    #[test]
+    fn sniff_extension_reads_the_leading_bytes() {
+        assert_eq!(sniff_extension(b"PK\x03\x04rest"), Some("zip"));
+        assert_eq!(sniff_extension(b"Rar!\x1a\x07rest"), Some("rar"));
+        assert_eq!(sniff_extension(b"7z\xbc\xaf\x27\x1crest"), Some("7z"));
+        assert_eq!(sniff_extension(b"%PDF-1.7"), Some("pdf"));
+        assert_eq!(sniff_extension(b"AT&TFORM\x00\x00"), Some("djvu"));
+        assert_eq!(sniff_extension(b"\x1f\x8b\x08"), Some("gz"));
+        assert_eq!(sniff_extension(b"<html>nope"), None);
+
+        let mut mobi = [0u8; 80];
+        mobi[60..68].copy_from_slice(b"BOOKMOBI");
+        assert_eq!(sniff_extension(&mobi), Some("mobi"));
+
+        let mut tar = [0u8; 300];
+        tar[257..262].copy_from_slice(b"ustar");
+        assert_eq!(sniff_extension(&tar), Some("tar"));
     }
 }

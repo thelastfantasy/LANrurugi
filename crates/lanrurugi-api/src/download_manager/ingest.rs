@@ -62,6 +62,39 @@ pub enum IngestDownloadError {
     RestoreInProgress(String),
 }
 
+/// Names a staged download after what its bytes are, when the server left it with no extension
+/// this build can dispatch on. The bytes are trusted, not `Content-Type`: a site can label an
+/// HTML error page `application/zip`.
+fn repair_supported_extension(
+    path: &mut std::path::PathBuf,
+    filename: &mut String,
+) -> Result<(), IngestDownloadError> {
+    use std::io::Read;
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if lanrurugi_scanner::archive_format::is_supported_extension(&extension) {
+        return Ok(());
+    }
+    let mut head = [0u8; 4096];
+    let read = std::fs::File::open(&*path)
+        .map_err(IngestDownloadError::Io)?
+        .read(&mut head)
+        .map_err(IngestDownloadError::Io)?;
+    let Some(sniffed) = lanrurugi_scanner::archive_format::sniff_extension(&head[..read]) else {
+        return Ok(());
+    };
+    let renamed = format!("{}.{sniffed}", filename.trim_end_matches('.'));
+    let target = path.with_file_name(&renamed);
+    std::fs::rename(&*path, &target).map_err(IngestDownloadError::Io)?;
+    tracing::info!(from = %filename, to = %renamed, "named a download after its own bytes");
+    *path = target;
+    *filename = renamed;
+    Ok(())
+}
+
 /// Refuses a staged download that cannot be opened as an archive or has no pages. A library scan
 /// still catalogues such a file (with 0 pages) because it is already on disk; a download is not
 /// the user's file yet, and keeping it would only add a broken record (#300). A momentary I/O
@@ -484,10 +517,20 @@ async fn ingest_staged_download(
     source_url: Option<&str>,
     publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let staged = downloaded.path.clone();
-    lanrurugi_core::concurrency::run_blocking(move || check_is_archive(&staged))
-        .await
-        .map_err(|e| IngestDownloadError::Io(std::io::Error::other(e.to_string())))??;
+    // A site that sends no usable filename leaves the bytes without the extension the scanner
+    // dispatches on; the bytes themselves still say what they are.
+    let (staged, filename) = lanrurugi_core::concurrency::run_blocking({
+        let path = downloaded.path.clone();
+        let name = downloaded.filename.clone();
+        move || -> Result<(std::path::PathBuf, String), IngestDownloadError> {
+            let (mut path, mut name) = (path, name);
+            repair_supported_extension(&mut path, &mut name)?;
+            check_is_archive(&path)?;
+            Ok((path, name))
+        }
+    })
+    .await
+    .map_err(|e| IngestDownloadError::Io(std::io::Error::other(e.to_string())))??;
     let duplicate_policy = if overwrite {
         DuplicatePolicy::Overwrite
     } else {
@@ -497,8 +540,8 @@ async fn ingest_staged_download(
     // this staging path so the queue row's retry can re-ingest them instead of downloading again.
     catalogue_staged_file(
         state,
-        &downloaded.path,
-        &downloaded.filename,
+        &staged,
+        &filename,
         downloaded.blake3.as_deref(),
         source_url,
         duplicate_policy,
@@ -1977,5 +2020,33 @@ mod sweep_tests {
         assert!(!stale.exists());
         assert!(fresh.exists());
         assert!(keep.exists());
+    }
+    #[test]
+    fn a_download_without_an_extension_is_named_after_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("some name");
+        std::fs::write(&original, b"PK\x03\x04rest").unwrap();
+        let mut path = original.clone();
+        let mut name = "some name".to_string();
+
+        repair_supported_extension(&mut path, &mut name).unwrap();
+
+        assert_eq!(name, "some name.zip");
+        assert!(path.exists(), "the renamed file is where the caller looks");
+        assert!(!original.exists(), "the old name is gone, not copied");
+    }
+
+    #[test]
+    fn a_download_with_a_supported_extension_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("archive.cbz");
+        std::fs::write(&original, b"PK\x03\x04rest").unwrap();
+        let mut path = original.clone();
+        let mut name = "archive.cbz".to_string();
+
+        repair_supported_extension(&mut path, &mut name).unwrap();
+
+        assert_eq!(path, original);
+        assert_eq!(name, "archive.cbz");
     }
 }
