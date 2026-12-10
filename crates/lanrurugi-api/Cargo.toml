@@ -10,6 +10,7 @@ backtrace.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-storage.workspace = true
 lanrurugi-search.workspace = true
+lanrurugi-library.workspace = true
 lanrurugi-recommend.workspace = true
 lanrurugi-ocr.workspace = true
 lanrurugi-fontcache.workspace = true

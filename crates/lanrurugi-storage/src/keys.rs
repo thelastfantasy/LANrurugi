@@ -52,8 +52,11 @@ pub fn archive_categories_key(archive_id: &str) -> String {
 
 /// Additive, LANrurugi-only. Same reverse-index reasoning as [`archive_categories_key`], but for
 /// Tankoubon (`TANK_*`) membership — maintained by `GroupingRepository::create_or_replace`/`delete`.
+/// Prefix of [`archive_tankoubons_key`], for listing every entry.
+pub const ARCHIVE_TANKOUBONS_PREFIX: &str = "LANRURUGI_ARCHIVE_TANKOUBONS_";
+
 pub fn archive_tankoubons_key(archive_id: &str) -> String {
-    format!("LANRURUGI_ARCHIVE_TANKOUBONS_{archive_id}")
+    format!("{ARCHIVE_TANKOUBONS_PREFIX}{archive_id}")
 }
 
 /// Additive, LANrurugi-only. Per-day page-read counter, one key per UTC calendar day

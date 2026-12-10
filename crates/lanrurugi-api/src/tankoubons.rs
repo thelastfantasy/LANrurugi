@@ -28,40 +28,6 @@ use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
 /// `tools/openapi.yaml`).
 const DEFAULT_PAGE_SIZE: usize = 100;
 
-/// Computes the `sync_tank_membership` deltas for a tank's archive-list change from `old` to
-/// `new`, filtering `left` down to archives not still a member of some *other* Tankoubon (see
-/// `sync_tank_membership`'s own docs for why — an archive can belong to more than one tank at
-/// once). `other_groupings` is every Tankoubon except the one being changed (caller fetches this
-/// via `GroupingRepository::list_all`, same O(n) scan `list_tankoubons` already does — this only
-/// runs on the much rarer archive-list-edit path, not a page-load path).
-fn tank_membership_delta(
-    old: &[ArchiveId],
-    new: &[ArchiveId],
-    other_groupings: &[Grouping],
-) -> (Vec<String>, Vec<String>) {
-    let old_set: HashSet<&ArchiveId> = old.iter().collect();
-    let new_set: HashSet<&ArchiveId> = new.iter().collect();
-    let joined: Vec<String> = new_set.difference(&old_set).map(|a| a.0.clone()).collect();
-    let left: Vec<String> = old_set
-        .difference(&new_set)
-        .filter(|a| !other_groupings.iter().any(|g| g.archives.contains(a)))
-        .map(|a| a.0.clone())
-        .collect();
-    (joined, left)
-}
-
-async fn other_groupings(state: &AppState, exclude: &TankId) -> Vec<Grouping> {
-    state
-        .repos
-        .groupings
-        .list_all()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|g| &g.tankid != exclude)
-        .collect()
-}
-
 /// The stored members whose archive record still exists, in stored order. A recycled member keeps
 /// its id in the listing on purpose (a restore puts it back), so every reader that would show or
 /// re-save the list has to filter here — otherwise a deleted id is rendered as a bare id, or
@@ -186,9 +152,7 @@ pub(crate) async fn create_tankoubon_with(
         .await
         .map_err(|e| e.to_string())?;
     let search = &state.redis.search;
-    let members: Vec<String> = grouping.archives.iter().map(|a| a.0.clone()).collect();
     let indexed = async {
-        lanrurugi_search::indexer::add_tank_to_index(search, tankid.as_str()).await?;
         lanrurugi_search::indexer::update_title_index(
             search,
             &state.equivalence,
@@ -212,8 +176,7 @@ pub(crate) async fn create_tankoubon_with(
             "",
             summary,
         )
-        .await?;
-        lanrurugi_search::indexer::sync_tank_membership(search, &members, &[]).await
+        .await
     };
     if let Err(e) = indexed.await {
         tracing::warn!(%tankid, error = %e, "failed to index an imported tankoubon");
@@ -458,8 +421,7 @@ async fn create_or_rename_tankoubon(
             // Legacy's own `create_tankoubon` (`Model/Tankoubon.pm`) unconditionally writes the
             // tank's (possibly brand-new) name into `LRR_TITLES` here — without it, a Tankoubon
             // never survives the default `sortby=title` search path's own `LRR_TITLES ∩ filtered`
-            // step, staying invisible even after `TANKGROUPED_KEY` correctly lists it as a
-            // candidate.
+            // step.
             if old_name != grouping.name
                 && let Err(e) = lanrurugi_search::indexer::update_title_index(
                     &state.redis.search,
@@ -471,16 +433,6 @@ async fn create_or_rename_tankoubon(
                 .await
             {
                 tracing::warn!(%tankid, error = %e, "failed to update tank title search index");
-            }
-            // Added once, unconditionally of member count, only on genuine creation (not a rename
-            // of an existing tank, which already has its own id indexed) — see
-            // `sync_tank_membership`'s own docs for why this must not depend on `archives` ever
-            // becoming non-empty.
-            if is_new
-                && let Err(e) =
-                    lanrurugi_search::indexer::add_tank_to_index(&state.redis.search, &tankid).await
-            {
-                tracing::warn!(%tankid, error = %e, "failed to add new tank to search index");
             }
             let target = ActivityTarget {
                 id: Some(tankid.0.clone()),
@@ -1243,13 +1195,6 @@ pub async fn clean_tankoubon_date_tags(state: &AppState) {
 }
 
 pub(crate) async fn reindex_tankoubon(state: &AppState, id: &TankId, old: Grouping, new: Grouping) {
-    let others = other_groupings(state, id).await;
-    let (joined, left) = tank_membership_delta(&old.archives, &new.archives, &others);
-    if let Err(e) =
-        lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &left).await
-    {
-        tracing::warn!(%id, error = %e, "failed to sync tank search index");
-    }
     // A Tankoubon's own `tags` (a real, independent field — either auto-filled from common
     // member tags at creation or explicitly set/appended here) were never written into
     // `INDEX_<tag>` under the tank's own id — only member archives' individual `tags` are.
@@ -1688,9 +1633,8 @@ async fn dissolve_tankoubon(
     auth: Option<&AuthContext>,
     record_activity: bool,
 ) -> Result<(), String> {
-    // Fetched before delete purely to know which member archives (if any) need restoring to
-    // `TANKGROUPED_KEY`, and the tank's own current name for the title-index cleanup — a missing/
-    // already-gone grouping just means nothing to restore/clean up.
+    // Fetched before delete for the members' translation scope and the tank's own index entries —
+    // a missing/already-gone grouping just means nothing to clean up.
     let old = state.repos.groupings.get(id).await.ok().flatten();
     let old_archives = old.as_ref().map(|g| g.archives.clone()).unwrap_or_default();
     let old_name = old.as_ref().map(|g| g.name.clone()).unwrap_or_default();
@@ -1707,21 +1651,6 @@ async fn dissolve_tankoubon(
                 tracing::warn!(%id, error = %e, "failed to push translation scope down to former tankoubon members");
             }
 
-            let others = other_groupings(state, id).await;
-            let (_, left) = tank_membership_delta(&old_archives, &[], &others);
-            if let Err(e) =
-                lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &[], &left)
-                    .await
-            {
-                tracing::warn!(%id, error = %e, "failed to sync tank search index");
-            }
-            // Outright deletion is the only thing that removes the tank's own id from the search
-            // index — see `sync_tank_membership`'s own docs for why emptying it out must not.
-            if let Err(e) =
-                lanrurugi_search::indexer::remove_tank_from_index(&state.redis.search, id).await
-            {
-                tracing::warn!(%id, error = %e, "failed to remove tank from search index");
-            }
             if !old_summary.is_empty()
                 && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
                     &state.redis.search,
@@ -1828,15 +1757,6 @@ async fn add_to_tankoubon(
         ),
         Ok(Some(grouping)) => {
             if newly_added {
-                if let Err(e) = lanrurugi_search::indexer::sync_tank_membership(
-                    &state.redis.search,
-                    std::slice::from_ref(&archive.0),
-                    &[],
-                )
-                .await
-                {
-                    tracing::warn!(%id, %archive, error = %e, "failed to sync tank search index");
-                }
                 sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, old_first.as_ref())
                     .await;
             }
@@ -1912,19 +1832,6 @@ async fn remove_from_tankoubon(
         ),
         Ok(Some(grouping)) => {
             if was_present {
-                let others = other_groupings(&state, &id).await;
-                let still_in_another_tank = others.iter().any(|g| g.archives.contains(&archive));
-                let left: Vec<String> = if still_in_another_tank {
-                    Vec::new()
-                } else {
-                    vec![archive.0.clone()]
-                };
-                if let Err(e) =
-                    lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &[], &left)
-                        .await
-                {
-                    tracing::warn!(%id, %archive, error = %e, "failed to sync tank search index");
-                }
                 sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, old_first.as_ref())
                     .await;
             }

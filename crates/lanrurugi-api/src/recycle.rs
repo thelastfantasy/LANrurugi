@@ -1221,19 +1221,6 @@ async fn restore_record(
     {
         tracing::warn!(id = %entry.id, error = %e, "failed to restore the new flag index");
     }
-    match state.repos.groupings.for_archive(&entry.id).await {
-        Ok(tanks) => {
-            let joined: Vec<String> = tanks.into_iter().map(|g| g.tankid.0).collect();
-            if let Err(e) =
-                lanrurugi_search::indexer::sync_tank_membership(search, &joined, &[]).await
-            {
-                tracing::warn!(id = %entry.id, error = %e, "failed to restore a recycled archive's tankoubon membership index");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(id = %entry.id, error = %e, "failed to read a recycled archive's tankoubons for the index");
-        }
-    }
 
     Ok(())
 }
@@ -1426,9 +1413,6 @@ pub(crate) async fn restore_tankoubon(
         rollback_recycled(state, &restored).await;
         return RestoreOutcome::Error(e.to_string());
     }
-    let _ =
-        lanrurugi_search::indexer::add_tank_to_index(&state.redis.search, &tank.grouping.tankid.0)
-            .await;
     let _ = lanrurugi_search::indexer::update_title_index(
         &state.redis.search,
         &state.equivalence,
@@ -1437,9 +1421,6 @@ pub(crate) async fn restore_tankoubon(
         &tank.grouping.name,
     )
     .await;
-    let joined: Vec<String> = tank.grouping.archives.iter().map(|a| a.0.clone()).collect();
-    let _ =
-        lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[]).await;
 
     if let Err(e) = repo.remove_tank(&tank.tank_id).await {
         tracing::warn!(tank = %tank.tank_id, error = %e, "failed to drop a restored tankoubon from the bin inventory");

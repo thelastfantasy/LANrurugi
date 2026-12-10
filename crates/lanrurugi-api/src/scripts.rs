@@ -502,11 +502,6 @@ async fn create_tankoubon_from_folder(
     {
         tracing::warn!(%candidate, error = %e, "failed to write new tank title index entry");
     }
-    if let Err(e) =
-        lanrurugi_search::indexer::add_tank_to_index(&state.redis.search, &candidate).await
-    {
-        tracing::warn!(%candidate, error = %e, "failed to add new tank to search index");
-    }
     if !tags.is_empty()
         && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
             &state.redis.search,
@@ -518,12 +513,6 @@ async fn create_tankoubon_from_folder(
         .await
     {
         tracing::warn!(%candidate, error = %e, "failed to index new tank tags");
-    }
-    let joined: Vec<String> = archive_ids.iter().map(|a| a.0.clone()).collect();
-    if let Err(e) =
-        lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[]).await
-    {
-        tracing::warn!(%candidate, error = %e, "failed to sync tank membership in search index");
     }
 
     crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(state, &grouping, None).await;

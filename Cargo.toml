@@ -9,6 +9,7 @@ members = [
     "crates/lanrurugi-api",
     "crates/lanrurugi-api-docgen",
     "crates/lanrurugi-search",
+    "crates/lanrurugi-library",
     "crates/lanrurugi-equivalence",
     "crates/lanrurugi-backup",
     "crates/lanrurugi-server",
@@ -43,6 +44,7 @@ lanrurugi-core = { path = "crates/lanrurugi-core" }
 lanrurugi-storage = { path = "crates/lanrurugi-storage" }
 lanrurugi-scanner = { path = "crates/lanrurugi-scanner" }
 lanrurugi-anchoring = { path = "crates/lanrurugi-anchoring" }
+lanrurugi-library = { path = "crates/lanrurugi-library" }
 lanrurugi-plugin = { path = "crates/lanrurugi-plugin" }
 lanrurugi-api = { path = "crates/lanrurugi-api" }
 lanrurugi-search = { path = "crates/lanrurugi-search" }

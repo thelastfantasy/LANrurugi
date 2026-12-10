@@ -9,7 +9,7 @@
 //! | archive | 0 | Archive/Category/Tankoubon/Stamp hashes — the main data store |
 //! | minion  | 1 | Legacy job-queue state (superseded by `lanrurugi-core::jobs`, kept for reference) |
 //! | config  | 2 | `LRR_CONFIG`, `LRR_FILEMAP`, `LRR_TAGRULES` |
-//! | search  | 3 | `LRR_TITLES`, `INDEX_*`, `LRR_STATS`, `LRR_NEW`, `LRR_UNTAGGED`, `LRR_TANKGROUPED`, `LRR_SEARCHCACHE`, `LRR_URLMAP` |
+//! | search  | 3 | `LRR_TITLES`, `INDEX_*`, `LRR_STATS`, `LRR_NEW`, `LRR_UNTAGGED`, `LRR_SEARCHCACHE`, `LRR_URLMAP` |
 //! | metrics | 4 | Legacy Prometheus-style metrics |
 //!
 //! Connecting only to DB 0 (the easy-to-assume "just use Redis" default) would silently fail to

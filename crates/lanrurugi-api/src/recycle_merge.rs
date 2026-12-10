@@ -146,15 +146,6 @@ pub(crate) async fn merge_into_library(
                 .await;
         }
     }
-    if let Ok(tanks) = state.repos.groupings.for_archive(id).await {
-        let joined: Vec<String> = tanks.into_iter().map(|g| g.tankid.0).collect();
-        if let Err(e) =
-            lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[]).await
-        {
-            tracing::warn!(%id, error = %e, "failed to index a merged archive's tankoubons");
-        }
-    }
-
     if let Err(e) = crate::recycle::repository(state).remove(id).await {
         tracing::warn!(%id, error = %e, "failed to drop a merged entry from the bin inventory");
     }

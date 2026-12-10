@@ -271,8 +271,8 @@ async fn list_bookmarks(
     // Normalize each bookmark's real `archive_id` to its *representative* id first — a bare
     // archive, or (when it's currently a Tankoubon member) that Tankoubon's own id — same
     // "aggregate at the source, don't list members separately" principle the Library homepage's
-    // own `groupby_tanks` search candidate pool applies (`lanrurugi-search::engine`'s
-    // `LRR_TANKGROUPED` set), just computed per-bookmark here rather than via a Redis Set, since
+    // own `groupby_tanks` search applies (`lanrurugi_search::grouping`), just computed per-bookmark
+    // here, since
     // this endpoint's candidate set is "every archive_id with a bookmark," not the whole library.
     // Bookmarks from two different members of the *same* Tankoubon collapse onto that one
     // representative id here, in this map, before sorting/pagination ever sees them — the entire

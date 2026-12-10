@@ -19,9 +19,9 @@ use lanrurugi_storage::keys::PENDING_VISIBILITY_SET;
 use thiserror::Error;
 
 use crate::grammar::{parse_query, Expr, Field, Token};
+use crate::grouping::TankView;
 use crate::keys::{
-    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TANKGROUPED_KEY, TITLES_FOLDED_KEY,
-    TITLES_KEY, UNTAGGED_KEY,
+    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -184,7 +184,7 @@ impl SearchEngine {
     }
 }
 
-const ARCHIVE_KEY_GLOB: &str = "????????????????????????????????????????";
+use crate::grouping::ARCHIVE_KEY_GLOB;
 
 /// Archives that are catalogued but not published yet (spec 025, written by
 /// `lanrurugi_api::visibility`). Every result must be a subset of the published archives.
@@ -263,8 +263,8 @@ pub async fn search_exists(
 
 /// Batch `source:` resolution — for each input, the archive ids carrying a matching `source:` tag.
 ///
-/// Archive-level by construction: this asks `INDEX_<tag>` directly, so it never reads
-/// `LRR_TANKGROUPED`, never folds a member behind its Tankoubon (`fold_tanks`) and never builds the
+/// Archive-level by construction: this asks `INDEX_<tag>` directly, so it never looks at the
+/// grouped rows, never folds a member behind its Tankoubon (`fold_tanks`) and never builds the
 /// candidate set `search` starts from. An archive filed into a Tankoubon therefore still answers
 /// "yes" here — the same reason `GET /search/archives` exists — and a Tankoubon's own `TANK_` id,
 /// which carries its own tags in the same index, is filtered out so an aggregate can't be mistaken
@@ -576,34 +576,33 @@ pub async fn search(
         .await
         .unwrap_or(false);
 
-    // With grouping on, the candidate set is normally `LRR_TANKGROUPED` (Tankoubon rows plus the
-    // archives that never got folded into one) — which means every attribute filter is answered
-    // from the *tank record's own* tags, and a tank whose members all carry `source:` but whose own
-    // record does not is invisible to `has:source`, while its members are not candidates either.
-    // Legacy has the same shape but exempts `newonly` (`Search.pm`'s
-    // `tank_has_archive_in_set`); this generalises that to every attribute by evaluating over
-    // everything and folding the matches back into their tanks afterwards (see `fold_tanks`).
-    // Guest requests keep the plain candidate set: folding a guest-visible member into a tank that
-    // is *not* guest-visible would surface content the caller may not see.
+    // With grouping on, the rows are the archives no Tankoubon lists plus the Tankoubons
+    // (`grouping::TankView`) — which means every attribute filter is answered from the *tank
+    // record's own* tags, and a tank whose members all carry `source:` but whose own record does
+    // not is invisible to `has:source`, while its members are not candidates either. Legacy has
+    // the same shape but exempts `newonly` (`Search.pm`'s `tank_has_archive_in_set`); this
+    // generalises that to every attribute by evaluating over everything and folding the matches
+    // back into their tanks afterwards (see `fold_tanks`). Guest requests keep the plain row set:
+    // folding a guest-visible member into a tank that is *not* guest-visible would surface content
+    // the caller may not see.
     let member_aware = params.groupby_tanks && params.restrict_to_archive_ids.is_none();
-    let mut filtered: HashSet<String> = if member_aware {
-        let mut all: HashSet<String> = archive_conn
-            .keys::<_, Vec<String>>(ARCHIVE_KEY_GLOB)
-            .await?
-            .into_iter()
-            .collect();
-        all.extend(
-            archive_conn
-                .keys::<_, Vec<String>>("TANK_??????????")
-                .await?,
-        );
-        all
-    } else if params.groupby_tanks {
-        search_conn
-            .smembers::<_, Vec<String>>(TANKGROUPED_KEY)
-            .await?
-            .into_iter()
-            .collect()
+    let grouped = if params.groupby_tanks {
+        let view = TankView::load(&mut archive_conn).await?;
+        let archives = crate::grouping::archive_ids(&mut archive_conn).await?;
+        Some((view, archives))
+    } else {
+        None
+    };
+    let mut filtered: HashSet<String> = if let Some((view, archives)) = &grouped {
+        if member_aware {
+            archives
+                .iter()
+                .cloned()
+                .chain(view.tanks.iter().cloned())
+                .collect()
+        } else {
+            view.rows(archives.iter().cloned())
+        }
     } else if let Some(allowed) = params
         .restrict_to_archive_ids
         .as_ref()
@@ -646,10 +645,9 @@ pub async fn search(
 
     if let Some(allowed) = &params.restrict_to_archive_ids {
         // Union in *before* the `retain` below, `groupby_tanks: true` only: `filtered`'s own
-        // initial candidate set there is `TANKGROUPED_KEY` — Tankoubon ids plus whichever
-        // standalone archives were never folded into one — and a raw archive id that *has* been
-        // folded into some Tankoubon is `srem`d out of it at fold time (`indexer::
-        // sync_tank_membership`), so it was never a candidate in the first place. If that same
+        // initial candidate set there is the grouped rows — Tankoubon ids plus the archives no
+        // Tankoubon lists — so a raw archive id folded into some Tankoubon was never a candidate
+        // in the first place. If that same
         // raw id is guest-visible (e.g. it belongs to a `visible_to_guest` category directly, but
         // the Tankoubon it's actually folded into does not), it would otherwise be silently
         // unreachable — allowed by the caller's own scope computation, yet never appearing in any
@@ -832,14 +830,13 @@ pub async fn search(
         matched
     };
 
-    let (filtered, member_matches) = if member_aware {
-        fold_tanks(&mut archive_conn, &mut search_conn, filtered).await?
-    } else {
-        (filtered, HashMap::new())
+    let (filtered, member_matches) = match &grouped {
+        Some((view, _)) if member_aware => fold_tanks(view, filtered),
+        _ => (filtered, HashMap::new()),
     };
 
-    let total: i64 = if params.groupby_tanks {
-        search_conn.scard(TANKGROUPED_KEY).await?
+    let total: i64 = if let Some((view, archives)) = &grouped {
+        view.rows(archives.iter().cloned()).len() as i64
     } else {
         let tank_count: i64 = archive_conn
             .keys::<_, Vec<String>>("TANK_??????????")
@@ -873,42 +870,24 @@ pub async fn search(
 ///
 /// Keeps every candidate that is itself a row (a standalone archive or a Tankoubon the filter
 /// matched directly) and adds any Tankoubon with at least one matching member; member archives
-/// themselves drop out, exactly as they never being candidates would have done. One `ZRANGEBYSCORE`
-/// per tank the filter did not match directly (scores ≥ 1 hold member ids; lower scores are the
-/// tank's own name/summary/tags fields).
-async fn fold_tanks(
-    archive_conn: &mut deadpool_redis::Connection,
-    search_conn: &mut deadpool_redis::Connection,
+/// themselves drop out, exactly as they never being candidates would have done.
+fn fold_tanks(
+    view: &TankView,
     matched: HashSet<String>,
-) -> Result<(HashSet<String>, HashMap<String, Vec<String>>)> {
-    let grouped: HashSet<String> = search_conn
-        .smembers::<_, Vec<String>>(TANKGROUPED_KEY)
-        .await?
-        .into_iter()
-        .collect();
+) -> (HashSet<String>, HashMap<String, Vec<String>>) {
     let mut out: HashSet<String> = matched
         .iter()
-        .filter(|id| grouped.contains(*id))
+        .filter(|id| id.starts_with("TANK_") || !view.is_folded(id))
         .cloned()
         .collect();
     let mut reasons: HashMap<String, Vec<String>> = HashMap::new();
-    for tank in grouped.iter().filter(|id| id.starts_with("TANK_")) {
-        let members: Vec<String> = archive_conn
-            .zrangebyscore(tank.as_str(), 1, "+inf")
-            .await
-            .unwrap_or_default();
+    for tank in &view.tanks {
+        let members = view.members.get(tank).map(Vec::as_slice).unwrap_or(&[]);
         let hits: Vec<String> = members
             .iter()
             .filter(|id| matched.contains(*id))
             .cloned()
             .collect();
-        // Unconditionally, even for a tank already in `out`: a member left in `grouped` after the
-        // membership change that folded it (a writer that updated the tank's own list without
-        // `sync_tank_membership`) would otherwise be emitted as its own row *and* folded into the
-        // tank — the same archive appearing twice, once on its own and once inside its Tankoubon.
-        for member in &members {
-            out.remove(member);
-        }
         if !hits.is_empty() {
             out.insert(tank.clone());
             // "Matched through these volumes" only when the tank's own record did not match: with
@@ -918,7 +897,7 @@ async fn fold_tanks(
             }
         }
     }
-    Ok((out, reasons))
+    (out, reasons)
 }
 
 /// The `is:` / `has:` / `in:` / `size:` attribute operators — questions about an archive's *state*
@@ -977,7 +956,7 @@ async fn attribute_filter(
             )
             .await?,
         )),
-        "in" => Ok(Some(in_filter(search_conn, &value, scope).await?)),
+        "in" => Ok(Some(in_filter(archive_conn, &value, scope).await?)),
         "size" => Ok(Some(size_filter(archive_conn, &value, scope).await?)),
         "bookmark" => Ok(Some(bookmark_name_filter(ctx, &value, scope).await?)),
         "stamp" => Ok(Some(stamp_text_filter(ctx, &value, scope).await?)),
@@ -1255,24 +1234,18 @@ async fn chapters_filter(
     Ok(ids)
 }
 
-/// `in:tank` — a real archive currently folded into some Tankoubon. That is exactly "absent from
-/// `LRR_TANKGROUPED`", the set that holds standalone archives plus the Tankoubons themselves (see
-/// that key's own docs) — so this is a set complement, not a scan.
+/// `in:tank` — a real archive currently folded into some Tankoubon (`grouping::TankView`).
 async fn in_filter(
-    search_conn: &mut deadpool_redis::Connection,
+    archive_conn: &mut deadpool_redis::Connection,
     value: &str,
     scope: &HashSet<String>,
 ) -> Result<HashSet<String>> {
     match value {
         "tank" => {
-            let ungrouped: HashSet<String> = search_conn
-                .smembers::<_, Vec<String>>(TANKGROUPED_KEY)
-                .await?
-                .into_iter()
-                .collect();
+            let view = TankView::load(archive_conn).await?;
             Ok(scope
                 .iter()
-                .filter(|id| !id.starts_with("TANK_") && !ungrouped.contains(*id))
+                .filter(|id| !id.starts_with("TANK_") && view.is_folded(id))
                 .cloned()
                 .collect())
         }
@@ -3326,53 +3299,33 @@ mod tests {
         }
     }
 
-    /// A member still left in `LRR_TANKGROUPED` after being folded into a Tankoubon — a writer
-    /// that updated the tank's own member list without `sync_tank_membership` — must not come out
-    /// as a second, standalone row for the same content next to its tank.
-    #[tokio::test]
-    async fn fold_tanks_drops_a_member_that_is_still_marked_grouped() {
-        let Some((archive_pool, search_pool, _bookmarks)) = test_pools().await else {
-            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
-            return;
-        };
-        let mut aconn = archive_pool.get().await.unwrap();
-        let mut sconn = search_pool.get().await.unwrap();
+    /// A member folded into a Tankoubon comes back as its tank, never as a second standalone row
+    /// for the same content; a tank that matched only through members says which.
+    #[test]
+    fn fold_tanks_puts_a_member_behind_its_tank() {
         let member = "f".repeat(40);
-        let tank = "TANK_1785750099";
-        let _: () = aconn
-            .zadd_multiple(tank, &[(1, member.as_str())])
-            .await
-            .unwrap();
-        let _: () = sconn
-            .sadd(TANKGROUPED_KEY, &[tank, member.as_str()])
-            .await
-            .unwrap();
+        let loose = "a".repeat(40);
+        let tank = "TANK_1785750099".to_string();
+        let view = TankView {
+            tanks: vec![tank.clone()],
+            members: HashMap::from([(tank.clone(), vec![member.clone()])]),
+            folded: HashSet::from([member.clone()]),
+        };
 
-        let matched: HashSet<String> = vec![member.clone(), tank.to_string()].into_iter().collect();
-        let (out, reasons) = fold_tanks(&mut aconn, &mut sconn, matched).await.unwrap();
-        assert!(out.contains(tank), "the tank stands in for its member");
-        assert!(
-            !out.contains(&member),
-            "a folded member must not also be a standalone row"
-        );
+        let matched: HashSet<String> = [member.clone(), tank.clone(), loose.clone()].into();
+        let (out, reasons) = fold_tanks(&view, matched);
+        assert_eq!(out, HashSet::from([tank.clone(), loose.clone()]));
         // The tank matched by itself (an empty query matches everything): no "through its
         // volumes" note.
-        assert!(!reasons.contains_key(tank));
+        assert!(!reasons.contains_key(&tank));
 
         // Only the member matched: the tank comes in through it, and says so.
-        let matched: HashSet<String> = vec![member.clone()].into_iter().collect();
-        let (out, reasons) = fold_tanks(&mut aconn, &mut sconn, matched).await.unwrap();
-        assert!(out.contains(tank));
+        let (out, reasons) = fold_tanks(&view, HashSet::from([member.clone()]));
+        assert!(out.contains(&tank));
         assert_eq!(
-            reasons.get(tank).map(|v| v.as_slice()),
+            reasons.get(&tank).map(|v| v.as_slice()),
             Some([member.clone()].as_slice())
         );
-
-        let _: () = aconn.del(tank).await.unwrap();
-        let _: () = sconn
-            .srem(TANKGROUPED_KEY, &[tank, member.as_str()])
-            .await
-            .unwrap();
     }
 
     /// A Tankoubon's own `lastreadtime` (score -10 metadata member) must win over the MAX across
@@ -3431,7 +3384,6 @@ mod tests {
         .await;
         let eq = test_eq();
         let mut aconn = archive_pool.get().await.unwrap();
-        let mut sconn = search_pool.get().await.unwrap();
 
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3453,11 +3405,6 @@ mod tests {
         // The pending archive is folded into a tank; the published one stands alone.
         let _: () = aconn
             .zadd_multiple(&tank, &[(1, pending.as_str())])
-            .await
-            .unwrap();
-        let _: () = sconn.srem(TANKGROUPED_KEY, &pending).await.unwrap();
-        let _: () = sconn
-            .sadd(TANKGROUPED_KEY, &[tank.as_str(), published.as_str()])
             .await
             .unwrap();
         let _: () = aconn.sadd(PENDING_VISIBILITY_SET, &pending).await.unwrap();
@@ -3513,10 +3460,6 @@ mod tests {
         expected.sort();
         assert_eq!(ids, expected, "published on the next query");
 
-        let _: () = sconn
-            .srem(TANKGROUPED_KEY, &[tank.as_str(), published.as_str()])
-            .await
-            .unwrap();
         for id in [&pending, &published, &tank] {
             let _: () = aconn.del(id).await.unwrap();
         }
@@ -3749,15 +3692,13 @@ mod tests {
         let mut sconn = search_pool.get().await.unwrap();
         let _: () = sconn.del("INDEX_artist:jane").await.unwrap();
         let _: () = sconn.del("INDEX_artist:bob").await.unwrap();
-        // `srem` this test's own ids, not `del` the whole set — `UNTAGGED_KEY`/`NEW_KEY`/
-        // `TANKGROUPED_KEY` are shared across every test in this file (and `indexer.rs`'s own
+        // `srem` this test's own ids, not `del` the whole set — `UNTAGGED_KEY`/`NEW_KEY` are shared across every test in this file (and `indexer.rs`'s own
         // tests, same DB3), and `cargo test` runs `#[tokio::test]`s concurrently by default. A
         // wholesale `del` here could wipe another concurrently-running test's just-written
         // membership out from under it — a real, observed flake (issue #86), not hypothetical.
         for id in [&id_a, &id_b] {
             let _: () = sconn.srem(UNTAGGED_KEY, id).await.unwrap();
             let _: () = sconn.srem(NEW_KEY, id).await.unwrap();
-            let _: () = sconn.srem(TANKGROUPED_KEY, id).await.unwrap();
         }
         let _: () = sconn
             .zrem(
@@ -3848,7 +3789,6 @@ mod tests {
         for id in [&id_a, &id_b] {
             let _: () = sconn.srem(UNTAGGED_KEY, id).await.unwrap();
             let _: () = sconn.srem(NEW_KEY, id).await.unwrap();
-            let _: () = sconn.srem(TANKGROUPED_KEY, id).await.unwrap();
         }
         let _: () = sconn
             .zrem(
@@ -3948,7 +3888,6 @@ mod tests {
         for id in [&id_c, &id_d, &id_e, &id_f, &id_g] {
             let _: () = sconn.srem(UNTAGGED_KEY, id).await.unwrap();
             let _: () = sconn.srem(NEW_KEY, id).await.unwrap();
-            let _: () = sconn.srem(TANKGROUPED_KEY, id).await.unwrap();
         }
         let _: () = sconn
             .zrem(
@@ -4148,9 +4087,8 @@ mod tests {
         // `multi_word_tag_value_is_findable_...` elsewhere in this file, then `"f".repeat(40)`
         // (picked specifically to dodge that) turned out to *also* collide with
         // `indexer.rs::new_archive_lands_in_untagged_new_and_ungrouped_sets`'s own `"f".repeat(40)`
-        // — that test `srem`s `TANKGROUPED_KEY` for its id right as this test's own `groupby_tanks`
-        // read raced it, intermittently removing `id_a` from the candidate set between this test's
-        // two assertions. A real (non-repeated) hex string exhausts the "single digit repeated"
+        // — the two raced on shared search-side sets, intermittently removing `id_a` from the
+        // candidate set between this test's two assertions. A real (non-repeated) hex string exhausts the "single digit repeated"
         // collision space this module and its sibling have been drawing from entirely.
         let id_a = "f00dfeed".repeat(5);
         let id_b = "deadbeef".repeat(5);
@@ -4215,7 +4153,6 @@ mod tests {
         for id in [&id_a, &id_b] {
             let _: () = sconn.srem(UNTAGGED_KEY, id).await.unwrap();
             let _: () = sconn.srem(NEW_KEY, id).await.unwrap();
-            let _: () = sconn.srem(TANKGROUPED_KEY, id).await.unwrap();
         }
         let _: () = sconn
             .zrem(
@@ -4329,7 +4266,6 @@ mod tests {
         // real flake, not just a theoretical one.
         let _: () = sconn.srem(UNTAGGED_KEY, &id).await.unwrap();
         let _: () = sconn.srem(NEW_KEY, &id).await.unwrap();
-        let _: () = sconn.srem(TANKGROUPED_KEY, &id).await.unwrap();
         let _: () = sconn
             .zrem(TITLES_KEY, "book c\0".to_string() + &id)
             .await
@@ -4496,7 +4432,6 @@ mod tests {
         for id in [&id_jp, &id_cn, &id_half, &id_latin] {
             let _: () = sconn.srem(UNTAGGED_KEY, id).await.unwrap();
             let _: () = sconn.srem(NEW_KEY, id).await.unwrap();
-            let _: () = sconn.srem(TANKGROUPED_KEY, id).await.unwrap();
         }
         // Remove this test's own canonical indexes (folded tag keys + both title zsets).
         for key in [
@@ -5343,31 +5278,39 @@ mod tests {
             .await
             .unwrap();
             drop(conn);
+            // Every archive record is a grouped-search candidate, other tests' `.cbz` fixtures in
+            // this shared Redis included; only these two are this block's business.
+            let ours = |found: Vec<String>| -> Vec<String> {
+                found
+                    .into_iter()
+                    .filter(|id| *id == id_a || *id == id_b)
+                    .collect()
+            };
 
             assert_eq!(
-                search_ids(r#"filename:"fixture book""#).await,
+                ours(search_ids(r#"filename:"fixture book""#).await),
                 vec![id_a.clone()]
             );
             assert_eq!(
-                search_ids("filename:%5bcircle%5d").await,
+                ours(search_ids("filename:%5bcircle%5d").await),
                 vec![id_a.clone()]
             );
             assert_eq!(
-                search_ids(r#"filename:"volume 02""#).await,
+                ours(search_ids(r#"filename:"volume 02""#).await),
                 vec![id_b.clone()]
             );
-            assert_eq!(search_ids("filename:.cbz").await, vec![id_b.clone()]);
-            assert!(search_ids(r#"filename:"other -volume""#).await.is_empty());
+            assert_eq!(ours(search_ids("filename:.cbz").await), vec![id_b.clone()]);
+            assert!(ours(search_ids(r#"filename:"other -volume""#).await).is_empty());
             let mut both = vec![id_a.clone(), id_b.clone()];
             both.sort();
-            assert_eq!(search_ids(r#"filename:"book | volume""#).await, both);
+            assert_eq!(ours(search_ids(r#"filename:"book | volume""#).await), both);
             // The hash-layout disk name is the id, never the user's name…
             let by_disk_name: &'static str =
                 Box::leak(format!("filename:{}", &id_b[..12]).into_boxed_str());
-            assert!(search_ids(by_disk_name).await.is_empty());
+            assert!(ours(search_ids(by_disk_name).await).is_empty());
             // …unless there is no sidecar to say otherwise.
             std::fs::remove_file(bucket.join(format!("{id_b}.json"))).unwrap();
-            assert_eq!(search_ids(by_disk_name).await, vec![id_b.clone()]);
+            assert_eq!(ours(search_ids(by_disk_name).await), vec![id_b.clone()]);
 
             let mut conn = archive_pool.get().await.unwrap();
             for (id, before) in [(&id_a, before_a), (&id_b, before_b)] {
@@ -5681,11 +5624,14 @@ mod tests {
         assert_eq!(search_ids("artist:gamma read:=6").await, vec![id_c.clone()]);
         assert!(search_ids("artist:gamma pages:=9").await.is_empty());
 
-        // `in:tank` flips once the archive leaves the ungrouped set (what a real Tankoubon
-        // membership change does) — asserted through the ungrouped entry point, since the default
-        // grouped one no longer has that id as a candidate at all.
+        // `in:tank` holds once a Tankoubon lists the archive — asserted through the ungrouped
+        // entry point, since the default grouped one no longer has that id as a row at all.
         let mut sconn = search_pool.get().await.unwrap();
-        let _: () = sconn.srem(TANKGROUPED_KEY, &id_a).await.unwrap();
+        let fixture_tank = "TANK_0088880001";
+        let _: () = aconn
+            .zadd_multiple(fixture_tank, &[(1, id_a.as_str())])
+            .await
+            .unwrap();
         assert_eq!(
             ids_for(
                 &archive_pool,
@@ -5698,8 +5644,8 @@ mod tests {
             .await,
             vec![id_a.clone()]
         );
-        // ...while an unrelated attribute still matches it there: leaving the ungrouped set is a
-        // statement about Tankoubon membership, not about the archive's own state.
+        // ...while an unrelated attribute still matches it there: being folded is a statement
+        // about Tankoubon membership, not about the archive's own state.
         assert_eq!(
             ids_for(
                 &archive_pool,
@@ -5713,13 +5659,12 @@ mod tests {
             vec![id_a.clone()]
         );
 
+        let _: () = aconn.del(fixture_tank).await.unwrap();
         for id in [&id_a, &id_b, &id_c] {
             let _: () = aconn.del(id).await.unwrap();
         }
         let _: () = sconn.srem(NEW_KEY, &id_b).await.unwrap();
         let _: () = sconn.srem(NEW_KEY, &id_c).await.unwrap();
-        let _: () = sconn.srem(TANKGROUPED_KEY, &id_b).await.unwrap();
-        let _: () = sconn.srem(TANKGROUPED_KEY, &id_c).await.unwrap();
         for (id, title, tags) in [
             (&id_a, "Orword Fixture", "artist:alpha,female:milf"),
             (&id_b, "Second Fixture", "series:orword,artist:beta"),

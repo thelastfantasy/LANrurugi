@@ -5,7 +5,7 @@
 //! they are not split across the other four logical DBs.
 //!
 //! Scope note: this module covers the entity CRUD itself. Secondary search-index side effects
-//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, `LRR_TANKGROUPED`, ...) live in `lanrurugi-search` and
+//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, ...) live in `lanrurugi-search` and
 //! `lanrurugi-scanner`, which call into this module rather than duplicating its Redis access.
 
 use std::path::Path;
@@ -1492,9 +1492,28 @@ impl GroupingRepository {
         Ok(())
     }
 
+    /// Makes `archive`'s reverse-index entry for `tankid` agree with the tank's own member list,
+    /// under the tank's lock so a concurrent membership change cannot be undone: present when the
+    /// tank lists the archive, absent otherwise (also when the tank is gone). Whether it changed.
+    pub async fn resync_reverse_index(&self, tankid: &TankId, archive: &ArchiveId) -> Result<bool> {
+        let _guard = crate::record_lock::lock(&format!("tankoubon:{tankid}")).await;
+        let listed = self
+            .get(tankid)
+            .await?
+            .is_some_and(|g| g.archives.contains(archive));
+        let mut conn = self.pool.get().await?;
+        let key = crate::keys::archive_tankoubons_key(archive.as_str());
+        let changed: i64 = if listed {
+            conn.sadd(&key, tankid.as_str()).await?
+        } else {
+            conn.srem(&key, tankid.as_str()).await?
+        };
+        Ok(changed > 0)
+    }
+
     /// Writes metadata members and the ordered archive-membership members in one call. Intended
     /// for create/full-replace; incremental add/remove-one-archive belongs in a higher-level
-    /// service that also maintains `LRR_TANKGROUPED`/`LRR_TITLES` (lanrurugi-search).
+    /// service that also maintains `LRR_TITLES` (lanrurugi-search).
     ///
     /// Issue #67: also keeps the `archive_id -> [tankoubon_id]` reverse index
     /// ([`crate::keys::archive_tankoubons_key`]) in sync — same diff-against-previous-membership

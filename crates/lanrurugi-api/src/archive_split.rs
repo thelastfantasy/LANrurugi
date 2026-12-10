@@ -1640,12 +1640,6 @@ async fn run_split_job(
             old_first.as_ref(),
         )
         .await;
-        let joined: Vec<String> = new_ids.iter().map(|n| n.0.clone()).collect();
-        if !joined.is_empty() {
-            let _ =
-                lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[])
-                    .await;
-        }
     }
 
     let wants_delete_original = match delete_original_override {

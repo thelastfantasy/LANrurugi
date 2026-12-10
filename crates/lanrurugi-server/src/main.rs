@@ -584,6 +584,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // codes; each once, after a snapshot (see those modules).
     lanrurugi_server::upgrade_toc_array::run(&redis, &args.library_path).await?;
     lanrurugi_server::upgrade_toc_codes::run(&redis, &args.library_path).await?;
+    // 036: the grouped search's old row set goes, after a backup, reporting what it had hidden.
+    let upgrade_036 = lanrurugi_server::upgrade_036::run(&redis, &args.library_path).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -665,9 +667,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // fail server boot outright, not the first real request that happens to hit `require_session`.
     lanrurugi_api::authz::Authz::get().await;
 
+    let equivalence = std::sync::Arc::new(lanrurugi_search::Equivalence::default());
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
-        equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            equivalence.clone(),
+        )),
+        equivalence,
         redis: redis.clone(),
         repos: repos.clone(),
         jobs: jobs.clone(),
@@ -732,6 +739,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         activity_dedup,
         import_snapshots,
     };
+
+    if let Some(report) = upgrade_036 {
+        lanrurugi_api::activity::record_automatic(
+            &state,
+            "library",
+            lanrurugi_storage::activity::action_types::LIBRARY_UPGRADE_036,
+            lanrurugi_storage::activity::ActivityTarget {
+                id: None,
+                label: Some(report.backup_file.clone()),
+                kind: Some("database".to_string()),
+            },
+            lanrurugi_storage::activity::Outcome::Success,
+            serde_json::to_value(&report).ok(),
+            None,
+        )
+        .await;
+    }
 
     if let Some(report) = upgrade.filter(|r| r.snapshot.is_some()) {
         lanrurugi_api::activity::record_manual(
@@ -1455,48 +1479,47 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             // Same pools as the scan above — this is background work, not a request.
             let heal_summary =
                 lanrurugi_scanner::full_scan::heal_pagecounts(&redis.scanner.archives()).await;
-            // An upgrade can change how a value folds — 1.0.0-beta.8 collapsed small kana, which
-            // bumped `RULE_REVISION` — and a stale fingerprint leaves the engine in its
-            // legacy-fallback double-read indefinitely: results stay correct, but every query still
-            // pays for the old indexes and the new equivalence never reaches existing archives. The
-            // rebuild runs here rather than on the HTTP path because it is the whole library, and
-            // after the scan above so archives it just catalogued are included.
-            let fingerprint_stale = !lanrurugi_search::indexer::fold_fingerprint_matches(
-                &state.redis.search,
-                &state.equivalence,
-            )
-            .await
-            .unwrap_or(false);
-            let search_index_rebuild = if fingerprint_stale {
-                match lanrurugi_search::indexer::rebuild_folded_indexes(
-                    &state.repos.archives,
-                    &state.repos.groupings,
-                    &state.redis.search,
-                    &state.equivalence,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        if let Err(e) = lanrurugi_search::indexer::set_fold_fingerprint(
-                            &state.redis.search,
-                            &state.equivalence.fingerprint(),
-                        )
-                        .await
-                        {
-                            tracing::warn!(error = %e, "failed to record fold fingerprint after the automatic rebuild");
-                        }
+            // Every derived set checked against the records (spec 036): drift is rewritten one
+            // record at a time and reported. It is also the rebuild a folding-rule change needs —
+            // a stale fingerprint just means every index entry disagrees — so it runs after the
+            // scan above, which may have catalogued archives it should include.
+            let search_index_rebuild = match state.lifecycle.reconcile().await {
+                Ok(report) => {
+                    let json = serde_json::to_value(&report).unwrap_or_default();
+                    if report.is_clean() {
                         tracing::info!(
-                            "stale search-index fingerprint: rebuilt the folded indexes"
+                            archives = report.archives_checked,
+                            tanks = report.tanks_checked,
+                            elapsed_ms = report.elapsed_ms,
+                            "library check: derived data matches the records"
                         );
-                        serde_json::json!({ "rebuilt": true })
+                    } else {
+                        tracing::warn!(
+                            report = %json,
+                            "library check: derived data disagreed with the records and was rewritten"
+                        );
+                        lanrurugi_api::activity::record_automatic(
+                            &state,
+                            "library",
+                            lanrurugi_storage::activity::action_types::LIBRARY_RECONCILE,
+                            lanrurugi_storage::activity::ActivityTarget {
+                                id: None,
+                                label: None,
+                                kind: Some("database".to_string()),
+                            },
+                            lanrurugi_storage::activity::Outcome::Success,
+                            Some(json.clone()),
+                            None,
+                        )
+                        .await;
                     }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "automatic search-index rebuild failed");
-                        serde_json::json!({ "rebuilt": false, "error": e.to_string() })
-                    }
+                    lanrurugi_core::memory::release_free_heap_soon("library check finished");
+                    json
                 }
-            } else {
-                serde_json::json!({ "rebuilt": false, "reason": "fingerprint current" })
+                Err(e) => {
+                    tracing::error!(error = %e, "library check failed");
+                    serde_json::json!({ "error": e.to_string() })
+                }
             };
             jobs.finish(
                 &job_id,

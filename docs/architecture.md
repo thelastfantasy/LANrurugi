@@ -124,7 +124,7 @@ flowchart LR
 | **db0** archive | 主数据 | 档案记录（键 = 档案 ID）、分类 `SET_*`、单行本 `TANK_*`、图章 `STAMPS_*`、版本链、回收站、删除台账 |
 | db1 minion | 旧版任务队列 | LANrurugi 不用（任务在内存里） |
 | **db2** config | 配置与各功能状态 | `LRR_CONFIG`、`LRR_FILEMAP`，以及几乎所有 `LANRURUGI_*` 键 |
-| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_TANKGROUPED`、`LRR_SUMMARIES_FOLDED`… |
+| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_SUMMARIES_FOLDED`… |
 | db4 metrics | 旧版指标 | LANrurugi 不用 |
 
 **db3 可以整个重建**（`rebuild_folded_indexes` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
