@@ -937,6 +937,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
+    {
+        // The library check once a day too: a server that never restarts would otherwise only
+        // check its derived data after the start-up scan (spec 036).
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await; // the start-up scan runs the first one
+            loop {
+                interval.tick().await;
+                run_library_check(&state).await;
+            }
+        });
+    }
+
     // Error telemetry: one background writer, so an envelope never costs a request a Redis round
     // trip (specs/018, research.md §1/§5).
     lanrurugi_api::diagnostics::start_writer(state.clone());
@@ -1484,44 +1499,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             // record at a time and reported. It is also the rebuild a folding-rule change needs —
             // a stale fingerprint just means every index entry disagrees — so it runs after the
             // scan above, which may have catalogued archives it should include.
-            let search_index_rebuild = match state.lifecycle.reconcile().await {
-                Ok(report) => {
-                    let json = serde_json::to_value(&report).unwrap_or_default();
-                    if report.is_clean() {
-                        tracing::info!(
-                            archives = report.archives_checked,
-                            tanks = report.tanks_checked,
-                            elapsed_ms = report.elapsed_ms,
-                            "library check: derived data matches the records"
-                        );
-                    } else {
-                        tracing::warn!(
-                            report = %json,
-                            "library check: derived data disagreed with the records and was rewritten"
-                        );
-                        lanrurugi_api::activity::record_automatic(
-                            &state,
-                            "library",
-                            lanrurugi_storage::activity::action_types::LIBRARY_RECONCILE,
-                            lanrurugi_storage::activity::ActivityTarget {
-                                id: None,
-                                label: None,
-                                kind: Some("database".to_string()),
-                            },
-                            lanrurugi_storage::activity::Outcome::Success,
-                            Some(json.clone()),
-                            None,
-                        )
-                        .await;
-                    }
-                    lanrurugi_core::memory::release_free_heap_soon("library check finished");
-                    json
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "library check failed");
-                    serde_json::json!({ "error": e.to_string() })
-                }
-            };
+            let search_index_rebuild = run_library_check(&state).await;
             jobs.finish(
                 &job_id,
                 serde_json::json!({
@@ -1968,4 +1946,48 @@ async fn reset_safety_password(args: ResetSafetyPasswordArgs) -> anyhow::Result<
         "safety password cleared ({removed} lockout key(s) removed); set a new one in Settings"
     );
     Ok(())
+}
+
+/// The library check (spec 036): every derived set against the records, drift rewritten and
+/// reported — a clean pass is one info line; drift is a warning (a telemetry event) and an
+/// activity record. Run after the start-up scan and once a day after that.
+async fn run_library_check(state: &AppState) -> serde_json::Value {
+    match state.lifecycle.reconcile().await {
+        Ok(report) => {
+            let json = serde_json::to_value(&report).unwrap_or_default();
+            if report.is_clean() {
+                tracing::info!(
+                    archives = report.archives_checked,
+                    tanks = report.tanks_checked,
+                    elapsed_ms = report.elapsed_ms,
+                    "library check: derived data matches the records"
+                );
+            } else {
+                tracing::warn!(
+                    report = %json,
+                    "library check: derived data disagreed with the records and was rewritten"
+                );
+                lanrurugi_api::activity::record_automatic(
+                    state,
+                    "library",
+                    lanrurugi_storage::activity::action_types::LIBRARY_RECONCILE,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: None,
+                        label: None,
+                        kind: Some("database".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    Some(json.clone()),
+                    None,
+                )
+                .await;
+            }
+            lanrurugi_core::memory::release_free_heap_soon("library check finished");
+            json
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "library check failed");
+            serde_json::json!({ "error": e.to_string() })
+        }
+    }
 }

@@ -193,6 +193,9 @@ jobs:
           cargo clippy --locked --workspace --all-targets --message-format=json \
             | python3 scripts/resource-access/ratchet.py check
 
+      - name: resource-access scripts' own tests
+        run: python3 -m unittest scripts/resource-access/test_ratchet.py
+
       # Three tiers, because the expensive part of this job is *linking* test binaries, not running
       # them (620 s on a warm cache: 175 s executing, the rest linking 80+ integration binaries):
       #

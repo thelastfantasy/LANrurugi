@@ -4315,5 +4315,9 @@
   "duplicates.statusLabel": "処理状態",
   "duplicates.reasonLabel": "グループの理由",
   "duplicates.nothingHandled": "処理済みのグループはまだありません。",
-  "common.loadMore": "もっと見る"
+  "common.loadMore": "もっと見る",
+  "activity.actionType.library.reconcile": "ライブラリ索引の照合",
+  "activity.actionType.library.upgrade_036": "まとめ表示リストの移行",
+  "activity.libraryReconcileSummary": "索引の不整合を {{fixed}} 件修復（追加 {{missing}}、削除 {{extra}}）、存在しない単行本メンバー {{dangling}} 件を除去",
+  "activity.libraryUpgradeSummary": "既定の検索で隠れていたアーカイブ {{hidden}} 件を再表示しました。旧リストのバックアップ：{{file}}"
 }

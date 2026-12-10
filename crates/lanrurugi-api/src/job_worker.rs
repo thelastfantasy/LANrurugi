@@ -13,6 +13,8 @@
 //! [`Task`] in the child, so both run the same code. `LANRURUGI_JOB_WORKER=0`, or a child that
 //! cannot be started, runs the job in the server as before.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: subprocess")]
+
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;

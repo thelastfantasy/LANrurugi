@@ -12,3 +12,15 @@
 # once afterwards (database.rs `run_rebuild_sequence` / restore).
 "crates/lanrurugi-backup/src/import_legacy.rs" = ["library-write"]
 "crates/lanrurugi-backup/src/restore.rs" = ["library-write"]
+# Whole crates / modules owning a resource; see docs/dev/resource-access.md for each.
+"crates/lanrurugi-storage/src/lib.rs" = ["redis-conn", "fs-write"]
+"crates/lanrurugi-search/src/lib.rs" = ["redis-conn"]
+"crates/lanrurugi-scanner/src/lib.rs" = ["fs-write"]
+"crates/lanrurugi-plugin/src/lib.rs" = ["subprocess", "plugin-pool", "fs-write"]
+"crates/lanrurugi-book/src/lib.rs" = ["subprocess"]
+"crates/lanrurugi-gpu-ipc/src/lib.rs" = ["subprocess"]
+"crates/lanrurugi-embed-ipc/src/lib.rs" = ["subprocess"]
+"crates/lanrurugi-egress/src/lib.rs" = ["http-client"]
+"crates/lanrurugi-llm/src/lib.rs" = ["http-client"]
+"crates/lanrurugi-api/src/job_worker.rs" = ["subprocess"]
+"crates/lanrurugi-api/src/plugins.rs" = ["plugin-pool"]

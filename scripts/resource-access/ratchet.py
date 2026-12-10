@@ -7,6 +7,7 @@ Reads `cargo clippy --message-format=json` on stdin.
               disallowed_* is counted per file and rule (the rule id opens the lint's reason) and
               compared with baseline.toml: more fails, fewer fails too (shrink the baseline).
   rebaseline  writes the counts to baseline.toml, refusing to raise any of them.
+  keys FILE…  only the Redis key literals of the given files (pre-commit's fast pass).
 
 Test code is not counted: files under tests/, examples/, benches/, and `#[cfg(test)] mod` blocks.
 `resource-owner` opt-outs must be listed in owners.toml.
@@ -24,6 +25,9 @@ OWNERS = HERE / "owners.toml"
 DISALLOWED = {"clippy::disallowed_methods", "clippy::disallowed_types"}
 RULE = re.compile(r"\[([a-z][a-z0-9-]*)\]")
 OWNER_ATTR = re.compile(r'reason\s*=\s*"resource-owner:\s*([^"]*)"')
+KEY_LITERAL = re.compile(r'"(?:LRR_|LANRURUGI_|TANK_|INDEX_)[^"]*"')
+# Crates that own Redis may spell its keys; everyone else uses their constants and functions.
+KEY_OWNERS = ("crates/lanrurugi-storage/", "crates/lanrurugi-search/", "crates/lanrurugi-library/")
 EXCEPTION_ATTR = re.compile(r'reason\s*=\s*"resource-exception:\s*([a-z][a-z0-9-]*)\s*:')
 TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 
@@ -182,9 +186,46 @@ def add_exceptions(counts):
             counts[k] = counts.get(k, 0) + 1
 
 
+def key_literals(paths=None):
+    """`key-literal` counts per file, from the source: clippy cannot see inside strings."""
+    counts = {}
+    files = paths if paths is not None else [
+        p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "crates").rglob("*.rs"))
+    ]
+    for rel in files:
+        if not rel.endswith(".rs") or rel.startswith(KEY_OWNERS):
+            continue
+        try:
+            src = (ROOT / rel).read_text()
+        except OSError:
+            continue
+        for number, text in enumerate(src.split("\n"), start=1):
+            if text.lstrip().startswith("//") or is_test_code(rel, number):
+                continue
+            n = len(KEY_LITERAL.findall(text))
+            if n:
+                counts[(rel, "key-literal")] = counts.get((rel, "key-literal"), 0) + n
+    return counts
+
+
+def keys_only(paths):
+    """Pre-commit's fast pass: just the key-literal counts of the given files."""
+    counts = key_literals(paths)
+    baseline = load_baseline()
+    failed = False
+    for (f, r), have in sorted(counts.items()):
+        allowed = baseline.get((f, r), 0)
+        if have > allowed:
+            print(f"{f}: [key-literal] {have} > baseline {allowed} — use the keys modules' "
+                  "constants (docs/dev/resource-access.md#key-literal)")
+            failed = True
+    return 1 if failed else 0
+
+
 def check(stream):
     counts, others = read(stream)
     add_exceptions(counts)
+    counts.update(key_literals())
     failed = False
     for text in others:
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
@@ -211,6 +252,7 @@ def check(stream):
 def rebaseline(stream):
     counts, others = read(stream)
     add_exceptions(counts)
+    counts.update(key_literals())
     if others:
         for text in others:
             sys.stdout.write(text if text.endswith("\n") else text + "\n")
@@ -234,4 +276,6 @@ def rebaseline(stream):
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if mode == "keys":
+        sys.exit(keys_only(sys.argv[2:]))
     sys.exit({"check": check, "rebaseline": rebaseline}[mode](sys.stdin))

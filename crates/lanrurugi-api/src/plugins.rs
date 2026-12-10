@@ -7,6 +7,8 @@
 //! `plugins_dir`, without its `.ts` extension (`metadata/ehentai.ts` → `metadata/ehentai`) — see
 //! `lanrurugi_plugin::pool::is_safe_namespace` for why multi-component namespaces are safe here.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: plugin-pool")]
+
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
