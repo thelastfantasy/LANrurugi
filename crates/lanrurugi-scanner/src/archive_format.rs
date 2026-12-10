@@ -153,7 +153,7 @@ pub fn sniff_extension(head: &[u8]) -> Option<&'static str> {
         "bz2"
     } else if head.starts_with(b"\xfd7zXZ\x00") {
         "xz"
-    } else if head.len() > 60 && &head[60..68] == b"BOOKMOBI" {
+    } else if head.len() >= 68 && &head[60..68] == b"BOOKMOBI" {
         "mobi"
     } else if head.starts_with(b"%PDF-") {
         "pdf"
@@ -2200,5 +2200,8 @@ mod tests {
         let mut tar = [0u8; 300];
         tar[257..262].copy_from_slice(b"ustar");
         assert_eq!(sniff_extension(&tar), Some("tar"));
+
+        // A file shorter than the MOBI header must not be indexed past its end.
+        assert_eq!(sniff_extension(&[0u8; 64]), None);
     }
 }

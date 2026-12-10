@@ -580,7 +580,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         &lanrurugi_search::Equivalence::default(),
     )
     .await?;
-    // Chapter presets stored as labels become codes, once, after a snapshot (see that module).
+    // Chapters stored as a `{page: name}` object become the entry array, then preset labels become
+    // codes; each once, after a snapshot (see those modules).
+    lanrurugi_server::upgrade_toc_array::run(&redis, &args.library_path).await?;
     lanrurugi_server::upgrade_toc_codes::run(&redis, &args.library_path).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),

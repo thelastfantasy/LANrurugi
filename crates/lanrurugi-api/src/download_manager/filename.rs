@@ -108,9 +108,9 @@ fn content_disposition_filename(response: &reqwest::Response) -> Option<String> 
 /// The value of `key` (including its `=`) in a `Content-Disposition` header.
 ///
 /// A value is not delimited by the next `;`: a real server sends
-/// `filename=(C78) [...] TTH 1.5 (Steins;Gate、けいおん!).zip` unquoted, and splitting the header
-/// on `;` cut that name at `Steins` — the download then failed ingestion as
-/// `unsupported archive extension: "5 (steins"`. Only a `;` that starts another `name=` parameter
+/// `filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip` unquoted, and splitting the header
+/// on `;` cut that name at `Foo` — the download then failed ingestion as
+/// `unsupported archive extension: "5 (foo"`. Only a `;` that starts another `name=` parameter
 /// ends an unquoted value.
 fn parameter<'a>(header: &'a str, key: &str) -> Option<&'a str> {
     let mut from = 0;
@@ -218,10 +218,10 @@ mod tests {
 
     #[test]
     fn a_semicolon_inside_an_unquoted_filename_stays_in_the_name() {
-        let header = "attachment; filename=(C78) [X] TTH 1.5 (Steins;Gate、けいおん!).zip";
+        let header = "attachment; filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip";
         assert_eq!(
             parameter(header, "filename="),
-            Some("(C78) [X] TTH 1.5 (Steins;Gate、けいおん!).zip")
+            Some("(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip")
         );
     }
 
@@ -257,7 +257,7 @@ mod tests {
             axum::routing::get(|| async {
                 [(
                     reqwest::header::CONTENT_DISPOSITION.as_str(),
-                    "attachment; filename=(C78) [X] TTH 1.5 (Steins;Gate、けいおん!).zip",
+                    "attachment; filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip",
                 )]
             }),
         );
@@ -269,7 +269,7 @@ mod tests {
         let filename = resolve_filename(&response, None, &parsed_url);
 
         assert_eq!(
-            filename, "(C78) [X] TTH 1.5 (Steins;Gate、けいおん!).zip",
+            filename, "(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip",
             "an unquoted filename must not be cut at its own semicolon"
         );
         server.abort();

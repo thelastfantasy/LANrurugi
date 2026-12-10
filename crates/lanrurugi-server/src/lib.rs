@@ -8,4 +8,5 @@ pub mod mounts;
 mod page_title;
 pub mod telemetry;
 pub mod upgrade_033;
+pub mod upgrade_toc_array;
 pub mod upgrade_toc_codes;

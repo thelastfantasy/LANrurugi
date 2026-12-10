@@ -242,8 +242,8 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
   跨进程原子。
 - **图章**：`STAMPS_<页>_<毫秒>` Hash（db0），字段 `content` / `position` / `icon` / `rect` /
   `archive_id`，另有可缺的 `anchor`。页号在键名里，档案记录的 `stamps` 列出它拥有的图章。
-- **目录**：档案记录的 `toc` 是一个条目数组（035 起；此前是 legacy 的 `{页: 名字}` 映射，读取时两种都认，
-  写入时自然是数组），每条 `{page, name, anchor?}`。锚点在添加/移动章节时后台补上，版本更新时与书签、
+- **目录**：档案记录的 `toc` 是一个条目数组（035 起；此前是 `{页: 名字}` 对象，启动时先做快照、
+  再由 `upgrade_toc_array` 一次性转换，运行时只读数组），每条 `{page, name, anchor?}`。锚点在添加/移动章节时后台补上，版本更新时与书签、
   图章走同一套重定位（`lanrurugi_anchoring::relocate`），跟着内容走的条目会带着新页号和新锚点写回。
 - **页身份**（`lanrurugi_core::entities::PageIdentity`）：`name`（条目名）、`size`（字节数）、
   `sha1`、`phash`（图片特征：静图 `<原哈希>/<裁白边并均衡后的哈希>` 各 16 位十六进制，比较取两者中较近的；

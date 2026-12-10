@@ -252,7 +252,7 @@ async fn check_updates(
             archives.push(id);
         }
     }
-    let mut tank_members: HashMap<String, Vec<String>> = HashMap::new();
+    let mut tank_members: HashMap<String, (Vec<String>, bool)> = HashMap::new();
     for tank in &tanks {
         if archives.len() >= MAX_EXPANDED {
             break;
@@ -273,16 +273,27 @@ async fn check_updates(
             .take(room)
             .collect();
         archives.extend(ids.iter().cloned());
-        tank_members.insert(tank.clone(), ids);
+        let complete = ids.len() == grouping.archives.len();
+        tank_members.insert(tank.clone(), (ids, complete));
     }
     let mut updates = check(&state, &archives).await;
-    for (tank, ids) in tank_members {
+    for (tank, (ids, complete)) in tank_members {
         let mut rows: Vec<Value> = Vec::new();
         let mut outdated = 0usize;
+        // "current" only when every member was checked and none is behind; a member past the
+        // budget or without an answer leaves the tank unknown, never up to date.
+        let mut all_settled = complete;
         for id in &ids {
             let Some(answer) = updates.get(id) else {
+                all_settled = false;
                 continue;
             };
+            if !matches!(
+                answer.get("state").and_then(Value::as_str),
+                Some("current" | "newer_in_library" | "outdated")
+            ) {
+                all_settled = false;
+            }
             let mut row = answer.clone();
             if let Value::Object(map) = &mut row {
                 map.insert("id".into(), Value::String(id.clone()));
@@ -295,7 +306,13 @@ async fn check_updates(
         updates.insert(
             tank,
             json!({
-                "state": if outdated > 0 { "outdated" } else { "current" },
+                "state": if outdated > 0 {
+                    "outdated"
+                } else if all_settled {
+                    "current"
+                } else {
+                    "unknown"
+                },
                 "checked_source": "",
                 "plugin": "",
                 "outdated_count": outdated,

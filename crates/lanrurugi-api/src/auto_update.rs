@@ -96,6 +96,20 @@ fn one() -> u32 {
 }
 
 impl AutoUpdate {
+    /// Takes what a run decided (its check, queued download and history) from `run`, keeping this
+    /// record's schedule — which the user may have changed while the run was out checking sites.
+    fn take_run_state(&mut self, run: &AutoUpdate) {
+        self.last_checked_at = run.last_checked_at;
+        self.last_state = run.last_state.clone();
+        self.last_queued = run.last_queued.clone();
+        self.last_queued_at = run.last_queued_at;
+        self.last_error = run.last_error.clone();
+        self.pending_item = run.pending_item.clone();
+        self.pending_from = run.pending_from.clone();
+        self.pending_newest = run.pending_newest.clone();
+        self.history = run.history.clone();
+    }
+
     /// Adds `kind` to the front of the history; a check repeating the one before only bumps it.
     fn push_history(
         &mut self,
@@ -230,6 +244,30 @@ pub(crate) async fn is_pending_item(state: &AppState, item_id: &str) -> bool {
         .any(|entry| entry.pending_item.as_deref() == Some(item_id))
 }
 
+/// Serializes every write to [`KEY`]. Only this process writes it, and a scheduled run spends
+/// minutes on site checks between reading a record and storing its result: without the lock a
+/// schedule changed or turned off in between was overwritten or brought back.
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Re-reads `id` under [`WRITE_LOCK`], applies `change` and stores it. `None` (nothing written)
+/// when the record no longer exists.
+async fn update(
+    state: &AppState,
+    id: &str,
+    change: impl FnOnce(&mut AutoUpdate),
+) -> Option<AutoUpdate> {
+    let _guard = WRITE_LOCK.lock().await;
+    let mut entry = load(state, id).await?;
+    change(&mut entry);
+    save(state, &entry).await;
+    Some(entry)
+}
+
+/// Stores a run's outcome on the current record, if it still exists.
+async fn store_run(state: &AppState, run: &AutoUpdate) {
+    update(state, &run.archive_id, |fresh| fresh.take_run_state(run)).await;
+}
+
 async fn save(state: &AppState, entry: &AutoUpdate) {
     let Ok(mut conn) = state.redis.config.get().await else {
         return;
@@ -250,6 +288,7 @@ async fn remove(state: &AppState, id: &str) {
 
 /// A newer revision replaced `old`: its automatic update now belongs to `new`.
 pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
+    let _guard = WRITE_LOCK.lock().await;
     let Some(mut entry) = load(state, old).await else {
         return;
     };
@@ -353,6 +392,7 @@ async fn put_one(
     };
     let tz = crate::settings::read_timezone(&state).await;
     let today = Timestamp::now().to_zoned_datetime(tz.clone()).date();
+    let guard = WRITE_LOCK.lock().await;
     let previous = load(&state, &id).await;
     let before = previous
         .as_ref()
@@ -386,6 +426,7 @@ async fn put_one(
         },
     };
     save(&state, &entry).await;
+    drop(guard);
     crate::activity::record_manual(
         &state,
         auth.as_ref().map(|e| &e.0),
@@ -405,10 +446,14 @@ async fn delete_one(
     Path(id): Path<String>,
     auth: Option<axum::extract::Extension<AuthContext>>,
 ) -> Response {
-    let Some(previous) = load(&state, &id).await else {
-        return ok("auto_update", []);
+    let previous = {
+        let _guard = WRITE_LOCK.lock().await;
+        let Some(previous) = load(&state, &id).await else {
+            return ok("auto_update", []);
+        };
+        remove(&state, &id).await;
+        previous
     };
-    remove(&state, &id).await;
     let title = state
         .repos
         .archives
@@ -463,7 +508,7 @@ async fn settle_pending(state: &AppState) {
         let Some(item) = item else {
             // The row was removed before it ended: nothing to report.
             entry.pending_item = None;
-            save(state, &entry).await;
+            store_run(state, &entry).await;
             continue;
         };
         let result = match item.state {
@@ -480,7 +525,7 @@ async fn settle_pending(state: &AppState) {
             None,
             item.error.clone().filter(|_| result == "failed"),
         );
-        save(state, &entry).await;
+        store_run(state, &entry).await;
 
         let archive_id = item
             .archive_ids
@@ -578,8 +623,9 @@ async fn run_due(state: &AppState) {
             entry.last_checked_at = Some(now());
             entry.last_state = Some("missing".into());
             entry.push_history("missing", None, None);
-            save(state, &entry).await;
+            store_run(state, &entry).await;
         } else {
+            let _guard = WRITE_LOCK.lock().await;
             remove(state, &entry.archive_id).await;
         }
     }
@@ -606,7 +652,7 @@ async fn run_due(state: &AppState) {
         if !queued {
             entry.push_history("checked", entry.last_state.clone(), None);
         }
-        save(state, &entry).await;
+        store_run(state, &entry).await;
     }
 }
 
@@ -736,6 +782,26 @@ mod tests {
 
     fn utc(s: &str) -> Timestamp {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_runs_outcome_keeps_a_schedule_changed_during_the_run() {
+        let mut run = entry("03:00", 24, "2026-12-01");
+        run.last_checked_at = Some(100);
+        run.last_state = Some("outdated".into());
+        run.pending_item = Some("item".into());
+        run.push_history("queued", Some("v2".into()), None);
+
+        let mut fresh = entry("05:30", 6, "2026-12-10");
+        fresh.rescheduled_at = Some(90);
+        fresh.take_run_state(&run);
+
+        assert_eq!((fresh.at.as_str(), fresh.every_hours), ("05:30", 6));
+        assert_eq!(fresh.since, "2026-12-10");
+        assert_eq!(fresh.rescheduled_at, Some(90));
+        assert_eq!(fresh.last_checked_at, Some(100));
+        assert_eq!(fresh.pending_item.as_deref(), Some("item"));
+        assert_eq!(fresh.history, run.history);
     }
 
     #[test]

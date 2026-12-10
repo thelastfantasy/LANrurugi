@@ -1236,7 +1236,7 @@ async fn chapters_filter(
         for (id, toc) in chunk.iter().zip(tocs) {
             let toc = toc.unwrap_or_default();
             let toc = toc.trim();
-            if !toc.is_empty() && toc != "{}" && toc != "[]" {
+            if !toc.is_empty() && toc != "[]" {
                 with_chapters.insert(id.clone());
             }
         }

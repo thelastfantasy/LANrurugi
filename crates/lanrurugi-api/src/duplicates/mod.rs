@@ -619,9 +619,11 @@ async fn forget_archive_in(
             let _ = cmd("UNWATCH").query_async::<()>(&mut *conn).await;
             return Ok(0);
         }
-        match pipe.query_async::<()>(&mut *conn).await {
-            Ok(()) => return Ok(touched),
-            Err(_) if attempt < 3 => continue,
+        // A transaction aborted by the `WATCH` answers nil, which `()` would accept as success.
+        match pipe.query_async::<Option<()>>(&mut *conn).await {
+            Ok(Some(())) => return Ok(touched),
+            Ok(None) | Err(_) if attempt < 3 => continue,
+            Ok(None) => break,
             Err(e) => {
                 let _ = cmd("UNWATCH").query_async::<()>(conn).await;
                 return Err(e.to_string());

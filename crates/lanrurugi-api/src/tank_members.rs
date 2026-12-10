@@ -247,6 +247,7 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             _ => None,
         };
         let (from, to) = (old.clone(), new.clone());
+        let read_progress = grouping.progress;
         let result = state
             .repos
             .groupings
@@ -254,7 +255,9 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
                 &tank_id,
                 move |g| {
                     swap_member(g, &from, &to);
-                    if let Some(local) = anchored {
+                    // The anchor was worked out from the marker read before the lock; a reader who
+                    // turned the page since then keeps their page, adjusted only by the length.
+                    if let Some(local) = anchored.filter(|_| g.progress == read_progress) {
                         // `start` is 1-based, so a 1-based local page maps back by -1.
                         g.progress = start.saturating_add(local).saturating_sub(1);
                     } else if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
@@ -303,7 +306,8 @@ pub(crate) fn recycled_marker(start: u32, index: usize) -> u32 {
 }
 
 /// The tank's marker after a member's page count changes in place (a newer revision replaced it):
-/// pages after it shift by the delta. A marker inside it stays on the same page of the same volume.
+/// pages after it shift by the delta. A marker inside it stays on the same page of the same volume,
+/// or on its last page when the newer revision is too short to have that page.
 fn marker_after_resize(progress: u32, start: u32, old_pages: u32, new_pages: u32) -> u32 {
     if new_pages == old_pages {
         return progress;
@@ -315,6 +319,8 @@ fn marker_after_resize(progress: u32, start: u32, old_pages: u32, new_pages: u32
         } else {
             progress.saturating_sub(old_pages - new_pages)
         }
+    } else if progress >= start && new_pages > 0 {
+        progress.min(start.saturating_add(new_pages - 1))
     } else {
         progress
     }
@@ -658,6 +664,13 @@ mod tests {
     #[test]
     fn a_marker_inside_the_replaced_member_stays() {
         assert_eq!(marker_after_resize(130, 101, 60, 70), 130);
+    }
+
+    #[test]
+    fn a_marker_past_the_end_of_a_shorter_revision_stays_in_its_volume() {
+        // Pages 101..=160 shrink to 101..=150: page 158 would belong to the next volume.
+        assert_eq!(marker_after_resize(158, 101, 60, 50), 150);
+        assert_eq!(marker_after_resize(120, 101, 60, 50), 120);
     }
 
     /// A page inserted before the held one: the marker has to follow its bytes, not its number.
