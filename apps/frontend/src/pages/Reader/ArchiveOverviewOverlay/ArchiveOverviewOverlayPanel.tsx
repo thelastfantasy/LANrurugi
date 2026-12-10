@@ -36,7 +36,7 @@ import { OriginSection } from "@/components/ArchiveStats/OriginSection"
 import { StatsModal } from "@/components/ArchiveStats/StatsModal"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
-import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
+import { RevisionUpdateNotice, TankMemberUpdates } from "@/components/Display/ArchiveUpdate"
 import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
 import { TagInput } from "@/components/Form"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
@@ -854,6 +854,11 @@ export function ArchiveOverviewOverlay({
         {loggedIn && !isTank && (
           <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
             <RevisionUpdateNotice archiveId={archive.arcid} />
+          </div>
+        )}
+        {loggedIn && isTank && (
+          <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
+            <TankMemberUpdates tankId={archive.arcid} />
           </div>
         )}
 

@@ -3,7 +3,7 @@ import { createContext, type ReactNode, useContext, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { fetchJson } from "@/api/client"
-import { useArchiveAutoUpdate, useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings } from "@/api/hooks"
+import { useArchiveAutoUpdate, useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings, useTankoubonFull } from "@/api/hooks"
 import type { ArchiveUpdate } from "@/api/types"
 import { Popover, Tooltip } from "@/components/common-ui/Display"
 import { Link } from "@/components/common-ui/Link"
@@ -72,8 +72,78 @@ function useOfferDownload(update: ArchiveUpdate, label: string) {
  *  `unknown` is never shown as up to date, and nothing is shown for it either. */
 export function UpdateBadge({ id }: { id: string }) {
   const update = useContext(ArchiveUpdatesContext)?.[id]
+  if (update?.members) return <TankOutdatedBadge update={update} />
   if (update?.state !== "outdated" || !update.newest) return null
   return <OutdatedBadge update={update} />
+}
+
+/** A tankoubon card says how many of its members have a newer revision. The per-member buttons
+ *  live in the tank's overview, which is where the member list is. */
+function TankOutdatedBadge({ update }: { update: ArchiveUpdate }) {
+  const { t } = useTranslation()
+  const outdated = update.members?.filter((m) => m.state === "outdated") ?? []
+  const count = update.outdated_count ?? outdated.length
+  if (count === 0) return null
+  const listed = outdated
+    .map((m) => m.newest?.title ?? m.id)
+    .slice(0, 2)
+    .join(t("revision.memberSeparator") ?? ", ")
+  const names = outdated.length > 2 ? `${listed}…` : listed
+  const text = t("revision.tankMembersOutdatedMore", { count, names })
+  return (
+    <Tooltip label={text}>
+      <span className="revision-update-badge" role="img" aria-label={text}>
+        <i className="fa fa-circle-up" aria-hidden="true"></i>
+        <span style={{ marginLeft: 2, fontSize: 11 }}>{count}</span>
+      </span>
+    </Tooltip>
+  )
+}
+
+/** The tank overview's member updates: the site has a newer revision of these volumes, and each
+ *  one can be queued here. Nothing is shown when every member is current. */
+export function TankMemberUpdates({ tankId }: { tankId: string }) {
+  const { t } = useTranslation()
+  const full = useTankoubonFull(tankId)
+  const members = full.data?.result.full_data ?? []
+  const updates = useArchiveUpdates(members.map((m) => m.arcid))
+  const outdated = members.flatMap((member) => {
+    const update = updates.data?.[member.arcid]
+    return update?.state === "outdated" && update.newest ? [{ member, update }] : []
+  })
+  if (outdated.length === 0) return null
+  return (
+    <div className="revision-update-notice" style={{ fontSize: FONT_SIZE_SM }}>
+      <div className="revision-update-notice-head">
+        <i className="fa fa-circle-up" aria-hidden="true"></i>
+        <span>{t("revision.tankMembersOutdated", { count: outdated.length })}</span>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+        {outdated.map(({ member, update }) => (
+          <TankMemberRow key={member.arcid} title={member.title} update={update} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function TankMemberRow({ title, update }: { title: string; update: ArchiveUpdate }) {
+  const { t } = useTranslation()
+  const label = useNewestLabel(update)
+  const { offer, pending } = useOfferDownload(update, label)
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <span
+        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        title={title}
+      >
+        {title}
+      </span>
+      <button type="button" className="stdbtn" disabled={pending} onClick={() => void offer()}>
+        {t("revision.download")}
+      </button>
+    </div>
+  )
 }
 
 function OutdatedBadge({ update }: { update: ArchiveUpdate }) {

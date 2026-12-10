@@ -61,7 +61,9 @@ function LibraryContent() {
   const drawn = useProgressiveList(lib.shown, FIRST_DRAWN);
   const { isAuthenticated } = useSession();
   // The whole page, not the progressively drawn part, so the page asks once.
-  const updateCheckIds = lib.shown.map((a) => a.arcid).filter((id) => !isTankoubonId(id));
+  // Tank ids go too: the server expands them to their members, so a tank card can say how many
+  // volumes have a newer revision.
+  const updateCheckIds = lib.shown.map((a) => a.arcid);
   // A selection outlives the page it was picked on, so the archive being deleted may not be among
   // the cards on screen; its own metadata then supplies the source the dialog checks subscriptions for.
   const shownSource = deleteTarget ? sourceOf(lib.shown, deleteTarget.id) : undefined;

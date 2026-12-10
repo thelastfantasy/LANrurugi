@@ -137,6 +137,18 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
     }
 }
 
+/// An archive's page count, or `None` when its record is already gone.
+async fn pagecount(state: &AppState, id: &ArchiveId) -> Option<u32> {
+    state
+        .repos
+        .archives
+        .get(id)
+        .await
+        .ok()
+        .flatten()
+        .map(|archive| archive.pagecount)
+}
+
 /// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
 /// tanks — same position, chapter name and cover source. Called before `old` is deleted, which then
 /// finds it in no tank; otherwise the delete would drop the member, or the whole tank when it was
@@ -149,15 +161,28 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             return;
         }
     };
+    // A newer revision can be longer or shorter than the one it replaces; everything after it in
+    // the tank then sits at a different global page, so the tank's own marker has to move too.
+    let old_pages = pagecount(state, old).await;
+    let new_pages = pagecount(state, new).await;
     for grouping in groupings {
         let tank_id = grouping.tankid.clone();
+        let start = match grouping.archives.iter().position(|a| a == old) {
+            Some(index) => start_page(state, &grouping, index).await,
+            None => 0,
+        };
         let (from, to) = (old.clone(), new.clone());
         let result = state
             .repos
             .groupings
             .update_then(
                 &tank_id,
-                move |g| swap_member(g, &from, &to),
+                move |g| {
+                    swap_member(g, &from, &to);
+                    if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
+                        g.progress = marker_after_resize(g.progress, start, old_pages, new_pages);
+                    }
+                },
                 |before, after| {
                     crate::tankoubons::reindex_tankoubon(state, &tank_id, before, after)
                 },
@@ -196,6 +221,24 @@ pub(crate) fn recycled_marker(start: u32, index: usize) -> u32 {
         start.saturating_sub(1)
     } else {
         start
+    }
+}
+
+/// The tank's marker after a member's page count changes in place (a newer revision replaced it):
+/// pages after it shift by the delta. A marker inside it stays on the same page of the same volume.
+fn marker_after_resize(progress: u32, start: u32, old_pages: u32, new_pages: u32) -> u32 {
+    if new_pages == old_pages {
+        return progress;
+    }
+    let last = start.saturating_add(old_pages.saturating_sub(1));
+    if progress > last {
+        if new_pages > old_pages {
+            progress.saturating_add(new_pages - old_pages)
+        } else {
+            progress.saturating_sub(old_pages - new_pages)
+        }
+    } else {
+        progress
     }
 }
 
@@ -252,7 +295,7 @@ async fn forget_tank_in_index(state: &AppState, grouping: &Grouping) {
 
 #[cfg(test)]
 mod tests {
-    use super::{marker_after_removal, swap_member};
+    use super::{marker_after_removal, marker_after_resize, swap_member};
 
     use crate::AppState;
     use lanrurugi_core::entities::{Archive, Grouping};
@@ -508,5 +551,19 @@ mod tests {
         swap_member(&mut g, &ArchiveId("a".into()), &ArchiveId("b".into()));
         let ids: Vec<&str> = g.archives.iter().map(|a| a.as_str()).collect();
         assert_eq!(ids, ["b"]);
+    }
+    #[test]
+    fn a_longer_revision_pushes_later_pages_down() {
+        assert_eq!(marker_after_resize(200, 101, 60, 70), 210);
+    }
+
+    #[test]
+    fn a_shorter_revision_pulls_later_pages_up() {
+        assert_eq!(marker_after_resize(200, 101, 60, 50), 190);
+    }
+
+    #[test]
+    fn a_marker_inside_the_replaced_member_stays() {
+        assert_eq!(marker_after_resize(130, 101, 60, 70), 130);
     }
 }

@@ -1195,6 +1195,12 @@ export interface ArchiveUpdate {
   /** The gallery has earlier or later revisions on record; one that never had any is treated as
    *  not updatable unless the site reports a newer one. */
   versioned?: boolean
+  /** A tankoubon card asks about its members in one request: each answer that had a checkable
+   *  source, tagged with the member's id. */
+  members?: (ArchiveUpdate & { id: string })[]
+  /** A tankoubon's count of members with a newer revision, and how many were checkable. */
+  outdated_count?: number
+  member_count?: number
 }
 
 /** One archive's line in a "check version chains" job result (`POST /archives/version-chains`).
