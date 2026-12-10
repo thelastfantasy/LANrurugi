@@ -154,8 +154,8 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   「统计信息」 modal (file facts + reading), tankoubon, batch, related and CSV/XLSX export. See its
   `tasks.md` Implementation Record for what was verified.
 
-- **Code implemented, benchmarks and NAS verification outstanding**: `036-resource-access-discipline`
-  (49/54; constitution 2.1.0 Principle VIII). External resources only through their owning modules,
+- **Code implemented, NAS verification outstanding**: `036-resource-access-discipline`
+  (53/54; constitution 2.1.0 Principle VIII; only the NAS check after release is open). External resources only through their owning modules,
   enforced by clippy `disallowed-methods` plus `scripts/resource-access/ratchet.py` (`mise run clippy`;
   per-file baseline that only shrinks, `mise run resource-baseline`). Archives and Tankoubons change only
   through `lanrurugi-library` (`state.lifecycle`), which rewrites derived data from the whole record;

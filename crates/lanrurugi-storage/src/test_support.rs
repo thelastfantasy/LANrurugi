@@ -13,7 +13,7 @@
 //! into a real `Connection refused` panic instead of the intended "skipping: ..." message. These
 //! helpers fix that by issuing a real `PING` before returning `Some`.
 
-use deadpool_redis::{Config, Pool, Runtime};
+use deadpool_redis::Pool;
 
 /// Builds a single-DB pool against `LANRURUGI_TEST_REDIS_URL` and verifies it's actually reachable
 /// via a real `PING`. Returns `None` (never panics) if the env var is unset, the URL is malformed,
@@ -26,9 +26,7 @@ pub async fn test_pool() -> Option<Pool> {
 /// Same as [`test_pool`] but for a caller (e.g. `lanrurugi-backup`) that appends its own `/{db}`
 /// suffix to the base URL before calling this.
 pub async fn test_pool_for_url(url: &str) -> Option<Pool> {
-    let pool = Config::from_url(url)
-        .create_pool(Some(Runtime::Tokio1))
-        .ok()?;
+    let pool = crate::redis::pool_for_url(url, None).ok()?;
     ping(&pool).await.then_some(pool)
 }
 

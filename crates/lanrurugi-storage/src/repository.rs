@@ -182,7 +182,7 @@ impl ArchiveRepository {
     }
 
     pub async fn list_all(&self) -> Result<Vec<Archive>> {
-        // One `KEYS` + one pipelined `HGETALL` per id, in a single round trip.
+        // One `KEYS` + pipelined `HGETALL`s, a thousand ids per round trip.
         //
         // The generic `list_all_by_glob` below fetches each record with `get()`, which is *two*
         // round trips per archive (`EXISTS` then `HGETALL`) issued one after another — for a
@@ -195,12 +195,19 @@ impl ArchiveRepository {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut pipe = deadpool_redis::redis::pipe();
-        for id in &ids {
-            pipe.cmd("HGETALL").arg(id);
+        // In chunks: one pipeline for a whole 100k-archive library outlasts the client's response
+        // timeout before Redis has answered every `HGETALL` (found by spec 036's benchmark).
+        let mut hashes: Vec<std::collections::HashMap<String, String>> =
+            Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(1000) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGETALL").arg(id);
+            }
+            let part: Vec<std::collections::HashMap<String, String>> =
+                pipe.query_async(&mut conn).await?;
+            hashes.extend(part);
         }
-        let hashes: Vec<std::collections::HashMap<String, String>> =
-            pipe.query_async(&mut conn).await?;
 
         let mut archives = Vec::with_capacity(ids.len());
         for (id, fields) in ids.into_iter().zip(hashes) {

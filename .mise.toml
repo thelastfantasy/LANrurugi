@@ -94,6 +94,10 @@ for c in "$@"; do args+=(-p "$c"); done
 scripts/cargo-container-run.sh cargo test --no-fail-fast --lib --bins --tests "${args[@]}"
 """
 
+[tasks.bench-library]
+description = "Spec 036's benchmarks (release build): the grouped search's row computation, old set vs. computed from the Tankoubons, on 10k archives / 300 tanks; and Library::reconcile on 100k archives. Uses Redis DBs 10-12 of the test instance and empties them"
+run = "scripts/cargo-container-run.sh cargo test --release -p lanrurugi-library --test bench -- --ignored --nocapture --test-threads=1"
+
 [tasks.test-plugins]
 description = "deno test for the hand-written plugins (tests/plugins/), kept outside plugins/ because every .ts there is loaded as a plugin"
 run = "deno test --config plugins/deno.json --allow-read tests/plugins/"

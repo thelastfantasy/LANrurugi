@@ -131,11 +131,11 @@ description: "Task list for 036 外部资源访问规范 + 档案/单行本生�
 
 - [x] T047 [P] `docs/architecture.md`：书库 crate、派生数据清单、`LRR_TANKGROUPED` 删除、启动核对的 mermaid 流程
 - [x] T048 [P] CLAUDE.md 的 spec 状态列表加 036 条目
-- [ ] T049 性能（SC-004）：1 万本 / 300 单行本合成库（`crates/lanrurugi-storage/examples/seed_synthetic_metadata.rs`）上改动前后各 200 次默认搜索，记录中位数；增幅 > 10% 时按 research R1 的后备方案加进程内缓存
-- [ ] T050 性能（SC-005）：10 万本合成库重启，记录 `/api/info` 首次响应时间与核对 `elapsed`
-- [ ] T051 跑 quickstart 场景 1–7（dev 容器）；全量 `mise run test` 交给用户或脱离进程树运行
+- [x] T049 性能（SC-004）：1 万本 / 300 单行本合成库（`crates/lanrurugi-storage/examples/seed_synthetic_metadata.rs`）上改动前后各 200 次默认搜索，记录中位数；增幅 > 10% 时按 research R1 的后备方案加进程内缓存
+- [x] T050 性能（SC-005）：10 万本合成库重启，记录 `/api/info` 首次响应时间与核对 `elapsed`
+- [x] T051 跑 quickstart 场景 1–7（dev 容器）；全量 `mise run test` 交给用户或脱离进程树运行
 - [ ] T052 NAS 验收（FR-019 / 场景 8）：发版后读首次启动日志，确认 `library.upgrade_036` 报告的「此前被藏起来」数量（应约为 64）与核对报告
-- [ ] T053 README.md / `docs/comparison-with-lanraragi.md` / `CONTRIBUTING.md`：检查是否需要更新（CONTRIBUTING 的检查命令一节需要提到资源访问检查与基线）
+- [x] T053 README.md / `docs/comparison-with-lanraragi.md` / `CONTRIBUTING.md`：检查是否需要更新（CONTRIBUTING 的检查命令一节需要提到资源访问检查与基线）
 
 ---
 
@@ -170,12 +170,26 @@ description: "Task list for 036 外部资源访问规范 + 档案/单行本生�
 `scripts/resource-access/baseline.toml`：共 804 处 / 158 个文件（redis-conn 308、fs-write 218、key-literal 224、
 plugin-pool 26、http-client 17、subprocess 11）。T023 的调用点清单：迁移前 117 处（不含测试与所属模块），全部迁移或登记。
 
+**性能（T049 / T050，`mise run bench-library`，release，2026-12-10）**：
+- SC-004：1 万本 / 300 单行本，搜索里「哪些行」那一段（旧：两次 `KEYS` + `SMEMBERS LRR_TANKGROUPED` + 每个单行本一次
+  `ZRANGEBYSCORE` + `SCARD`；新：两次 `KEYS` + 一个 pipeline）中位数 13.2 ms → 4.1 ms（-69 %）；整个默认搜索约 10 ms。
+- SC-005：10 万本，从空索引核对 24.1 s，已一致时再核对 5.7 s（目标 ≤ 120 s）；全量读 `list_all` 1.4 s。
+- 基准测出两处原有的扩展性缺陷，已修：`ArchiveRepository::list_all` 把 10 万个 `HGETALL` 放进一个 pipeline，超过客户端
+  响应超时（改为每 1000 个一批）；客户端默认 500 ms 响应超时在 Redis 刚写完大量数据时连 `KEYS` 都会超（实测 455 ms 的
+  一次就差一点），连接池改为 5 s（`lanrurugi_storage::redis::RESPONSE_TIMEOUT`）。核对读大索引改为分段（`ZRANGE` 每段
+  1 万、`SSCAN`、按大小分批的标签集合）。
+
+**quickstart（T051，dev 容器，2026-12-10）**：先备份 dev Redis，在旧版本上从 `LRR_TANKGROUPED` 移除 3 本单独显示的档案，
+并人为制造三处漂移（「新」名单少一本、无标签名单里一个幽灵 id、单行本里一个不存在的成员），然后用本分支重建并启动：
+- 场景 1：`upgrade_036` 报告此前被藏起来 4 本（那 3 本，外加一个单行本 `TANK_1785722037`——回收站恢复缺陷所致），旧名单
+  58 个多余条目；备份文件写在快照目录；4 个都回到默认搜索；分组总数与实际行数一致（旧版本 778 / 720）。
+- 场景 4：三处漂移全部修复；dev 库里还核出真实漂移：80 条过期标题索引（同一档案的旧标题残留）、11 条过期「新」标记、
+  9 条过期标签索引、2 个已不存在的单行本成员。再次重启只有一条 info「derived data matches the records」；两条活动记录在。
+- 场景 2：建单行本加入档案后只出现单行本、平铺 `in:tank` 能搜到；移出即单独出现，空单行本仍显示；删除后标题索引一并清除。
+- 场景 3：删掉档案的一个标签索引后改标题，标签索引被补回，标题索引中该档案始终只有一条。
+
 **未完成**：
-- T049 / T050 性能基准没有跑。推断：管理员默认搜索原来就 `KEYS` 全部档案键，单行本成员原来逐个往返读取，现在一个
-  pipeline，往返次数只减不增；分组总数原来是 `SCARD`，现在由已读数据算出。访客的分组搜索原来是 `SMEMBERS`，现在是
-  `KEYS` 加 pipeline，会慢一些，没有量化。
-- T051 quickstart 场景只由自动测试覆盖（`lanrurugi-library/tests/reconcile.rs`、`upgrade_036` 测试、搜索与契约测试），
-  没有在 dev 容器里手工走一遍；T052 NAS 验收要等发版。
+- T052 NAS 验收要等发版：首次启动日志应有 `upgrade_036` 报告（此前被藏起来约 64 本），那几本在默认搜索中可见。
 
 **与 plan 的偏差**：
 1. `LRR_FILEMAP` 不算书库的派生数据：它是扫描器自己的路径状态（扫描器内三十多处），仍归扫描器。

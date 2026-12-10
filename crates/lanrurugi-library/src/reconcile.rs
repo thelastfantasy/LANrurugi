@@ -18,6 +18,8 @@ use crate::{Library, Result};
 
 /// How many ids a report names per finding; counts are always complete.
 const SAMPLE: usize = 20;
+/// Members read per round trip from one big index.
+const SLICE: isize = 10_000;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct IndexDiff {
@@ -209,12 +211,24 @@ impl Library {
     async fn stored_slots(&self) -> Result<BTreeSet<Slot>> {
         let mut conn = self.search_pool.get().await?;
         let mut out = BTreeSet::new();
+        // In slices: one reply for a 100k-member index outlasts the client's 500 ms response
+        // timeout (found by `tests/bench.rs`).
         for key in FIXED_KEYS {
-            let members: Vec<String> = if is_zset_key(key) {
-                conn.zrange(key, 0, -1).await?
+            let mut members: Vec<String> = Vec::new();
+            if is_zset_key(key) {
+                let mut start: isize = 0;
+                loop {
+                    let part: Vec<String> = conn.zrange(key, start, start + SLICE - 1).await?;
+                    let done = (part.len() as isize) < SLICE;
+                    members.extend(part);
+                    if done {
+                        break;
+                    }
+                    start += SLICE;
+                }
             } else {
-                conn.smembers(key).await?
-            };
+                members = scan_set(&mut conn, key).await?;
+            }
             out.extend(members.into_iter().map(|member| Slot {
                 key: key.to_string(),
                 member,
@@ -229,18 +243,37 @@ impl Library {
             }
             keys
         };
-        for chunk in tag_keys.chunks(500) {
+        // Sizes first: a tag every archive carries is itself a library-sized set, read on its own
+        // in slices; the rest are pipelined a slice's worth of members at a time.
+        let mut sizes: Vec<(String, usize)> = Vec::with_capacity(tag_keys.len());
+        for chunk in tag_keys.chunks(1000) {
             let mut pipe = deadpool_redis::redis::pipe();
             for key in chunk {
-                pipe.smembers(key);
+                pipe.scard(key);
             }
-            let lists: Vec<Vec<String>> = pipe.query_async(&mut *conn).await?;
-            for (key, members) in chunk.iter().zip(lists) {
+            let counts: Vec<usize> = pipe.query_async(&mut *conn).await?;
+            sizes.extend(chunk.iter().cloned().zip(counts));
+        }
+        let mut batch: Vec<String> = Vec::new();
+        let mut batch_members = 0usize;
+        for (key, size) in sizes {
+            if size >= SLICE as usize {
+                let members = scan_set(&mut conn, &key).await?;
                 out.extend(members.into_iter().map(|member| Slot {
                     key: key.clone(),
                     member,
                 }));
+                continue;
             }
+            if batch_members + size > SLICE as usize && !batch.is_empty() {
+                read_sets(&mut conn, std::mem::take(&mut batch), &mut out).await?;
+                batch_members = 0;
+            }
+            batch_members += size;
+            batch.push(key);
+        }
+        if !batch.is_empty() {
+            read_sets(&mut conn, batch, &mut out).await?;
         }
         Ok(out)
     }
@@ -274,6 +307,46 @@ impl Library {
         }
         Ok(out)
     }
+}
+
+/// Every member of a set, in `SSCAN` slices (it may repeat one; callers collect into a set).
+async fn scan_set(conn: &mut deadpool_redis::Connection, key: &str) -> Result<Vec<String>> {
+    let mut members = Vec::new();
+    let mut cursor: u64 = 0;
+    loop {
+        let (next, part): (u64, Vec<String>) = deadpool_redis::redis::cmd("SSCAN")
+            .arg(key)
+            .arg(cursor)
+            .arg("COUNT")
+            .arg(SLICE)
+            .query_async(&mut **conn)
+            .await?;
+        members.extend(part);
+        if next == 0 {
+            return Ok(members);
+        }
+        cursor = next;
+    }
+}
+
+/// The members of several small sets, in one pipeline.
+async fn read_sets(
+    conn: &mut deadpool_redis::Connection,
+    keys: Vec<String>,
+    out: &mut BTreeSet<Slot>,
+) -> Result<()> {
+    let mut pipe = deadpool_redis::redis::pipe();
+    for key in &keys {
+        pipe.smembers(key);
+    }
+    let lists: Vec<Vec<String>> = pipe.query_async(&mut **conn).await?;
+    for (key, members) in keys.into_iter().zip(lists) {
+        out.extend(members.into_iter().map(|member| Slot {
+            key: key.clone(),
+            member,
+        }));
+    }
+    Ok(())
 }
 
 /// Grouped by owner, for tests.
