@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { createContext, type ReactNode, useContext, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { FaCircleUp } from "react-icons/fa6"
 
 import { fetchJson } from "@/api/client"
 import { useArchiveAutoUpdate, useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings, useTankoubonFull } from "@/api/hooks"
@@ -91,10 +92,15 @@ function TankOutdatedBadge({ update }: { update: ArchiveUpdate }) {
   const names = outdated.length > 2 ? `${listed}…` : listed
   const text = t("revision.tankMembersOutdatedMore", { count, names })
   return (
-    <Tooltip label={text}>
-      <span className="revision-update-badge" role="img" aria-label={text}>
-        <i className="fa fa-circle-up" aria-hidden="true"></i>
-        <span style={{ marginLeft: 2, fontSize: 11 }}>{count}</span>
+    <Tooltip label={text} wrapperStyle={{ display: "inline-block", verticalAlign: "middle", whiteSpace: "nowrap", lineHeight: 1 }}>
+      <span
+        className="revision-update-badge archive-mark"
+        role="img"
+        aria-label={text}
+        style={{ gap: 2, paddingInline: 1 }}
+      >
+        <FaCircleUp size="1em" aria-hidden="true" />
+        <span style={{ marginLeft: 2, fontSize: 11, lineHeight: 1 }}>{count}</span>
       </span>
     </Tooltip>
   )
@@ -115,7 +121,7 @@ export function TankMemberUpdates({ tankId }: { tankId: string }) {
   return (
     <div className="revision-update-notice" style={{ fontSize: FONT_SIZE_SM }}>
       <div className="revision-update-notice-head">
-        <i className="fa fa-circle-up" aria-hidden="true"></i>
+        <FaCircleUp size="1em" aria-hidden="true" />
         <span>{t("revision.tankMembersOutdated", { count: outdated.length })}</span>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
@@ -152,10 +158,11 @@ function OutdatedBadge({ update }: { update: ArchiveUpdate }) {
   const { offer, pending } = useOfferDownload(update, label)
   const text = t("revision.newerAvailable", { title: label })
   return (
-    <Tooltip label={text}>
+    <Tooltip label={text} wrapperStyle={{ display: "inline-block", verticalAlign: "middle", whiteSpace: "nowrap", lineHeight: 1 }}>
       <button
         type="button"
-        className="revision-update-badge"
+        className="revision-update-badge archive-mark"
+        style={{ paddingInline: 1 }}
         aria-label={text}
         disabled={pending}
         onClick={(e) => {
@@ -165,7 +172,7 @@ function OutdatedBadge({ update }: { update: ArchiveUpdate }) {
           void offer()
         }}
       >
-        <i className="fa fa-circle-up" aria-hidden="true"></i>
+        <FaCircleUp size="1em" aria-hidden="true" />
       </button>
     </Tooltip>
   )

@@ -6185,6 +6185,17 @@ div.gt.gt-single > span {
  * missing cover. The colours live in each theme file; this block is layout/motion only. */
 /* Every image placeholder (`ImagePlaceholder`): fills the box the caller already sized, so the
    frame does not move when the image arrives. The colour is per theme (public/legacy/themes). */
+/* One square, em-sized box for every mark on a library card (status icons, update badge, match
+   reason): they are flex items of a single row, so equal boxes mean equal centres. */
+.archive-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
+  vertical-align: middle;
+}
+
 .image-placeholder {
   position: absolute;
   inset: 0;
