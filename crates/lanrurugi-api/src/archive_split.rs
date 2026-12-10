@@ -1177,6 +1177,7 @@ fn localise_toc(toc: &[TocEntry], original_to_local: &HashMap<u32, u32>) -> Vec<
             original_to_local.get(&entry.page).map(|local| TocEntry {
                 page: *local,
                 name: entry.name.clone(),
+                anchor: entry.anchor.clone(),
             })
         })
         .collect();
@@ -2155,14 +2156,17 @@ mod tests {
             TocEntry {
                 page: 1,
                 name: "c1".to_string(),
+                anchor: None,
             },
             TocEntry {
                 page: 400,
                 name: "c2".to_string(),
+                anchor: None,
             },
             TocEntry {
                 page: 513,
                 name: "c19".to_string(),
+                anchor: None,
             },
         ];
         // Volume two starts at original page 368; page 513 is its 146th.
@@ -2177,11 +2181,13 @@ mod tests {
             vec![
                 TocEntry {
                     page: 33,
-                    name: "c2".to_string()
+                    name: "c2".to_string(),
+                    anchor: None,
                 },
                 TocEntry {
                     page: 146,
-                    name: "c19".to_string()
+                    name: "c19".to_string(),
+                    anchor: None,
                 },
             ]
         );

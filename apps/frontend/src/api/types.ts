@@ -9,6 +9,9 @@ export interface TocEntry {
   /** `true` for auto-generated archive-boundary markers in Tankoubon mode — not real ToC
    *  data, not editable or deletable. */
   synthetic?: boolean
+  /** Page identity recorded when the entry was added, used to follow the chapter across a
+   *  revision update. Read-only for the UI. */
+  anchor?: { name: string; size?: number; sha1?: string; phash?: string }
 }
 
 export interface ArchiveMetadata {
@@ -1192,6 +1195,12 @@ export interface ArchiveUpdate {
   /** The gallery has earlier or later revisions on record; one that never had any is treated as
    *  not updatable unless the site reports a newer one. */
   versioned?: boolean
+  /** A tankoubon card asks about its members in one request: each answer that had a checkable
+   *  source, tagged with the member's id. */
+  members?: (ArchiveUpdate & { id: string })[]
+  /** A tankoubon's count of members with a newer revision, and how many were checkable. */
+  outdated_count?: number
+  member_count?: number
 }
 
 /** One archive's line in a "check version chains" job result (`POST /archives/version-chains`).
@@ -1604,6 +1613,9 @@ export interface ActivityFilter {
 
 export interface ActivityRetention {
   retention_secs: number | null
+  /** Whether an admin has saved this setting. `false` means the install-wide default window is
+   *  in effect (30 days) — `retention_secs: null` alone would otherwise look like "keep forever". */
+  configured: boolean
 }
 
 export interface HoverPageOrderResponse {
@@ -1923,9 +1935,11 @@ export interface DuplicateGroupsResponse {
   chained_groups: number
   /** Every group with two or more members, before any filter. */
   all_groups: number
-  /** Groups the filters leave; `groups` is the page from `offset`. */
+  /** Groups the filters leave; `groups` is the page from `cursor` (or `offset`). */
   total: number
   offset: number
+  /** First member id of the next page's first group; `null` on the last page. */
+  next_cursor?: string | null
   /** Groups per reason, with the status and text filters applied. */
   reasons: Record<DuplicateReason, number>
   /** Groups to decide and groups already decided, with the reason and text filters applied. */

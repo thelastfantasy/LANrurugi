@@ -5,14 +5,16 @@ import { MdFiberNew } from "react-icons/md"
 
 export type StatusKind = "new" | "read" | "tankoubon" | "patch" | "untagged" | "damaged"
 
-/** `MdFiberNew` carries its own padding, so it is drawn larger to match the others. */
+/** Every mark is drawn inside the same square box (`.archive-mark`), so they line up with each
+ *  other and with the update badge. `MdFiberNew` carries its own padding, so it is drawn larger
+ *  inside that box. */
 const ICONS: Record<StatusKind, { icon: IconType; size: string }> = {
-  new: { icon: MdFiberNew, size: "1.6em" },
-  read: { icon: FaCrown, size: "1em" },
-  tankoubon: { icon: FaBook, size: "1em" },
-  patch: { icon: FaBandage, size: "1em" },
-  untagged: { icon: FaTag, size: "1em" },
-  damaged: { icon: FaFileCircleExclamation, size: "1em" },
+  new: { icon: MdFiberNew, size: "1.25em" },
+  read: { icon: FaCrown, size: "1.05em" },
+  tankoubon: { icon: FaBook, size: "1.05em" },
+  patch: { icon: FaBandage, size: "1.05em" },
+  untagged: { icon: FaTag, size: "1.05em" },
+  damaged: { icon: FaFileCircleExclamation, size: "1.05em" },
 }
 
 /** Archive status marks. Icons rather than emoji (🆕 👑 📚 🩹 🏷️): CJK fonts ship monochrome glyphs
@@ -21,11 +23,8 @@ const ICONS: Record<StatusKind, { icon: IconType; size: string }> = {
 export function StatusIcon({ kind, title, style }: { kind: StatusKind; title?: string; style?: CSSProperties }) {
   const { icon: Icon, size } = ICONS[kind]
   return (
-    <Icon
-      title={title}
-      aria-hidden={title ? undefined : true}
-      size={size}
-      style={{ verticalAlign: "middle", flexShrink: 0, ...style }}
-    />
+    <span className="archive-mark" style={style}>
+      <Icon title={title} aria-hidden={title ? undefined : true} size={size} />
+    </span>
   )
 }

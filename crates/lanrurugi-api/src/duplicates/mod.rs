@@ -548,6 +548,91 @@ async fn store_groups(
     Ok(())
 }
 
+/// Drops `archive_id` from the stored groups when it is purged from the library: a group left with
+/// fewer than two members goes, and so do the pairs, the chained middle and the patch links that
+/// named it. Running this as the record disappears keeps the listing honest until the next scan
+/// would rebuild it anyway.
+///
+/// `WATCH` guards the read-modify-write against a scan's `store_groups` replacement landing between
+/// them; a lost race just retries with the fresh table.
+pub async fn forget_archive(state: &AppState, archive_id: &str) -> Result<usize, String> {
+    let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
+    let touched = forget_archive_in(&mut conn, archive_id).await?;
+    if touched > 0 {
+        GROUPS_REVISION.fetch_add(1, Ordering::Relaxed);
+        notify_changed();
+    }
+    Ok(touched)
+}
+
+async fn forget_archive_in(
+    conn: &mut deadpool_redis::Connection,
+    archive_id: &str,
+) -> Result<usize, String> {
+    use deadpool_redis::redis::cmd;
+    for attempt in 0..4 {
+        cmd("WATCH")
+            .arg(GROUPS_KEY)
+            .query_async::<()>(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        let raw: HashMap<String, String> = match conn.hgetall(GROUPS_KEY).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                let _ = cmd("UNWATCH").query_async::<()>(&mut *conn).await;
+                return Err(e.to_string());
+            }
+        };
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.atomic();
+        let mut touched = 0usize;
+        for (field, stored) in raw {
+            let Ok(mut group) = serde_json::from_str::<GroupRecord>(&stored) else {
+                continue;
+            };
+            if !group.members.iter().any(|member| member == archive_id) {
+                continue;
+            }
+            touched += 1;
+            group.members.retain(|member| member != archive_id);
+            group
+                .pairs
+                .retain(|pair| pair.a != archive_id && pair.b != archive_id);
+            group.patch_pages.remove(archive_id);
+            group
+                .patch_links
+                .retain(|link| link.target != archive_id && link.source != archive_id);
+            if group.middle.as_deref() == Some(archive_id) {
+                group.middle = None;
+            }
+            pipe.hdel(GROUPS_KEY, &field).ignore();
+            if group.members.len() >= 2 {
+                pipe.hset(
+                    GROUPS_KEY,
+                    group_key(&group.members),
+                    serde_json::to_string(&group).unwrap_or_default(),
+                )
+                .ignore();
+            }
+        }
+        if touched == 0 {
+            let _ = cmd("UNWATCH").query_async::<()>(&mut *conn).await;
+            return Ok(0);
+        }
+        // A transaction aborted by the `WATCH` answers nil, which `()` would accept as success.
+        match pipe.query_async::<Option<()>>(&mut *conn).await {
+            Ok(Some(())) => return Ok(touched),
+            Ok(None) | Err(_) if attempt < 3 => continue,
+            Ok(None) => break,
+            Err(e) => {
+                let _ = cmd("UNWATCH").query_async::<()>(conn).await;
+                return Err(e.to_string());
+            }
+        }
+    }
+    Err("duplicate groups kept changing while the archive was dropped from them".to_string())
+}
+
 /// Bumped whenever the stored groups are replaced or cleared, so the page refetches them only when
 /// they changed rather than on every progress update. A scan's replacements arrive as a `groups`
 /// notice ([`scan_event`]), since the scan may run in a `job-worker` child.
@@ -752,7 +837,54 @@ async fn load_groups(state: &AppState) -> Vec<GroupRecord> {
         .filter_map(|v| serde_json::from_str(&v).ok())
         .collect();
     groups.sort_by(|a, b| a.members.first().cmp(&b.members.first()));
+    keep_live_groups(state, groups).await
+}
+
+/// Drops stored groups that fewer than two live archives still belong to: a purge before
+/// [`forget_archive`] existed, or one that raced it, leaves the members behind. One pipelined
+/// `EXISTS` per distinct member, and the stored members are left untouched so a group's key (and
+/// therefore its decisions) does not shift.
+async fn keep_live_groups(state: &AppState, groups: Vec<GroupRecord>) -> Vec<GroupRecord> {
+    let mut ids: Vec<&str> = groups
+        .iter()
+        .flat_map(|group| group.members.iter().map(String::as_str))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return groups;
+    }
+    // Archive records live in the archive database, not the config one this module stores its
+    // groups in; asking the wrong pool made every member look deleted and hid every group.
+    let Ok(mut conn) = state.redis.archive.get().await else {
+        return groups;
+    };
+    let mut pipe = deadpool_redis::redis::pipe();
+    for id in &ids {
+        pipe.exists(*id);
+    }
+    let live: HashMap<String, bool> = match pipe.query_async::<Vec<bool>>(&mut conn).await {
+        Ok(flags) => ids
+            .iter()
+            .zip(flags)
+            .map(|(id, live)| ((*id).to_string(), live))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "failed to check which duplicate members still exist");
+            return groups;
+        }
+    };
     groups
+        .into_iter()
+        .filter(|group| {
+            group
+                .members
+                .iter()
+                .filter(|id| live.get(*id).copied().unwrap_or(true))
+                .count()
+                >= 2
+        })
+        .collect()
 }
 
 /// Every member's title and tags, one pipelined read: enough to classify and search the groups
@@ -796,8 +928,9 @@ async fn member_texts(
     out
 }
 
-/// `GET /database/duplicates/groups?reason=&status=&q=&offset=&limit=` — one page of groups, with
-/// how many each reason and status would show.
+/// `GET /database/duplicates/groups?reason=&status=&q=&cursor=&limit=` — one page of groups, with
+/// how many each reason and status would show. `cursor` (a first member id) is what the client
+/// should send for later pages; `offset` remains for compatibility.
 async fn list_groups(
     State(state): State<AppState>,
     Query(query): Query<listing::ListQuery>,
@@ -833,12 +966,17 @@ async fn list_groups(
         .collect();
     axum::Json(json!({
         "status": status_json(&state).await,
-        "scanned_at": groups.first().map(|g| g.built_at).unwrap_or(0),
+        "scanned_at": scan::scanned_at(
+            &state,
+            groups.first().map(|g| g.built_at).unwrap_or(0)
+        )
+        .await,
         "algorithm": detect::ALGORITHM,
         "chained_groups": groups.iter().filter(|g| g.chained).count(),
         "all_groups": groups.iter().filter(|g| g.members.len() >= 2).count(),
         "total": found.total,
         "offset": query.offset,
+        "next_cursor": found.next_cursor,
         "reasons": reasons,
         "pending": found.pending,
         "handled": found.handled,
@@ -1115,6 +1253,92 @@ pub use lanrurugi_core::clock::now_secs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forgetting_a_purged_archive_shrinks_a_group_and_drops_a_two_member_one() {
+        use lanrurugi_storage::test_support::{test_pool_for_url, RedisTestLock};
+
+        let Ok(base) = std::env::var("LANRURUGI_TEST_REDIS_URL") else {
+            return;
+        };
+        let url = format!("{}/2", base.trim_end_matches('/'));
+        let Some(pool) = test_pool_for_url(&url).await else {
+            return;
+        };
+        let lock = RedisTestLock::acquire(&pool, "dup_groups").await;
+        let mut conn = pool.get().await.unwrap();
+        let _: () = deadpool_redis::redis::cmd("DEL")
+            .arg(GROUPS_KEY)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+
+        let mut three = GroupRecord {
+            members: vec!["a".into(), "b".into(), "c".into()],
+            pairs: vec![
+                model::PairEvidence {
+                    a: "a".into(),
+                    b: "b".into(),
+                    ..Default::default()
+                },
+                model::PairEvidence {
+                    a: "b".into(),
+                    b: "c".into(),
+                    ..Default::default()
+                },
+            ],
+            middle: Some("a".into()),
+            patch_pages: [("c".to_string(), 3u32)].into_iter().collect(),
+            patch_links: vec![model::PatchLink {
+                target: "c".into(),
+                source: "a".into(),
+            }],
+            ..Default::default()
+        };
+        three.members.sort();
+        let two = GroupRecord {
+            members: vec!["a".into(), "d".into()],
+            pairs: vec![model::PairEvidence {
+                a: "a".into(),
+                b: "d".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for group in [&three, &two] {
+            let _: () = conn
+                .hset(
+                    GROUPS_KEY,
+                    group_key(&group.members),
+                    serde_json::to_string(group).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let touched = forget_archive_in(&mut conn, "a").await.unwrap();
+        assert_eq!(touched, 2);
+
+        let stored: HashMap<String, String> = conn.hgetall(GROUPS_KEY).await.unwrap();
+        // The two-member group went entirely; the three-member one is now b,c.
+        assert_eq!(stored.len(), 1);
+        let group: GroupRecord = serde_json::from_str(stored.values().next().unwrap()).unwrap();
+        assert_eq!(group.members, vec!["b".to_string(), "c".to_string()]);
+        assert!(group
+            .pairs
+            .iter()
+            .all(|pair| pair.a != "a" && pair.b != "a"));
+        assert_eq!(group.middle, None);
+        assert!(!group.patch_pages.contains_key("a"));
+        assert!(group.patch_links.is_empty());
+
+        let _: () = deadpool_redis::redis::cmd("DEL")
+            .arg(GROUPS_KEY)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        lock.release().await;
+    }
 
     #[test]
     fn group_key_is_sorted_and_stable() {

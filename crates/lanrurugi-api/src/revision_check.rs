@@ -25,6 +25,9 @@ use crate::AppState;
 
 /// One page of library results is at most 100 cards.
 const MAX_IDS: usize = 100;
+/// Tanks expand to their members; a page of tank cards must not turn into thousands of plugin
+/// calls. Members past this budget are left out of their tank's answer.
+const MAX_EXPANDED: usize = 200;
 const ANSWER_TTL: Duration = Duration::from_secs(60 * 60);
 const FAILURE_TTL: Duration = Duration::from_secs(5 * 60);
 const CACHE_LIMIT: usize = 20_000;
@@ -238,7 +241,86 @@ async fn check_updates(
             format!("At most {MAX_IDS} archives per request."),
         );
     }
-    let updates = check(&state, &request.ids).await;
+    // A tank card stands in for its members on the library page: expand it here so the caller
+    // sends one id per card and still learns whether any member is outdated.
+    let mut archives: Vec<String> = Vec::new();
+    let mut tanks: Vec<String> = Vec::new();
+    for id in request.ids {
+        if id.starts_with("TANK_") {
+            tanks.push(id);
+        } else {
+            archives.push(id);
+        }
+    }
+    let mut tank_members: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+    for tank in &tanks {
+        if archives.len() >= MAX_EXPANDED {
+            break;
+        }
+        let Ok(Some(grouping)) = state
+            .repos
+            .groupings
+            .get(&lanrurugi_core::ids::TankId(tank.clone()))
+            .await
+        else {
+            continue;
+        };
+        let room = MAX_EXPANDED - archives.len();
+        let ids: Vec<String> = grouping
+            .archives
+            .iter()
+            .map(|a| a.to_string())
+            .take(room)
+            .collect();
+        archives.extend(ids.iter().cloned());
+        let complete = ids.len() == grouping.archives.len();
+        tank_members.insert(tank.clone(), (ids, complete));
+    }
+    let mut updates = check(&state, &archives).await;
+    for (tank, (ids, complete)) in tank_members {
+        let mut rows: Vec<Value> = Vec::new();
+        let mut outdated = 0usize;
+        // "current" only when every member was checked and none is behind; a member past the
+        // budget or without an answer leaves the tank unknown, never up to date.
+        let mut all_settled = complete;
+        for id in &ids {
+            let Some(answer) = updates.get(id) else {
+                all_settled = false;
+                continue;
+            };
+            if !matches!(
+                answer.get("state").and_then(Value::as_str),
+                Some("current" | "newer_in_library" | "outdated")
+            ) {
+                all_settled = false;
+            }
+            let mut row = answer.clone();
+            if let Value::Object(map) = &mut row {
+                map.insert("id".into(), Value::String(id.clone()));
+            }
+            if answer.get("state").and_then(Value::as_str) == Some("outdated") {
+                outdated += 1;
+            }
+            rows.push(row);
+        }
+        updates.insert(
+            tank,
+            json!({
+                "state": if outdated > 0 {
+                    "outdated"
+                } else if all_settled {
+                    "current"
+                } else {
+                    "unknown"
+                },
+                "checked_source": "",
+                "plugin": "",
+                "outdated_count": outdated,
+                "member_count": ids.len(),
+                "members": rows,
+            }),
+        );
+    }
     ok("check_updates", [("updates", Value::Object(updates))])
 }
 

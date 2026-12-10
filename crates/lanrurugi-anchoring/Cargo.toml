@@ -1,0 +1,23 @@
+[package]
+name = "lanrurugi-anchoring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Feature-based page anchoring: find a marked page again in another revision of the same work."
+
+[dependencies]
+lanrurugi-core.workspace = true
+lanrurugi-scanner.workspace = true
+lanrurugi-imgcompare.workspace = true
+image.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zip = { workspace = true, optional = true }
+
+[features]
+# Synthetic pages and their revisions, for other crates' relocation tests.
+test-pages = ["dep:zip"]
+
+[dev-dependencies]
+zip.workspace = true
+tempfile = "3"

@@ -707,9 +707,16 @@ async fn bulk_delete_activity(
 }
 
 async fn get_retention(State(state): State<AppState>) -> Response {
-    match state.activity.retention_secs().await {
-        Ok(secs) => axum::Json(json!({ "retention_secs": secs })).into_response(),
-        Err(e) => error(
+    // `configured` separates "nobody has chosen a window" (the install-wide default applies)
+    // from a stored `null`, which is an admin's deliberate "keep forever".
+    match (
+        state.activity.retention_secs().await,
+        state.activity.retention_configured().await,
+    ) {
+        (Ok(secs), Ok(configured)) => {
+            axum::Json(json!({ "retention_secs": secs, "configured": configured })).into_response()
+        }
+        (Err(e), _) | (_, Err(e)) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "get_activity_retention",
             e.to_string(),

@@ -358,6 +358,7 @@ async fn plan_progress_shift(
             surviving_page(entry.page, patch_pages).map(|page| lanrurugi_core::entities::TocEntry {
                 page,
                 name: entry.name.clone(),
+                anchor: entry.anchor.clone(),
             })
         })
         .collect();

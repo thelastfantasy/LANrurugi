@@ -23,7 +23,7 @@ import { FONT_SIZE_XS } from "@/theme"
 
 import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
-import { groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
+import { completedBefore, groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
 import { ShareImportRow } from "./ShareImportRow"
 
 /** 017: every share import is one row under its own group. */
@@ -296,11 +296,10 @@ export function DownloadQueuePanel({
   const visibleDoneIds = visibleDone.map((i) => i.id)
   const doneEverywhere = items.filter((i) => i.state === "done").length
   // "Before today" is before midnight in the settings' timezone; "N days before" moves that
-  // midnight back N days. Judged by the start time the row shows; rows without one count as old.
+  // midnight back N days. Judged by when the row started, though the label says "completed".
   const clearOlderOptions = CLEAR_BEFORE_DAYS.map((days) => {
     const cutoffMs = midnightDaysAgo(days, settings.data?.timezone ?? "") * 1000
-    const ids = visibleDone.filter((i) => (i.started_at ?? 0) < cutoffMs).map((i) => i.id)
-    return { days, ids }
+    return { days, ids: completedBefore(visibleDone, cutoffMs) }
   })
 
   function selectAll() {

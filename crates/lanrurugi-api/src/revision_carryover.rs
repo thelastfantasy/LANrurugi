@@ -25,10 +25,14 @@ pub(crate) struct Carryover {
     bookmarks: Vec<Bookmark>,
     stamps: Vec<Stamp>,
     categories: Vec<String>,
+    /// The old revision's table of contents: chapters the reader added, with the page each was on.
+    toc: Vec<lanrurugi_core::entities::TocEntry>,
     /// One per old page something above sits on.
     anchors: Vec<PageAnchor>,
     /// The old revision's page names, when it could be listed.
     old_names: Option<Vec<String>>,
+    /// The old revision's pictures around the marks, read before the old file is deleted.
+    old_pictures: HashMap<u32, page_relocate::Picture>,
     origin: Option<lanrurugi_core::origin::ArchiveOrigin>,
     /// It has reading statistics (035), which move to the new revision.
     has_stats: bool,
@@ -48,6 +52,7 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
             stamps.push(stamp);
         }
     }
+    let toc = archive.toc.clone();
     let categories: Vec<String> = state
         .repos
         .categories
@@ -64,6 +69,7 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         .unwrap_or(false);
     if bookmarks.is_empty()
         && stamps.is_empty()
+        && toc.is_empty()
         && categories.is_empty()
         && archive.lastreadpage == 0
         && archive.origin.is_none()
@@ -76,6 +82,7 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         .iter()
         .map(|b| b.page)
         .chain(stamps.iter().filter_map(Stamp::page))
+        .chain(toc.iter().map(|entry| entry.page))
         .chain((archive.lastreadpage > 0).then_some(archive.lastreadpage))
         .collect();
     let stored: HashMap<u32, PageIdentity> = bookmarks
@@ -86,12 +93,19 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
                 .iter()
                 .filter_map(|s| Some((s.page()?, s.anchor.clone()?))),
         )
+        .chain(
+            toc.iter()
+                .filter_map(|entry| Some((entry.page, entry.anchor.clone()?))),
+        )
         .collect();
     let store = FingerprintStore::new(&state.library.cache_dir);
     let id = old_id.as_str().to_string();
     let file = archive.file.clone();
-    let (anchors, old_names) = tokio::task::spawn_blocking(move || {
-        page_relocate::old_anchors(&store, &id, Path::new(&file), &wanted, &stored)
+    let (anchors, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
+        let path = Path::new(&file);
+        let (anchors, names) = page_relocate::old_anchors(&store, &id, path, &wanted, &stored);
+        let pictures = page_relocate::neighbour_pictures(&store, &id, path, &wanted);
+        (anchors, names, pictures)
     })
     .await
     .unwrap_or_default();
@@ -102,8 +116,10 @@ pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carr
         bookmarks,
         stamps,
         categories,
+        toc,
         anchors,
         old_names,
+        old_pictures,
         origin: archive.origin.clone(),
         has_stats,
     })
@@ -145,18 +161,21 @@ pub(crate) async fn apply(
     let blake3 = new_archive.blake3.clone();
     let anchors = plan.anchors.clone();
     let old_names = plan.old_names.clone();
+    let old_pictures = plan.old_pictures.clone();
     let marked_pages: Vec<u32> = plan
         .bookmarks
         .iter()
         .map(|b| b.page)
         .chain(plan.stamps.iter().filter_map(Stamp::page))
+        .chain(plan.toc.iter().map(|entry| entry.page))
         .collect();
     let (placements, new_anchors) = tokio::task::spawn_blocking(move || {
         let path = Path::new(&file);
         let pages = page_relocate::new_pages(&store, &id, path, blake3.as_deref());
-        let placements = page_relocate::relocate(
+        let placements = page_relocate::relocate_with(
             &anchors,
             old_names.as_deref(),
+            &old_pictures,
             &pages,
             |wanted| page_relocate::hash_new_pages(&store, &id, path, &pages, wanted),
             |wanted| page_relocate::picture_new_pages(&store, &id, path, &pages, wanted),
@@ -255,6 +274,41 @@ pub(crate) async fn apply(
         }
     }
 
+    if !plan.toc.is_empty() {
+        let mut carried: Vec<lanrurugi_core::entities::TocEntry> = plan
+            .toc
+            .iter()
+            .filter_map(|entry| {
+                let placement = target(entry.page)?;
+                Some(lanrurugi_core::entities::TocEntry {
+                    page: placement.page,
+                    name: entry.name.clone(),
+                    anchor: new_anchors.get(&placement.page).cloned(),
+                })
+            })
+            .collect();
+        // A book's own outline (013) names real pages too; keep what the new file supplied unless a
+        // carried chapter already names it.
+        let carried_names: HashSet<String> = carried.iter().map(|e| e.name.clone()).collect();
+        carried.extend(
+            new_archive
+                .toc
+                .iter()
+                .filter(|e| !carried_names.contains(&e.name))
+                .cloned(),
+        );
+        carried.sort_by_key(|e| e.page);
+        carried.dedup_by_key(|e| e.page);
+        if let Err(e) = state
+            .repos
+            .archives
+            .update(new_id, |archive| archive.toc = carried.clone())
+            .await
+        {
+            tracing::warn!(%new_id, error = %e, "could not carry the table of contents across a revision");
+        }
+    }
+
     if plan.progress > 0 && new_archive.lastreadpage == 0 {
         let placement = target(plan.progress);
         report.record(placement);
@@ -286,7 +340,8 @@ pub(crate) async fn apply(
         by_name = report.by_tier.name,
         by_page = report.by_tier.page,
         categories = plan.categories.len(),
-        "carried bookmarks and stamps across a revision"
+        chapters = plan.toc.len(),
+        "carried bookmarks, stamps and chapters across a revision"
     );
     Some(report)
 }
@@ -427,6 +482,20 @@ mod tests {
         let new_id = ArchiveId(format!("carry-new-{}", uuid::Uuid::new_v4()));
         let mut old = archive(old_id.as_str(), old_file, 5);
         old.lastreadpage = 3;
+        // A chapter on page 3 (whose bytes are renamed in the new revision) and one on page 5,
+        // which the new revision no longer has.
+        old.toc = vec![
+            lanrurugi_core::entities::TocEntry {
+                page: 3,
+                name: "characters1".into(),
+                anchor: None,
+            },
+            lanrurugi_core::entities::TocEntry {
+                page: 5,
+                name: "afterword".into(),
+                anchor: None,
+            },
+        ];
         state.repos.archives.create_or_replace(&old).await.unwrap();
         state
             .repos
@@ -495,6 +564,19 @@ mod tests {
             new.lastreadpage, 4,
             "the reading position follows page 3's bytes"
         );
+        assert_eq!(
+            new.toc
+                .iter()
+                .map(|t| (t.page, t.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "characters1")],
+            "the chapter on page 3 follows its bytes to x.jpg; the one on page 5 is dropped"
+        );
+        assert_eq!(
+            new.toc[0].anchor.as_ref().map(|a| a.name.as_str()),
+            Some("x.jpg"),
+            "the carried chapter records the page it now sits on"
+        );
         assert_eq!(new.stamp_ids.len(), 1);
         let carried = state
             .repos
@@ -509,6 +591,150 @@ mod tests {
             carried.anchor.as_ref().map(|a| a.name.as_str()),
             Some("x.jpg"),
             "the carried stamp records its new page too"
+        );
+
+        state
+            .bookmarks
+            .remove_all_for_archive(new_id.as_str())
+            .await
+            .unwrap();
+        state
+            .repos
+            .stamps
+            .delete_many_raw(&new.stamp_ids)
+            .await
+            .unwrap();
+        state.repos.archives.delete(&new_id).await.unwrap();
+    }
+
+    /// The same path on real pictures, the way a newer revision usually differs: every page
+    /// re-encoded at another size and renamed by position, a page inserted twice and one removed.
+    /// Nothing shares bytes or a meaningful name, so every mark is found by its picture — including
+    /// after the old file is gone, as it is when `apply` runs.
+    #[tokio::test]
+    async fn every_kind_of_mark_follows_its_picture_to_a_rescaled_revision() {
+        use lanrurugi_anchoring::test_pages as tp;
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, seeds: &[u64], draw: &dyn Fn(u64) -> Vec<u8>| {
+            let entries: Vec<(String, Vec<u8>)> = seeds
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (format!("{:04}.jpg", i + 1), draw(*s)))
+                .collect();
+            let path = dir.path().join(name);
+            std::fs::write(&path, tp::zip(&entries)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let old_seeds: Vec<u64> = (1..=12).collect();
+        // 1 2 3 [A] 4 5 6 7 8 [B] 10 11 12 — page 9 removed.
+        let new_seeds: Vec<u64> = vec![1, 2, 3, 901, 4, 5, 6, 7, 8, 902, 10, 11, 12];
+        let old_file = write("old.zip", &old_seeds, &|s| tp::jpeg(&tp::page(s), 92));
+        let new_file = write("new.zip", &new_seeds, &|s| {
+            tp::jpeg(&tp::scaled(&tp::page(s), 1.3), 80)
+        });
+        let new_page = |old: u32| match old {
+            1..=3 => Some(old),
+            4..=8 => Some(old + 1),
+            9 => None,
+            _ => Some(old + 1),
+        };
+
+        let old_id = ArchiveId(format!("carry-pic-old-{}", uuid::Uuid::new_v4()));
+        let new_id = ArchiveId(format!("carry-pic-new-{}", uuid::Uuid::new_v4()));
+        let mut old = archive(old_id.as_str(), old_file.clone(), 12);
+        old.lastreadpage = 10;
+        old.toc = [(4, "c1"), (9, "c2"), (12, "afterword")]
+            .into_iter()
+            .map(|(page, name)| lanrurugi_core::entities::TocEntry {
+                page,
+                name: name.into(),
+                anchor: None,
+            })
+            .collect();
+        state.repos.archives.create_or_replace(&old).await.unwrap();
+        state
+            .repos
+            .archives
+            .create_or_replace(&archive(new_id.as_str(), new_file, 13))
+            .await
+            .unwrap();
+        for page in [2, 6, 9, 12] {
+            state
+                .bookmarks
+                .add(old_id.as_str(), page, 100)
+                .await
+                .unwrap();
+        }
+        let stamp = state
+            .repos
+            .stamps
+            .create(&old_id, 8, "note", "10,10", "", "", 1_700_000_000_000)
+            .await
+            .unwrap();
+
+        let plan = capture(&state, &old_id).await.expect("something to carry");
+        state
+            .bookmarks
+            .remove_all_for_archive(old_id.as_str())
+            .await
+            .unwrap();
+        state.repos.stamps.delete_many_raw(&[stamp]).await.unwrap();
+        state.repos.archives.delete(&old_id).await.unwrap();
+        std::fs::remove_file(&old_file).unwrap();
+        let report = apply(&state, plan, &new_id).await.expect("a report");
+
+        let mut bookmarks: Vec<u32> = state
+            .bookmarks
+            .list_for_archive(new_id.as_str())
+            .await
+            .unwrap()
+            .iter()
+            .map(|b| b.page)
+            .collect();
+        bookmarks.sort_unstable();
+        let expected: Vec<u32> = [2, 6, 9, 12].into_iter().filter_map(new_page).collect();
+        assert_eq!(
+            bookmarks, expected,
+            "bookmarks follow their pictures; page 9's is dropped"
+        );
+
+        let new = state.repos.archives.get(&new_id).await.unwrap().unwrap();
+        assert_eq!(Some(new.lastreadpage), new_page(10), "reading position");
+        assert_eq!(
+            new.toc
+                .iter()
+                .map(|t| (t.page, t.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(5, "c1"), (13, "afterword")],
+            "chapters follow their pictures; the one on the removed page is dropped"
+        );
+        assert!(
+            new.toc.iter().all(|t| t.anchor.is_some()),
+            "carried chapters record their new pages"
+        );
+        assert_eq!(new.stamp_ids.len(), 1);
+        let carried = state
+            .repos
+            .stamps
+            .get(&new.stamp_ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(carried.page(), new_page(8), "stamp");
+        assert_eq!(
+            (
+                report.dropped,
+                report.by_tier.picture,
+                report.by_tier.name,
+                report.by_tier.page
+            ),
+            (1, report.moved, 0, 0),
+            "everything that moved was found by its picture; page 9's bookmark dropped (chapters \
+             are not counted in the report)"
         );
 
         state

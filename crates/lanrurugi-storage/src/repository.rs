@@ -352,12 +352,11 @@ impl ArchiveRepository {
             ("progress", Some(archive.lastreadpage.to_string())),
             ("furthest_page", Some(archive.furthest_page.to_string())),
             ("lastreadtime", Some(archive.lastreadtime.to_string())),
+            // An entry array: the older `{page: name}` object could not carry a page's identity.
+            // Libraries still holding the object are converted at start-up (`upgrade_toc_array`).
             (
                 "toc",
-                Some(json(
-                    "toc",
-                    serde_json::to_string(&toc_to_legacy_map(&archive.toc)),
-                )?),
+                Some(json("toc", serde_json::to_string(&archive.toc))?),
             ),
             (
                 "stamps",
@@ -554,18 +553,27 @@ impl ArchiveRepository {
 
     /// Every archive's `tags` field exactly as stored, by id: one `KEYS` plus pipelined `HGET`s.
     pub async fn stored_tags(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.stored_field("tags").await
+    }
+
+    /// Every archive's `toc` field exactly as stored, by id.
+    pub async fn stored_tocs(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.stored_field("toc").await
+    }
+
+    async fn stored_field(&self, field: &str) -> Result<std::collections::HashMap<String, String>> {
         let mut conn = self.pool.get().await?;
         let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
         let mut out = std::collections::HashMap::new();
         for chunk in ids.chunks(500) {
             let mut pipe = deadpool_redis::redis::pipe();
             for id in chunk {
-                pipe.cmd("HGET").arg(id).arg("tags");
+                pipe.cmd("HGET").arg(id).arg(field);
             }
-            let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
-            for (id, tags) in chunk.iter().zip(tags) {
-                if let Some(tags) = tags {
-                    out.insert(id.clone(), tags);
+            let values: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, value) in chunk.iter().zip(values) {
+                if let Some(value) = value {
+                    out.insert(id.clone(), value);
                 }
             }
         }
@@ -609,6 +617,26 @@ impl ArchiveRepository {
         let stored_count = raw.split(',').filter(|t| !t.trim().is_empty()).count();
         let _: () = conn.hset(id.as_str(), "tags", tags.to_stored()).await?;
         Ok(Some(stored_count.saturating_sub(tags.iter().count())))
+    }
+
+    /// Rewrites a `toc` field still in the pre-anchor `{page: name}` object shape as the entry array
+    /// this version reads, under the record's lock. `false` when it is already an array (or gone).
+    pub async fn convert_legacy_toc(&self, id: &ArchiveId) -> Result<bool> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "toc").await?;
+        let Some(raw) = raw.filter(|raw| legacy_toc(raw)) else {
+            return Ok(false);
+        };
+        let entries = serde_json::to_string(&toc_from_legacy_json(&raw)).map_err(|source| {
+            RepositoryError::Json {
+                key: id.to_string(),
+                field: "toc",
+                source,
+            }
+        })?;
+        let _: () = conn.hset(id.as_str(), "toc", entries).await?;
+        Ok(true)
     }
 
     pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
@@ -962,10 +990,16 @@ pub fn unreadable_tags(raw: &str) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with('[')
 }
 
-fn toc_to_legacy_map(toc: &[TocEntry]) -> std::collections::BTreeMap<String, String> {
-    toc.iter()
-        .map(|e| (e.page.to_string(), e.name.clone()))
-        .collect()
+/// Whether a stored `toc` is still the pre-anchor `{page: name}` object, which only the start-up
+/// conversion reads.
+pub fn legacy_toc(raw: &str) -> bool {
+    raw.trim_start().starts_with('{')
+}
+
+/// The stored ToC, an entry array. Anything else reads as no chapters: the object shape older
+/// versions wrote is converted at start-up, before requests.
+fn toc_from_stored(raw: &str) -> Vec<TocEntry> {
+    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_default()
 }
 
 fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
@@ -974,7 +1008,13 @@ fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
     };
     let mut entries: Vec<TocEntry> = map
         .into_iter()
-        .filter_map(|(page, name)| page.parse().ok().map(|page| TocEntry { page, name }))
+        .filter_map(|(page, name)| {
+            page.parse().ok().map(|page| TocEntry {
+                page,
+                name,
+                anchor: None,
+            })
+        })
         .collect();
     entries.sort_by_key(|e| e.page);
     entries
@@ -1031,7 +1071,7 @@ fn archive_from_fields(
         thumbhash: fields.remove("thumbhash"),
         toc: fields
             .get("toc")
-            .map(|raw| toc_from_legacy_json(raw))
+            .map(|raw| toc_from_stored(raw))
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
@@ -1892,6 +1932,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_array_toc_is_read_at_runtime() {
+        let array = r#"[{"page":3,"name":"c1"}]"#;
+        assert!(!legacy_toc(array));
+        assert_eq!(toc_from_stored(array).len(), 1);
+
+        let object = r#"{"3":"c1","10":"c2"}"#;
+        assert!(legacy_toc(object));
+        assert!(toc_from_stored(object).is_empty());
+        let converted = toc_from_legacy_json(object);
+        assert_eq!(
+            converted.iter().map(|e| e.page).collect::<Vec<_>>(),
+            [3, 10]
+        );
+    }
+
+    #[test]
     fn revision_sources_key_every_spelling_of_one_gallery_alike() {
         let key = revision_source_key("e-hentai.org/g/4360774/1e1aa799fe");
         for spelling in [
@@ -1969,6 +2025,7 @@ mod tests {
             toc: vec![TocEntry {
                 page: 1,
                 name: "Chapter 1".to_string(),
+                anchor: None,
             }],
             stamp_ids: vec![],
             heal_failed_at: Some(1_700_000_500),

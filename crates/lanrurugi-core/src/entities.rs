@@ -543,6 +543,11 @@ impl From<Vec<Tag>> for TagList {
 pub struct TocEntry {
     pub page: u32,
     pub name: String,
+    /// Which page this chapter was on when it was added (031's [`PageIdentity`], the same shape
+    /// bookmarks and stamps carry). Relocation uses it when a later revision moves the page; a
+    /// missing anchor is simply not used, so pre-anchor records keep working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<PageIdentity>,
 }
 
 /// A saved grouping of archives. Redis hash keyed by `SET_<10-digit-unix-timestamp>` (14 chars).

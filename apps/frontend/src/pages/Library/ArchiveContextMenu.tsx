@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -111,6 +112,21 @@ export function ArchiveContextMenu({
   }
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [categorySheetOpen, setCategorySheetOpen] = useState(false);
+  // The phone sheet's cover leaves a strip of unused space under it: an arrow there unfolds the
+  // archive's summary, disabled (rather than hidden) when there is nothing to unfold.
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  // Controlled so a swipe-down can request the drawer's own exit slide: calling `onClose` here
+  // would unmount the sheet on the spot, with no animation to speak of. Opened one frame after
+  // mount, exactly like `BottomSheet`'s own uncontrolled path, so the entry slide still plays.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setSheetOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const summary = archive.summary?.trim() ?? "";
+  // An upward swipe anywhere on the sheet unfolds the summary too — except while text is being
+  // selected, where the same drag is how the id chip gets copied.
+  const sheetSwipeY = useRef<{ y: number; selecting: boolean } | null>(null);
   const palette = useMenuPalette();
   // Phone width gets a bottom action sheet instead of the floating menu.
   const narrow = useIsNarrowViewport(PHONE_QUERY);
@@ -310,7 +326,12 @@ export function ArchiveContextMenu({
       : primaryActions;
     return (
       <BottomSheet
-        onClose={onClose}
+        open={sheetOpen}
+        onClose={() => {
+          setSummaryOpen(false);
+          setSheetOpen(false);
+        }}
+        onExited={onClose}
         cancelLabel={t("common.cancel")}
         overhang={
           // Rises above the sheet's edge, so the cover can be larger than the title block beside it.
@@ -326,8 +347,60 @@ export function ArchiveContextMenu({
           />
         }
       >
+        <div
+          // An upward swipe unfolds the summary. Downward is left to the sheet's own swipe, which
+          // carries the exit animation.
+          onTouchStart={(e) => {
+            const touch = e.touches[0];
+            sheetSwipeY.current = touch
+              ? { y: touch.clientY, selecting: !!window.getSelection()?.toString() }
+              : null;
+          }}
+          onTouchEnd={(e) => {
+            const start = sheetSwipeY.current;
+            sheetSwipeY.current = null;
+            const end = e.changedTouches[0]?.clientY;
+            if (!start || end === undefined) return;
+            if (start.selecting || window.getSelection()?.toString()) return;
+            if (start.y - end > 30 && summary && !summaryOpen) setSummaryOpen(true);
+          }}
+        >
         <div className="flex items-start gap-3" style={{ padding: "8px 0 12px", textAlign: "left", minHeight: COVER_HEIGHT - COVER_RISE + 6 }}>
-          <div className="shrink-0" style={{ width: COVER_WIDTH }} />
+          <div className="relative shrink-0" style={{ width: COVER_WIDTH, alignSelf: "stretch" }}>
+            {/* Pinned to the column's bottom rather than laid out after a spacer: the strip under
+                the cover is exactly the room the row's other column leaves. */}
+            <button
+              type="button"
+              aria-label={t(summaryOpen ? "library.hideSummary" : "library.showSummary")}
+              aria-expanded={summaryOpen}
+              disabled={!summary}
+              onClick={() => summary && setSummaryOpen((open) => !open)}
+              style={{
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                height: 22,
+                margin: "auto",
+                padding: 0,
+                border: 0,
+                borderRadius: 4,
+                background: "transparent",
+                color: "inherit",
+                opacity: summary ? 0.75 : 0.28,
+                cursor: summary ? "pointer" : "default",
+              }}
+            >
+              <i
+                className={`fa ${summaryOpen ? "fa-caret-down" : "fa-caret-up"}`}
+                style={{ fontSize: 14 }}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
           <div className="min-w-0 flex-1">
             <SheetTitle title={archive.title} />
             {/* The id on one line, small: it is what logs, the API and a bug report name an archive
@@ -354,6 +427,25 @@ export function ArchiveContextMenu({
             {loggedIn && <div style={{ marginTop: 8 }}>{ratingWidget(28)}</div>}
           </div>
         </div>
+        {summaryOpen && summary && (
+          <div
+            data-sheet-scroll
+            className="sheet-summary-scroll"
+            style={{
+              // Three lines; anything longer scrolls inside this box.
+              maxHeight: 59,
+              overflowY: "auto",
+              padding: "0 0 10px",
+              textAlign: "left",
+              fontSize: 13,
+              lineHeight: 1.5,
+              whiteSpace: "pre-wrap",
+              opacity: 0.9,
+            }}
+          >
+            {summary}
+          </div>
+        )}
         <SheetGrid separator={palette.separator}>
           {sheetActions.map((a) => (
             <SheetTile key={a.key} icon={a.icon} onClick={a.run} danger={a.key === "delete"}>
@@ -361,6 +453,7 @@ export function ArchiveContextMenu({
             </SheetTile>
           ))}
         </SheetGrid>
+        </div>
         {loggedIn && (
           <BottomSheet
             open={categorySheetOpen}

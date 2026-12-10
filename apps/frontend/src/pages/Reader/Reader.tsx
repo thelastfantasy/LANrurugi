@@ -12,6 +12,7 @@ import {
   useAddBookmark,
   useArchiveMetadata,
   useArchivePages,
+  useArchiveUpdates,
   useBookmarksForArchive,
   useBookmarksForTankoubon,
   useCategories,
@@ -483,6 +484,12 @@ export function Reader() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
+  // Opening a tank checks its volumes' sites, so the overview (and the library card) can say which
+  // ones have a newer revision. Cached for an hour, and shared with `TankMemberUpdates`.
+  useArchiveUpdates(
+    isTank ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? []) : [],
+    isTank && loggedIn,
+  );
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);

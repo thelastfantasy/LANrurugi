@@ -4,6 +4,7 @@ members = [
     "crates/lanrurugi-core",
     "crates/lanrurugi-storage",
     "crates/lanrurugi-scanner",
+    "crates/lanrurugi-anchoring",
     "crates/lanrurugi-plugin",
     "crates/lanrurugi-api",
     "crates/lanrurugi-api-docgen",
@@ -41,6 +42,7 @@ if-addrs = "0.15"
 lanrurugi-core = { path = "crates/lanrurugi-core" }
 lanrurugi-storage = { path = "crates/lanrurugi-storage" }
 lanrurugi-scanner = { path = "crates/lanrurugi-scanner" }
+lanrurugi-anchoring = { path = "crates/lanrurugi-anchoring" }
 lanrurugi-plugin = { path = "crates/lanrurugi-plugin" }
 lanrurugi-api = { path = "crates/lanrurugi-api" }
 lanrurugi-search = { path = "crates/lanrurugi-search" }

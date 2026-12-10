@@ -1,8 +1,7 @@
-//! Redis persistence for the reader recommendation engine's precomputed embedding vectors and
-//! per-archive Top-N similar-archive lists (issue #70's performance fix — the on-demand ONNX
-//! embedding + O(n) cosine ranking previously done inside the request path, at 3s/1k-archives up
-//! to a multi-minute timeout at 100k, is replaced by writing these at catalogue/title-change time
-//! instead).
+//! Redis persistence for the reader recommendation engine's precomputed embedding vectors
+//! (issue #70's performance fix — the on-demand ONNX embedding previously done inside the request
+//! path, at 3s/1k-archives up to a multi-minute timeout at 100k, is replaced by writing each
+//! vector at catalogue/title-change time instead).
 //!
 //! A new, purely additive Redis namespace on the **`config`** logical DB — no legacy key shape
 //! touched, and deliberately *not* the `archive` DB: that DB is glob-scanned by both this crate's
@@ -13,10 +12,15 @@
 //!
 //! Vectors are stored as raw little-endian `f32` bytes, not JSON — a JSON number array runs
 //! ~10-12 bytes/float (`0.05283419,`) vs. 4 raw bytes, the difference between ~430MB and ~154MB
-//! at 100k archives for a 384-dim embedding. Top-N lists store archive-id strings only (no
-//! score) — rank is expressed by list order, halving storage again vs. a scored format, since
-//! nothing downstream needs the raw cosine value once the list is built (the LLM rerank step
-//! computes its own ordering from title text, not from a persisted score).
+//! at 100k archives for a 384-dim embedding.
+//!
+//! There used to be a second per-archive table here, `LANRURUGI_RECOMMEND_TOPN_<id>`: each
+//! archive's 150 nearest ids, which made a recommendation a cache read. At 12k archives that
+//! table was 83 MiB — the largest single thing in Redis — for an answer the request path still
+//! re-scored against the anchor's freshly embedded title, so its staleness bought nothing. It is
+//! gone: `recommend.rs` ranks the whole library from the vectors below (a few milliseconds of
+//! cosine over 12k rows) and hydrates only the shortlist. [`RecommendCacheRepository::drop_topn_lists`]
+//! clears the table left behind by an older build.
 
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
@@ -30,8 +34,6 @@ pub enum RecommendCacheError {
     Pool(#[from] deadpool_redis::PoolError),
     #[error("malformed vector bytes for key {0:?}: {1}")]
     Codec(String, String),
-    #[error("malformed Top-N JSON in key {0:?}: {1}")]
-    Json(String, #[source] serde_json::Error),
 }
 
 type Result<T> = std::result::Result<T, RecommendCacheError>;
@@ -40,24 +42,10 @@ fn vector_key(archive_id: &str) -> String {
     format!("LANRURUGI_RECOMMEND_VECTOR_{archive_id}")
 }
 
-fn topn_key(archive_id: &str) -> String {
-    format!("LANRURUGI_RECOMMEND_TOPN_{archive_id}")
-}
-
-/// Single fixed key (not per-archive) — no legacy counterpart, holds precompute bookkeeping:
-/// the active precision tier, a generation counter bumped on every tier change (so a full
-/// rebuild-in-progress can tell "already-current-generation" Top-N entries from stale ones left
-/// over from the previous tier, making the rebuild resumable across a restart), and the one-time
-/// post-upgrade backfill's completed-version marker.
+/// Single fixed key (not per-archive) — no legacy counterpart, holds the two version markers a
+/// full rebuild uses to decide whether it ever needs to run again: the completed backfill's
+/// version and the title-normalization rule revision its vectors were embedded under.
 const META_KEY: &str = "LANRURUGI_RECOMMEND_META";
-
-/// Hash of `archive_id -> rebuild_generation (as a string)` — separate from the Top-N value
-/// itself (which stays a plain ID-list JSON array, [`RecommendCacheRepository::get_topn`]'s
-/// existing contract that `lanrurugi-api`'s incremental `precompute_one` path relies on) so the
-/// full-rebuild job's resumability check (`lanrurugi-api::recommend_precompute::
-/// spawn_full_precompute_job`) is one extra `HGET` rather than a value-shape change threading a
-/// generation number through every Top-N read/write call site.
-const TOPN_GENERATION_KEY: &str = "LANRURUGI_RECOMMEND_TOPN_GENERATION";
 
 /// `<u32 LE: title byte length><title utf8 bytes><embedding f32s, 4 bytes each, LE>`. The title
 /// is embedded alongside the vector (not a separate key) so a "did this archive's title change
@@ -180,126 +168,40 @@ impl RecommendCacheRepository {
         Ok(out)
     }
 
-    pub async fn get_topn(&self, archive_id: &str) -> Result<Option<Vec<String>>> {
-        let mut conn = self.pool.get().await?;
-        let key = topn_key(archive_id);
-        let raw: Option<String> = conn.get(&key).await?;
-        match raw {
-            None => Ok(None),
-            Some(raw) => serde_json::from_str(&raw)
-                .map(Some)
-                .map_err(|e| RecommendCacheError::Json(key, e)),
-        }
-    }
-
-    pub async fn put_topn(&self, archive_id: &str, ids: &[String]) -> Result<()> {
-        let mut conn = self.pool.get().await?;
-        let key = topn_key(archive_id);
-        let raw =
-            serde_json::to_string(ids).map_err(|e| RecommendCacheError::Json(key.clone(), e))?;
-        let _: () = conn.set(&key, raw).await?;
-        Ok(())
-    }
-
-    /// Removes both the vector and the Top-N list for a deleted archive. Deliberately does
-    /// **not** scrub this id out of every *other* archive's cached Top-N list — those become
-    /// dangling references, handled cheaply on the read side instead (`recommend.rs`'s
-    /// hydration step already does an `archives.get()` per cached id, so a dangling id simply
-    /// yields `None` and gets filtered out there, at zero extra cost on the write side).
+    /// Removes the persisted vector for a deleted archive. Nothing else refers to it, so no
+    /// other key needs rewriting.
     pub async fn delete_for(&self, archive_id: &str) -> Result<()> {
         let mut conn = self.pool.get().await?;
         let _: () = conn.del(vector_key(archive_id)).await?;
-        let _: () = conn.del(topn_key(archive_id)).await?;
-        let _: () = conn.hdel(TOPN_GENERATION_KEY, archive_id).await?;
         Ok(())
     }
 
-    /// Removes `archive_ids` from every other archive's cached Top-N list, for a permanent delete
-    /// that must leave no trace. The rest of each list stays, so nothing has to be recomputed.
-    pub async fn forget_in_topn(&self, archive_ids: &[&str]) -> Result<u64> {
-        if archive_ids.is_empty() {
+    /// Deletes every `LANRURUGI_RECOMMEND_TOPN_*` list left behind by a build that still kept
+    /// them, plus their generation hash and repack marker, once (a marker key makes later starts
+    /// one `EXISTS`). Returns how many keys went. Runs before requests are served — the current
+    /// code never reads that table, so leaving tens of megabytes of dead lists is the only harm.
+    pub async fn drop_topn_lists(&self) -> Result<usize> {
+        const DONE: &str = "LANRURUGI_RECOMMEND_TOPN_DROPPED";
+        let mut conn = self.pool.get().await?;
+        if conn.exists(DONE).await? {
             return Ok(0);
         }
-        let mut conn = self.pool.get().await?;
-        let mut cursor: u64 = 0;
-        let mut keys: Vec<String> = Vec::new();
-        loop {
-            let (next_cursor, batch): (u64, Vec<String>) = deadpool_redis::redis::cmd("SCAN")
-                .arg(cursor)
-                .arg("MATCH")
-                .arg("LANRURUGI_RECOMMEND_TOPN_*")
-                .arg("COUNT")
-                .arg(1000)
-                .query_async(&mut conn)
-                .await?;
-            keys.extend(batch.into_iter().filter(|key| key != TOPN_GENERATION_KEY));
-            cursor = next_cursor;
-            if cursor == 0 {
-                break;
+        let keys: Vec<String> = {
+            let mut iter: deadpool_redis::redis::AsyncIter<String> =
+                conn.scan_match("LANRURUGI_RECOMMEND_TOPN_*").await?;
+            let mut keys = Vec::new();
+            while let Some(item) = iter.next_item().await {
+                keys.push(item?);
             }
-        }
-        let mut rewritten = 0;
+            keys
+        };
+        let mut removed = 0usize;
         for chunk in keys.chunks(500) {
-            let values: Vec<Option<String>> = conn.mget(chunk).await?;
-            for (key, raw) in chunk.iter().zip(values) {
-                let Some(raw) = raw else { continue };
-                let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) else {
-                    continue;
-                };
-                if !ids.iter().any(|id| archive_ids.contains(&id.as_str())) {
-                    continue;
-                }
-                let kept: Vec<&String> = ids
-                    .iter()
-                    .filter(|id| !archive_ids.contains(&id.as_str()))
-                    .collect();
-                let raw = serde_json::to_string(&kept)
-                    .map_err(|e| RecommendCacheError::Json(key.clone(), e))?;
-                let _: () = conn.set(key, raw).await?;
-                rewritten += 1;
-            }
+            let n: u64 = conn.unlink(chunk).await?;
+            removed += n as usize;
         }
-        Ok(rewritten)
-    }
-
-    pub async fn get_meta_tier(&self) -> Result<Option<String>> {
-        let mut conn = self.pool.get().await?;
-        Ok(conn.hget(META_KEY, "tier").await?)
-    }
-
-    pub async fn put_meta_tier(&self, tier: &str) -> Result<()> {
-        let mut conn = self.pool.get().await?;
-        let _: () = conn.hset(META_KEY, "tier", tier).await?;
-        Ok(())
-    }
-
-    /// Which `rebuild_generation` this archive's currently-cached Top-N list was computed under —
-    /// `None` if never recorded (an archive whose Top-N was only ever written by the incremental
-    /// `precompute_one` path, which doesn't tag a generation at all).
-    pub async fn get_topn_generation(&self, archive_id: &str) -> Result<Option<u64>> {
-        let mut conn = self.pool.get().await?;
-        let raw: Option<String> = conn.hget(TOPN_GENERATION_KEY, archive_id).await?;
-        Ok(raw.and_then(|s| s.parse().ok()))
-    }
-
-    pub async fn put_topn_generation(&self, archive_id: &str, generation: u64) -> Result<()> {
-        let mut conn = self.pool.get().await?;
-        let _: () = conn
-            .hset(TOPN_GENERATION_KEY, archive_id, generation.to_string())
-            .await?;
-        Ok(())
-    }
-
-    pub async fn get_rebuild_generation(&self) -> Result<u64> {
-        let mut conn = self.pool.get().await?;
-        let raw: Option<String> = conn.hget(META_KEY, "rebuild_generation").await?;
-        Ok(raw.and_then(|s| s.parse().ok()).unwrap_or(0))
-    }
-
-    pub async fn bump_rebuild_generation(&self) -> Result<u64> {
-        let mut conn = self.pool.get().await?;
-        let next: u64 = conn.hincr(META_KEY, "rebuild_generation", 1).await?;
-        Ok(next)
+        let _: () = conn.set(DONE, lanrurugi_core::clock::now_secs()).await?;
+        Ok(removed)
     }
 
     pub async fn get_backfill_version(&self) -> Result<u32> {
@@ -329,8 +231,7 @@ impl RecommendCacheRepository {
         Ok(())
     }
 
-    /// Drops every persisted embedding vector (not the Top-N lists — those are re-ranked under a
-    /// new `rebuild_generation`). Used when the title-normalization rules change: the vectors are
+    /// Drops every persisted embedding vector. Used when the title-normalization rules change: the vectors are
     /// derived data, and the reuse checks compare *raw* titles, which a rule change never alters,
     /// so leaving them in place would keep the old normalization in effect forever.
     pub async fn purge_vectors(&self) -> Result<usize> {
@@ -395,12 +296,8 @@ mod tests {
         assert!(matches!(err, RecommendCacheError::Codec(_, _)));
     }
 
-    async fn test_pool() -> Option<Pool> {
-        crate::test_support::test_pool().await
-    }
-
     #[tokio::test]
-    async fn round_trips_a_vector_and_a_topn_list() {
+    async fn round_trips_a_vector_and_delete_for_removes_it() {
         let Some(pool) = test_pool().await else {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
@@ -409,7 +306,6 @@ mod tests {
         let archive_id = "test-recommend-cache-roundtrip";
 
         assert_eq!(repo.get_vector(archive_id).await.unwrap(), None);
-        assert_eq!(repo.get_topn(archive_id).await.unwrap(), None);
 
         let vector: Vec<f32> = (0..384).map(|i| i as f32).collect();
         repo.put_vector(archive_id, "Test Title", &vector)
@@ -420,51 +316,52 @@ mod tests {
             Some(("Test Title".to_string(), vector))
         );
 
-        let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        repo.put_topn(archive_id, &ids).await.unwrap();
-        assert_eq!(repo.get_topn(archive_id).await.unwrap(), Some(ids));
-
         repo.delete_for(archive_id).await.unwrap();
         assert_eq!(repo.get_vector(archive_id).await.unwrap(), None);
-        assert_eq!(repo.get_topn(archive_id).await.unwrap(), None);
+    }
+
+    async fn test_pool() -> Option<Pool> {
+        crate::test_support::test_pool().await
     }
 
     #[tokio::test]
-    async fn topn_generation_round_trips_and_is_cleared_by_delete_for() {
+    async fn the_one_time_drop_removes_lists_left_by_an_older_build() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let _lock = crate::test_support::RedisTestLock::acquire(&pool, "recommend-topn-drop").await;
+        const DONE: &str = "LANRURUGI_RECOMMEND_TOPN_DROPPED";
+        let repo = RecommendCacheRepository::new(pool.clone());
+        let legacy = format!("LANRURUGI_RECOMMEND_TOPN_{}", "a".repeat(40));
+        let mut conn = pool.get().await.unwrap();
+        let _: () = conn.del(vec![legacy.as_str(), DONE]).await.unwrap();
+        let _: () = conn
+            .set(&legacy, serde_json::to_vec(&vec!["b".repeat(40)]).unwrap())
+            .await
+            .unwrap();
+
+        assert!(repo.drop_topn_lists().await.unwrap() >= 1);
+        let gone: Option<Vec<u8>> = conn.get(&legacy).await.unwrap();
+        assert!(gone.is_none());
+        // The marker makes the next start a single EXISTS instead of another full scan.
+        assert_eq!(repo.drop_topn_lists().await.unwrap(), 0);
+
+        let _: () = conn.del(vec![legacy.as_str(), DONE]).await.unwrap();
+        _lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn backfill_and_normalizer_versions_round_trip() {
         let Some(pool) = test_pool().await else {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
         };
         let repo = RecommendCacheRepository::new(pool);
-        let archive_id = "test-recommend-cache-topn-generation";
-
-        assert_eq!(repo.get_topn_generation(archive_id).await.unwrap(), None);
-        repo.put_topn_generation(archive_id, 7).await.unwrap();
-        assert_eq!(repo.get_topn_generation(archive_id).await.unwrap(), Some(7));
-
-        repo.delete_for(archive_id).await.unwrap();
-        assert_eq!(repo.get_topn_generation(archive_id).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn meta_tier_and_generation_and_backfill_version_round_trip() {
-        let Some(pool) = test_pool().await else {
-            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
-            return;
-        };
-        let repo = RecommendCacheRepository::new(pool);
-
-        repo.put_meta_tier("high").await.unwrap();
-        assert_eq!(
-            repo.get_meta_tier().await.unwrap(),
-            Some("high".to_string())
-        );
-
-        let gen_before = repo.get_rebuild_generation().await.unwrap();
-        let gen_after = repo.bump_rebuild_generation().await.unwrap();
-        assert_eq!(gen_after, gen_before + 1);
 
         repo.put_backfill_version(3).await.unwrap();
         assert_eq!(repo.get_backfill_version().await.unwrap(), 3);
+        repo.put_normalizer_version(2).await.unwrap();
+        assert_eq!(repo.get_normalizer_version().await.unwrap(), 2);
     }
 }

@@ -24,19 +24,26 @@ set -e
 # paths that is not an environment variable on the server side.
 DATA_DIR="${LANRURUGI_DATA_DIR:-}"
 if [ -n "$DATA_DIR" ]; then
-  : "${LANRURUGI_THUMB_DIR:=$DATA_DIR/thumb}"
-  : "${LANRURUGI_CACHE_DIR:=$DATA_DIR/cache}"
-  : "${LANRURUGI_LOG_DIRECTORY:=$DATA_DIR/log}"
-  : "${LANRURUGI_TEMP_DIR:=$DATA_DIR/temp}"
+  # `DATA_DIR` is the single switch: it overrides the per-path variables (including the image's
+  # own baked-in defaults) rather than only filling unset ones. Honouring a stale THUMB_DIR while
+  # the database followed DATA_DIR moved half an instance and lost the other half, which is a much
+  # worse failure than an operator not being able to override one path while using DATA_DIR.
+  LANRURUGI_THUMB_DIR="$DATA_DIR/thumb"
+  LANRURUGI_CACHE_DIR="$DATA_DIR/cache"
+  LANRURUGI_LOG_DIRECTORY="$DATA_DIR/log"
+  LANRURUGI_TEMP_DIR="$DATA_DIR/temp"
+  LANRURUGI_ACTIVITY_DIR="$DATA_DIR/activity"
   # The server derives the recommendation model directory from the thumbnail directory's parent,
   # so `$DATA_DIR/models` follows from the line above without its own variable.
-  export LANRURUGI_THUMB_DIR LANRURUGI_CACHE_DIR LANRURUGI_LOG_DIRECTORY LANRURUGI_TEMP_DIR
+  export LANRURUGI_THUMB_DIR LANRURUGI_CACHE_DIR LANRURUGI_LOG_DIRECTORY LANRURUGI_TEMP_DIR \
+    LANRURUGI_ACTIVITY_DIR
 fi
 REDIS_DIR="${LANRURUGI_DATABASE_DIR:-${DATA_DIR:+$DATA_DIR/database}}"
 REDIS_DIR="${REDIS_DIR:-/home/koyomi/lanrurugi/database}"
 mkdir -p "$REDIS_DIR" "${LANRURUGI_THUMB_DIR:-/home/koyomi/lanrurugi/thumb}" \
   "${LANRURUGI_CACHE_DIR:-/home/koyomi/lanrurugi/cache}" \
-  "${LANRURUGI_LOG_DIRECTORY:-/log}" "${LANRURUGI_TEMP_DIR:-/temp}"
+  "${LANRURUGI_LOG_DIRECTORY:-/log}" "${LANRURUGI_TEMP_DIR:-/temp}" \
+  "${LANRURUGI_ACTIVITY_DIR:-${LANRURUGI_THUMB_DIR:-/home/koyomi/lanrurugi/thumb}/activity}"
 
 redis-server /etc/lanrurugi/redis.conf --dir "$REDIS_DIR" &
 REDIS_PID=$!

@@ -10,14 +10,19 @@
       differ by more than 15 %), `same`. `q` matches member titles, tags and id prefixes,
       case-insensitively. `reasons` counts groups per reason with the status and text filters
       applied; `pending` / `handled` count them with the reason and text filters applied;
-      `total` is what all the filters leave, `groups` the page of it from `offset`.
+      `total` is what all the filters leave. Pages are ordered by each group's lowest member id;
+      pass the previous response's `next_cursor` back to continue from exactly where it stopped,
+      which stays correct even when a running scan rewrites the group table between requests.
+      `offset` is still accepted for callers that page by count, and is only used when `cursor` is
+      absent. `groups` is the page, and `next_cursor` is `null` on the last one.
     tags: [duplicates]
     parameters:
       - { name: reason, in: query, schema: { type: string, enum: [contains, language, pages, quality, same] } }
       - { name: status, in: query, schema: { type: string, enum: [pending, handled, all], default: pending } }
       - { name: q, in: query, schema: { type: string } }
+      - { name: cursor, in: query, schema: { type: string } }
       - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 30 } }
     responses:
       "200":
-        description: "`{ status, scanned_at, algorithm, chained_groups, all_groups, total, offset, reasons, pending, handled, groups }`."
+        description: "`{ status, scanned_at, algorithm, chained_groups, all_groups, total, offset, next_cursor, reasons, pending, handled, groups }`."

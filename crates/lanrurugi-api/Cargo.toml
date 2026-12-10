@@ -21,6 +21,7 @@ tarpc.workspace = true
 lanrurugi-llm.workspace = true
 lanrurugi-backup.workspace = true
 lanrurugi-scanner.workspace = true
+lanrurugi-anchoring.workspace = true
 lanrurugi-book.workspace = true
 lanrurugi-plugin.workspace = true
 lanrurugi-bench.workspace = true
@@ -85,6 +86,7 @@ rust_xlsxwriter.workspace = true
 if-addrs = { workspace = true }
 
 [dev-dependencies]
+lanrurugi-anchoring = { workspace = true, features = ["test-pages"] }
 # Test-only. The `tests/gpu_worker_*.rs` integration tests drive a real `lanrurugi-gpu-worker`
 # subprocess, and that client forwards the worker's own stdout/stderr through `tracing` — so without
 # a subscriber installed in the test process, a worker refusal such as "no inpainting model loaded

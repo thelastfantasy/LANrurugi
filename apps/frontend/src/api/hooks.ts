@@ -536,6 +536,11 @@ export function useSearch(options: SearchOptions) {
       return takeInitialSearch<SearchResponse>(path) ?? fetchJson<SearchResponse>(path)
     },
     enabled: options.enabled ?? true,
+    // Paging must not blank the grid: with no data the results area collapses to one line, the
+    // document shrinks, and the browser clamps the scroll position — the toolbar row visibly jumps
+    // up and back for every page turn. Keeping the previous page on screen holds the layout still
+    // while the next one loads (`isPlaceholderData` dims it in the library view).
+    placeholderData: (previous) => previous,
   })
 }
 
@@ -2175,18 +2180,27 @@ export interface DuplicateListParams {
   q: string
 }
 
-/** Groups a page at a time; the next page loads as the list scrolls to its end. */
+/**
+ * Groups a page at a time; the next page loads as the list scrolls to its end. The cursor is the
+ * previous page's last group id, not a count, so a scan rewriting the table mid-scroll cannot make
+ * the next request overlap or skip groups.
+ */
 export function useDuplicateGroups(params: DuplicateListParams) {
   return useInfiniteQuery({
     queryKey: ["duplicates", "groups", params],
     queryFn: ({ pageParam }) => {
-      const search = new URLSearchParams({ status: params.status, offset: String(pageParam), limit: "30" })
+      const search = new URLSearchParams({ status: params.status, limit: "30" })
+      // A string is a cursor from the server; a number is the count fallback for a backend that
+      // predates cursors, so a stale dev server still pages instead of stopping at 30 groups.
+      if (typeof pageParam === "string") search.set("cursor", pageParam)
+      else if (typeof pageParam === "number" && pageParam > 0) search.set("offset", String(pageParam))
       if (params.reason !== "all") search.set("reason", params.reason)
       if (params.q.trim()) search.set("q", params.q.trim())
       return fetchJson<DuplicateGroupsResponse>(`/database/duplicates/groups?${search}`)
     },
-    initialPageParam: 0,
+    initialPageParam: null as string | number | null,
     getNextPageParam: (last, pages) => {
+      if (last.next_cursor) return last.next_cursor
       const loaded = pages.reduce((n, page) => n + page.groups.length, 0)
       return loaded < last.total ? loaded : undefined
     },

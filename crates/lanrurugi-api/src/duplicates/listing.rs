@@ -135,6 +135,11 @@ pub struct ListQuery {
     pub q: Option<String>,
     #[serde(default)]
     pub offset: usize,
+    /// Position after the last group of the previous page: its first member id. Groups are ordered
+    /// by that id, which is a total order (an archive belongs to one group), so the boundary still
+    /// lands where it should when the scan rewrites the table between two requests.
+    #[serde(default)]
+    pub cursor: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -147,6 +152,8 @@ pub const MAX_LIMIT: usize = 200;
 /// each reason and each status would show with the other filters as they are.
 pub struct Listing<'a> {
     pub page: Vec<(&'a GroupRecord, Reason)>,
+    /// Where the next page starts, or `None` on the last page.
+    pub next_cursor: Option<String>,
     pub total: usize,
     pub reasons: HashMap<Reason, usize>,
     pub pending: usize,
@@ -194,14 +201,45 @@ pub fn list<'a>(
     }
     let total = kept.len();
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let page = kept.into_iter().skip(query.offset).take(limit).collect();
+    let start = match query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        Some(cursor) => kept
+            .iter()
+            .position(|(group, _)| first_member(group) > cursor)
+            .unwrap_or(kept.len()),
+        None => query.offset.min(kept.len()),
+    };
+    let page: Vec<(&GroupRecord, Reason)> = kept
+        .iter()
+        .skip(start)
+        .take(limit)
+        .map(|(group, reason)| (*group, *reason))
+        .collect();
+    // Only a full page followed by more groups needs a cursor; a short page is the end even when
+    // the scan inserts groups after it, since those sort after the ones already handed out.
+    let next_cursor = (page.len() == limit && start + page.len() < total)
+        .then(|| {
+            page.last()
+                .map(|(group, _)| first_member(group).to_string())
+        })
+        .flatten();
     Listing {
         page,
+        next_cursor,
         total,
         reasons,
         pending,
         handled,
     }
+}
+
+/// The sort key groups are ordered by: the lowest member id.
+fn first_member(group: &GroupRecord) -> &str {
+    group.members.first().map(String::as_str).unwrap_or("")
 }
 
 #[cfg(test)]
@@ -322,5 +360,107 @@ mod tests {
         assert_eq!(listing.page.len(), 2);
         assert_eq!(listing.reasons.get(&Reason::Pages), Some(&2));
         assert_eq!(listing.pending, 3);
+    }
+
+    #[test]
+    fn a_cursor_lands_after_the_last_group_and_never_repeats_it() {
+        let groups: Vec<GroupRecord> = (0..5)
+            .map(|i| GroupRecord {
+                members: vec![format!("a{i}"), format!("b{i}")],
+                ..group(vec![pair(1.0, 1.0)], false)
+            })
+            .collect();
+        let first = list(
+            &groups,
+            &HashMap::new(),
+            &HashMap::new(),
+            |g| g.members.join(","),
+            &ListQuery {
+                limit: Some(2),
+                ..ListQuery::default()
+            },
+        );
+        assert_eq!(first.page.len(), 2);
+        assert_eq!(first.next_cursor.as_deref(), Some("a1"));
+        let second = list(
+            &groups,
+            &HashMap::new(),
+            &HashMap::new(),
+            |g| g.members.join(","),
+            &ListQuery {
+                limit: Some(2),
+                cursor: first.next_cursor.clone(),
+                ..ListQuery::default()
+            },
+        );
+        assert_eq!(
+            second
+                .page
+                .iter()
+                .map(|(g, _)| g.members[0].as_str())
+                .collect::<Vec<_>>(),
+            vec!["a2", "a3"]
+        );
+        assert_eq!(second.next_cursor.as_deref(), Some("a3"));
+        let third = list(
+            &groups,
+            &HashMap::new(),
+            &HashMap::new(),
+            |g| g.members.join(","),
+            &ListQuery {
+                limit: Some(2),
+                cursor: second.next_cursor,
+                ..ListQuery::default()
+            },
+        );
+        assert_eq!(third.page.len(), 1);
+        assert_eq!(third.next_cursor, None);
+    }
+
+    #[test]
+    fn a_cursor_still_advances_when_the_group_it_names_was_rewritten() {
+        let groups: Vec<GroupRecord> = ["a2", "a3", "a4"]
+            .into_iter()
+            .map(|id| GroupRecord {
+                members: vec![id.into(), format!("{id}-b")],
+                ..group(vec![pair(1.0, 1.0)], false)
+            })
+            .collect();
+        // The cursor names "a1", which no longer exists after the scan replaced the table.
+        let listing = list(
+            &groups,
+            &HashMap::new(),
+            &HashMap::new(),
+            |g| g.members.join(","),
+            &ListQuery {
+                limit: Some(2),
+                cursor: Some("a1".into()),
+                ..ListQuery::default()
+            },
+        );
+        assert_eq!(listing.page.len(), 2);
+        assert_eq!(listing.page[0].0.members[0], "a2");
+    }
+
+    #[test]
+    fn a_cursor_past_the_end_yields_an_empty_page() {
+        let groups: Vec<GroupRecord> = (0..2)
+            .map(|i| GroupRecord {
+                members: vec![format!("a{i}"), format!("b{i}")],
+                ..group(vec![pair(1.0, 1.0)], false)
+            })
+            .collect();
+        let listing = list(
+            &groups,
+            &HashMap::new(),
+            &HashMap::new(),
+            |g| g.members.join(","),
+            &ListQuery {
+                cursor: Some("zz".into()),
+                ..ListQuery::default()
+            },
+        );
+        assert!(listing.page.is_empty());
+        assert_eq!(listing.next_cursor, None);
     }
 }

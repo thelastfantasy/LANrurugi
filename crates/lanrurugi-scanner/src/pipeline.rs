@@ -868,6 +868,7 @@ pub(crate) fn book_outline_toc(path: &Path) -> Vec<lanrurugi_core::entities::Toc
         .map(|item| lanrurugi_core::entities::TocEntry {
             page: item.page + 1,
             name: item.title.clone(),
+            anchor: None,
         })
         .collect();
     toc.sort_by_key(|t| t.page);

@@ -2,9 +2,10 @@ import type { TFunction } from "i18next"
 import type { MouseEvent } from "react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
+import { FaCircleInfo } from "react-icons/fa6"
 
 import type { ArchiveMetadata } from "@/api/types"
-import { Tooltip } from "@/components/common-ui/Display"
+import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
 import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { fullTitleOverlayStyle, useFullTitle } from "@/hooks/useFullTitle"
@@ -20,7 +21,7 @@ import { type MatchReasonMember,memberLabel, memberParts } from "./matchReason"
 import { TagLine } from "./TagLine"
 import type { ContextMenuTrigger } from "./types"
 
-const gap = { marginLeft: 2 }
+
 
 /** File format (e-books only) and status badges — new and read are mutually exclusive (a
  * Tankoubon can show both plus its own mark); read threshold is >85%. */
@@ -39,16 +40,14 @@ function StatusIcons({ archive }: { archive: ArchiveMetadata }) {
   const isBook = isBookExtension(archive.extension)
   if (!showNew && !showCrown && !isTank && !showPatch && !isBook && !damaged) return null
   return (
-    // Inline flow rather than flex: the row aligns this box by its first baseline, and the marks
-    // centre on the text's middle like any inline icon.
-    <div className="status-icons" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>
-      {damaged && <StatusIcon kind="damaged" title={t("library.damaged") ?? undefined} style={gap} />}
-      {isBook && <FormatBadge extension={archive.extension} style={gap} />}
-      {showNew && <StatusIcon kind="new" title={t("library.new") ?? undefined} style={gap} />}
-      {showCrown && <StatusIcon kind="read" title={t("common.read") ?? undefined} style={gap} />}
-      {isTank && <StatusIcon kind="tankoubon" title={t("library.tankoubon") ?? undefined} style={gap} />}
-      {showPatch && <StatusIcon kind="patch" title={t("library.hasAPagePatch") ?? undefined} style={gap} />}
-    </div>
+    <>
+      {damaged && <StatusIcon kind="damaged" title={t("library.damaged") ?? undefined} />}
+      {isBook && <FormatBadge extension={archive.extension} />}
+      {showNew && <StatusIcon kind="new" title={t("library.new") ?? undefined} />}
+      {showCrown && <StatusIcon kind="read" title={t("common.read") ?? undefined} />}
+      {isTank && <StatusIcon kind="tankoubon" title={t("library.tankoubon") ?? undefined} />}
+      {showPatch && <StatusIcon kind="patch" title={t("library.hasAPagePatch") ?? undefined} />}
+    </>
   )
 }
 
@@ -191,24 +190,31 @@ export function ArchiveCard({
         >
           {highlightText(archive.title, highlightQuery)}
         </Link>
-        <StatusIcons archive={archive} />
-        <UpdateBadge id={archive.arcid} />
+        {/* One flex row for every mark: they centre on each other instead of each finding its
+            own baseline inside the title line. */}
+        <span
+          className="status-icons"
+          style={{ display: "inline", whiteSpace: "nowrap", flexShrink: 0 }}
+        >
+          <StatusIcons archive={archive} />
+          <UpdateBadge id={archive.arcid} />
         {/* `openOnTap`: the icon sits inside the card link, whose pointer cursor it inherits, but is
             decorative itself — a tap can only mean "show me the reason". */}
         {archive.match_reason?.kind === "members" && (
-          <Tooltip openOnTap label={<MatchReason members={archive.match_reason.members} t={t} />}>
+          <Tooltip openOnTap wrapperStyle={{ display: "inline-block", verticalAlign: "middle", whiteSpace: "nowrap", lineHeight: 1 }} label={<MatchReason members={archive.match_reason.members} t={t} />}>
             <span
-              className="match-reason-icon"
+              className="match-reason-icon archive-mark"
               // Focusable so the tooltip is reachable without a mouse; the icon itself is
               // decorative and the text lives in the tooltip.
               tabIndex={0}
               role="img"
               aria-label={matchReasonText(archive.match_reason.members, t)}
             >
-              <i className="fa fa-circle-info" aria-hidden="true"></i>
+              <FaCircleInfo size="1em" aria-hidden="true" />
             </span>
           </Tooltip>
-        )}
+          )}
+        </span>
       </div>
       {/* A damaged file is greyed out: it is in the library but cannot be read (#291). */}
       <div
@@ -224,12 +230,7 @@ export function ArchiveCard({
           />
         )}
         <Link to={routes.reader(id)} title={archive.title} onClick={handleOpen}>
-          {!thumbLoaded && !thumbFailed && (
-            <>
-              <img style={{ position: "relative" }} src="/legacy/img/wait_warmly.jpg" alt="" />
-              <i className="fa fa-4x fa-cog fa-spin ttspinner" aria-hidden="true"></i>
-            </>
-          )}
+          {!thumbLoaded && !thumbFailed && <ImagePlaceholder className="image-placeholder--cover" />}
           <img
             src={thumbFailed ? "/legacy/img/noThumb.png" : thumbSrc}
             alt={archive.title}

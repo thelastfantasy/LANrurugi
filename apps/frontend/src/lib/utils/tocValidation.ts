@@ -20,9 +20,15 @@ export const TOC_IDENTIFIER_TABLE_OF_CONTENTS = "toc"
 
 const MAX_NUMBER: number = tocCodes.max_number
 
+/** Spellings grouped by the language they come from. All of them are matched regardless of the
+ *  interface language, so a Japanese chapter title is still recognised under a Chinese UI. */
+type Aliases = Partial<Record<string, string[]>>
+
+const flatten = (aliases: Aliases): string[] => Object.values(aliases).flatMap((words) => words ?? [])
+
 /** Unnumbered presets by code. */
 const PLAIN: Record<string, { key: string; aliases: string[] }> = Object.fromEntries(
-  tocCodes.plain.map(({ code, key, aliases }) => [code, { key, aliases }]),
+  tocCodes.plain.map(({ code, key, aliases }) => [code, { key, aliases: flatten(aliases) }]),
 )
 
 /** `第{n}章` as a pattern over a typed title: the number captured, spacing around it optional. */
@@ -35,11 +41,11 @@ function aliasPattern(alias: string): RegExp {
 export const NUMBERED_TOC_KINDS = Object.fromEntries(
   tocCodes.numbered.map(({ kind, prefix, key, aliases }) => [
     kind,
-    { prefix, key, patterns: aliases.map(aliasPattern) },
+    { prefix, key, patterns: flatten(aliases).map(aliasPattern) },
   ]),
 ) as Record<NumberedTocKind, { prefix: string; key: string; patterns: RegExp[] }>
 
-export type NumberedTocKind = "chapter" | "kakioroshi" | "omake"
+export type NumberedTocKind = "chapter" | "kakioroshi" | "omake" | "characters"
 
 export function numberedTocIdentifier(kind: NumberedTocKind, n: number): string {
   return `${NUMBERED_TOC_KINDS[kind].prefix}${n}`

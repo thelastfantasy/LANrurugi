@@ -1853,3 +1853,15 @@ div.gt.tag-manual:hover {
   background: #E9A53A;
   opacity: 0.22;
 }
+
+/* Duplicate-review cover placeholder, shown until the real thumbnail's bytes arrive. Theme-aware
+   by design: the shared `ImagePlaceholder` component renders this box wherever a cover, thumbnail
+   or page is still loading, and the sweeping highlight is the theme's own light/dark direction.
+   Appended (not edited into legacy rules) — legacy has no such state. */
+.image-placeholder {
+    background-color: #EFEAEA;
+}
+
+.image-placeholder-sheen {
+    background-image: linear-gradient(100deg, transparent 25%, rgba(0, 0, 0, 0.05) 50%, transparent 75%);
+}
