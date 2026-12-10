@@ -86,6 +86,7 @@ rust_xlsxwriter.workspace = true
 if-addrs = { workspace = true }
 
 [dev-dependencies]
+lanrurugi-anchoring = { workspace = true, features = ["test-pages"] }
 # Test-only. The `tests/gpu_worker_*.rs` integration tests drive a real `lanrurugi-gpu-worker`
 # subprocess, and that client forwards the worker's own stdout/stderr through `tracing` — so without
 # a subscriber installed in the test process, a worker refusal such as "no inpainting model loaded

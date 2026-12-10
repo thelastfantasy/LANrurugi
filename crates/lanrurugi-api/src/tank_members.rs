@@ -178,17 +178,17 @@ async fn page_inside_member(
     let old_id = old.as_str().to_string();
     let old_file = old_archive.file.clone();
     let old_blake3 = old_archive.blake3.clone();
-    let anchor = tokio::task::spawn_blocking(move || {
+    let (anchor, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
         let path = Path::new(&old_file);
         let pages = crate::page_relocate::new_pages(&store, &old_id, path, old_blake3.as_deref());
         let identity = crate::page_relocate::page_identity(&store, &old_id, path, &pages, local)?;
         let mut stored = HashMap::new();
         stored.insert(local, identity);
         let wanted = BTreeSet::from([local]);
-        crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored)
-            .0
-            .into_iter()
-            .next()
+        let (anchors, names) =
+            crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored);
+        let pictures = crate::page_relocate::neighbour_pictures(&store, &old_id, path, &wanted);
+        Some((anchors.into_iter().next()?, names, pictures))
     })
     .await
     .ok()
@@ -201,9 +201,10 @@ async fn page_inside_member(
     tokio::task::spawn_blocking(move || {
         let path = Path::new(&new_file);
         let pages = crate::page_relocate::new_pages(&store, &new_id, path, new_blake3.as_deref());
-        let placements = crate::page_relocate::relocate(
+        let placements = crate::page_relocate::relocate_with(
             std::slice::from_ref(&anchor),
-            None,
+            old_names.as_deref(),
+            &old_pictures,
             &pages,
             |wanted| crate::page_relocate::hash_new_pages(&store, &new_id, path, &pages, wanted),
             |wanted| crate::page_relocate::picture_new_pages(&store, &new_id, path, &pages, wanted),
@@ -727,6 +728,61 @@ mod tests {
             after.progress, 5,
             "the marker should follow 04.jpg to page 5"
         );
+    }
+
+    /// The tank's marker inside a member replaced by a re-encoded, renamed revision with the same
+    /// page count but one page inserted and one removed: neither the page number nor the name
+    /// knows where the page went, only its picture does.
+    #[tokio::test]
+    async fn a_replaced_members_marker_follows_its_picture() {
+        use lanrurugi_anchoring::test_pages as tp;
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, seeds: &[u64], scale: f32| {
+            let entries: Vec<(String, Vec<u8>)> = seeds
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let page = tp::scaled(&tp::page(*s), scale);
+                    (format!("{:04}.jpg", i + 1), tp::jpeg(&page, 85))
+                })
+                .collect();
+            let path = dir.path().join(name);
+            std::fs::write(&path, tp::zip(&entries)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let old_file = write("old.zip", &(1..=10).collect::<Vec<u64>>(), 1.0);
+        // 1 2 [X] 3 4 5 6 8 9 10: page 7 gone, so the count is still 10.
+        let new_file = write("new.zip", &[1, 2, 900, 3, 4, 5, 6, 8, 9, 10], 1.4);
+        let old_id = ArchiveId(format!("tank-pic-old-{}", uuid::Uuid::new_v4()));
+        let new_id = ArchiveId(format!("tank-pic-new-{}", uuid::Uuid::new_v4()));
+        let mut old = archive(old_id.as_str(), 10);
+        old.file = old_file;
+        let mut new = archive(new_id.as_str(), 10);
+        new.file = new_file;
+        state.repos.archives.create_or_replace(&old).await.unwrap();
+        state.repos.archives.create_or_replace(&new).await.unwrap();
+
+        let tank_id = TankId(format!("TANK_{}", uuid::Uuid::new_v4()));
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 5, &[&old]))
+            .await
+            .unwrap();
+
+        replace_member(&state, &old_id, &new_id).await;
+
+        let after = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        assert_eq!(
+            after.progress, 6,
+            "page 5's picture is page 6 of the new revision"
+        );
+        state.repos.groupings.delete(&tank_id).await.unwrap();
+        state.repos.archives.delete(&old_id).await.unwrap();
+        state.repos.archives.delete(&new_id).await.unwrap();
     }
 
     #[test]

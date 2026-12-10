@@ -4151,7 +4151,9 @@ dependencies = [
  "lanrurugi-imgcompare",
  "lanrurugi-scanner",
  "serde",
+ "tempfile",
  "tracing",
+ "zip 9.9.0",
 ]
 
 [[package]]

@@ -12,3 +12,12 @@ lanrurugi-imgcompare.workspace = true
 image.workspace = true
 serde.workspace = true
 tracing.workspace = true
+zip = { workspace = true, optional = true }
+
+[features]
+# Synthetic pages and their revisions, for other crates' relocation tests.
+test-pages = ["dep:zip"]
+
+[dev-dependencies]
+zip.workspace = true
+tempfile = "3"

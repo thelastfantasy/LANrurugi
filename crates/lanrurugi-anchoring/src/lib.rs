@@ -157,6 +157,17 @@ const PICTURE_MARGIN: u32 = 4;
 /// Added to the page-count difference to get how far from its old number a page's picture is
 /// looked for, allowing for a few pages reordered or swapped without changing the count.
 const PICTURE_SLACK: u32 = 5;
+/// A re-scan (other resolution, crop, paper) moves a page a few bits further than a re-encode:
+/// between [`PICTURE_MAX_DISTANCE`] and this, a match is taken only when it stands out on both
+/// sides — the bounds 034 measured for duplicate pages (`alignment::distinct_matches`).
+const DISTINCT_MAX_DISTANCE: u32 = lanrurugi_imgcompare::alignment::DISTINCT_MAX_DISTANCE;
+const DISTINCT_MARGIN: u32 = lanrurugi_imgcompare::alignment::DISTINCT_MARGIN;
+/// How many pages either side of a mark the old revision's pictures are kept for, so a stand-out
+/// match can be checked against the marked page's neighbours (the pages it could be confused with).
+pub const NEIGHBOURS: u32 = 8;
+/// A page at least this far from the mark's picture is another picture: the name and page-number
+/// tiers must not put the mark there. Same-page edits measured up to 13 bits; different pages 16+.
+const PICTURE_OTHER_PAGE: u32 = 16;
 
 /// How to find one old page again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +248,31 @@ impl RelocationReport {
 pub fn relocate<F, G>(
     anchors: &[PageAnchor],
     old_names: Option<&[String]>,
+    new_pages: &[NewPage],
+    hash: F,
+    picture: G,
+) -> HashMap<u32, Placement>
+where
+    F: FnOnce(&[u32]) -> HashMap<u32, PageHash>,
+    G: FnOnce(&[u32]) -> HashMap<u32, Picture>,
+{
+    relocate_with(
+        anchors,
+        old_names,
+        &HashMap::new(),
+        new_pages,
+        hash,
+        picture,
+    )
+}
+
+/// [`relocate`], given the old revision's pictures around the marks ([`neighbour_pictures`]):
+/// with them, a re-scanned page a little past [`PICTURE_MAX_DISTANCE`] can still be placed when it
+/// stands out against those neighbours too. Without them such a page is left to the later tiers.
+pub fn relocate_with<F, G>(
+    anchors: &[PageAnchor],
+    old_names: Option<&[String]>,
+    old_pictures: &HashMap<u32, Picture>,
     new_pages: &[NewPage],
     hash: F,
     picture: G,
@@ -329,12 +365,14 @@ where
             })
             .or_else(|| {
                 let phash = anchor.phash.as_ref()?;
-                picture_match(anchor, phash, picture_candidates, &pictures, new_pages).map(|page| {
-                    Placement {
+                picture_match(anchor, phash, picture_candidates, &pictures, new_pages)
+                    .or_else(|| {
+                        distinct_match(anchor, phash, picture_candidates, &pictures, old_pictures)
+                    })
+                    .map(|page| Placement {
                         page,
                         tier: Tier::Picture,
-                    }
-                })
+                    })
             })
             .or_else(|| {
                 let mut new_iter = new_pages.iter().map(|p| &p.name);
@@ -348,6 +386,7 @@ where
                         page: i as u32 + 1,
                         tier: Tier::Name,
                     })
+                    .filter(|p| !other_picture(anchor, p.page, &pictures))
             })
             .or_else(|| {
                 let old = old_names?;
@@ -358,6 +397,7 @@ where
                     page: anchor.page,
                     tier: Tier::Page,
                 })
+                .filter(|p| !other_picture(anchor, p.page, &pictures))
             });
         if let Some(placement) = placement {
             out.insert(anchor.page, placement);
@@ -395,6 +435,57 @@ fn picture_match(
         return None;
     }
     pick(anchor, &hits, new_pages)
+}
+
+/// Name and page number only guess: a page whose picture is known and clearly another one is not
+/// where the mark belongs (pages renamed by position after one was removed share a name with a
+/// different picture).
+fn other_picture(anchor: &PageAnchor, page: u32, pictures: &HashMap<u32, Picture>) -> bool {
+    let (Some(mark), Some(there)) = (anchor.phash.as_ref(), pictures.get(&page)) else {
+        return false;
+    };
+    mark.distance(there)
+        .is_some_and(|d| d >= PICTURE_OTHER_PAGE)
+}
+
+/// A match between [`PICTURE_MAX_DISTANCE`] and [`DISTINCT_MAX_DISTANCE`] that stands out both
+/// ways: the nearest new page by at least [`DISTINCT_MARGIN`], and nearer to the mark than to any of
+/// the marked page's old neighbours by the same margin. Without neighbours nothing is taken.
+fn distinct_match(
+    anchor: &PageAnchor,
+    phash: &Picture,
+    candidates: &[u32],
+    pictures: &HashMap<u32, Picture>,
+    old_pictures: &HashMap<u32, Picture>,
+) -> Option<u32> {
+    let mut distances: Vec<(u32, u32)> = candidates
+        .iter()
+        .filter_map(|page| Some((phash.distance(pictures.get(page)?)?, *page)))
+        .collect();
+    distances.sort_unstable();
+    let &(best, page) = distances.first()?;
+    if best <= PICTURE_MAX_DISTANCE || best > DISTINCT_MAX_DISTANCE {
+        return None;
+    }
+    if distances
+        .get(1)
+        .is_some_and(|(d, _)| d.saturating_sub(best) < DISTINCT_MARGIN)
+    {
+        return None;
+    }
+    let found = pictures.get(&page)?;
+    let neighbours: Vec<u32> = old_pictures
+        .iter()
+        .filter(|(n, _)| **n != anchor.page)
+        .filter_map(|(_, p)| p.distance(found))
+        .collect();
+    if neighbours.is_empty() {
+        return None;
+    }
+    neighbours
+        .iter()
+        .all(|d| d.saturating_sub(best) >= DISTINCT_MARGIN)
+        .then_some(page)
 }
 
 /// A page's [`Picture`] from its bytes; `None` when it can't be decoded. An animated GIF/WebP is
@@ -660,6 +751,45 @@ pub fn picture_new_pages(
         .collect()
 }
 
+/// The old revision's pictures within [`NEIGHBOURS`] pages of each marked page, for
+/// [`relocate_with`]. Read while the old file still exists (a carry-over runs after it is deleted);
+/// empty for a book or an unreadable file.
+pub fn neighbour_pictures(
+    store: &FingerprintStore,
+    id: &str,
+    path: &Path,
+    marked: &BTreeSet<u32>,
+) -> HashMap<u32, Picture> {
+    if lanrurugi_scanner::archive_format::is_book(path) {
+        return HashMap::new();
+    }
+    let Some(pages) = effective_pages(path, None) else {
+        return HashMap::new();
+    };
+    let last = pages.len() as u32;
+    let wanted: BTreeSet<u32> = marked
+        .iter()
+        .flat_map(|m| m.saturating_sub(NEIGHBOURS).max(1)..=(m + NEIGHBOURS).min(last))
+        .filter(|n| matches!(pages[*n as usize - 1], EffectivePage::Original(_)))
+        .collect();
+    let names: Vec<String> = wanted
+        .iter()
+        .map(|n| pages[*n as usize - 1].entry_name().to_string())
+        .collect();
+    let hashes = match store.ensure_phash(id, path, &names, picture_is_current, picture_text) {
+        Ok(hashes) => hashes,
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "could not picture-hash old pages around the marks");
+            return HashMap::new();
+        }
+    };
+    wanted
+        .into_iter()
+        .zip(names)
+        .filter_map(|(n, name)| Some((n, Picture::decode(hashes.get(&name)?)?)))
+        .collect()
+}
+
 /// The identity of a new page found by identical content: the old anchor's size and hashes under
 /// the new page's name, with nothing read from the archive.
 pub fn carried_identity(old: &PageAnchor, pages: &[NewPage], page: u32) -> Option<PageIdentity> {
@@ -722,6 +852,12 @@ fn from_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
 fn sha1_from_hex(raw: &str) -> Option<PageHash> {
     from_hex(raw)
 }
+
+#[cfg(any(test, feature = "test-pages"))]
+pub mod test_pages;
+
+#[cfg(test)]
+mod picture_e2e;
 
 #[cfg(test)]
 mod tests {
