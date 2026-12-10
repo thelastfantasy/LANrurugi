@@ -2103,5 +2103,8 @@
   "activity.actionType.library.reconcile": "核對書庫索引",
   "activity.actionType.library.upgrade_036": "遷移合併顯示名單",
   "activity.libraryReconcileSummary": "修復了 {{fixed}} 處索引不一致（補上 {{missing}}，刪除 {{extra}}），移除 {{dangling}} 個已不存在的單行本成員",
-  "activity.libraryUpgradeSummary": "{{hidden}} 本此前在預設搜尋中被藏起來的檔案已恢復顯示，舊名單備份為 {{file}}"
+  "activity.libraryUpgradeSummary": "{{hidden}} 本此前在預設搜尋中被藏起來的檔案已恢復顯示，舊名單備份為 {{file}}",
+  "autoUpdate.weekdayFormat": "ddd",
+  "autoUpdate.weeklySchedule": "每{{weekday}} {{at}}",
+  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）"
 }

@@ -4308,5 +4308,8 @@
   "activity.actionType.library.reconcile": "Check library indexes",
   "activity.actionType.library.upgrade_036": "Migrate grouped-search list",
   "activity.libraryReconcileSummary": "Fixed {{fixed}} index mismatches ({{missing}} added, {{extra}} removed); removed {{dangling}} tankoubon members that no longer exist",
-  "activity.libraryUpgradeSummary": "{{hidden}} archives the default search had been hiding are shown again; the old list was backed up to {{file}}"
+  "activity.libraryUpgradeSummary": "{{hidden}} archives the default search had been hiding are shown again; the old list was backed up to {{file}}",
+  "autoUpdate.weekdayFormat": "dddd",
+  "autoUpdate.weeklySchedule": "Every {{weekday}} {{at}}",
+  "autoUpdate.scheduleWithNext": "{{schedule}} (next {{date}})"
 }

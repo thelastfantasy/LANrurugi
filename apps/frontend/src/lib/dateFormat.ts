@@ -123,6 +123,15 @@ export function formatDateTimeWithWeekday(
 }
 
 /** The date alone, e.g. `2026/12/06`. */
+/** The weekday alone, in a dayjs format (`ddd` short, `dddd` long), in the Settings zone. */
+export function formatWeekday(
+  value: Instant,
+  format: "ddd" | "dddd",
+  { timeZone = displayTimeZone }: Pick<FormatOptions, "timeZone"> = {},
+): string {
+  return zoned(value, timeZone)?.format(format) ?? ""
+}
+
 export function formatDate(value: Instant, { timeZone = displayTimeZone }: Pick<FormatOptions, "timeZone"> = {}): string {
   return zoned(value, timeZone)?.format("L") ?? ""
 }
