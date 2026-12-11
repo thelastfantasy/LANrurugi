@@ -54,6 +54,7 @@ import { sortCategories } from "@/lib/utils/sortCategories"
 import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from "@/lib/utils/tocValidation"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
+import { TitleLockIcon } from "@/pages/Reader/TitleLockIcon"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
@@ -850,6 +851,7 @@ export function ArchiveOverviewOverlay({
             mode — see `.overview-archive-title` in `index.css`. */}
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
+          {archive.title_locked && <TitleLockIcon />}
         </div>
         {loggedIn && !isTank && (
           <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
@@ -1393,6 +1395,17 @@ export function ArchiveOverviewOverlay({
             )}
           </div>
 
+          {/* The edit page has always shown the summary; the overview skipped it, so checking what
+              a work says about itself meant leaving the reader. Above the tags, where it is read first. */}
+          {archive.summary && (
+            <div style={{ marginTop: 4, marginBottom: 18 }}>
+              <h2 style={{ marginTop: 8 }}>{t("reader.summary")}</h2>
+              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
+                {archive.summary}
+              </div>
+            </div>
+          )}
+
           <TagsTable
             tags={archive.tags}
             canEdit={loggedIn}
@@ -1401,16 +1414,6 @@ export function ArchiveOverviewOverlay({
             onAddTag={addTag}
           />
 
-          {/* The edit page has always shown the summary; the overview skipped it, so checking what
-              a work says about itself meant leaving the reader. */}
-          {archive.summary && (
-            <div style={{ marginTop: 12 }}>
-              <h2>{t("reader.summary")}</h2>
-              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
-                {archive.summary}
-              </div>
-            </div>
-          )}
           {loggedIn && (
             <div style={{ marginTop: 12, textAlign: "left" }}>
               <h2 style={{ textAlign: "center" }}>{t("origin.title")}</h2>

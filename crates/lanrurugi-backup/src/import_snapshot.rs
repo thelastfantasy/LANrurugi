@@ -232,6 +232,7 @@ mod tests {
             summary: None,
             thumbhash: None,
             filename: "original.zip".to_string(),
+            title_locked: false,
         });
         doc
     }

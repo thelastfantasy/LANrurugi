@@ -287,6 +287,10 @@ pub fn router() -> Router<AppState> {
             "/archives/{id}/isnew",
             put(set_new_flag).delete(clear_new_flag),
         )
+        .route(
+            "/archives/{id}/title-lock",
+            put(lock_title).delete(unlock_title),
+        )
         .route("/archives/{id}/progress/{page}", put(update_progress))
         .route("/archives/{id}/read-state", put(set_read_state))
         .route("/regen_thumbs", axum::routing::post(regen_thumbs))
@@ -2878,6 +2882,45 @@ async fn set_isnew(state: &AppState, id: &lanrurugi_core::ids::ArchiveId, isnew:
     }
 }
 
+async fn lock_title(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+) -> Response {
+    set_title_lock(&state, &id, true).await
+}
+
+async fn unlock_title(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+) -> Response {
+    set_title_lock(&state, &id, false).await
+}
+
+/// A locked title is left alone by every automatic source (metadata plugins, batch scraping, a
+/// download's or a share's metadata); editing it by hand still works.
+async fn set_title_lock(
+    state: &AppState,
+    id: &lanrurugi_core::ids::ArchiveId,
+    locked: bool,
+) -> Response {
+    let operation = if locked { "lock_title" } else { "unlock_title" };
+    match state
+        .lifecycle
+        .update_archive(id, |archive| archive.title_locked = locked)
+        .await
+    {
+        Ok(Some(_)) => axum::Json(json!({
+            "operation": operation,
+            "id": id,
+            "title_locked": locked,
+            "success": 1,
+        }))
+        .into_response(),
+        Ok(None) => not_found(operation, format!("{id} does not exist.")),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, operation, e.to_string()),
+    }
+}
+
 /// `?pages=` on `PUT /archives/{id}/progress/{page}`: the length of the page list the reader
 /// counted `page` in. Optional (legacy clients do not send it).
 #[derive(Debug, Default, serde::Deserialize)]
@@ -3210,6 +3253,9 @@ pub struct UpdateMetadataParams {
     tag_list: Option<String>,
     /// `manual_tags` as a JSON array of strings; wins over `manual_tags`.
     manual_tag_list: Option<String>,
+    /// `1`: the title was typed by a person, so a change to it also locks it against automatic
+    /// sources. The Edit page's save sends it; plugin results written back through here do not.
+    lock_title: Option<String>,
 }
 
 /// One of the `*_list` parameters: a JSON array of strings, or an error message naming it.
@@ -3236,7 +3282,9 @@ async fn update_archive_metadata(
         manual_tags,
         tag_list,
         manual_tag_list,
+        lock_title,
     } = params;
+    let lock_title = lock_title.as_deref() == Some("1");
     // Both shapes become one list per field: a `*_list` as given, else the comma string split.
     let split = |raw: Option<String>| {
         raw.map(|raw| {
@@ -3276,6 +3324,9 @@ async fn update_archive_metadata(
                 archive.summary.clone(),
             ));
             if let Some(title) = title.filter(|t| !t.is_empty()) {
+                if lock_title && archive.title != title {
+                    archive.title_locked = true;
+                }
                 archive.title = title;
             }
             if let Some(tags) = &tags {
@@ -5978,6 +6029,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,

@@ -110,7 +110,8 @@ export function useBatchActions(
   const replaceTitles = settings.data?.replacetitles ?? true
 
   /** Runs one plugin on one archive and writes its answer straight back (a batch has no review
-   *  step, unlike the Edit page's staging-then-Save flow). Tags are merged, never replaced. */
+   *  step, unlike the Edit page's staging-then-Save flow). Tags are merged, never replaced; a
+   *  locked title is left as it is. */
   async function runPluginOn(id: string, plugin: string, arg = ""): Promise<boolean> {
     const result = await sendJson<{
       success: number
@@ -120,6 +121,7 @@ export function useBatchActions(
     const { tags: newTags, title, summary } = result.data
     if (newTags || (title && replaceTitles) || summary) {
       const archive = await fetchArchive(id)
+      const newTitle = title && replaceTitles && !archive.title_locked ? title : undefined
       const mergedTags = newTags
         ? Array.from(
             new Set([...archive.tags.split(","), ...newTags.split(",")].map((tg) => tg.trim()).filter(Boolean)),
@@ -128,7 +130,7 @@ export function useBatchActions(
       await fetch(
         `/api/archives/${id}/metadata?${new URLSearchParams({
           ...(mergedTags !== undefined && { tags: mergedTags }),
-          ...(title && replaceTitles && { title }),
+          ...(newTitle && { title: newTitle }),
           ...(summary && { summary }),
         })}`,
         { method: "PUT" },

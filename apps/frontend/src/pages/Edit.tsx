@@ -8,6 +8,7 @@ import {
   useDeleteArchive,
   usePlugins,
   useSettings,
+  useSetTitleLock,
   useStats,
   useUpdateArchiveMetadata,
 } from "@/api/hooks"
@@ -73,11 +74,15 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const settings = useSettings()
   const stats = useStats(2)
   const updateMetadata = useUpdateArchiveMetadata(archiveId)
+  const setTitleLock = useSetTitleLock(archiveId)
   const deleteArchive = useDeleteArchive()
 
   useDocumentTitle(t("edit.editing1").replace("%1", archive.title))
   const shortcuts = useEditShortcuts(() => void handleSave())
   const [title, setTitle] = useState(archive.title)
+  const [titleLocked, setTitleLocked] = useState(archive.title_locked ?? false)
+  // The title as last saved, so a save can tell whether the person changed it.
+  const [savedTitle, setSavedTitle] = useState(archive.title)
   const [summary, setSummary] = useState(archive.summary ?? "")
   const [tags, setTags] = useState(archive.tags)
   // Which tags a person typed (`manual_tags` on the record) — everything else is plugin output, so
@@ -96,8 +101,24 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
 
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
+  /** Saves what the form holds. A title the person changed is locked in the same write, so a later
+   *  scrape cannot overwrite it; returns whether the title is locked afterwards. */
+  async function saveTyped(withManualTags = true): Promise<boolean> {
+    const changed = title !== savedTitle
+    await updateMetadata.mutateAsync({
+      title,
+      summary,
+      tags,
+      ...(withManualTags && { manual_tags: manualTags }),
+      lock_title: "1",
+    })
+    setSavedTitle(title)
+    if (changed && !titleLocked) setTitleLocked(true)
+    return titleLocked || changed
+  }
+
   async function handleSave() {
-    await updateMetadata.mutateAsync({ title, summary, tags, manual_tags: manualTags })
+    await saveTyped()
     toast({ heading: t("edit.metadataSaved") ?? undefined, icon: "success" })
   }
 
@@ -175,7 +196,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
     }
     setPluginRunning(true)
     try {
-      await updateMetadata.mutateAsync({ title, summary, tags })
+      await saveTyped(false)
       const result = await sendJson<{
         successes: number
         failures: number
@@ -190,6 +211,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         `/plugins/auto?id=${encodeURIComponent(archiveId)}${overwriteAutoOnly ? "&replace_auto=1" : ""}`,
       )
       setTitle(result.title)
+      setSavedTitle(result.title)
       setSummary(result.summary)
       setTags(result.tags)
       setManualTags(result.manual_tags)
@@ -220,7 +242,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
     if (!plugin) return
     setPluginRunning(true)
     try {
-      await updateMetadata.mutateAsync({ title, summary, tags, manual_tags: manualTags })
+      const locked = await saveTyped()
       const response = await fetch(
         `/api/plugins/use?plugin=${encodeURIComponent(plugin)}&id=${encodeURIComponent(archiveId)}&arg=${encodeURIComponent(arg)}`,
         { method: "POST" },
@@ -236,7 +258,9 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         let nextSummary = summary
         let nextTags = tags
         let nextManual = manualTags
-        if (result.title && (settings.data?.replacetitles ?? true)) {
+        if (result.title && locked && result.title !== title) {
+          toast({ heading: t("edit.titleLockedKept") ?? undefined, icon: "info" })
+        } else if (result.title && (settings.data?.replacetitles ?? true)) {
           nextTitle = result.title
           setTitle(nextTitle)
           toast({ heading: t("edit.archiveTitleChangedTo") ?? undefined, text: result.title, icon: "info" })
@@ -293,6 +317,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
             tags: nextTags,
             manual_tags: nextManual,
           })
+          setSavedTitle(nextTitle)
         }
       } else {
         toast({ text: data.error ?? t("edit.unknownError") ?? undefined, icon: "error" })
@@ -325,15 +350,37 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
 
           <div className="edit-row edit-row-center">
             <span>{t("edit.title")}</span>
-            <input
-              id="title"
-              className="stdinput"
-              type="text"
-              style={{ width: "100%", maxWidth: "none" }}
-              maxLength={255}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <input
+                id="title"
+                className={titleLocked ? "stdinput title-locked" : "stdinput"}
+                type="text"
+                style={{ width: "100%", maxWidth: "none" }}
+                maxLength={255}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+              {/* Locked: plugins and batch scraping leave the title alone; typing here still works. */}
+              <button
+                type="button"
+                className="stdbtn"
+                style={{ minWidth: 0, width: "auto", padding: "0 10px", flexShrink: 0 }}
+                aria-pressed={titleLocked}
+                title={(titleLocked ? t("edit.titleLockedHint") : t("edit.titleUnlockedHint")) ?? undefined}
+                disabled={setTitleLock.isPending}
+                onClick={async () => {
+                  const next = !titleLocked
+                  try {
+                    await setTitleLock.mutateAsync(next)
+                    setTitleLocked(next)
+                  } catch (e) {
+                    toast({ text: String(e), icon: "error" })
+                  }
+                }}
+              >
+                <i className={`fa ${titleLocked ? "fa-lock" : "fa-lock-open"}`} />
+              </button>
+            </div>
           </div>
 
           <div className="edit-row">

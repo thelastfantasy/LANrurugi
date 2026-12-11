@@ -3625,6 +3625,7 @@ mod tests {
             summary: None,
             thumbhash: None,
             filename: format!("{id}.zip"),
+            title_locked: false,
         }
     }
 

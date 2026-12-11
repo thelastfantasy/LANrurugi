@@ -574,6 +574,20 @@ export function fetchAllSearchResults(options: Omit<SearchOptions, "start" | "en
   return fetchJson<SearchResponse>(`/search?${searchParams({ ...options, start: -1 }).toString()}`)
 }
 
+/** Locks or unlocks an archive's title against automatic sources. */
+export function useSetTitleLock(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (locked: boolean) =>
+      sendJson<{ title_locked: boolean }>(locked ? "PUT" : "DELETE", `/archives/${id}/title-lock`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["archive", id] })
+      queryClient.invalidateQueries({ queryKey: ["archives"] })
+      queryClient.invalidateQueries({ queryKey: ["search"] })
+    },
+  })
+}
+
 export function useUpdateArchiveMetadata(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -583,6 +597,8 @@ export function useUpdateArchiveMetadata(id: string) {
       tags?: string
       /** Which tags a person typed; omitted keeps the stored marks wherever the tag still exists. */
       manual_tags?: string
+      /** `"1"`: the title was typed by a person, so changing it also locks it. */
+      lock_title?: "1"
     }) => {
       const query = new URLSearchParams(
         Object.entries(fields).filter(([, v]) => v !== undefined) as [string, string][],

@@ -165,6 +165,7 @@ fn synthetic_archive(index: usize, templates: &[SeriesTemplate]) -> Archive {
         replaced_at: None,
         corrupted_pages: Vec::new(),
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
