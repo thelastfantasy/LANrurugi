@@ -15,6 +15,7 @@ import type {
   SourceRemovalPolicy,
   SubscriptionBody,
   SubscriptionSource,
+  WithdrawnPolicy,
 } from "@/api/types"
 import { NumberInput, RadioGroup, RadioItem, Switch } from "@/components/common-ui/Form"
 import { TagInput } from "@/components/Form"
@@ -420,6 +421,18 @@ export function SubscriptionForm({
       <p className="sub-form-hint">
         {t("subscriptions.removalNeverDeletes")}
       </p>
+
+      <p className="sub-form-section">{t("subscriptions.whenWithdrawn")}</p>
+      <RadioGroup
+        value={draft.on_withdrawn}
+        onValueChange={(v) => setDraft({ ...draft, on_withdrawn: v as WithdrawnPolicy })}
+        name={`subscription-on-withdrawn-${subscriptionId ?? "new"}`}
+        style={CHOICES_STYLE}
+      >
+        <RadioItem value="download">{t("subscriptions.withdrawnDownload")}</RadioItem>
+        <RadioItem value="skip">{t("subscriptions.withdrawnSkip")}</RadioItem>
+      </RadioGroup>
+      <p className="sub-form-hint">{t("subscriptions.withdrawnHint")}</p>
 
       <p className="sub-form-section">{t("subscriptions.metadataHandling")}</p>
       <div className="sub-form-grid">

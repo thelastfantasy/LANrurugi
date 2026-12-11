@@ -444,6 +444,7 @@ mod tests {
             uploader: None,
             pages: None,
             size: None,
+            withdrawn: false,
         }
     }
 

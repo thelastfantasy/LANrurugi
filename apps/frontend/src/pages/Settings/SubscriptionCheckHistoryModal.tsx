@@ -12,7 +12,7 @@ import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 
 import { CandidateTitleLink } from "./CandidateTitleLink"
-import { tooSoonText } from "./subscriptionVerdicts"
+import { rejectedText, tooSoonText } from "./subscriptionVerdicts"
 
 /** Which band a candidate falls into — the same three the preview and the cross-subscription
  *  history use, so a verdict reads the same wherever it appears. */
@@ -57,7 +57,7 @@ function Verdict({ record }: { record: CandidateRecord }) {
       )
     case "rejected":
       return (
-        <span style={{ opacity: 0.8 }}>{t("subscriptions.verdictRejected", { rule: v.rule })}</span>
+        <span style={{ opacity: 0.8 }}>{rejectedText(t, v.rule)}</span>
       )
     case "already_held":
       return <span style={{ opacity: 0.8 }}>{t("subscriptions.verdictAlreadyHeld")}</span>

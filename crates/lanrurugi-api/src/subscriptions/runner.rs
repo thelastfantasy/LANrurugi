@@ -15,8 +15,9 @@ use std::sync::Arc;
 
 use lanrurugi_plugin::protocol::{DiscoveredCandidate, DiscoveryResult, DiscoveryStop};
 use lanrurugi_storage::subscriptions::{
-    CandidateRecord, CandidateVerdict, CheckCycle, CycleOutcome, ScanWindow, Subscription,
-    CYCLE_HISTORY_LIMIT, MAX_SCAN_CANDIDATES, MAX_SCAN_PAGES, SCAN_CACHE_RUN,
+    CandidateRecord, CandidateVerdict, CheckCycle, CycleOutcome, PendingReason, ScanWindow,
+    Subscription, WithdrawnPolicy, CYCLE_HISTORY_LIMIT, MAX_SCAN_CANDIDATES, MAX_SCAN_PAGES,
+    SCAN_CACHE_RUN,
 };
 
 use super::matcher;
@@ -38,6 +39,11 @@ pub struct CycleDecision {
     /// Sources that had been rejected earlier and are now handled (or held) — their reconsideration
     /// record is done with.
     pub reconsidered: Vec<String>,
+    /// Sources still waiting out a rule, to re-read on later checks even if they leave the listing.
+    /// Empty for a non-authoritative cycle.
+    pub to_mark_pending: Vec<String>,
+    /// Sources decided this cycle, which stop waiting. Empty for a non-authoritative cycle.
+    pub no_longer_pending: Vec<String>,
 }
 
 /// Context the decision needs from the outside world, gathered before deciding so the decision
@@ -147,6 +153,8 @@ pub fn decide(
             to_mark_seen: Vec::new(),
             to_mark_rejected: Vec::new(),
             reconsidered: Vec::new(),
+            to_mark_pending: Vec::new(),
+            no_longer_pending: Vec::new(),
         };
     }
 
@@ -157,6 +165,8 @@ pub fn decide(
 
     let mut to_mark_rejected = Vec::new();
     let mut reconsidered = Vec::new();
+    let mut to_mark_pending = Vec::new();
+    let mut no_longer_pending = Vec::new();
 
     for candidate in candidates {
         let source = candidate.source.clone();
@@ -218,13 +228,19 @@ pub fn decide(
             CandidateVerdict::AlreadySeen
         } else {
             let categories = (ctx.categories_for)(&source);
-            match matcher::evaluate_outcome(
-                candidate,
-                &subscription.filters,
-                &categories,
-                ctx.now,
-                ctx.fold,
-            ) {
+            let outcome =
+                if candidate.withdrawn && subscription.on_withdrawn == WithdrawnPolicy::Skip {
+                    matcher::Outcome::Rejected(matcher::RejectionRule::Withdrawn)
+                } else {
+                    matcher::evaluate_outcome(
+                        candidate,
+                        &subscription.filters,
+                        &categories,
+                        ctx.now,
+                        ctx.fold,
+                    )
+                };
+            match outcome {
                 matcher::Outcome::Rejected(rule) if !rule_can_change(&rule) => {
                     // Rejected by a field that does not change (category, uploader): asking again
                     // would always get the same answer, so it is settled rather than reconsiderable.
@@ -273,6 +289,25 @@ pub fn decide(
         // Recorded as seen only once a verdict is final. A work still inside its waiting period is
         // deliberately left out: marking it seen would make the wait permanent, since a seen work is
         // never reconsidered.
+        // Followed after it leaves the listing only while it waits on its publication time alone;
+        // one that waits on anything else, or would fail another rule once old enough, is not.
+        match &verdict {
+            CandidateVerdict::TooSoon {
+                reason: Some(PendingReason::Age { .. }),
+            } if matcher::waits_only_on_age(
+                candidate,
+                &subscription.filters,
+                &(ctx.categories_for)(&source),
+                ctx.now,
+                ctx.fold,
+            ) =>
+            {
+                to_mark_pending.push(source.clone())
+            }
+            // Not a decision: the work was only outside this scan's window.
+            CandidateVerdict::OutOfWindow => {}
+            _ => no_longer_pending.push(source.clone()),
+        }
         if !matches!(verdict, CandidateVerdict::TooSoon { .. }) {
             seen_candidates.push(source.clone());
         }
@@ -313,6 +348,11 @@ pub fn decide(
     } else {
         (Vec::new(), Vec::new())
     };
+    let (to_mark_pending, no_longer_pending) = if authoritative {
+        (to_mark_pending, no_longer_pending)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     CycleDecision {
         outcome,
@@ -321,6 +361,8 @@ pub fn decide(
         to_mark_seen,
         to_mark_rejected,
         reconsidered,
+        to_mark_pending,
+        no_longer_pending,
     }
 }
 
@@ -332,7 +374,7 @@ pub fn decide(
 fn rule_can_change(rule: &matcher::RejectionRule) -> bool {
     use matcher::RejectionRule::*;
     match rule {
-        ExcludedCategory(_) => false,
+        ExcludedCategory(_) | Withdrawn => false,
         FieldRule(field) => !matches!(field.as_str(), "category" | "uploader"),
         MissingRequiredTag(_) | ExcludedTag(_) | BelowMinimumRating | FieldUnavailable(_) => true,
     }
@@ -942,6 +984,11 @@ pub async fn run_check(state: &AppState, subscription_id: &str, trigger: CheckTr
         .rejected_all(subscription_id)
         .await
         .unwrap_or_default();
+    let pending = state
+        .subscriptions
+        .pending_all(subscription_id)
+        .await
+        .unwrap_or_default();
     // The library's stored revision chains, read in one round trip: every "is this candidate an
     // older revision of something we hold?" below is then answered without touching the network.
     let chains = stored_revision_chains(state).await;
@@ -1010,9 +1057,13 @@ pub async fn run_check(state: &AppState, subscription_id: &str, trigger: CheckTr
     let mut result = outcome.result;
 
     // Reconsiderable works the listing did not show — out of the window now, or past where the scan
-    // stopped — are read directly, so a rating that rose is still noticed.
+    // stopped — are read directly, so a rating that rose is still noticed. So are works still waiting
+    // out a rule: one withdrawn from the source, or edited out of the search, is still decided once
+    // its wait is over.
     let refreshed = if result.error.is_none() && can_refresh {
-        refresh_unlisted(state, &subscription, &base_args, &reconsider, &mut result).await
+        let mut wanted = reconsider.clone();
+        wanted.extend(pending.iter().filter(|p| !reconsider.contains(p)).cloned());
+        refresh_unlisted(state, &subscription, &base_args, &wanted, &mut result).await
     } else {
         Vec::new()
     };
@@ -1266,6 +1317,26 @@ pub async fn run_check(state: &AppState, subscription_id: &str, trigger: CheckTr
             .await
         {
             tracing::warn!(%subscription_id, error = %e, "could not clear reconsidered works");
+        }
+        let decided: Vec<String> = decision
+            .no_longer_pending
+            .iter()
+            .filter(|s| pending.contains(s))
+            .cloned()
+            .collect();
+        if let Err(e) = state
+            .subscriptions
+            .forget_pending(subscription_id, &decided)
+            .await
+        {
+            tracing::warn!(%subscription_id, error = %e, "could not clear decided waiting works");
+        }
+        if let Err(e) = state
+            .subscriptions
+            .mark_pending(subscription_id, &decision.to_mark_pending)
+            .await
+        {
+            tracing::warn!(%subscription_id, error = %e, "could not record waiting works");
         }
     }
     if decision.outcome.is_authoritative() && !decision.to_mark_seen.is_empty() {
@@ -1743,14 +1814,30 @@ async fn sweep_deleted(state: &AppState) {
 }
 
 /// Drops rejections past `RECONSIDER_DAYS` from each subscription's reconsiderable set. They stay
-/// seen, so nothing is re-offered; they just stop being refreshed every check.
+/// seen, so nothing is re-offered; they just stop being refreshed every check. Likewise waiting works
+/// past `PENDING_DAYS` that never came back.
 async fn sweep_rejected(state: &AppState) {
     let cutoff_ms =
         now_epoch_ms() - lanrurugi_storage::subscriptions::RECONSIDER_DAYS * 24 * 60 * 60 * 1000;
+    let pending_cutoff_ms =
+        now_epoch_ms() - lanrurugi_storage::subscriptions::PENDING_DAYS * 24 * 60 * 60 * 1000;
     let Ok(subscriptions) = state.subscriptions.list_all().await else {
         return;
     };
     for subscription in subscriptions {
+        match state
+            .subscriptions
+            .prune_pending_before(&subscription.id, pending_cutoff_ms)
+            .await
+        {
+            Ok(0) => {}
+            Ok(removed) => {
+                tracing::info!(subscription_id = %subscription.id, removed, "stopped re-reading works that never came back")
+            }
+            Err(e) => {
+                tracing::warn!(subscription_id = %subscription.id, error = %e, "could not sweep waiting works")
+            }
+        }
         match state
             .subscriptions
             .prune_rejected_before(&subscription.id, cutoff_ms)
@@ -1790,6 +1877,7 @@ mod tests {
             settings_changed_at: None,
             on_source_changed: Default::default(),
             on_source_removed: Default::default(),
+            on_withdrawn: Default::default(),
             state: SubscriptionState::Enabled,
             last_checked_at: None,
             created_at: 0,
@@ -1807,6 +1895,7 @@ mod tests {
             uploader: None,
             pages: None,
             size: None,
+            withdrawn: false,
         }
     }
 
@@ -1889,6 +1978,97 @@ mod tests {
             vec!["a".to_string()],
             "still actionable, just not yet spent"
         );
+    }
+
+    /// Only a work that waits on its publication time alone is followed after it leaves the listing.
+    /// One that would fail another rule once old enough, or waits on a field the source never sent,
+    /// is not; a work decided this cycle stops being followed.
+    #[test]
+    fn only_a_work_waiting_on_age_alone_is_followed() {
+        use lanrurugi_storage::subscriptions::{Condition, FieldOperator, FieldRule, RuleValue};
+        let rule = |field: &str, operator, value| {
+            Condition::Rule(FieldRule {
+                field: field.into(),
+                operator,
+                value,
+            })
+        };
+        // Older than a day, and tagged `x`.
+        let filters = Filters {
+            condition: Some(Condition::All {
+                children: vec![
+                    rule(
+                        "posted_at",
+                        FieldOperator::OlderThan,
+                        RuleValue::Number(86_400.0),
+                    ),
+                    rule(
+                        "tags",
+                        FieldOperator::IncludesAll,
+                        RuleValue::List(vec!["x".into()]),
+                    ),
+                ],
+            }),
+            ..Filters::default()
+        };
+        let an_hour_ago = (4_000_000_000i64 - 3_600).to_string();
+        let mut qualifies = cand("qualifies", &["x"]);
+        qualifies.posted_at = Some(an_hour_ago.clone());
+        let mut untagged = cand("untagged", &["y"]);
+        untagged.posted_at = Some(an_hour_ago);
+        let undated = cand("undated", &["x"]);
+        let mut old_enough = cand("old_enough", &["x"]);
+        old_enough.posted_at = Some("1000".into());
+        let d = decide(
+            &sub(true, filters),
+            &result(vec![qualifies, untagged, undated, old_enough], false),
+            &ctx(&[], &[], &[], NO_CATS),
+        );
+        assert!(matches!(
+            d.records[1].verdict,
+            CandidateVerdict::TooSoon { .. }
+        ));
+        assert_eq!(d.to_mark_pending, vec!["qualifies".to_string()]);
+        assert_eq!(
+            d.no_longer_pending,
+            vec![
+                "untagged".to_string(),
+                "undated".to_string(),
+                "old_enough".to_string()
+            ]
+        );
+    }
+
+    /// A withdrawn work is downloaded by default and settled as not downloaded when the subscription
+    /// skips withdrawn works — a final verdict, not one to reconsider.
+    #[test]
+    fn a_withdrawn_work_follows_the_subscription_setting() {
+        let mut gone = cand("gone", &[]);
+        gone.withdrawn = true;
+        let by_default = decide(
+            &sub(true, Filters::default()),
+            &result(vec![gone.clone()], false),
+            &ctx(&[], &[], &[], NO_CATS),
+        );
+        assert_eq!(by_default.records[0].verdict, CandidateVerdict::Queued);
+
+        let mut skipping = sub(true, Filters::default());
+        skipping.on_withdrawn = WithdrawnPolicy::Skip;
+        let d = decide(
+            &skipping,
+            &result(vec![gone], false),
+            &ctx(&[], &[], &[], NO_CATS),
+        );
+        assert_eq!(
+            d.records[0].verdict,
+            CandidateVerdict::Rejected {
+                rule: "withdrawn".into()
+            }
+        );
+        assert!(d.actionable.is_empty());
+        assert!(d.to_mark_rejected.is_empty(), "settled, not reconsiderable");
+        assert_eq!(d.to_mark_seen, vec!["gone".to_string()]);
+        assert_eq!(d.no_longer_pending, vec!["gone".to_string()]);
     }
 
     /// A manual check of a subscription that is not enabled never queues a download, even with
