@@ -2156,7 +2156,7 @@
   "subscriptions.whenWithdrawn": "当符合条件的作品在来源中消失（如 E-Hentai 的 expunged）时：",
   "subscriptions.withdrawnDownload": "照常下载",
   "subscriptions.withdrawnSkip": "不下载",
-  "subscriptions.withdrawnHint": "只差发布时间的作品，即使之后从搜索结果中消失，等待时间过了也会按它消失前最后一次看到的信息判断条件；条件满足时，按这里的设置下载或不下载。作品可能因版权原因被下架（如 Irodori 的作品）、重复上传、出了新版本等各种原因从来源消失。",
+  "subscriptions.withdrawnHint": "只差发布时间的作品，即使之后从搜索结果中消失，等待时间过了也会按它消失前最后一次看到的信息判断条件；条件满足时，按这里的设置下载或不下载。作品可能因版权原因被下架、重复上传、出了新版本等各种原因从来源消失。",
   "subscriptions.verdictWithdrawn": "已在来源中消失，按设置不下载",
   "subscriptions.create": "创建订阅",
   "subscriptions.created": "订阅已创建",

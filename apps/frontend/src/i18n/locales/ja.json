@@ -1701,7 +1701,7 @@
   "subscriptions.whenWithdrawn": "条件に合う作品がソースから消えた（E-Hentai の expunged など）とき：",
   "subscriptions.withdrawnDownload": "そのままダウンロードする",
   "subscriptions.withdrawnSkip": "ダウンロードしない",
-  "subscriptions.withdrawnHint": "公開時間だけを待っていた作品は、その後検索結果から消えても、待ち時間が過ぎたら消える前に最後に見た情報で条件を判断し、満たしていればここの設定どおりにダウンロードするかどうかを決めます。作品は著作権による削除（Irodori の作品など）、重複投稿、新しい版の公開など、さまざまな理由でソースから消えます。",
+  "subscriptions.withdrawnHint": "公開時間だけを待っていた作品は、その後検索結果から消えても、待ち時間が過ぎたら消える前に最後に見た情報で条件を判断し、満たしていればここの設定どおりにダウンロードするかどうかを決めます。作品は著作権による削除、重複投稿、新しい版の公開など、さまざまな理由でソースから消えます。",
   "subscriptions.verdictWithdrawn": "ソースから消えたため、設定によりダウンロードしません",
   "subscriptions.create": "購読を作成",
   "subscriptions.created": "購読を作成しました",
