@@ -642,6 +642,12 @@ impl ArchiveRepository {
         let Some(raw) = raw.filter(|raw| legacy_toc(raw)) else {
             return Ok(false);
         };
+        // An object this cannot read is left as stored rather than written back as no chapters: the
+        // runtime then logs it on every read, and the pre-upgrade backup still holds it.
+        if serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).is_err() {
+            tracing::error!(archive = %id, "ToC array: unreadable chapter object left as stored");
+            return Ok(false);
+        }
         let entries = serde_json::to_string(&toc_from_legacy_json(&raw)).map_err(|source| {
             RepositoryError::Json {
                 key: id.to_string(),
@@ -649,8 +655,16 @@ impl ArchiveRepository {
                 source,
             }
         })?;
-        let _: () = conn.hset(id.as_str(), "toc", entries).await?;
-        Ok(true)
+        // Only into a record that still exists: a bare `HSET` would recreate a deleted archive as
+        // a hash holding nothing but `toc`.
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'toc', ARGV[1]) return 1 end return 0";
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(id.as_str())
+            .arg(entries)
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(written == 1)
     }
 
     pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
@@ -1987,6 +2001,45 @@ mod tests {
             converted.iter().map(|e| e.page).collect::<Vec<_>>(),
             [3, 10]
         );
+    }
+
+    #[tokio::test]
+    async fn converting_a_legacy_toc_neither_clears_nor_recreates() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ArchiveRepository::new(pool.clone());
+        let mut conn = pool.get().await.unwrap();
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = |tag: &str| ArchiveId(format!("{:0>40}", format!("{n}{tag}")));
+
+        let good = id("a");
+        let _: () = conn
+            .hset(good.as_str(), "toc", r#"{"3":"c1"}"#)
+            .await
+            .unwrap();
+        assert!(repo.convert_legacy_toc(&good).await.unwrap());
+        let stored: String = conn.hget(good.as_str(), "toc").await.unwrap();
+        assert_eq!(toc_from_stored(&good, &stored).len(), 1);
+
+        // Not `{page: name}` strings: left as stored, not written back as no chapters.
+        let odd = id("b");
+        let _: () = conn.hset(odd.as_str(), "toc", r#"{"3":5}"#).await.unwrap();
+        assert!(!repo.convert_legacy_toc(&odd).await.unwrap());
+        let stored: String = conn.hget(odd.as_str(), "toc").await.unwrap();
+        assert_eq!(stored, r#"{"3":5}"#);
+
+        // A record that is gone stays gone.
+        let gone = id("c");
+        assert!(!repo.convert_legacy_toc(&gone).await.unwrap());
+        let exists: bool = conn.exists(gone.as_str()).await.unwrap();
+        assert!(!exists);
+
+        let _: () = conn.del(&[good.as_str(), odd.as_str()]).await.unwrap();
     }
 
     #[test]

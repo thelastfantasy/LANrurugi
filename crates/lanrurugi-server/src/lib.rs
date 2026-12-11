@@ -6,6 +6,7 @@ pub mod install_layout;
 pub mod listen;
 pub mod mounts;
 mod page_title;
+pub mod pre_upgrade;
 pub mod telemetry;
 pub mod upgrade_033;
 pub mod upgrade_036;

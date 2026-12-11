@@ -38,8 +38,30 @@ if [ -n "$DATA_DIR" ]; then
   export LANRURUGI_THUMB_DIR LANRURUGI_CACHE_DIR LANRURUGI_LOG_DIRECTORY LANRURUGI_TEMP_DIR \
     LANRURUGI_ACTIVITY_DIR
 fi
+# Without DATA_DIR the activity archive defaults to `<thumb>/activity`; with it, `$DATA_DIR/activity`.
+# A deployment that moved its thumbnail directory into the volume brought the archive along at the
+# old spot: move it once, inside the same volume, so earlier activity stays visible.
+if [ -n "$DATA_DIR" ] && [ ! -e "$DATA_DIR/activity" ] && [ -d "$DATA_DIR/thumb/activity" ]; then
+  mv "$DATA_DIR/thumb/activity" "$DATA_DIR/activity" \
+    && echo "Moved the activity archive from $DATA_DIR/thumb/activity to $DATA_DIR/activity"
+fi
 REDIS_DIR="${LANRURUGI_DATABASE_DIR:-${DATA_DIR:+$DATA_DIR/database}}"
 REDIS_DIR="${REDIS_DIR:-/home/koyomi/lanrurugi/database}"
+
+# Switching an existing deployment to LANRURUGI_DATA_DIR without moving its data in would start on
+# an empty database (it looks like every tag, category and reading position is gone, while the old
+# database sits unused at the old path). When the old database path still holds one and the new one
+# holds none, stop and say how to move it rather than start empty.
+has_redis_data() { [ -e "$1/database.rdb" ] || [ -d "$1/appendonlydir" ]; }
+OLD_REDIS_DIR=/home/koyomi/lanrurugi/database
+if [ -n "$DATA_DIR" ] && [ "$REDIS_DIR" != "$OLD_REDIS_DIR" ] \
+  && ! has_redis_data "$REDIS_DIR" && has_redis_data "$OLD_REDIS_DIR"; then
+  echo "LANRURUGI_DATA_DIR=$DATA_DIR is set, but $REDIS_DIR has no database while $OLD_REDIS_DIR" >&2
+  echo "still has one: the data was not moved. Stop the container, move the old directories into" >&2
+  echo "the new volume (thumb, database, cache, models, log → <volume>/thumb, /database, …), remove" >&2
+  echo "the old mounts, and start again. See the upgrade section of the install guide." >&2
+  exit 1
+fi
 mkdir -p "$REDIS_DIR" "${LANRURUGI_THUMB_DIR:-/home/koyomi/lanrurugi/thumb}" \
   "${LANRURUGI_CACHE_DIR:-/home/koyomi/lanrurugi/cache}" \
   "${LANRURUGI_LOG_DIRECTORY:-/log}" "${LANRURUGI_TEMP_DIR:-/temp}" \

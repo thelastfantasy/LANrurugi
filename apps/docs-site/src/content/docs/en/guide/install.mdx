@@ -22,8 +22,8 @@ demand. It has its own database and neither reads nor changes LANraragi's, so th
    part of the backup.
 :::
 
-Prefer not to use containers? There are [native packages](../install-native/) for Linux, macOS (Apple
-Silicon) and FreeBSD.
+Prefer not to use containers? There are [native packages](../install-native/) for Linux and macOS (Apple
+Silicon); the FreeBSD package is paused (that page explains why).
 
 ## Deploy with Compose (recommended)
 
@@ -182,6 +182,62 @@ catalogued yet** (unpack, hash, thumbnail). So:
   then switch it to the full one
 - the scan yields while the instance is busy (Settings → "Background workers" → "Idle-time
   scanning", on by default); turn that off and it will scan regardless
+
+## Upgrading
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+With Synology Container Manager, Portainer, TrueNAS or a similar panel, use the app's "Update", or pull
+the image again and redeploy — it is the same thing.
+
+When a new version changes how data is stored, its first start converts the old data **before it takes
+any request**:
+
+- a full backup is written first, into `.lanrurugi-backups/` in the library, with `pre-upgrade` in its
+  name (listed under Settings → "Database backup/restore"). These backups keep their own newest three and
+  never push out the manual backups you made.
+- while it converts, the web UI does not open and the log shows progress — that is expected; **do not
+  stop the container half-way**. If it is interrupted anyway nothing breaks: the next start carries on
+  with whatever is left, and nothing already converted is done twice.
+- it happens once; later starts skip it. Measured on a 13,000-archive library, this version's
+  conversion itself takes a few seconds, plus the time to write the full backup before it (in proportion
+  to the database; a few hundred MB usually takes under a minute).
+
+### Moving an existing deployment to one data directory (`LANRURUGI_DATA_DIR`)
+
+You do not have to: the one-mount-per-path layout stays supported. To switch to the single `/data`
+volume shown above, **stop the container and move the data first, then change the compose file** —
+changing only the compose file is not enough:
+
+1. `docker compose down`. The data lives in host directories; removing the container does not touch it.
+2. Prepare the new host directory (for example `./data/lanrurugi`) and move each mounted directory into
+   it under its fixed name:
+
+   | Mounted in the container at | Moves to (inside the new directory) |
+   |---|---|
+   | `/home/koyomi/lanrurugi/thumb` | `thumb` |
+   | `/home/koyomi/lanrurugi/database` | `database` |
+   | `/home/koyomi/lanrurugi/cache` (if mounted) | `cache` |
+   | `/home/koyomi/lanrurugi/models` (if mounted) | `models` |
+   | `/log` (if mounted) | `log` |
+
+   If those host directories are already called `thumb`, `database`, … and sit side by side under one
+   parent, nothing has to move: mount that parent as `/data`. The activity archive (`activity/` inside the
+   thumbnail directory) simply travels with the thumbnails; the first start moves it to
+   `<new directory>/activity`.
+3. In the compose file, replace those mounts with one line, `- <new directory>:/data`, and add
+   `- LANRURUGI_DATA_DIR=/data` under `environment`; remove any per-path variables such as
+   `LANRURUGI_THUMB_DIR` (they would be overridden anyway). The library line stays as it is.
+4. `docker compose pull && docker compose up -d`.
+
+Switching the layout and upgrading can be done together, in exactly this order: stop → move the
+directories → edit the compose file → pull the new image → start. If you start without moving the
+database, the container refuses to start and says why in its log, instead of starting on an empty
+database (which would look as if every tag, category and reading position were gone, while the old data
+sits untouched in its old directory).
 
 ## First login
 

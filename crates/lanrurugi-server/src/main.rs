@@ -574,13 +574,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ));
     // 033 (constitution 2.0.0): LANraragi-era shapes still in the library are converted once, after a
     // snapshot, before anything reads them. A failure is fatal: the runtime reads only new shapes.
-    let upgrade = lanrurugi_server::upgrade_033::run(&redis, &args.library_path).await?;
+    let backup = lanrurugi_server::pre_upgrade::PreUpgradeBackup::new(&redis, &args.library_path);
+    let upgrade = lanrurugi_server::upgrade_033::run(&redis, &args.library_path, &backup).await?;
     // Chapters stored as a `{page: name}` object become the entry array, then preset labels become
     // codes; each once, after a snapshot (see those modules).
-    lanrurugi_server::upgrade_toc_array::run(&redis, &args.library_path).await?;
-    lanrurugi_server::upgrade_toc_codes::run(&redis, &args.library_path).await?;
+    lanrurugi_server::upgrade_toc_array::run(&redis, &backup).await?;
+    lanrurugi_server::upgrade_toc_codes::run(&redis, &backup).await?;
     // 036: the grouped search's old row set goes, after a backup, reporting what it had hidden.
-    let upgrade_036 = lanrurugi_server::upgrade_036::run(&redis, &args.library_path).await?;
+    let upgrade_036 = lanrurugi_server::upgrade_036::run(&redis, &backup).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -822,8 +823,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
     // Log rotation needs the configured timezone without asking Redis on every write.
     lanrurugi_api::settings::read_timezone(&state).await;
-    // 035: origins for archives catalogued before they were recorded, once.
-    tokio::spawn(lanrurugi_api::origin::backfill_once(state.clone()));
+    // 035: origins for archives catalogued before they were recorded, once — run by the activity
+    // housekeeping task below, ahead of the cleanup that deletes the scanner records it reads.
 
     // #302: archives downloaded before `primary_source` existed get it from the download registry.
     {
@@ -1534,11 +1535,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     {
         let activity = state.activity.clone();
         let activity_dir = activity_dir.clone();
+        let state = state.clone();
         tokio::spawn(async move {
-            match activity.drop_scanner_ingest_noise().await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(records = n, "dropped scanner per-file activity records"),
-                Err(e) => tracing::warn!(error = %e, "activity log cleanup skipped"),
+            // The origin backfill reads scanner ingest records for an archive's origin and date;
+            // the cleanup deletes them, so it runs only once the backfill is through.
+            if lanrurugi_api::origin::backfill_once(state).await {
+                match activity.drop_scanner_ingest_noise().await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::info!(records = n, "dropped scanner per-file activity records")
+                    }
+                    Err(e) => tracing::warn!(error = %e, "activity log cleanup skipped"),
+                }
             }
             match activity
                 .sweep_if_due(

@@ -835,10 +835,11 @@ impl ActivityRepository {
             }
         }
 
-        // Pass 1: which ingest entries came from the scanner. Pass 2: the autorun records that
-        // name one of them in `caused_by`.
+        // One walk collects both kinds; which autorun records go is decided after it, since SCAN's
+        // order is arbitrary and an autorun record often comes before the ingest it names.
         let mut scanner_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut doomed: Vec<String> = Vec::new();
+        let mut autoruns: Vec<(String, String)> = Vec::new();
         let mut cursor = "0".to_string();
         loop {
             let mut conn = self.pool.get().await?;
@@ -891,13 +892,12 @@ impl ActivityRepository {
                         doomed.push(entry.id);
                     }
                     action_types::METADATA_PLUGIN_AUTORUN => {
-                        if let Some(caused) = entry.caused_by.as_ref()
-                            && caused
-                                .source_entry_id
-                                .as_deref()
-                                .is_some_and(|id| scanner_ids.contains(id))
+                        if let Some(source) = entry
+                            .caused_by
+                            .as_ref()
+                            .and_then(|caused| caused.source_entry_id.clone())
                         {
-                            doomed.push(entry.id);
+                            autoruns.push((entry.id, source));
                         }
                     }
                     _ => {}
@@ -907,6 +907,12 @@ impl ActivityRepository {
                 break;
             }
         }
+        doomed.extend(
+            autoruns
+                .into_iter()
+                .filter(|(_, source)| scanner_ids.contains(source))
+                .map(|(id, _)| id),
+        );
         if doomed.is_empty() {
             let mut conn = self.pool.get().await?;
             let _: () = conn.set(DONE, lanrurugi_core::clock::now_secs()).await?;

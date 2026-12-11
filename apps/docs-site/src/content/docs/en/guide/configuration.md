@@ -64,7 +64,7 @@ Setting it also makes the entrypoint **override** `LANRURUGI_THUMB_DIR`, `LANRUR
 overwritten, which is deliberate: half an instance following the new directory while the other half
 stays on an old path is worse than not being able to override a single path.
 
-**Unset, every path keeps exactly its previous default**, so existing deployments need no change;
+**Unset, every path keeps exactly its previous default**, so existing deployments need no change (to switch one to a single directory, follow the [upgrade steps on the install page](../install/#moving-an-existing-deployment-to-one-data-directory-lanrurugi_data_dir): stop the container and move the data first);
 mounting each path separately (thumbnails on the HDD, the database on an SSD) still works too.
 
 ### Filenames inside the library

@@ -6,7 +6,6 @@
 //! requests. Archives and recycle-bin snapshots both; anything not exactly a preset label stays.
 //! [`MARKER_KEY`] records completion, after which a start costs one `EXISTS`.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -68,7 +67,10 @@ fn convert(toc: &mut [TocEntry]) -> usize {
 
 /// Converts stored labels if it has not run yet; returns how many entries changed, `None` when it
 /// had already completed earlier.
-pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<usize>> {
+pub async fn run(
+    redis: &RedisDbs,
+    backup: &crate::pre_upgrade::PreUpgradeBackup<'_>,
+) -> anyhow::Result<Option<usize>> {
     let mut config = redis.config.get().await?;
     let done: bool = config.exists(MARKER_KEY).await?;
     if done {
@@ -103,24 +105,27 @@ pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<
 
     let mut changed = 0;
     if !pending.is_empty() || !recycled.is_empty() {
-        let snapshot = lanrurugi_api::snapshots::take_full_backup_in(
-            redis,
-            archive_dir,
-            "pre-upgrade",
-            Arc::new(lanrurugi_api::snapshots::NoProgress),
-        )
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("chapter codes: the pre-upgrade snapshot failed, so nothing was converted")?;
-        tracing::info!(snapshot = %snapshot.name, "chapter codes: pre-upgrade snapshot written");
+        backup
+            .ensure()
+            .await
+            .context("chapter codes: the pre-upgrade snapshot failed, so nothing was converted")?;
         let library = lanrurugi_library::Library::new(
             redis,
             Arc::new(lanrurugi_search::Equivalence::default()),
         );
         for id in &pending {
-            library
+            // One unreadable record must not keep the server from starting: it keeps its labels
+            // (shown as typed) and is named in the log; anything else (Redis gone) stops the start.
+            match library
                 .update_archive(id, |a| changed += convert(&mut a.toc))
-                .await?;
+                .await
+            {
+                Ok(_) => {}
+                Err(e @ lanrurugi_storage::repository::RepositoryError::UnreadableTags(_)) => {
+                    tracing::error!(archive = %id, error = %e, "chapter codes: archive skipped");
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         for mut entry in recycled {
             changed += convert(&mut entry.snapshot.toc);

@@ -58,7 +58,7 @@ environment:
 `LANRURUGI_LOG_DIRECTORY`、`LANRURUGI_TEMP_DIR`、`LANRURUGI_ACTIVITY_DIR`（包括镜像里写死的默认值），
 所以这些变量和 `LANRURUGI_DATA_DIR` 不要同时出现——写了也会被覆盖，避免出现"一半跟着新目录走、一半留在旧路径"。
 
-**不设这个变量时，各路径的默认值与以前完全一致**，老部署不用改；想分层存放（缩略图在 HDD、数据库在
+**不设这个变量时，各路径的默认值与以前完全一致**，老部署不用改（想改成一个目录，按[安装页的升级步骤](../install/#已有部署改用一个数据目录lanrurugi_data_dir)先停容器、搬数据）；想分层存放（缩略图在 HDD、数据库在
 SSD）也继续用逐条挂载的布局。
 
 ### 书库里的文件名
