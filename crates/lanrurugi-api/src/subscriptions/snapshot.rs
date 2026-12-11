@@ -68,6 +68,7 @@ fn entry_for(
         category: candidate.category.clone(),
         uploader: candidate.uploader.clone(),
         pages: candidate.pages,
+        size: candidate.size,
         first_seen_at: previous.map_or(now, |p| p.first_seen_at),
         last_seen_at: now,
         // Seeing it again clears any absence recorded earlier: a work that came back was not removed.
@@ -460,6 +461,7 @@ mod tests {
             category: None,
             uploader: None,
             pages: None,
+            size: None,
             first_seen_at: first_seen,
             last_seen_at: first_seen,
             disappeared_at: None,

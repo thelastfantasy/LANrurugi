@@ -859,6 +859,10 @@ pub struct SnapshotEntry {
     pub uploader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<u32>,
+    /// Whole-gallery bytes, when the source reports it — so a work that has left the listing can
+    /// still be judged on a size rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// When *we* first saw it, as distinct from `posted_at`.
     pub first_seen_at: i64,
     pub last_seen_at: i64,

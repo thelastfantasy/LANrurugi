@@ -1057,16 +1057,22 @@ pub async fn run_check(state: &AppState, subscription_id: &str, trigger: CheckTr
     let mut result = outcome.result;
 
     // Reconsiderable works the listing did not show — out of the window now, or past where the scan
-    // stopped — are read directly, so a rating that rose is still noticed. So are works still waiting
-    // out a rule: one withdrawn from the source, or edited out of the search, is still decided once
-    // its wait is over.
-    let refreshed = if result.error.is_none() && can_refresh {
-        let mut wanted = reconsider.clone();
-        wanted.extend(pending.iter().filter(|p| !reconsider.contains(p)).cloned());
-        refresh_unlisted(state, &subscription, &base_args, &wanted, &mut result).await
+    // stopped — are read directly, so a rating that rose is still noticed.
+    let mut refreshed = if result.error.is_none() && can_refresh {
+        refresh_unlisted(state, &subscription, &base_args, &reconsider, &mut result).await
     } else {
         Vec::new()
     };
+    // Works that waited on their publication time alone and are no longer listed are decided on what
+    // the snapshot last saw: once a work has left the source, fresher information may not exist.
+    if result.error.is_none() && !result.degraded {
+        let cached = cached_pending(&pending, &previous_snapshot, &result);
+        refreshed.extend(cached.iter().map(|c| c.source.clone()));
+        result
+            .candidates
+            .get_or_insert_with(Vec::new)
+            .extend(cached);
+    }
 
     if stopped_by_cache {
         tracing::debug!(
@@ -1460,6 +1466,51 @@ struct SnapshotInputs<'a> {
     refreshed: &'a [String],
     reconsider: &'a [String],
     window_cutoff: Option<i64>,
+}
+
+/// Waiting works this listing did not show, rebuilt from the snapshot's last sighting. One whose
+/// publication time lies inside the stretch this listing covered has disappeared from the source
+/// (`withdrawn`); one older than everything listed was only pushed past the scan and has not.
+fn cached_pending(
+    pending: &[String],
+    snapshot: &std::collections::HashMap<String, lanrurugi_storage::subscriptions::SnapshotEntry>,
+    result: &DiscoveryResult,
+) -> Vec<DiscoveredCandidate> {
+    let listed = result.candidates.as_deref().unwrap_or(&[]);
+    let present: std::collections::HashSet<&str> =
+        listed.iter().map(|c| c.source.as_str()).collect();
+    let oldest_listed = listed
+        .iter()
+        .filter_map(|c| c.posted_at.as_deref().and_then(matcher::parse_posted_at))
+        .min();
+    let reached_end = matches!(result.stop_reason, Some(DiscoveryStop::End));
+    pending
+        .iter()
+        .filter(|source| !present.contains(source.as_str()))
+        .filter_map(|source| snapshot.get(source))
+        .map(|entry| {
+            let posted = entry
+                .posted_at
+                .as_deref()
+                .and_then(matcher::parse_posted_at);
+            let inside = match (posted, oldest_listed) {
+                (Some(posted), Some(oldest)) => posted >= oldest,
+                _ => reached_end,
+            };
+            DiscoveredCandidate {
+                source: entry.source.clone(),
+                title: entry.title.clone(),
+                posted_at: entry.posted_at.clone(),
+                rating: entry.rating,
+                tags: entry.tags.clone(),
+                category: entry.category.clone(),
+                uploader: entry.uploader.clone(),
+                pages: entry.pages,
+                size: entry.size,
+                withdrawn: inside,
+            }
+        })
+        .collect()
 }
 
 /// Reads the reconsiderable works the listing did not show through the source's `refreshSources`
@@ -2037,6 +2088,57 @@ mod tests {
                 "old_enough".to_string()
             ]
         );
+    }
+
+    /// A waiting work no longer listed is rebuilt from the snapshot: one published inside the stretch
+    /// the listing covered has disappeared from the source, one older than everything listed was
+    /// only pushed past the scan.
+    #[test]
+    fn a_waiting_work_that_left_the_listing_is_judged_on_its_last_sighting() {
+        let entry = |source: &str, posted: &str| lanrurugi_storage::subscriptions::SnapshotEntry {
+            source: source.into(),
+            title: std::collections::HashMap::new(),
+            posted_at: Some(posted.into()),
+            tags: vec!["x".into()],
+            rating: Some(4.5),
+            category: None,
+            uploader: None,
+            pages: None,
+            size: Some(1_000),
+            first_seen_at: 0,
+            last_seen_at: 0,
+            disappeared_at: None,
+            missing_count: 0,
+            no_longer_matching: false,
+            title_changed_from: std::collections::HashMap::new(),
+            data_version: 1,
+            runs: Vec::new(),
+            changes: Vec::new(),
+            rating_logged: None,
+            last_verdict_at: None,
+        };
+        let snapshot = std::collections::HashMap::from([
+            ("gone".to_string(), entry("gone", "2000")),
+            ("pushed".to_string(), entry("pushed", "500")),
+            ("listed".to_string(), entry("listed", "1500")),
+        ]);
+        let mut listed = cand("listed", &[]);
+        listed.posted_at = Some("1500".into());
+        let mut other = cand("other", &[]);
+        other.posted_at = Some("1000".into());
+        let pending = ["gone", "pushed", "listed", "unknown"].map(String::from);
+        let cached = cached_pending(&pending, &snapshot, &result(vec![listed, other], false));
+        let by_source: std::collections::HashMap<&str, &DiscoveredCandidate> =
+            cached.iter().map(|c| (c.source.as_str(), c)).collect();
+        assert_eq!(
+            by_source.len(),
+            2,
+            "the listed one is judged as listed; nothing is known of the fourth"
+        );
+        assert!(by_source["gone"].withdrawn);
+        assert!(!by_source["pushed"].withdrawn);
+        assert_eq!(by_source["gone"].tags, vec!["x".to_string()]);
+        assert_eq!(by_source["gone"].size, Some(1_000));
     }
 
     /// A withdrawn work is downloaded by default and settled as not downloaded when the subscription
