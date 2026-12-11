@@ -45,6 +45,7 @@ fn archive(id: &ArchiveId, title: &str, tags: &str) -> Archive {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,

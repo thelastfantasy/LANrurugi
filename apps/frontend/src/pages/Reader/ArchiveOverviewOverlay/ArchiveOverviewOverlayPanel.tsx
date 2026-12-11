@@ -54,6 +54,7 @@ import { sortCategories } from "@/lib/utils/sortCategories"
 import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from "@/lib/utils/tocValidation"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
+import { TitleLockIcon } from "@/pages/Reader/TitleLockIcon"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
@@ -850,6 +851,7 @@ export function ArchiveOverviewOverlay({
             mode — see `.overview-archive-title` in `index.css`. */}
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
+          {archive.title_locked && <TitleLockIcon />}
         </div>
         {loggedIn && !isTank && (
           <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>

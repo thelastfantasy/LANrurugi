@@ -574,6 +574,20 @@ export function fetchAllSearchResults(options: Omit<SearchOptions, "start" | "en
   return fetchJson<SearchResponse>(`/search?${searchParams({ ...options, start: -1 }).toString()}`)
 }
 
+/** Locks or unlocks an archive's title against automatic sources. */
+export function useSetTitleLock(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (locked: boolean) =>
+      sendJson<{ title_locked: boolean }>(locked ? "PUT" : "DELETE", `/archives/${id}/title-lock`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["archive", id] })
+      queryClient.invalidateQueries({ queryKey: ["archives"] })
+      queryClient.invalidateQueries({ queryKey: ["search"] })
+    },
+  })
+}
+
 export function useUpdateArchiveMetadata(id: string) {
   const queryClient = useQueryClient()
   return useMutation({

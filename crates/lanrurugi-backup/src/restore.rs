@@ -79,6 +79,7 @@ pub async fn restore_with_progress(
         let restored = archives
             .update(&ArchiveId(backup_archive.arcid.clone()), |archive| {
                 archive.title = backup_archive.title.clone();
+                archive.title_locked = backup_archive.title_locked;
                 // A backup document carries the comma-joined list, its manual marks alongside.
                 archive.tags = lanrurugi_core::entities::TagList::parse(&backup_archive.tags);
                 if !backup_archive.manual_tags.is_empty() {
@@ -278,6 +279,7 @@ mod tests {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
@@ -296,6 +298,7 @@ mod tests {
                 summary: Some("restored summary".into()),
                 thumbhash: Some("deadbeef".into()),
                 filename: "n".into(),
+                title_locked: true,
             }],
             categories: vec![],
             tankoubons: vec![],
@@ -322,6 +325,7 @@ mod tests {
 
         let restored = archives.get(&id).await.unwrap().unwrap();
         assert_eq!(restored.title, "Restored Title");
+        assert!(restored.title_locked, "the lock comes back with the title");
         assert_eq!(
             without_date_added(&restored.tags.as_string()),
             "artist:restored"
@@ -357,6 +361,7 @@ mod tests {
                 summary: None,
                 thumbhash: None,
                 filename: "ghost".into(),
+                title_locked: false,
             }],
             categories: vec![],
             tankoubons: vec![],

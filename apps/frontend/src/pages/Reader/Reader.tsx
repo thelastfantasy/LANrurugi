@@ -124,6 +124,7 @@ import { MarkerLayer } from "./MarkerLayer";
 import { ReaderMagnifier } from "./ReaderMagnifier";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { TankoubonSplitModal } from "./TankoubonSplitModal";
+import { TitleLockIcon } from "./TitleLockIcon";
 import { UnreadableArchivePage } from "./UnreadableArchivePage";
 
 // Loaded only when someone shares, keeping the share dialog out of the reader chunk.
@@ -4777,6 +4778,7 @@ export function Reader() {
   const archiveHeading = (
     <>
       {metadata.data.title}
+      {metadata.data.title_locked && <TitleLockIcon />}
       {primaryArtist && (
         <>
           {" by "}

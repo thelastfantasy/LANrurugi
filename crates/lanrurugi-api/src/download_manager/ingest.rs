@@ -601,7 +601,7 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
                         .collect();
                     archive.tags.set_from(&merged.join(","));
                 }
-                if let Some(title) = &title {
+                if let Some(title) = title.as_ref().filter(|_| !archive.title_locked) {
                     archive.title = title.clone();
                 }
             },

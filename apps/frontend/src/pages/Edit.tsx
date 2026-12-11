@@ -8,6 +8,7 @@ import {
   useDeleteArchive,
   usePlugins,
   useSettings,
+  useSetTitleLock,
   useStats,
   useUpdateArchiveMetadata,
 } from "@/api/hooks"
@@ -73,11 +74,13 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const settings = useSettings()
   const stats = useStats(2)
   const updateMetadata = useUpdateArchiveMetadata(archiveId)
+  const setTitleLock = useSetTitleLock(archiveId)
   const deleteArchive = useDeleteArchive()
 
   useDocumentTitle(t("edit.editing1").replace("%1", archive.title))
   const shortcuts = useEditShortcuts(() => void handleSave())
   const [title, setTitle] = useState(archive.title)
+  const [titleLocked, setTitleLocked] = useState(archive.title_locked ?? false)
   const [summary, setSummary] = useState(archive.summary ?? "")
   const [tags, setTags] = useState(archive.tags)
   // Which tags a person typed (`manual_tags` on the record) — everything else is plugin output, so
@@ -236,7 +239,9 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
         let nextSummary = summary
         let nextTags = tags
         let nextManual = manualTags
-        if (result.title && (settings.data?.replacetitles ?? true)) {
+        if (result.title && titleLocked && result.title !== title) {
+          toast({ heading: t("edit.titleLockedKept") ?? undefined, icon: "info" })
+        } else if (result.title && (settings.data?.replacetitles ?? true)) {
           nextTitle = result.title
           setTitle(nextTitle)
           toast({ heading: t("edit.archiveTitleChangedTo") ?? undefined, text: result.title, icon: "info" })
@@ -325,15 +330,37 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
 
           <div className="edit-row edit-row-center">
             <span>{t("edit.title")}</span>
-            <input
-              id="title"
-              className="stdinput"
-              type="text"
-              style={{ width: "100%", maxWidth: "none" }}
-              maxLength={255}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <input
+                id="title"
+                className="stdinput"
+                type="text"
+                style={{ width: "100%", maxWidth: "none" }}
+                maxLength={255}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+              {/* Locked: plugins and batch scraping leave the title alone; typing here still works. */}
+              <button
+                type="button"
+                className="stdbtn"
+                style={{ minWidth: 0, width: "auto", padding: "0 10px", flexShrink: 0 }}
+                aria-pressed={titleLocked}
+                title={(titleLocked ? t("edit.titleLockedHint") : t("edit.titleUnlockedHint")) ?? undefined}
+                disabled={setTitleLock.isPending}
+                onClick={async () => {
+                  const next = !titleLocked
+                  try {
+                    await setTitleLock.mutateAsync(next)
+                    setTitleLocked(next)
+                  } catch (e) {
+                    toast({ text: String(e), icon: "error" })
+                  }
+                }}
+              >
+                <i className={`fa ${titleLocked ? "fa-lock" : "fa-lock-open"}`} />
+              </button>
+            </div>
           </div>
 
           <div className="edit-row">

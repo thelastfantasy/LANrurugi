@@ -216,7 +216,7 @@ impl ImportHost for AppState {
     fn apply_shared_metadata(&self, id: ArchiveId, shared: SharedMetadata) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let updated = self.lifecycle.update_archive(&id, |archive| {
-                if !shared.title.is_empty() {
+                if !shared.title.is_empty() && !archive.title_locked {
                     archive.title = shared.title.clone();
                 }
                 if !shared.summary.is_empty() {

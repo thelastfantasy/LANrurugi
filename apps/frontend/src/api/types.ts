@@ -40,6 +40,9 @@ export interface ArchiveMetadata {
   manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
+  /** LANrurugi-only: automatic sources (plugins, batch scraping, a download's or share's metadata)
+   *  leave a locked title alone; a hand edit still changes it. Absent on a synthetic Tankoubon. */
+  title_locked?: boolean
   /** LANrurugi-only: names the current cover file; `null` while there is none. See `coverUrl`. */
   cover_version?: string | null
   /** LANrurugi-only: whether an Archive split suggestion exists for this archive. */

@@ -108,6 +108,10 @@ pub struct Archive {
     /// How it came into the library (035); `None` for one catalogued before that was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::origin::ArchiveOrigin>,
+    /// Set by the user so automatic sources (metadata plugins, batch scraping, a share's or a
+    /// download's metadata) leave the title alone; a manual edit still changes it.
+    #[serde(default)]
+    pub title_locked: bool,
 }
 
 impl Archive {
@@ -816,6 +820,7 @@ mod tag_list_tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,

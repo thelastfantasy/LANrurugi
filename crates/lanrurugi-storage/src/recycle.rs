@@ -70,6 +70,9 @@ pub struct RecycleSnapshot {
     pub toc: Vec<TocEntry>,
     #[serde(default)]
     pub has_patch: bool,
+    /// The archive's `title_locked`, so a restored title stays protected.
+    #[serde(default)]
+    pub title_locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blake3: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,6 +596,7 @@ mod tests {
                 thumbhash: None,
                 toc: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
@@ -633,6 +637,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,

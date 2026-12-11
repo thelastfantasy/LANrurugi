@@ -1912,6 +1912,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             .filter(|s| !s.is_empty());
 
         // Merged onto the record as it is now (the plugin run took a while), under its lock.
+        let mut title_applied = false;
         let updated = state
             .lifecycle
             .update_archive(
@@ -1922,8 +1923,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                     if let Some(new_tags) = &new_tags {
                         archive.tags.merge_from(new_tags);
                     }
-                    if let Some(title) = new_title {
+                    // A title the user locked is theirs; tags and summary still update.
+                    if let Some(title) = new_title.filter(|_| !archive.title_locked) {
                         archive.title = title.to_string();
+                        title_applied = true;
                     }
                     if let Some(summary_text) = new_summary {
                         archive.summary = summary_text.to_string();
@@ -1946,7 +1949,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                 summary.added_tags +=
                     new_tags.split(',').filter(|t| !t.trim().is_empty()).count() as u32;
             }
-            if let Some(title) = new_title {
+            if let Some(title) = new_title.filter(|_| title_applied) {
                 summary.new_title = Some(title.to_string());
             }
         }
