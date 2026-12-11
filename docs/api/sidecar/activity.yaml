@@ -69,6 +69,12 @@
                 total_estimate:
                   type: integer
                   description: An estimate, not an exact count.
+                has_archive:
+                  type: boolean
+                  description: >-
+                    On the last page: whether the on-disk archive (entries past the retention
+                    window) holds entries matching the same filters — read them with
+                    `/api/activity/archived`.
   delete:
     summary: Delete selected activity entries
     description: |
@@ -174,6 +180,60 @@
                             replaced_by: { type: [object, "null"] }
       "404":
         description: No entry with that ID.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OperationResponse" }
+
+"/api/activity/archived":
+  get:
+    summary: List archived activity entries
+    description: |
+      Entries older than the retention window, which the daily sweep moved out of the live log into
+      monthly gzip files under `LANRURUGI_ACTIVITY_DIR`. Newest first, read-only, with the same
+      filters and the same per-caller visibility as `/api/activity`. Start without a cursor after the
+      live list's last page; continue with each response's `next_cursor`.
+    tags: [activity]
+    parameters:
+      - name: cursor
+        in: query
+        schema: { type: string }
+        description: Opaque pagination cursor from a previous response's `next_cursor`.
+      - name: limit
+        in: query
+        schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+      - name: start_ts
+        in: query
+        schema: { type: integer, format: int64 }
+      - name: end_ts
+        in: query
+        schema: { type: integer, format: int64 }
+      - name: actor
+        in: query
+        schema: { type: string }
+      - name: action_type
+        in: query
+        schema: { type: string }
+      - name: outcome
+        in: query
+        schema: { type: string }
+    responses:
+      "200":
+        description: One page of archived entries.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  items:
+                    type: object
+                next_cursor:
+                  type: string
+                  description: Pass back as `cursor` for the next page. Absent on the last page.
+      "400":
+        description: The cursor could not be read.
         content:
           application/json:
             schema: { $ref: "#/components/schemas/OperationResponse" }

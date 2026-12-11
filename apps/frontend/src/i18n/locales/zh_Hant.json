@@ -2106,5 +2106,9 @@
   "activity.libraryUpgradeSummary": "{{hidden}} 本此前在預設搜尋中被藏起來的檔案已恢復顯示，舊名單備份為 {{file}}",
   "autoUpdate.weekdayFormat": "ddd",
   "autoUpdate.weeklySchedule": "每{{weekday}} {{at}}",
-  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）"
+  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）",
+  "activity.loadArchived": "載入更早的記錄（已封存）",
+  "activity.archivedNotice": "以下是超過保留期限、已封存到硬碟的記錄，只能檢視，不能刪除。",
+  "activity.noArchivedEntries": "封存裡沒有符合條件的記錄。",
+  "activity.retentionArchiveHint": "超過期限的記錄會按月封存到硬碟，不會遺失；翻到列表最後一頁可以載入檢視。"
 }

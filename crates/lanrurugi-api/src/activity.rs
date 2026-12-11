@@ -353,6 +353,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/activity", get(list_activity).delete(bulk_delete_activity))
         .route("/activity/facets", get(get_facets))
+        .route("/activity/archived", get(list_archived_activity))
         .route("/activity/{id}", axum::routing::delete(delete_activity))
         .route("/activity/retention", get(get_retention).put(put_retention))
 }
@@ -473,16 +474,72 @@ async fn list_activity(
                     .map(|entry| entry_json_with_exists(&state, entry)),
             )
             .await;
+            // At the end of the live list, whether the on-disk archive has entries this filter
+            // matches (visibility is not checked here; the archived list applies it).
+            let has_archive =
+                page.next_cursor.is_none() && state.activity.has_archived(&filter).await;
             axum::Json(json!({
                 "entries": entries,
                 "next_cursor": page.next_cursor,
                 "total_estimate": page.total_estimate,
+                "has_archive": has_archive,
             }))
             .into_response()
         }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "list_activity",
+            e.to_string(),
+        ),
+    }
+}
+
+/// Entries the retention sweep moved to the on-disk archive, newest first, with the same filters
+/// and the same per-caller visibility as [`list_activity`]. Read-only.
+async fn list_archived_activity(
+    State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    Query(params): Query<ListActivityParams>,
+) -> Response {
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_LIMIT)
+        .clamp(MIN_LIMIT, MAX_LIMIT) as usize;
+    let filter = ActivityFilter {
+        start_ts: params.start_ts,
+        end_ts: params.end_ts,
+        actor_keys: split_csv_param(params.actor.as_deref()),
+        action_types: split_csv_param(params.action_type.as_deref()),
+        outcome_keys: split_csv_param(params.outcome.as_deref()),
+    };
+    match state
+        .activity
+        .list_archived(&filter, params.cursor.as_deref(), limit)
+        .await
+    {
+        Ok(page) => {
+            let visible =
+                filter_visible_entries(&state, auth.as_ref().map(|e| &e.0), page.entries).await;
+            let entries = join_all(
+                visible
+                    .iter()
+                    .map(|entry| entry_json_with_exists(&state, entry)),
+            )
+            .await;
+            axum::Json(json!({
+                "entries": entries,
+                "next_cursor": page.next_cursor,
+            }))
+            .into_response()
+        }
+        Err(lanrurugi_storage::activity::ActivityStorageError::Cursor(c)) => error(
+            StatusCode::BAD_REQUEST,
+            "list_archived_activity",
+            format!("malformed cursor {c:?}"),
+        ),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "list_archived_activity",
             e.to_string(),
         ),
     }
