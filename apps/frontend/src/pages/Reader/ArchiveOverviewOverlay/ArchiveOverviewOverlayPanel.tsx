@@ -1395,6 +1395,17 @@ export function ArchiveOverviewOverlay({
             )}
           </div>
 
+          {/* The edit page has always shown the summary; the overview skipped it, so checking what
+              a work says about itself meant leaving the reader. Above the tags, where it is read first. */}
+          {archive.summary && (
+            <div style={{ marginTop: 4, marginBottom: 18 }}>
+              <h2 style={{ marginTop: 8 }}>{t("reader.summary")}</h2>
+              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
+                {archive.summary}
+              </div>
+            </div>
+          )}
+
           <TagsTable
             tags={archive.tags}
             canEdit={loggedIn}
@@ -1403,16 +1414,6 @@ export function ArchiveOverviewOverlay({
             onAddTag={addTag}
           />
 
-          {/* The edit page has always shown the summary; the overview skipped it, so checking what
-              a work says about itself meant leaving the reader. */}
-          {archive.summary && (
-            <div style={{ marginTop: 12 }}>
-              <h2>{t("reader.summary")}</h2>
-              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
-                {archive.summary}
-              </div>
-            </div>
-          )}
           {loggedIn && (
             <div style={{ marginTop: 12, textAlign: "left" }}>
               <h2 style={{ textAlign: "center" }}>{t("origin.title")}</h2>

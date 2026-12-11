@@ -597,6 +597,8 @@ export function useUpdateArchiveMetadata(id: string) {
       tags?: string
       /** Which tags a person typed; omitted keeps the stored marks wherever the tag still exists. */
       manual_tags?: string
+      /** `"1"`: the title was typed by a person, so changing it also locks it. */
+      lock_title?: "1"
     }) => {
       const query = new URLSearchParams(
         Object.entries(fields).filter(([, v]) => v !== undefined) as [string, string][],

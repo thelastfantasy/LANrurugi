@@ -389,6 +389,14 @@
         required: false
         schema: { type: string }
         description: LANrurugi only. `manual_tags` as a JSON array of strings. Wins over `manual_tags`.
+      - name: lock_title
+        in: query
+        required: false
+        schema: { type: string, enum: ["1"] }
+        description: |
+          LANrurugi only. `1` says the title was typed by a person: if it differs from the stored one,
+          the title is also locked against automatic sources (see `/api/archives/{id}/title-lock`).
+          Left out — as when writing back a plugin's result — the lock is not touched.
     responses:
       "200":
         description: Metadata updated.

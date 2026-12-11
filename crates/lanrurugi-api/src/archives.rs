@@ -3253,6 +3253,9 @@ pub struct UpdateMetadataParams {
     tag_list: Option<String>,
     /// `manual_tags` as a JSON array of strings; wins over `manual_tags`.
     manual_tag_list: Option<String>,
+    /// `1`: the title was typed by a person, so a change to it also locks it against automatic
+    /// sources. The Edit page's save sends it; plugin results written back through here do not.
+    lock_title: Option<String>,
 }
 
 /// One of the `*_list` parameters: a JSON array of strings, or an error message naming it.
@@ -3279,7 +3282,9 @@ async fn update_archive_metadata(
         manual_tags,
         tag_list,
         manual_tag_list,
+        lock_title,
     } = params;
+    let lock_title = lock_title.as_deref() == Some("1");
     // Both shapes become one list per field: a `*_list` as given, else the comma string split.
     let split = |raw: Option<String>| {
         raw.map(|raw| {
@@ -3319,6 +3324,9 @@ async fn update_archive_metadata(
                 archive.summary.clone(),
             ));
             if let Some(title) = title.filter(|t| !t.is_empty()) {
+                if lock_title && archive.title != title {
+                    archive.title_locked = true;
+                }
                 archive.title = title;
             }
             if let Some(tags) = &tags {
