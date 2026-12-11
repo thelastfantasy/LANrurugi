@@ -442,6 +442,9 @@ pub struct DiscoveredCandidate {
     /// a byte count and comparisons must be exact; a rule over it reads as "not yet known" when absent.
     #[serde(default)]
     pub size: Option<u64>,
+    /// The source has withdrawn the work (E-Hentai's "expunged"); `false` when it cannot tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
 }
 
 /// `discover`'s return shape — mirrors `plugin-sdk.ts`'s `DiscoveryResult`.

@@ -50,6 +50,7 @@ function emptyBody(source: string, intervalSecs: number): SubscriptionBody {
     // archive already in the library.
     on_source_changed: "notify_only",
     on_source_removed: "mark_only",
+    on_withdrawn: "download",
   }
 }
 
@@ -70,6 +71,7 @@ function bodyOf(s: Subscription): SubscriptionBody {
     credit_policy: s.credit_policy,
     on_source_changed: s.on_source_changed,
     on_source_removed: s.on_source_removed,
+    on_withdrawn: s.on_withdrawn ?? "download",
   }
 }
 

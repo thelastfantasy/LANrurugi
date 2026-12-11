@@ -548,6 +548,9 @@ export type SourceChangePolicy = "notify_only" | "refetch_metadata" | "ignore"
  *  deletion is irreversible. */
 export type SourceRemovalPolicy = "mark_only" | "notify" | "ignore"
 
+/** A matching work the source has withdrawn (E-Hentai's "expunged"): download it anyway, or skip it. */
+export type WithdrawnPolicy = "download" | "skip"
+
 export type SubscriptionState =
   | { state: "enabled" }
   | { state: "disabled" }
@@ -590,6 +593,8 @@ export interface Subscription {
   credit_policy: CreditPolicy
   on_source_changed: SourceChangePolicy
   on_source_removed: SourceRemovalPolicy
+  /** Absent on records written before the setting existed, which then download. */
+  on_withdrawn?: WithdrawnPolicy
   state: SubscriptionState
   last_checked_at?: number | null
   created_at: number
@@ -775,6 +780,7 @@ export interface SubscriptionBody {
   credentials?: { cookies?: string; headers?: string }
   on_source_changed: SourceChangePolicy
   on_source_removed: SourceRemovalPolicy
+  on_withdrawn: WithdrawnPolicy
 }
 
 export interface StatTag {

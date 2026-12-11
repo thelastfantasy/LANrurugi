@@ -49,6 +49,7 @@ import {
   comparePostedDesc,
   groupBySubscription,
   nextSubscriptionSort,
+  rejectedText,
   reservationReasonText,
   SUBSCRIPTION_DEFAULT_SORT,
   tooSoonText,
@@ -183,7 +184,7 @@ function Verdict({ record }: { record: CandidateRecord }) {
     case "too_soon":
       return <>{tooSoonText(t, v.reason)}</>
     case "rejected":
-      return <>{t("subscriptions.verdictRejected", { rule: v.rule })}</>
+      return <>{rejectedText(t, v.rule)}</>
     case "reserved":
       return <>{t("subscriptions.verdictReserved", { reason: v.reason })}</>
     case "already_held":

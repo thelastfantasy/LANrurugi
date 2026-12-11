@@ -567,6 +567,8 @@ interface DiscoveredCandidateResult {
   /** Whole-gallery size in **bytes** — the archive's own total, not one page's. Absent when the
    *  source does not report it; a rule over `size` then waits rather than rejecting. */
   size?: number;
+  /** The source has withdrawn it (E-Hentai's "expunged"); leave unset when the source cannot tell. */
+  withdrawn?: boolean;
 }
 
 /** `discover`'s return shape — mirrors `plugin-sdk.ts`'s `DiscoveryResult`.

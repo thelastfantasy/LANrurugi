@@ -24,6 +24,8 @@ pub enum RejectionRule {
     /// The rule names a field this source's candidates do not carry — reported rather than dropped
     /// (which would silently widen the subscription) or treated as satisfied (silently narrowing it).
     FieldUnavailable(String),
+    /// The source withdrew the work and the subscription skips withdrawn works.
+    Withdrawn,
 }
 
 impl RejectionRule {
@@ -36,6 +38,7 @@ impl RejectionRule {
             RejectionRule::ExcludedCategory(c) => format!("excluded_category:{c}"),
             RejectionRule::FieldRule(f) => format!("field_rule:{f}"),
             RejectionRule::FieldUnavailable(f) => format!("field_unavailable:{f}"),
+            RejectionRule::Withdrawn => "withdrawn".to_string(),
         }
     }
 }
@@ -359,15 +362,24 @@ fn first_list_item(
 /// permanent: it records the work as seen and it is never looked at again. "Not yet three hours old"
 /// and "no rating yet" are answers that change on their own, so acting on a tree containing one would
 /// settle a question that was still open. Waiting costs one more check; deciding early cannot be undone.
+/// `age_passed` answers every age rule over a known date as if its wait were over — what a work will
+/// be judged as once it is old enough, given everything else as it stands now.
 fn evaluate_condition(
     condition: &Condition,
     candidate: &DiscoveredCandidate,
     now: i64,
     fold: &dyn Fn(&str) -> String,
+    age_passed: bool,
 ) -> Verdict {
     match condition {
         Condition::Rule(rule) => {
             let value = field_value(candidate, &rule.field);
+            if age_passed
+                && rule.operator == FieldOperator::OlderThan
+                && matches!(value, FieldValue::Date(_))
+            {
+                return Verdict::Holds;
+            }
             match rule_holds(&value, rule.operator, &rule.value, now, fold) {
                 Some(true) => Verdict::Holds,
                 // An age rule that is merely premature becomes true on its own, and how much longer
@@ -396,7 +408,7 @@ fn evaluate_condition(
         Condition::All { children } => {
             let mut first_failure = None;
             for child in children {
-                match evaluate_condition(child, candidate, now, fold) {
+                match evaluate_condition(child, candidate, now, fold, age_passed) {
                     Verdict::Holds => {}
                     Verdict::Pending(reason) => return Verdict::Pending(reason),
                     Verdict::Fails(f) => {
@@ -421,7 +433,7 @@ fn evaluate_condition(
             let mut pending: Option<PendingReason> = None;
             let mut first_failure = None;
             for child in children {
-                match evaluate_condition(child, candidate, now, fold) {
+                match evaluate_condition(child, candidate, now, fold, age_passed) {
                     Verdict::Holds => holds = true,
                     // First one wins: the earliest unsettled rule in document order is the one the
                     // reader wrote first, and naming one reason beats naming all of them.
@@ -446,13 +458,15 @@ fn evaluate_condition(
             }
         }
 
-        Condition::Not { child } => match evaluate_condition(child, candidate, now, fold) {
-            Verdict::Holds => Verdict::Fails(RejectionRule::FieldRule(describe(child))),
-            Verdict::Fails(_) => Verdict::Holds,
-            // Negating an unknown gives an unknown: a work excluded on the strength of a value that
-            // has not arrived yet would be excluded for the wrong reason.
-            Verdict::Pending(reason) => Verdict::Pending(reason),
-        },
+        Condition::Not { child } => {
+            match evaluate_condition(child, candidate, now, fold, age_passed) {
+                Verdict::Holds => Verdict::Fails(RejectionRule::FieldRule(describe(child))),
+                Verdict::Fails(_) => Verdict::Holds,
+                // Negating an unknown gives an unknown: a work excluded on the strength of a value that
+                // has not arrived yet would be excluded for the wrong reason.
+                Verdict::Pending(reason) => Verdict::Pending(reason),
+            }
+        }
     }
 }
 
@@ -475,7 +489,7 @@ pub fn evaluate_outcome(
     fold: &dyn Fn(&str) -> String,
 ) -> Outcome {
     if let Some(condition) = filters.effective_condition() {
-        match evaluate_condition(&condition, candidate, now, fold) {
+        match evaluate_condition(&condition, candidate, now, fold, false) {
             Verdict::Holds => {}
             Verdict::Pending(reason) => return Outcome::TooSoon(reason),
             Verdict::Fails(rule) => return Outcome::Rejected(rule),
@@ -496,6 +510,30 @@ pub fn evaluate_outcome(
     Outcome::Accepted
 }
 
+/// Whether `candidate` waits on its publication time alone: with every age rule taken as passed,
+/// every other rule (and the excluded categories) already holds. Only such a work is worth following
+/// after it leaves the listing.
+pub fn waits_only_on_age(
+    candidate: &DiscoveredCandidate,
+    filters: &Filters,
+    candidate_categories: &[String],
+    now: i64,
+    fold: &dyn Fn(&str) -> String,
+) -> bool {
+    let condition_holds = filters.effective_condition().is_none_or(|condition| {
+        matches!(
+            evaluate_condition(&condition, candidate, now, fold, true),
+            Verdict::Holds
+        )
+    });
+    condition_holds
+        && !filters.excluded_categories.iter().any(|excluded| {
+            candidate_categories
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case(excluded.trim()))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +550,7 @@ mod tests {
             uploader: None,
             pages: None,
             size: None,
+            withdrawn: false,
         }
     }
 

@@ -25,6 +25,13 @@ export function tooSoonText(t: TFunction, reason?: PendingReason): string {
   return t("subscriptions.verdictTooSoon")
 }
 
+/** A rejected row's wording. `withdrawn` is the subscription's own "skip withdrawn works" setting,
+ *  not a rule the user wrote, so it is said in words rather than as a rule key. */
+export function rejectedText(t: TFunction, rule: string): string {
+  if (rule === "withdrawn") return t("subscriptions.verdictWithdrawn")
+  return t("subscriptions.verdictRejected", { rule })
+}
+
 /** A rule's field reads the way the preview's own column for it does (`uploader` → "上传者"); a field
  *  with no label of its own keeps its raw name rather than disappearing from the message. */
 function fieldLabel(t: TFunction, field: string): string {

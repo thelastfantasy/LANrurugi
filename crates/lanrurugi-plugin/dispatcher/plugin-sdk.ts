@@ -129,7 +129,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.5.0";
+export const SDK_VERSION = "2.6.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -634,6 +634,10 @@ export interface DiscoveredCandidate {
    *  a work that is simply too large before any of it is fetched. Absent when the source does not
    *  report it — a `size` rule then reads as "not yet known" rather than as a rejection. */
   size?: number;
+  /** The source has withdrawn the work (E-Hentai's "expunged"): still readable by its address,
+   *  gone from searches. A subscription may be set to skip such works; leave it unset when the
+   *  source cannot tell. Since SDK 2.6.0. */
+  withdrawn?: boolean;
 }
 
 /** `discover`'s return shape.
