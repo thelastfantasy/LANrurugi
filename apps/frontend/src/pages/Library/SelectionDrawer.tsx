@@ -11,6 +11,7 @@ import {
   FaShareNodes,
   FaSquareCheck,
   FaTableCellsLarge,
+  FaTableColumns,
   FaTrashCan,
   FaWandMagicSparkles,
   FaWindowMinimize,
@@ -26,6 +27,7 @@ import { useNearViewport } from "@/hooks/useNearViewport"
 import { useDataChange } from "@/lib/crossTabData"
 import { SELECTION_VIEW_KEY } from "@/lib/storageKeys"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
+import { SelectionCompare } from "@/pages/DuplicateCompare/SelectionCompare"
 
 import { BatchOperations, useBatchActions } from "./BatchOperations"
 
@@ -100,6 +102,10 @@ export function SelectionDrawer({
   // one. The button stays visible (disabled) so the rule is discoverable instead of the action
   // just vanishing once a second Tankoubon lands in the selection.
   const mergeBlockedByTank = tankCount > 1
+  // Compare only archives: a Tankoubon has no pages of its own to line up.
+  const compareBlocked =
+    tankCount > 0 ? t("batch.compareNoTankoubon") : count < 2 ? t("batch.compareNeedsTwo") : null
+  const [comparing, setComparing] = useState(false)
   // Another tab may delete what is still listed here. Drop those rows on the spot: a
   // stale selection would fail every operation the user launches from it.
   useDataChange((change) => {
@@ -273,6 +279,17 @@ export function SelectionDrawer({
             </button>
             <button
               type="button"
+              className="stdbtn"
+              style={FOOTER_BUTTON}
+              disabled={compareBlocked !== null}
+              title={compareBlocked ?? undefined}
+              onClick={() => setComparing(true)}
+            >
+              <FaTableColumns aria-hidden="true" />
+              {t("batch.compare")}
+            </button>
+            <button
+              type="button"
               className="stdbtn stdbtn-danger"
               style={FOOTER_BUTTON}
               disabled={actions.busy || count === 0}
@@ -284,6 +301,7 @@ export function SelectionDrawer({
           </div>
         </DrawerFooter>
       )}
+      {comparing && <SelectionCompare ids={selectedIds} onClose={() => setComparing(false)} />}
     </Drawer>
   )
 }

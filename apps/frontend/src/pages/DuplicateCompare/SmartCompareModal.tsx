@@ -30,7 +30,8 @@ export type CompareDecision = "keep-a" | "keep-b" | "keep-both" | "not-duplicate
 
 /** Full-viewport comparison of two group members (spec 024 US2/US3). Always dark, like the reader:
  *  it is an image viewer, and the theme's own text colors were unreadable on it. On a phone the
- *  decision buttons move to a bottom bar within thumb reach and the archive details fold away. */
+ *  decision buttons move to a bottom bar within thumb reach and the archive details fold away.
+ *  Without `onDecided` it only compares: no decisions, deletions or patching (#482). */
 export function SmartCompareModal({
   group,
   pair,
@@ -40,7 +41,7 @@ export function SmartCompareModal({
   group: DuplicateGroupView
   pair: [string, string]
   /** The keep/discard states just saved, so the card's checkboxes can follow. */
-  onDecided: (decisions: Record<string, "keep" | "discard">) => void
+  onDecided?: (decisions: Record<string, "keep" | "discard">) => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -70,6 +71,7 @@ export function SmartCompareModal({
   // the keep decision to record once that is done.
   const [patchFor, setPatchFor] = useState<{ source: ComparisonSide; then?: CompareDecision } | null>(null)
   const [confirmKeep, setConfirmKeep] = useState<CompareDecision | null>(null)
+  const compareOnly = !onDecided
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -174,7 +176,7 @@ export function SmartCompareModal({
         decisions,
         not_duplicate_pairs: decision === "not-duplicate" ? [[aId, bId]] : undefined,
       })
-      onDecided(decisions)
+      onDecided?.(decisions)
     } catch (error) {
       toast({ heading: t("duplicates.decisionFailed"), text: String(error), icon: "error" })
       return
@@ -207,7 +209,7 @@ export function SmartCompareModal({
     const pairs = notDuplicate ? ids.flatMap((a, i) => ids.slice(i + 1).map((b) => [a, b] as [string, string])) : undefined
     try {
       await save.mutateAsync({ group_key: group.key, decisions, not_duplicate_pairs: pairs })
-      onDecided(decisions)
+      onDecided?.(decisions)
     } catch (error) {
       toast({ heading: t("duplicates.decisionFailed"), text: String(error), icon: "error" })
       return
@@ -232,7 +234,7 @@ export function SmartCompareModal({
 
   const memberTitle = (id: string) => group.members.find((m) => m.id === id)?.title ?? id
   const suggestion = data ? pairSuggestion(group.review, data, aId, bId) : null
-  const decisionBar = (
+  const decisionBar = compareOnly ? null : (
     <DecisionBar
       suggested={suggestion?.decision ?? null}
       disabled={save.isPending || deleteArchive.isPending || !data}
@@ -322,7 +324,7 @@ export function SmartCompareModal({
             busy={save.isPending || deleteArchive.isPending}
             onAnchor={setAnchor}
             onPatch={patchBetween}
-            onExecute={(decisions, notDuplicate) => void decideMany(decisions, notDuplicate)}
+            onExecute={compareOnly ? undefined : (decisions, notDuplicate) => void decideMany(decisions, notDuplicate)}
           />
         ) : (
           <>
@@ -439,12 +441,12 @@ export function SmartCompareModal({
                   else onlyTiles.current.delete(key)
                 }}
                 onOpen={(index) => setLightbox({ side, index })}
-                onPatch={() => setPatchFor({ source: side })}
+                onPatch={compareOnly ? undefined : () => setPatchFor({ source: side })}
               />
             ))}
         </div>
 
-        {narrow && (
+        {narrow && decisionBar && (
           <div
             style={{
               borderTop: "1px solid rgba(255,255,255,0.15)",

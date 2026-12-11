@@ -5,6 +5,7 @@
 
 pub mod egress;
 pub mod http;
+pub mod install;
 pub mod permissions;
 pub mod pool;
 pub mod protocol;

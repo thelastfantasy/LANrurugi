@@ -19,6 +19,7 @@ pub mod ignored_group_suggestions;
 pub mod keys;
 pub mod paths;
 pub mod plugin_options;
+pub mod plugin_settings;
 pub mod read_stats;
 pub mod rebuild;
 pub mod recommend_cache;

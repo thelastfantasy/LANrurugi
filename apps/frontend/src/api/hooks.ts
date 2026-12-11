@@ -462,6 +462,16 @@ export function useArchiveMetadata(id: string | null, enabled = true) {
   })
 }
 
+/** `useArchiveMetadata` over several archives at once; shares its cache. */
+export function useArchivesMetadata(ids: string[]) {
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ["archive", id],
+      queryFn: () => fetchJson<ArchiveMetadata>(`/archives/${id}/metadata`),
+    })),
+  })
+}
+
 export function useArchivePages(id: string | null) {
   return useQuery({
     queryKey: ["archive-pages", id],

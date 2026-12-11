@@ -100,7 +100,8 @@ export function MultiCompare({
   onAnchor: (member: string) => void
   /** Patch `from`'s pages that `into` lacks into `into`. */
   onPatch: (from: string, into: string) => void
-  onExecute: (decisions: Record<string, "keep" | "discard">, notDuplicate: boolean) => void
+  /** Without it the view only compares: no keep boxes, no execute buttons. */
+  onExecute?: (decisions: Record<string, "keep" | "discard">, notDuplicate: boolean) => void
 }) {
   const { t } = useTranslation()
   const others = useMemo(() => group.members.map((m) => m.id).filter((id) => id !== anchor), [group.members, anchor])
@@ -206,7 +207,7 @@ export function MultiCompare({
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
               <thead>
                 <tr style={{ opacity: 0.7, fontSize: FONT_SIZE_XS, textAlign: "left" }}>
-                  <th style={cell}>{t("duplicates.multiKeep")}</th>
+                  {onExecute && <th style={cell}>{t("duplicates.multiKeep")}</th>}
                   <th style={cell} />
                   <th style={cell}>{t("duplicates.title")}</th>
                   <th style={cell}>{t("duplicates.pages")}</th>
@@ -230,8 +231,12 @@ export function MultiCompare({
                   return (
                     <tr
                       key={column.id}
-                      style={{ borderTop: "1px solid rgba(255,255,255,0.1)", opacity: keep.has(column.id) ? 1 : 0.55 }}
+                      style={{
+                        borderTop: "1px solid rgba(255,255,255,0.1)",
+                        opacity: !onExecute || keep.has(column.id) ? 1 : 0.55,
+                      }}
                     >
+                      {onExecute && (
                       <td style={{ ...cell, width: 32, textAlign: "center" }}>
                         <input
                           type="checkbox"
@@ -248,6 +253,7 @@ export function MultiCompare({
                           style={{ width: 20, height: 20, margin: 0 }}
                         />
                       </td>
+                      )}
                       <td style={{ ...cell, width: 24 }}>
                         <LetterBadge letter={memberLetter(column.index)} color={memberColor(column.index)} />
                       </td>
@@ -326,6 +332,7 @@ export function MultiCompare({
         </div>
       </div>
 
+      {onExecute && (
       <div
         style={{
           display: "grid",
@@ -356,15 +363,16 @@ export function MultiCompare({
           type="button"
           className="stdbtn"
           disabled={busy}
-          onClick={() => onExecute(Object.fromEntries(columns.map((c) => [c.id, "keep"])), false)}
+          onClick={() => onExecute?.(Object.fromEntries(columns.map((c) => [c.id, "keep"])), false)}
           style={footerButton(narrow)}
         >
           {t("duplicates.multiKeepAll")}
         </button>
-        <button type="button" className="stdbtn" disabled={busy} onClick={() => onExecute({}, true)} style={footerButton(narrow)}>
+        <button type="button" className="stdbtn" disabled={busy} onClick={() => onExecute?.({}, true)} style={footerButton(narrow)}>
           {t("duplicates.notDuplicate")}
         </button>
       </div>
+      )}
 
       {confirming && (
         <div
@@ -424,7 +432,7 @@ export function MultiCompare({
                 style={{ margin: 0, minHeight: 40, fontWeight: 700 }}
                 onClick={() => {
                   setConfirming(false)
-                  onExecute(decisions, false)
+                  onExecute?.(decisions, false)
                 }}
               >
                 {t("duplicates.multiConfirmYes", { discard: discardCount })}

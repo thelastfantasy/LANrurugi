@@ -14,14 +14,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::entities::is_system_tag;
 use lanrurugi_plugin::protocol::{
     DownloadRequest as PluginDownloadRequest, DownloadResult as PluginDownloadResult, PluginError,
     PluginInfo,
 };
 use lanrurugi_storage::id::ARCHIVE_ID_LEN;
-use lanrurugi_storage::keys::CONFIG_KEY;
+use lanrurugi_storage::plugin_settings::{PluginSettingsError, PluginSettingsRepository};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -74,8 +73,8 @@ fn plugin_method(kind: &str) -> &'static str {
 /// (`~/LANraragi/lib/LANraragi/Utils/Plugins.pm:106-167`), on the same `config` logical DB legacy
 /// itself uses (`Model/Config.pm::get_redis_config`) so a value configured through a legacy
 /// instance sharing this Redis is read correctly here with zero migration (Principle I).
-fn plugin_settings_key(namespace: &str) -> String {
-    format!("LRR_PLUGIN_{}", namespace.to_uppercase())
+fn settings_repo(state: &AppState) -> PluginSettingsRepository {
+    PluginSettingsRepository::new(state.redis.config.clone())
 }
 
 /// A plugin's persisted custom-parameter values, JSON-encoded as a single array under the
@@ -96,9 +95,9 @@ pub(crate) async fn set_plugin_customargs(
     namespace: &str,
     customargs: &[Value],
 ) -> Result<(), String> {
-    let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
     let encoded = serde_json::to_string(customargs).map_err(|e| e.to_string())?;
-    conn.hset::<_, _, _, ()>(plugin_settings_key(namespace), "customargs", encoded)
+    settings_repo(state)
+        .set_customargs(namespace, &encoded)
         .await
         .map_err(|e| e.to_string())
 }
@@ -122,13 +121,9 @@ pub(crate) async fn get_plugin_customargs(
         .iter()
         .map(|p| default_customarg(p.param_type.as_deref()))
         .collect();
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(raw) = settings_repo(state).customargs(namespace).await else {
         return args;
     };
-    let raw: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "customargs")
-        .await
-        .unwrap_or_default();
     if let Some(raw) = raw
         && let Ok(saved) = serde_json::from_str::<Vec<Value>>(&raw)
     {
@@ -216,12 +211,11 @@ fn coerce_customarg(param_type: Option<&str>, value: Value) -> Value {
 /// discovery order among themselves), so a newly installed plugin doesn't jump ahead of ones a
 /// user already arranged.
 async fn get_plugin_priority(state: &AppState, namespace: &str) -> Option<i64> {
-    let mut conn = state.redis.config.get().await.ok()?;
-    let raw: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "priority")
+    settings_repo(state)
+        .priority(namespace)
         .await
-        .unwrap_or_default();
-    raw?.parse().ok()
+        .ok()
+        .flatten()
 }
 
 /// Orders `namespaces` by the same (explicit `priority`, discovery-order fallback) rule
@@ -478,14 +472,10 @@ async fn get_plugin_settings(
 }
 
 async fn get_plugin_enabled(state: &AppState, namespace: &str) -> bool {
-    let Ok(mut conn) = state.redis.config.get().await else {
-        return false;
-    };
-    let value: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "enabled")
+    settings_repo(state)
+        .enabled(namespace)
         .await
-        .unwrap_or_default();
-    value.as_deref() == Some("1")
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -503,8 +493,13 @@ async fn put_plugin_settings(
     Query(query): Query<PluginSettingsQuery>,
     axum::Json(body): axum::Json<PutPluginSettingsBody>,
 ) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
+    let customargs = match body
+        .customargs
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+    {
+        Ok(encoded) => encoded,
         Err(e) => {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -513,30 +508,10 @@ async fn put_plugin_settings(
             )
         }
     };
-    let key = plugin_settings_key(&query.namespace);
-    let mut fields: Vec<(&str, String)> = Vec::new();
-    if let Some(customargs) = &body.customargs {
-        let encoded = match serde_json::to_string(customargs) {
-            Ok(s) => s,
-            Err(e) => {
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "put_plugin_settings",
-                    e.to_string(),
-                )
-            }
-        };
-        fields.push(("customargs", encoded));
-    }
-    if let Some(enabled) = body.enabled {
-        fields.push(("enabled", if enabled { "1" } else { "0" }.to_string()));
-    }
-    if fields.is_empty() {
-        return axum::Json(json!({ "operation": "put_plugin_settings", "success": 1 }))
-            .into_response();
-    }
-    let result: Result<(), _> = conn.hset_multiple(&key, &fields).await;
-    match result {
+    match settings_repo(&state)
+        .put(&query.namespace, customargs.as_deref(), body.enabled)
+        .await
+    {
         Ok(()) => {
             axum::Json(json!({ "operation": "put_plugin_settings", "success": 1 })).into_response()
         }
@@ -573,16 +548,7 @@ async fn put_plugin_priority(
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     axum::Json(body): axum::Json<PutPluginPriorityBody>,
 ) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "put_plugin_priority",
-                e.to_string(),
-            )
-        }
-    };
+    let settings = settings_repo(&state);
     let mut skipped = Vec::new();
     for (index, namespace) in body.order.iter().enumerate() {
         let matches_type = state
@@ -595,9 +561,7 @@ async fn put_plugin_priority(
             skipped.push(namespace.clone());
             continue;
         }
-        let key = plugin_settings_key(namespace);
-        let result: Result<(), _> = conn.hset(&key, "priority", index.to_string()).await;
-        if let Err(e) = result {
+        if let Err(e) = settings.set_priority(namespace, index as i64).await {
             // A real attempted priority write (the namespace already passed the type check above)
             // that failed on the actual Redis write — worth recording.
             crate::activity::record_manual(
@@ -1437,8 +1401,11 @@ fn relevant_settings(fields: &std::collections::HashMap<String, String>) -> Valu
 /// The whole config hash, or `None` when Redis is unreachable — the callers below each turn that
 /// into their own "carry on without settings" answer, so the distinction has to survive this far.
 async fn read_config_fields(state: &AppState) -> Option<std::collections::HashMap<String, String>> {
-    let mut conn = state.redis.config.get().await.ok()?;
-    Some(conn.hgetall(CONFIG_KEY).await.unwrap_or_default())
+    match settings_repo(state).config().await {
+        Ok(fields) => Some(fields),
+        Err(PluginSettingsError::Pool(_)) => None,
+        Err(PluginSettingsError::Redis(_)) => Some(Default::default()),
+    }
 }
 
 /// Both `LRR_CONFIG` reads one metadata-plugin run needs, from a single round trip: the hash is the
@@ -4000,11 +3967,9 @@ pub(crate) async fn resolve_queue_overwrite_on_duplicate(
     ) {
         return value;
     }
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(fields) = settings_repo(state).config().await else {
         return false;
     };
-    let fields: std::collections::HashMap<String, String> =
-        conn.hgetall(CONFIG_KEY).await.unwrap_or_default();
     fields.get("replacedupe").map(|v| v != "0").unwrap_or(false)
 }
 
@@ -4776,31 +4741,23 @@ pub(crate) async fn move_into_category(
     operation: &str,
     allow_overwrite: bool,
 ) -> Result<String, Response> {
-    let final_dir = staging_dir.join(kind);
-    if let Err(e) = tokio::fs::create_dir_all(&final_dir).await {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            operation,
-            e.to_string(),
-        ));
-    }
-    let final_path = final_dir.join(file_name);
-    if final_path.exists() && !allow_overwrite {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::CONFLICT,
-            operation,
-            format!("A {kind} plugin named {file_name:?} is already installed."),
-        ));
-    }
-    if let Err(e) = tokio::fs::rename(staged_path, &final_path).await {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            operation,
-            e.to_string(),
-        ));
+    use lanrurugi_plugin::install::{place, InstallError};
+    match place(staging_dir, staged_path, file_name, kind, allow_overwrite).await {
+        Ok(_) => {}
+        Err(InstallError::Exists) => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                operation,
+                format!("A {kind} plugin named {file_name:?} is already installed."),
+            ))
+        }
+        Err(InstallError::Io(e)) => {
+            return Err(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                operation,
+                e.to_string(),
+            ))
+        }
     }
 
     Ok(format!(
@@ -4849,54 +4806,50 @@ async fn upload_plugin(
     let staged_namespace = format!("{CUSTOM_PLUGIN_DIR}/{}", file_name.trim_end_matches(".ts"));
 
     let staging_dir = state.plugins_dir.join(CUSTOM_PLUGIN_DIR);
-    if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "upload_plugin",
-            e.to_string(),
-        );
-    }
-    let staged_path = staging_dir.join(&file_name);
-    if staged_path.exists() {
-        return error(
-            StatusCode::CONFLICT,
-            "upload_plugin",
-            format!("A plugin named {file_name:?} is already installed."),
-        );
-    }
-    if let Err(e) = tokio::fs::write(&staged_path, &bytes).await {
-        // A real attempted plugin-file upload (past the name-conflict check, a real file really
-        // submitted) that failed on the actual disk write — worth recording, unlike the
-        // pre-execution "no file provided"/"not a .ts file" rejections above.
-        crate::activity::record_manual(
-            &state,
-            auth.as_ref().map(|e| &e.0),
-            lanrurugi_storage::activity::action_types::PLUGIN_UPLOAD,
-            lanrurugi_storage::activity::ActivityTarget {
-                id: Some(staged_namespace.clone()),
-                label: Some(file_name.clone()),
-                kind: Some("plugin".to_string()),
-            },
-            lanrurugi_storage::activity::Outcome::Failure {
-                reason: e.to_string(),
-            },
-            None,
-            None,
-        )
-        .await;
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "upload_plugin",
-            e.to_string(),
-        );
-    }
+    let staged_path =
+        match lanrurugi_plugin::install::stage(&staging_dir, &file_name, &bytes, true).await {
+            Ok(path) => path,
+            Err(lanrurugi_plugin::install::InstallError::Exists) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    "upload_plugin",
+                    format!("A plugin named {file_name:?} is already installed."),
+                )
+            }
+            Err(lanrurugi_plugin::install::InstallError::Io(e)) => {
+                // A real attempted plugin-file upload (a real file really submitted) that failed
+                // on the disk write — worth recording, unlike the "no file provided"/"not a .ts
+                // file" rejections above.
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    lanrurugi_storage::activity::action_types::PLUGIN_UPLOAD,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(staged_namespace.clone()),
+                        label: Some(file_name.clone()),
+                        kind: Some("plugin".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Failure {
+                        reason: e.to_string(),
+                    },
+                    None,
+                    None,
+                )
+                .await;
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "upload_plugin",
+                    e.to_string(),
+                );
+            }
+        };
 
     // Ask the plugin itself what it is — never trust a client-supplied category (constitution
     // Principle IV: only the sandboxed plugin's own declared metadata is authoritative here).
     let info = match state.plugins.plugin_info(&staged_namespace).await {
         Ok(info) => info,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&staged_path).await;
+            lanrurugi_plugin::install::discard(&staged_path).await;
             return error(
                 StatusCode::BAD_REQUEST,
                 "upload_plugin",
@@ -4908,7 +4861,7 @@ async fn upload_plugin(
     };
 
     if !PLUGIN_CATEGORIES.contains(&info.kind.as_str()) {
-        let _ = tokio::fs::remove_file(&staged_path).await;
+        lanrurugi_plugin::install::discard(&staged_path).await;
         return error(
             StatusCode::BAD_REQUEST,
             "upload_plugin",
@@ -5009,7 +4962,9 @@ pub(crate) mod login_cache_tests {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use deadpool_redis::redis::AsyncCommands;
     use lanrurugi_plugin::protocol::PluginParameter;
+    use lanrurugi_storage::keys::CONFIG_KEY;
     use lanrurugi_storage::plugin_options::DomainRuleOverride;
 
     #[test]
