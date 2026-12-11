@@ -77,6 +77,15 @@ interface Column {
  * member N's button or digit key shows that copy, releasing returns to A, like Shift in the pair
  * view. Executing keeps the ticked members and recycles the rest.
  */
+/** Fewer aligned pages than this and two archives are not the same work: a picked-by-mistake
+ *  archive, or one a cover match grouped wrongly. A few stock pages (blank, credits) can align by
+ *  chance, hence not just zero. */
+const UNRELATED_BELOW = 3
+
+export function isUnrelated(data: DuplicateCompare): boolean {
+  return data.aligned_pairs < UNRELATED_BELOW
+}
+
 export function MultiCompare({
   group,
   anchor,
@@ -189,6 +198,11 @@ export function MultiCompare({
       if (!keep.has(id) && count > 0) losses.push({ from: id, into: anchor, count })
     }
   }
+  const unrelated = new Set(others.filter((id) => {
+    const data = results[id]?.data
+    return data !== undefined && isUnrelated(data)
+  }))
+  const anchorUnrelated = others.length > 0 && done === others.length && unrelated.size === others.length
   const letterOf = (id: string) => memberLetter(columns.find((c) => c.id === id)?.index ?? 0)
 
   const cell = { padding: "4px 6px", whiteSpace: "nowrap" as const }
@@ -200,6 +214,13 @@ export function MultiCompare({
             <div style={{ fontSize: FONT_SIZE_SM, opacity: 0.8 }}>
               <i className="fa fa-spinner fa-spin" aria-hidden="true" style={{ marginRight: 6 }} />
               {t("duplicates.multiProgress", { done, total: others.length })}
+            </div>
+          )}
+
+          {anchorUnrelated && (
+            <div role="status" style={{ fontSize: FONT_SIZE_SM, color: "#e67e22" }}>
+              <i className="fa fa-exclamation-triangle" aria-hidden="true" style={{ marginRight: 6 }} />
+              {t("duplicates.anchorUnrelated")}
             </div>
           )}
 
@@ -233,7 +254,7 @@ export function MultiCompare({
                       key={column.id}
                       style={{
                         borderTop: "1px solid rgba(255,255,255,0.1)",
-                        opacity: !onExecute || keep.has(column.id) ? 1 : 0.55,
+                        opacity: unrelated.has(column.id) || (onExecute && !keep.has(column.id)) ? 0.55 : 1,
                       }}
                     >
                       {onExecute && (
@@ -269,6 +290,12 @@ export function MultiCompare({
                           >
                             <i className="fa fa-robot" aria-hidden="true" style={{ marginRight: 4 }} />
                             {group.review.notes[column.id]}
+                          </div>
+                        )}
+                        {unrelated.has(column.id) && (
+                          <div style={{ fontSize: FONT_SIZE_XS, color: "#e67e22" }}>
+                            <i className="fa fa-unlink" aria-hidden="true" style={{ marginRight: 4 }} />
+                            {t("duplicates.unrelatedToA")}
                           </div>
                         )}
                         {result?.error && <div style={{ fontSize: FONT_SIZE_XS, color: "#ff8a80" }}>{result.error}</div>}

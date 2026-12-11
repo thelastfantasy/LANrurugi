@@ -18,7 +18,7 @@ import { createTouchMagnifyStore, TouchMagnifyStoreContext, useTouchMagnifyStore
 import { FONT_SIZE_MD, FONT_SIZE_SM, FONT_SIZE_XS } from "@/theme"
 import { toast } from "@/toast"
 
-import { HoldButtons, MultiCompare } from "./MultiCompare"
+import { HoldButtons, isUnrelated, MultiCompare } from "./MultiCompare"
 import { OnlyHerePages, PageLightbox } from "./OnlyHerePages"
 import { OverlayPage } from "./OverlayPage"
 import { type JumpTarget, PageAlignmentBand } from "./PageAlignmentBand"
@@ -426,7 +426,8 @@ export function SmartCompareModal({
               ))}
             </div>
           )}
-          {data &&
+          {/* Every page of two unrelated archives is "only here": hundreds of tiles that say nothing. */}
+          {data && !isUnrelated(data) &&
             (["a", "b"] as const).map((side) => (
               <OnlyHerePages
                 key={`${side}-${side === "a" ? aId : bId}`}
@@ -617,14 +618,24 @@ function Verdict({
   const bulb = <i className="fa fa-lightbulb" aria-hidden="true" />
   const bold = { display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 } as const
   let headline: React.ReactNode
-  switch (suggestion?.decision) {
+  // Nothing lines up: say so plainly rather than "not sure" or a keep suggestion.
+  const unrelated = isUnrelated(data)
+  switch (unrelated ? "unrelated" : suggestion?.decision) {
+    case "unrelated":
+      headline = (
+        <span style={{ ...bold, color: "#e67e22" }}>
+          <i className="fa fa-unlink" aria-hidden="true" />
+          {t("duplicates.unrelatedPair", { count: data.aligned_pairs })}
+        </span>
+      )
+      break
     case "keep-a":
     case "keep-b":
       headline = (
         <span style={bold}>
           {bulb}
           {t("duplicates.suggestKeep")}
-          <SideBadge side={suggestion.decision === "keep-a" ? "a" : "b"} />
+          <SideBadge side={suggestion?.decision === "keep-a" ? "a" : "b"} />
         </span>
       )
       break
