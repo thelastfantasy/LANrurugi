@@ -199,7 +199,7 @@ wana_kana = "5.0"
 ferrous-opencc = { version = "0.4", default-features = false, features = ["t2s-conversion", "japanese-conversion"] }
 # Dates, times and time zones (`lanrurugi_core::clock` is the one way to read "now"). The tz database is compiled in: the runtime image has no
 # /usr/share/zoneinfo, and native packages should behave the same as it.
-jiff = { version = "=1.0.3", features = ["tzdb-bundle-always"] }
+jiff = { version = "=1.1.0", features = ["tzdb-bundle-always"] }
 rust_xlsxwriter = "=0.105.0"
 sysinfo = "0.40"
 # `011-api-docs-site`: `syn` parses Rust source (never runs it) to recover the route table, since
