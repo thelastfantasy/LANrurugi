@@ -26,18 +26,23 @@ pub struct TankView {
 }
 
 impl TankView {
-    /// One `SCAN` walk and one pipeline of `ZRANGEBYSCORE`s (scores ≥ 1 are members; lower scores
-    /// are the Tankoubon's own fields).
+    /// One `SCAN` walk and `ZRANGEBYSCORE`s pipelined a thousand at a time (scores ≥ 1 are
+    /// members; lower scores are the Tankoubon's own fields).
     pub async fn load(archive_conn: &mut deadpool_redis::Connection) -> RedisResult<Self> {
         let tanks = scan_keys(archive_conn, TANK_KEY_GLOB).await?;
         if tanks.is_empty() {
             return Ok(Self::default());
         }
-        let mut pipe = deadpool_redis::redis::pipe();
-        for tank in &tanks {
-            pipe.zrangebyscore(tank.as_str(), 1, "+inf");
+        // In chunks, like `hmget_many`: a pipeline per thousand Tankoubons.
+        let mut lists: Vec<Vec<String>> = Vec::with_capacity(tanks.len());
+        for chunk in tanks.chunks(1000) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for tank in chunk {
+                pipe.zrangebyscore(tank.as_str(), 1, "+inf");
+            }
+            let part: Vec<Vec<String>> = pipe.query_async(&mut **archive_conn).await?;
+            lists.extend(part);
         }
-        let lists: Vec<Vec<String>> = pipe.query_async(&mut **archive_conn).await?;
         let folded = lists.iter().flatten().cloned().collect();
         let members = tanks.iter().cloned().zip(lists).collect();
         Ok(Self {
@@ -74,6 +79,8 @@ const SCAN_COUNT: usize = 1000;
 
 /// Every key matching `pattern`, sorted and without repeats. `SCAN` rather than `KEYS`, which
 /// holds Redis for the whole walk — tens of milliseconds per search on a 100k-archive library.
+/// Not a snapshot: a key added or removed during the walk may or may not be included. Fine for a
+/// search (the next one sees it); never use it where a consistent set matters.
 pub async fn scan_keys(
     conn: &mut deadpool_redis::Connection,
     pattern: &str,

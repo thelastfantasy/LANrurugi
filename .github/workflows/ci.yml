@@ -25,6 +25,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The commit-msg hook asks for a `Resource-Baseline-Raise:` line when a commit raises the
+  # resource-access baseline; this re-checks every commit of the push or PR, since a hook can be
+  # skipped on another machine (docs/dev/resource-access.md).
+  resource-baseline-raise:
+    name: Resource-access baseline raises are explained
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: every commit that raises the baseline says why
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "no base to compare with"; exit 0
+          fi
+          python3 scripts/resource-access/raise-check.py --range "$BASE..HEAD"
+
   rust:
     name: Rust (check, fmt, clippy, test)
     runs-on: ubuntu-latest

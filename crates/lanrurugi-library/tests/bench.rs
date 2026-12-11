@@ -309,19 +309,27 @@ async fn reconcile_on_a_hundred_thousand_archives() {
                 },
             ),
         ] {
-            let mut runs = Vec::with_capacity(20);
-            for _ in 0..20 {
+            // The first run fills the server's and the allocator's caches; it is shown, not counted.
+            let mut runs = Vec::with_capacity(51);
+            for _ in 0..51 {
                 let started = Instant::now();
                 lanrurugi_search::engine::search(&archive, &search, &eq, &bookmarks, &params)
                     .await
                     .unwrap();
                 runs.push(started.elapsed());
             }
-            runs.sort_unstable();
+            let first = runs.remove(0);
+            let mut slowest: Vec<(usize, Duration)> = runs.iter().copied().enumerate().collect();
+            slowest.sort_unstable_by_key(|(_, d)| std::cmp::Reverse(*d));
+            let mut sorted = runs.clone();
+            sorted.sort_unstable();
             eprintln!(
-                "{label}, 20 runs: p50 {:.0} ms, p95 {:.0} ms",
-                runs[10].as_secs_f64() * 1e3,
-                runs[18].as_secs_f64() * 1e3
+                "{label}, 50 runs after a first of {:.0} ms: p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms; slowest at runs {:?}",
+                first.as_secs_f64() * 1e3,
+                sorted[25].as_secs_f64() * 1e3,
+                sorted[47].as_secs_f64() * 1e3,
+                sorted[49].as_secs_f64() * 1e3,
+                slowest.iter().take(3).map(|(i, _)| i + 1).collect::<Vec<_>>()
             );
         }
         flush(&[&config]).await;

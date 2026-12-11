@@ -36,6 +36,14 @@
 
 - 新代码不该让任何数字变大。真要调大（例如把一段旧代码整体搬到新文件），手改 `baseline.toml`，并在提交消息里写一行 `Resource-Baseline-Raise: <理由>`，否则 commit-msg 钩子和 CI 拒绝。
 - 修掉存量后运行 `mise run resource-baseline`，它只会把数字调小。
+- 提交消息这一行由两处检查：本地 commit-msg 钩子（`raise-check.py`），以及 CI 的 `resource-baseline-raise` 任务（`raise-check.py --range`，逐个检查这次推送或 PR 里改了基线的提交，跳过合并提交）。
+- 调大只是记账，不是放行：记进去的就是要还的债。2026-12-11 按规则判断所属模块后查出 29 处原有调用（832 处，见 036 的 `tasks.md`），其中 `crates/lanrurugi-api/src/plugins.rs` 占 17 处（直连 Redis 8、直接写插件文件 9），最该先还。
+
+## 所属模块内部的写法
+
+- 整库列键用 `SCAN`（如 `lanrurugi_search::grouping::scan_keys`，每步 1000），不用 `KEYS`：`KEYS` 在遍历期间独占 Redis，10 万本时一次约 40 ms，其间所有请求都在等。
+- 代价是 `SCAN` 不是快照：遍历期间新增或删除的键可能出现也可能不出现。搜索要的是「当时大致的全集」，下一次搜索就对；需要一致结果的地方（核对、升级、备份）不能拿它当依据，要么在记录锁下重读，要么另想办法。
+- 发给 Redis 的批量命令每 1000 条一个 pipeline（`list_all`、`hmget_many`、`TankView::load` 都这样），整库塞进一个 pipeline 会让回复超过客户端的响应超时。
 
 ## 评审清单
 
