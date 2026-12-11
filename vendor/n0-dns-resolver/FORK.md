@@ -6,6 +6,9 @@ by hand.
 
 ## Diff
 
+- `src/lib.rs` (`0002-allow-deprecated-ring.patch`): `#![allow(deprecated)]`. rustls 0.23.48 deprecates
+  `rustls::crypto::ring::default_provider` (no post-quantum key exchange), which this crate uses
+  throughout, and any warning fails the workspace's clippy gate.
 - `Cargo.toml`: `socket2 = "0.6"` with `all` (for `bind_device`), appended from `Cargo.append.toml`.
 - `src/resolver/transport.rs`: `set_bind_device`, and every socket the resolver opens — UDP, TCP, DNS-over-TLS —
   is pinned with `SO_BINDTODEVICE` when an interface is set; the DNS-over-HTTPS client is built with

@@ -37,6 +37,9 @@ pub async fn start_relay(
         mode => {
             // The captive-portal HTTP listener is irrelevant here; keep it local and ephemeral.
             let mut relay = RelayConfig::new(SocketAddr::from(([127, 0, 0, 1], 0)));
+            // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key exchange; moving
+            // to aws-lc-rs is a separate change (iroh's own TLS uses ring too).
+            #[allow(deprecated)]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let builder = rustls::ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

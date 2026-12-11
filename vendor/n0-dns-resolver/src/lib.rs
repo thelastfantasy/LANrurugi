@@ -36,6 +36,9 @@
 #![deny(missing_docs, rustdoc::broken_intra_doc_links)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![cfg_attr(n0_dns_resolver_docsrs, feature(doc_cfg))]
+// LANrurugi: rustls 0.23.48 deprecates its ring provider (no post-quantum key exchange), which
+// this vendored copy uses throughout; switching providers belongs upstream.
+#![allow(deprecated)]
 
 mod builder;
 mod config;
