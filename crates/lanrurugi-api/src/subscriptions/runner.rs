@@ -228,18 +228,23 @@ pub fn decide(
             CandidateVerdict::AlreadySeen
         } else {
             let categories = (ctx.categories_for)(&source);
-            let outcome =
-                if candidate.withdrawn && subscription.on_withdrawn == WithdrawnPolicy::Skip {
+            // The subscription's own rules first: a work that disappeared is only turned away for
+            // that once it qualifies — still waiting, it waits; failing a rule, that rule says so.
+            let outcome = match matcher::evaluate_outcome(
+                candidate,
+                &subscription.filters,
+                &categories,
+                ctx.now,
+                ctx.fold,
+            ) {
+                matcher::Outcome::Accepted
+                    if candidate.withdrawn
+                        && subscription.on_withdrawn == WithdrawnPolicy::Skip =>
+                {
                     matcher::Outcome::Rejected(matcher::RejectionRule::Withdrawn)
-                } else {
-                    matcher::evaluate_outcome(
-                        candidate,
-                        &subscription.filters,
-                        &categories,
-                        ctx.now,
-                        ctx.fold,
-                    )
-                };
+                }
+                other => other,
+            };
             match outcome {
                 matcher::Outcome::Rejected(rule) if !rule_can_change(&rule) => {
                     // Rejected by a field that does not change (category, uploader): asking again
@@ -2171,6 +2176,22 @@ mod tests {
         assert!(d.to_mark_rejected.is_empty(), "settled, not reconsiderable");
         assert_eq!(d.to_mark_seen, vec!["gone".to_string()]);
         assert_eq!(d.no_longer_pending, vec!["gone".to_string()]);
+
+        // Only a qualifying work is turned away for having disappeared: one failing a rule is
+        // rejected by that rule.
+        let mut untagged = cand("untagged", &["y"]);
+        untagged.withdrawn = true;
+        let mut strict = skipping.clone();
+        strict.filters.required_tags = vec!["x".into()];
+        let d = decide(
+            &strict,
+            &result(vec![untagged], false),
+            &ctx(&[], &[], &[], NO_CATS),
+        );
+        assert!(matches!(
+            &d.records[0].verdict,
+            CandidateVerdict::Rejected { rule } if rule != "withdrawn"
+        ));
     }
 
     /// A manual check of a subscription that is not enabled never queues a download, even with
