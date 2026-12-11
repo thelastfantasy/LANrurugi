@@ -173,6 +173,10 @@ pub mod action_types {
     pub const DATABASE_IMPORT_LEGACY: &str = "database.import_legacy";
     /// The 033 start-up upgrade converted LANraragi-era data (after its own snapshot).
     pub const DATABASE_UPGRADE: &str = "database.upgrade";
+    /// 036: the old grouped-search set was backed up and removed; names what it had been hiding.
+    pub const LIBRARY_UPGRADE_036: &str = "library.upgrade_036";
+    /// 036: the start-up check found derived data out of step with the records and rewrote it.
+    pub const LIBRARY_RECONCILE: &str = "library.reconcile";
     /// specs/028: restoring/purging deletion-journal entries and managing automatic snapshots.
     /// Distinct from `DATABASE_RESTORE`/`ARCHIVE_RESTORE` because "one record came back from the
     /// journal" and "the whole library was rewritten from a snapshot" are very different events.

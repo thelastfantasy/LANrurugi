@@ -18,6 +18,8 @@
 //! was ever designed to do. Field-name similarity is not a reason to force two conceptually
 //! different operations through one code path.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::collections::HashMap;
 
 use lanrurugi_core::entities::{Category, Grouping, Stamp};

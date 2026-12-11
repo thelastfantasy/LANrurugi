@@ -184,6 +184,28 @@ function metadataChangeSummary(
 }
 
 /** A resource title, linked to its real page when `targetLink` has one, plain text otherwise. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** The library check's report (spec 036): how much it put right, summed over every index. */
+function libraryReconcileSummary(t: TFunction, after: unknown): string | undefined {
+  if (!isRecord(after)) return undefined
+  let missing = 0
+  let extra = 0
+  const diffs = [
+    ...(isRecord(after.per_index) ? Object.values(after.per_index) : []),
+    after.reverse_index,
+  ]
+  for (const diff of diffs) {
+    if (!isRecord(diff)) continue
+    if (typeof diff.missing === "number") missing += diff.missing
+    if (typeof diff.extra === "number") extra += diff.extra
+  }
+  const dangling = Array.isArray(after.dangling_removed) ? after.dangling_removed.length : 0
+  return t("activity.libraryReconcileSummary", { fixed: missing + extra, missing, extra, dangling })
+}
+
 function TargetTitle({ entry, title }: { entry: ActivityEntry; title: string }) {
   if (isDeletionActionType(entry.action_type)) return <>{title}</>
   const href = targetLink(entry.target.kind, entry.target.id, entry.target.label, entry.after, entry.action_type)
@@ -354,6 +376,17 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
         </>
       )
     }
+  }
+
+  if (entry.action_type === "library.reconcile") {
+    const summary = libraryReconcileSummary(t, entry.after)
+    if (summary) return <>{summary}</>
+  }
+
+  if (entry.action_type === "library.upgrade_036" && isRecord(entry.after)) {
+    const hidden = typeof entry.after.previously_hidden === "number" ? entry.after.previously_hidden : 0
+    const file = typeof entry.after.backup_file === "string" ? entry.after.backup_file : ""
+    return <>{t("activity.libraryUpgradeSummary", { hidden, file })}</>
   }
 
   if (entry.action_type === "translation.settings_update") {

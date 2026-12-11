@@ -584,9 +584,8 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
         return;
     }
     let updated = state
-        .repos
-        .archives
-        .update_then(
+        .lifecycle
+        .update_archive(
             &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
             |archive| {
                 if let Some(tags) = &tags {
@@ -606,7 +605,6 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
                     archive.title = title.clone();
                 }
             },
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
         .await;
     if let Err(e) = updated {
@@ -739,9 +737,8 @@ pub(crate) async fn catalogue_staged_file(
             return Err(e);
         }
         state
-            .repos
-            .archives
-            .update(&existing.id, |a| {
+            .lifecycle
+            .update_archive(&existing.id, |a| {
                 a.file = dest.to_string_lossy().to_string();
                 if a.blake3.is_none() {
                     a.blake3 = fingerprint.clone();
@@ -792,10 +789,8 @@ pub(crate) async fn catalogue_staged_file(
         origin: origin.as_ref(),
     };
     let outcome = match ingest_file_with_policy(
-        &state.repos.archives,
+        &state.lifecycle,
         &state.redis.config,
-        &state.redis.search,
-        &state.equivalence,
         &state.library.thumb_dir,
         &dest,
         options,
@@ -884,34 +879,29 @@ pub(crate) async fn catalogue_staged_file(
         // Re-indexed from the old tags, under the lock: without the diff, the appended `source:`
         // would never get its `INDEX_source:…` set and `source:` search would not find it.
         let updated = state
-            .repos
-            .archives
-            .update_then(
-                &archive_id,
-                |archive| {
-                    archive.file = dest.to_string_lossy().to_string();
-                    // `None` for a local upload (its callers pass the queue item's own filename-as-`url`
-                    // through nothing — see `upload.rs`/`download_queue.rs::resolve_conflict`) — there's no
-                    // real external source for a file the user picked off their own disk, so stamping one
-                    // would be fabricated data, not metadata. Legacy's own `Utils::Minion::download_url` task
-                    // (verified against source) computes `$og_url = trim_url($url)` from the URL the *user
-                    // originally gave* (the gallery page, never whatever internal download link a plugin
-                    // transformed it into) and passes `"source:$og_url"` into `handle_incoming_file` *before*
-                    // cataloguing — this is host-side download-task code, not something a metadata plugin adds
-                    // itself, and has no equivalent at all for an upload. Appended here (not a blind overwrite)
-                    // since a plugin's own `execDownload` could in principle have already supplied tags via
-                    // some other path; deduped the same way `set_tags(..., append=1)` does.
-                    if let Some(source_url) = source_url {
-                        // The URL this download actually came from is the one known to work.
-                        archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                        let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
-                        if !archive.tags.contains(&source_tag) {
-                            archive.tags.merge_from(&source_tag);
-                        }
+            .lifecycle
+            .update_archive(&archive_id, |archive| {
+                archive.file = dest.to_string_lossy().to_string();
+                // `None` for a local upload (its callers pass the queue item's own filename-as-`url`
+                // through nothing — see `upload.rs`/`download_queue.rs::resolve_conflict`) — there's no
+                // real external source for a file the user picked off their own disk, so stamping one
+                // would be fabricated data, not metadata. Legacy's own `Utils::Minion::download_url` task
+                // (verified against source) computes `$og_url = trim_url($url)` from the URL the *user
+                // originally gave* (the gallery page, never whatever internal download link a plugin
+                // transformed it into) and passes `"source:$og_url"` into `handle_incoming_file` *before*
+                // cataloguing — this is host-side download-task code, not something a metadata plugin adds
+                // itself, and has no equivalent at all for an upload. Appended here (not a blind overwrite)
+                // since a plugin's own `execDownload` could in principle have already supplied tags via
+                // some other path; deduped the same way `set_tags(..., append=1)` does.
+                if let Some(source_url) = source_url {
+                    // The URL this download actually came from is the one known to work.
+                    archive.primary_source = Some(crate::plugins::trim_url(source_url));
+                    let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
+                    if !archive.tags.contains(&source_tag) {
+                        archive.tags.merge_from(&source_tag);
                     }
-                },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
-            )
+                }
+            })
             .await;
         match updated {
             Ok(Some(archive)) => {
@@ -1971,19 +1961,14 @@ async fn stamp_source_tag(state: &AppState, archive_id: &str, source_url: Option
     };
     let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
     let updated = state
-        .repos
-        .archives
-        .update_then(
-            &ArchiveId(archive_id.to_string()),
-            |archive| {
-                archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                if archive.tags.contains(&source_tag) {
-                    return;
-                }
-                archive.tags.merge_from(&source_tag);
-            },
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
-        )
+        .lifecycle
+        .update_archive(&ArchiveId(archive_id.to_string()), |archive| {
+            archive.primary_source = Some(crate::plugins::trim_url(source_url));
+            if archive.tags.contains(&source_tag) {
+                return;
+            }
+            archive.tags.merge_from(&source_tag);
+        })
         .await;
     match updated {
         Ok(Some(archive)) => crate::download_sources::sync_sidecar_primary(state, &archive).await,

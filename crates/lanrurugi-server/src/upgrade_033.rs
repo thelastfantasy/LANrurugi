@@ -14,7 +14,6 @@ use std::time::Instant;
 use anyhow::Context;
 use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::ids::ArchiveId;
-use lanrurugi_search::Equivalence;
 use lanrurugi_storage::bookmarks::BookmarksRepository;
 use lanrurugi_storage::rebuild::{rekey_one, RekeyRefs, Rekeyed};
 use lanrurugi_storage::recycle::RecycleRepository;
@@ -91,11 +90,7 @@ pub type Snapshot<'a> =
     Box<dyn FnOnce() -> futures::future::BoxFuture<'a, Result<String, String>> + Send + 'a>;
 
 /// Runs the upgrade if it has not run yet. `None` when it had already completed earlier.
-pub async fn run(
-    redis: &RedisDbs,
-    archive_dir: &Path,
-    equivalence: &Equivalence,
-) -> anyhow::Result<Option<UpgradeReport>> {
+pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<UpgradeReport>> {
     let snapshot: Snapshot<'_> = Box::new(move || {
         Box::pin(async move {
             lanrurugi_api::snapshots::take_full_backup_in(
@@ -108,14 +103,13 @@ pub async fn run(
             .map(|entry| entry.name)
         })
     });
-    run_with(redis, archive_dir, equivalence, snapshot).await
+    run_with(redis, archive_dir, snapshot).await
 }
 
 /// [`run`] with the snapshot step supplied by the caller.
 pub async fn run_with(
     redis: &RedisDbs,
     archive_dir: &Path,
-    equivalence: &Equivalence,
     snapshot: Snapshot<'_>,
 ) -> anyhow::Result<Option<UpgradeReport>> {
     let mut config = redis.config.get().await?;
@@ -147,7 +141,6 @@ pub async fn run_with(
         convert(
             redis,
             archive_dir,
-            equivalence,
             &archives,
             &recycle,
             &bookmarks,
@@ -248,7 +241,6 @@ async fn detect(
 async fn convert(
     redis: &RedisDbs,
     archive_dir: &Path,
-    equivalence: &Equivalence,
     archives: &ArchiveRepository,
     recycle: &RecycleRepository,
     bookmarks: &BookmarksRepository,
@@ -322,12 +314,13 @@ async fn convert(
             }
         }
         if !report.ids_rekeyed.is_empty() {
-            lanrurugi_search::indexer::rebuild_folded_indexes(
-                archives,
-                &groupings,
-                &redis.search,
-                equivalence,
+            // Every derived set checked against the re-keyed records: the old ids leave, the new
+            // ones join (spec 036; this used to rebuild only the folded indexes).
+            lanrurugi_library::Library::new(
+                redis,
+                std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
             )
+            .reconcile()
             .await?;
         }
     }
@@ -406,7 +399,6 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let eq = Equivalence::default();
         let mut archive = redis.archive.get().await.unwrap();
         let mut config = redis.config.get().await.unwrap();
 
@@ -463,7 +455,7 @@ mod tests {
             .unwrap();
 
         let calls = AtomicUsize::new(0);
-        let report = run_with(&redis, dir.path(), &eq, counting_snapshot(&calls))
+        let report = run_with(&redis, dir.path(), counting_snapshot(&calls))
             .await
             .unwrap()
             .unwrap();
@@ -501,7 +493,7 @@ mod tests {
         assert!(!auto_left);
 
         // Done: the next start does nothing at all.
-        assert!(run_with(&redis, dir.path(), &eq, counting_snapshot(&calls))
+        assert!(run_with(&redis, dir.path(), counting_snapshot(&calls))
             .await
             .unwrap()
             .is_none());
@@ -510,7 +502,7 @@ mod tests {
         // An interrupted run (no marker yet) finishes only what is left.
         let _: () = config.del(MARKER_KEY).await.unwrap();
         let _: () = archive.hset(&a_id, "tags", "late,arrival").await.unwrap();
-        let again = run_with(&redis, dir.path(), &eq, counting_snapshot(&calls))
+        let again = run_with(&redis, dir.path(), counting_snapshot(&calls))
             .await
             .unwrap()
             .unwrap();
@@ -539,11 +531,7 @@ mod tests {
             .await
             .unwrap();
         let failing: Snapshot<'_> = Box::new(|| Box::pin(async { Err("disk full".to_string()) }));
-        assert!(
-            run_with(&redis, dir.path(), &Equivalence::default(), failing)
-                .await
-                .is_err()
-        );
+        assert!(run_with(&redis, dir.path(), failing).await.is_err());
         let raw: String = archive.hget(&id, "tags").await.unwrap();
         assert_eq!(raw, "x,y");
         let mut config = redis.config.get().await.unwrap();

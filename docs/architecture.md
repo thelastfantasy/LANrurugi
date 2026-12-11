@@ -83,7 +83,8 @@ flowchart LR
 | `lanrurugi-api` | 全部 HTTP 路由与业务逻辑（最大，约 10 万行）；`AppState` 在 `state.rs` |
 | `lanrurugi-core` | 共用类型：实体（`entities.rs`）、ID 新类型、标签、后台任务登记表（`jobs.rs`）、并发工具 |
 | `lanrurugi-storage` | Redis 仓储：档案/分类/单行本/图章（`repository.rs`）、书签、活动记录、诊断、回收站、订阅、分享… |
-| `lanrurugi-search` | 搜索：语法（`grammar.rs`）、执行（`engine.rs`）、索引维护（`indexer.rs`） |
+| `lanrurugi-search` | 搜索：语法（`grammar.rs`）、执行（`engine.rs`）、索引维护（`indexer.rs`）、归组时按单行本现算哪些行（`grouping.rs`） |
+| `lanrurugi-library` | 书库（`state.lifecycle`）：档案与单行本生命周期的唯一入口，写记录时按整条记录重写派生数据（`derived.rs`、`ops.rs`），启动与每日核对（`reconcile.rs`）。规则见 `docs/dev/library-lifecycle.md` |
 | `lanrurugi-scanner` | 读档案（`archive_format.rs`）、入库流水线（`pipeline.rs`）、文件监视、缩略图、补丁、页面指纹（`fingerprints.rs`） |
 | `lanrurugi-plugin` | Deno 插件进程池（`pool.rs`）、权限、插件 SDK 分发器 |
 | `lanrurugi-plugin-converter` | 把 LANraragi 的 Perl 插件转成 TS 插件的工具 |
@@ -124,7 +125,7 @@ flowchart LR
 | **db0** archive | 主数据 | 档案记录（键 = 档案 ID）、分类 `SET_*`、单行本 `TANK_*`、图章 `STAMPS_*`、版本链、回收站、删除台账 |
 | db1 minion | 旧版任务队列 | LANrurugi 不用（任务在内存里） |
 | **db2** config | 配置与各功能状态 | `LRR_CONFIG`、`LRR_FILEMAP`，以及几乎所有 `LANRURUGI_*` 键 |
-| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_TANKGROUPED`、`LRR_SUMMARIES_FOLDED`… |
+| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_SUMMARIES_FOLDED`… |
 | db4 metrics | 旧版指标 | LANrurugi 不用 |
 
 **db3 可以整个重建**（`rebuild_folded_indexes` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
@@ -300,14 +301,21 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 flowchart TB
     a["main：关透明大页、mimalloc 立即归还、安装位置"] --> b["连 Redis（全部分库）、建仓储"]
     b --> u["033 升级（同步，只跑一次）：<br/>需要时先写 pre-upgrade 快照，<br/>再转换 LANraragi 时代的格式"]
-    u --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>活动记录类型"]
+    u --> u2["目录对象转数组、章节代号、<br/>036 退役旧归组名单（同步，各只跑一次，先备份）"]
+    u2 --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>活动记录类型"]
     c --> d["建 AppState"]
     d --> e["崩溃残留修复（同步）：<br/>卡住的队列项、半途改名、僵尸记录、<br/>隐藏中的入库一律公开"]
     e --> f["后台任务（异步）：<br/>补页身份、补 is:updated、补主来源、<br/>推荐缓存重建、诊断库修复"]
     f --> g["定时器：订阅调度、队列孤儿清理、<br/>内存归还（5 分钟）、心跳"]
     g --> h["文件监视 + 启动扫描"]
     h --> i["开始接 HTTP 请求"]
+    h --> r["启动扫描结束后：书库核对（后台），<br/>之后每天一次"]
 ```
+
+**书库核对**（spec 036，`Library::reconcile`）：把全部派生数据（标题 / 摘要 / 标签索引、无标签、有来源、
+新名单、档案→单行本反查表）与档案和单行本记录对比，逐本在记录锁下按此刻的记录重写；单行本里已不存在的
+成员（不在回收站的）移除。一致时一条 info 日志；不一致时 warn 日志（成为遥测事件）加一条
+`library.reconcile` 活动记录。折叠规则变了时它也就是整库重建。
 
 ### 5.2 下载入库
 
@@ -385,7 +393,7 @@ flowchart LR
     f["书库里出现新文件"] --> w["watcher：过滤扩展名，<br/>排除 thumb 与回收站目录"]
     w --> s["等文件写完（wait_until_stable）"]
     s --> l["按内容加锁（content_lock）"]
-    l --> p["pipeline::ingest_file_with_policy<br/>算 ID、写记录、索引、缩略图"]
+    l --> p["pipeline::ingest_file_with_policy<br/>算 ID、经书库写记录与索引、缩略图"]
     p --> m["自动运行的元数据插件"]
 ```
 
@@ -411,6 +419,10 @@ flowchart LR
     c --> v["去掉隐藏中的档案（025）<br/>访客限制到可见分类（007）"]
     v --> o["排序、分页"]
 ```
+
+**合并单行本（`groupby_tanks`）的行按单行本现算**（`grouping::TankView`，一次 `KEYS` 加一个 pipeline）：
+没有单行本列着的档案单独成行，每个单行本自己一行（空的也是）。原来的 `LRR_TANKGROUPED` 名单由十来处代码
+各自增删、从不核对，曾让 64 本档案在默认搜索中永久消失，036 起删除（首次启动时备份并报告）。
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
 `replaced_at`。

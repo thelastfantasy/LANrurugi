@@ -5,8 +5,10 @@
 //! they are not split across the other four logical DBs.
 //!
 //! Scope note: this module covers the entity CRUD itself. Secondary search-index side effects
-//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, `LRR_TANKGROUPED`, ...) live in `lanrurugi-search` and
+//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, ...) live in `lanrurugi-search` and
 //! `lanrurugi-scanner`, which call into this module rather than duplicating its Redis access.
+
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
 
 use std::path::Path;
 
@@ -57,7 +59,7 @@ pub enum RepositoryError {
     },
 }
 
-type Result<T> = std::result::Result<T, RepositoryError>;
+pub type Result<T> = std::result::Result<T, RepositoryError>;
 
 /// Shared shape behind `ArchiveRepository`/`CategoryRepository`/`GroupingRepository`'s own
 /// `list_all`: list every key matching `glob`, then fetch+collect each one that still exists by
@@ -129,6 +131,11 @@ impl ArchiveRepository {
         Self { pool }
     }
 
+    /// The pool this repository reads and writes, for building a `Library` on the same one.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     pub async fn get(&self, id: &ArchiveId) -> Result<Option<Archive>> {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.exists(id.as_str()).await?;
@@ -175,7 +182,7 @@ impl ArchiveRepository {
     }
 
     pub async fn list_all(&self) -> Result<Vec<Archive>> {
-        // One `KEYS` + one pipelined `HGETALL` per id, in a single round trip.
+        // One `KEYS` + pipelined `HGETALL`s, a thousand ids per round trip.
         //
         // The generic `list_all_by_glob` below fetches each record with `get()`, which is *two*
         // round trips per archive (`EXISTS` then `HGETALL`) issued one after another — for a
@@ -188,12 +195,19 @@ impl ArchiveRepository {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut pipe = deadpool_redis::redis::pipe();
-        for id in &ids {
-            pipe.cmd("HGETALL").arg(id);
+        // In chunks: one pipeline for a whole 100k-archive library outlasts the client's response
+        // timeout before Redis has answered every `HGETALL` (found by spec 036's benchmark).
+        let mut hashes: Vec<std::collections::HashMap<String, String>> =
+            Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(1000) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGETALL").arg(id);
+            }
+            let part: Vec<std::collections::HashMap<String, String>> =
+                pipe.query_async(&mut conn).await?;
+            hashes.extend(part);
         }
-        let hashes: Vec<std::collections::HashMap<String, String>> =
-            pipe.query_async(&mut conn).await?;
 
         let mut archives = Vec::with_capacity(ids.len());
         for (id, fields) in ids.into_iter().zip(hashes) {
@@ -996,10 +1010,18 @@ pub fn legacy_toc(raw: &str) -> bool {
     raw.trim_start().starts_with('{')
 }
 
-/// The stored ToC, an entry array. Anything else reads as no chapters: the object shape older
-/// versions wrote is converted at start-up, before requests.
-fn toc_from_stored(raw: &str) -> Vec<TocEntry> {
-    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_default()
+/// The stored ToC, an entry array. Anything else reads as no chapters, logged at error level so it
+/// reaches the diagnostics capture: the object shape older versions wrote is converted at start-up,
+/// before requests, so finding one here means something wrote it since. The stored value is left
+/// alone; only a chapter edit replaces it, since `update` writes changed fields only.
+fn toc_from_stored(id: &ArchiveId, raw: &str) -> Vec<TocEntry> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_else(|e| {
+        tracing::error!(archive = %id, error = %e, legacy = legacy_toc(raw), "unreadable stored toc; shown as none, kept as stored");
+        Vec::new()
+    })
 }
 
 fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
@@ -1071,7 +1093,7 @@ fn archive_from_fields(
         thumbhash: fields.remove("thumbhash"),
         toc: fields
             .get("toc")
-            .map(|raw| toc_from_stored(raw))
+            .map(|raw| toc_from_stored(id, raw))
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
@@ -1492,9 +1514,28 @@ impl GroupingRepository {
         Ok(())
     }
 
+    /// Makes `archive`'s reverse-index entry for `tankid` agree with the tank's own member list,
+    /// under the tank's lock so a concurrent membership change cannot be undone: present when the
+    /// tank lists the archive, absent otherwise (also when the tank is gone). Whether it changed.
+    pub async fn resync_reverse_index(&self, tankid: &TankId, archive: &ArchiveId) -> Result<bool> {
+        let _guard = crate::record_lock::lock(&format!("tankoubon:{tankid}")).await;
+        let listed = self
+            .get(tankid)
+            .await?
+            .is_some_and(|g| g.archives.contains(archive));
+        let mut conn = self.pool.get().await?;
+        let key = crate::keys::archive_tankoubons_key(archive.as_str());
+        let changed: i64 = if listed {
+            conn.sadd(&key, tankid.as_str()).await?
+        } else {
+            conn.srem(&key, tankid.as_str()).await?
+        };
+        Ok(changed > 0)
+    }
+
     /// Writes metadata members and the ordered archive-membership members in one call. Intended
     /// for create/full-replace; incremental add/remove-one-archive belongs in a higher-level
-    /// service that also maintains `LRR_TANKGROUPED`/`LRR_TITLES` (lanrurugi-search).
+    /// service that also maintains `LRR_TITLES` (lanrurugi-search).
     ///
     /// Issue #67: also keeps the `archive_id -> [tankoubon_id]` reverse index
     /// ([`crate::keys::archive_tankoubons_key`]) in sync — same diff-against-previous-membership
@@ -1933,13 +1974,14 @@ mod tests {
 
     #[test]
     fn only_the_array_toc_is_read_at_runtime() {
+        let id = ArchiveId("0".repeat(40));
         let array = r#"[{"page":3,"name":"c1"}]"#;
         assert!(!legacy_toc(array));
-        assert_eq!(toc_from_stored(array).len(), 1);
+        assert_eq!(toc_from_stored(&id, array).len(), 1);
 
         let object = r#"{"3":"c1","10":"c2"}"#;
         assert!(legacy_toc(object));
-        assert!(toc_from_stored(object).is_empty());
+        assert!(toc_from_stored(&id, object).is_empty());
         let converted = toc_from_legacy_json(object);
         assert_eq!(
             converted.iter().map(|e| e.page).collect::<Vec<_>>(),

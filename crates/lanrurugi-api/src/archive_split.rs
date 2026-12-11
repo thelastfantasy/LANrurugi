@@ -1203,17 +1203,13 @@ async fn ensure_readable_title(state: &AppState, id: &ArchiveId, zip_name: &str)
     if record.title != id.as_str() {
         return;
     }
-    let updated = state
-        .repos
-        .archives
-        .update(id, |archive| {
+    let _ = state
+        .lifecycle
+        .update_archive(id, |archive| {
             archive.title = stem.clone();
             archive.name = stem.clone();
         })
         .await;
-    if let Ok(Some(archive)) = updated {
-        crate::archives::reindex_title_and_tags(state, record, archive).await;
-    }
 }
 
 async fn inherit_metadata_to_split_archives(
@@ -1238,13 +1234,8 @@ async fn inherit_metadata_to_split_archives(
     for (index, new_id) in new_ids.iter().enumerate() {
         let tags = stamped_tags(&base_tags, index);
         let _ = state
-            .repos
-            .archives
-            .update_then(
-                new_id,
-                |a| a.tags.set_from(&tags),
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
-            )
+            .lifecycle
+            .update_archive(new_id, |a| a.tags.set_from(&tags))
             .await;
     }
 
@@ -1306,9 +1297,8 @@ async fn inherit_metadata_to_split_archives(
             continue;
         }
         let _ = state
-            .repos
-            .archives
-            .update(new_id, |archive| archive.toc = entries.clone())
+            .lifecycle
+            .update_archive(new_id, |archive| archive.toc = entries.clone())
             .await;
     }
 
@@ -1518,10 +1508,8 @@ async fn run_split_job(
             origin: Some(&split_origin),
         };
         match lanrurugi_scanner::pipeline::ingest_file_with_policy(
-            state.repos.archives.as_ref(),
+            &state.lifecycle,
             &state.redis.config,
-            &state.redis.search,
-            &state.equivalence,
             &state.library.thumb_dir,
             &dest,
             options,
@@ -1619,9 +1607,8 @@ async fn run_split_job(
     for tank in original_tanks {
         let mut old_first = None;
         let updated = state
-            .repos
-            .groupings
-            .update(&tank.tankid, |g| {
+            .lifecycle
+            .update_tank(&tank.tankid, |g| {
                 old_first = g.archives.first().cloned();
                 g.archives.retain(|a| a != archive_id);
                 for n in &new_ids {
@@ -1640,12 +1627,6 @@ async fn run_split_job(
             old_first.as_ref(),
         )
         .await;
-        let joined: Vec<String> = new_ids.iter().map(|n| n.0.clone()).collect();
-        if !joined.is_empty() {
-            let _ =
-                lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[])
-                    .await;
-        }
     }
 
     let wants_delete_original = match delete_original_override {
@@ -2042,19 +2023,10 @@ fn build_volumes(
     })
 }
 
-/// Indexes a volume under its own record's title, never the source archive's: a title member the
-/// record does not carry is one that a later retitle or delete never removes.
+/// Indexes a volume from its own record, never the source archive's: a title member the record
+/// does not carry is one that a later retitle or delete never removes.
 async fn index_volume(state: &AppState, id: &lanrurugi_core::ids::ArchiveId) {
-    let Ok(Some(record)) = state.repos.archives.get(id).await else {
-        return;
-    };
-    let _ = lanrurugi_search::indexer::index_new_archive(
-        &state.redis.search,
-        &state.equivalence,
-        id.as_str(),
-        &record.title,
-    )
-    .await;
+    state.lifecycle.reindex(id.as_str()).await;
 }
 
 /// Called from the server's `new_archive_tx` consumer after metadata plugins run. Cheap local

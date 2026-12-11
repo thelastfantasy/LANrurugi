@@ -4190,6 +4190,7 @@ dependencies = [
  "lanrurugi-gpu-ipc",
  "lanrurugi-imgcompare",
  "lanrurugi-inpaint",
+ "lanrurugi-library",
  "lanrurugi-llm",
  "lanrurugi-ocr",
  "lanrurugi-plugin",
@@ -4468,6 +4469,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lanrurugi-library"
+version = "1.0.0-beta.16"
+dependencies = [
+ "deadpool-redis",
+ "lanrurugi-core",
+ "lanrurugi-search",
+ "lanrurugi-storage",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "lanrurugi-llm"
 version = "1.0.0-beta.16"
 dependencies = [
@@ -4572,6 +4588,7 @@ dependencies = [
  "jxl-image-rs-integration",
  "lanrurugi-book",
  "lanrurugi-core",
+ "lanrurugi-library",
  "lanrurugi-recommend",
  "lanrurugi-search",
  "lanrurugi-storage",
@@ -4633,6 +4650,7 @@ dependencies = [
  "lanrurugi-book",
  "lanrurugi-core",
  "lanrurugi-inpaint",
+ "lanrurugi-library",
  "lanrurugi-ocr",
  "lanrurugi-plugin",
  "lanrurugi-recommend",

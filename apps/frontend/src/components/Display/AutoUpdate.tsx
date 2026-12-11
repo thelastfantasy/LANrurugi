@@ -7,7 +7,7 @@ import { BottomSheet, Modal } from "@/components/common-ui/Display"
 import { CheckboxField, Select } from "@/components/common-ui/Form"
 import { confirmDialog } from "@/dialog"
 import { PHONE_QUERY, useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
-import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
+import { formatDate, formatDateTime, formatWeekday, fromSeconds } from "@/lib/dateFormat"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 import { toast } from "@/toast"
 
@@ -15,11 +15,27 @@ import { toast } from "@/toast"
 const INTERVALS = [6, 12, 24, 48, 72, 168] as const
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`)
 
-/** "每天 00:00" — the interval in words, then the local time. */
+/** "每天 00:00" — the interval in words, then the local time. A weekly schedule names its weekday
+ *  ("每周日 03:00") and a multi-day one its next date, both read off `next_run` in the Settings zone;
+ *  without it (an activity record's copy of the schedule) only the interval is shown. */
 export function useScheduleLabel() {
   const { t } = useTranslation()
-  return (entry: Pick<AutoUpdate, "at" | "every_hours">) =>
-    t("autoUpdate.schedule", { interval: t(`autoUpdate.every${entry.every_hours}h`), at: entry.at })
+  useSettings()
+  return (entry: Pick<AutoUpdate, "at" | "every_hours"> & { next_run?: number | null }) => {
+    const next = entry.next_run ? fromSeconds(entry.next_run) : null
+    if (next !== null && entry.every_hours === 168) {
+      const format = t("autoUpdate.weekdayFormat") === "dddd" ? "dddd" : "ddd"
+      return t("autoUpdate.weeklySchedule", { weekday: formatWeekday(next, format), at: entry.at })
+    }
+    const schedule = t("autoUpdate.schedule", {
+      interval: t(`autoUpdate.every${entry.every_hours}h`),
+      at: entry.at,
+    })
+    if (next !== null && entry.every_hours > 24) {
+      return t("autoUpdate.scheduleWithNext", { schedule, date: formatDate(next) })
+    }
+    return schedule
+  }
 }
 
 /** A unix time as the app's standard date and time. A hook, so the list redraws in the Settings

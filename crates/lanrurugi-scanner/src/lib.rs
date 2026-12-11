@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "resource-owner: fs-write")]
+
 pub mod animation;
 pub mod archive_format;
 pub mod events;

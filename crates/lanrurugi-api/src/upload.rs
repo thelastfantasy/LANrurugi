@@ -963,9 +963,8 @@ async fn finalize_staged_upload(
                 // The ingest already indexed the record; what the uploader typed has to reach the
                 // search index too, or it is not searchable until a rebuild.
                 let _ = state
-                    .repos
-                    .archives
-                    .update_then(
+                    .lifecycle
+                    .update_archive(
                         &lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone()),
                         |archive| {
                             if let Some(t) = title {
@@ -991,7 +990,6 @@ async fn finalize_staged_upload(
                                 }
                             }
                         },
-                        |old, new| crate::archives::reindex_title_and_tags(state, old, new),
                     )
                     .await;
             }

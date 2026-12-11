@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "resource-owner: redis-conn, fs-write"
+)]
+
 pub mod activity;
 pub mod activity_dedup;
 pub mod api_tokens;

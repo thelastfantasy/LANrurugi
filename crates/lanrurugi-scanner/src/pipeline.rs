@@ -22,6 +22,7 @@ use deadpool_redis::Pool;
 use lanrurugi_core::entities::Archive;
 use lanrurugi_core::filename_lock::FilenameLocks;
 use lanrurugi_core::ids::ArchiveId;
+use lanrurugi_library::Library;
 use lanrurugi_search::Equivalence;
 use lanrurugi_storage::id::size_aware_id;
 pub(crate) use lanrurugi_storage::keys::FILEMAP_KEY;
@@ -143,6 +144,7 @@ pub async fn run(
     new_archive_tx: Option<mpsc::UnboundedSender<IngestEvent>>,
     locks: FilenameLocks,
 ) {
+    let library = Library::with_pools(archives.pool().clone(), search_pool, equivalence);
     let mut pending: std::collections::VecDeque<PathBuf> = std::collections::VecDeque::new();
     loop {
         let path = match pending.pop_front() {
@@ -171,14 +173,7 @@ pub async fn run(
 
         match tokio::time::timeout(
             INGEST_TIMEOUT,
-            ingest_file(
-                &archives,
-                &config_pool,
-                &search_pool,
-                &equivalence,
-                &thumb_dir,
-                &path,
-            ),
+            ingest_file(&library, &config_pool, &thumb_dir, &path),
         )
         .await
         {
@@ -227,18 +222,14 @@ fn report_ingest_timeout(path: &Path, new_archive_tx: Option<&mpsc::UnboundedSen
 }
 
 pub async fn ingest_file(
-    archives: &ArchiveRepository,
+    library: &Library,
     config_pool: &Pool,
-    search_pool: &Pool,
-    equivalence: &Equivalence,
     thumb_dir: &Path,
     path: &Path,
 ) -> Result<IngestOutcome, PipelineError> {
     ingest_file_with_policy(
-        archives,
+        library,
         config_pool,
-        search_pool,
-        equivalence,
         thumb_dir,
         path,
         IngestOptions::default(),
@@ -302,14 +293,13 @@ impl<'a> IngestOptions<'a> {
 /// Like [`ingest_file`], but with control over how a colliding archive is handled and what a
 /// newly catalogued archive's `title`/`name` should be — see [`IngestOptions`].
 pub async fn ingest_file_with_policy(
-    archives: &ArchiveRepository,
+    library: &Library,
     config_pool: &Pool,
-    search_pool: &Pool,
-    equivalence: &Equivalence,
     thumb_dir: &Path,
     path: &Path,
     options: IngestOptions<'_>,
 ) -> Result<IngestOutcome, PipelineError> {
+    let archives = library.archives();
     wait_until_stable(path).await?;
     let IngestOptions {
         duplicate_policy,
@@ -356,7 +346,7 @@ pub async fn ingest_file_with_policy(
         if previous_id != id {
             // Content changed: re-key the existing record (non-destructive — metadata carries over),
             // exactly matching legacy's `change_archive_id` semantics for a rewritten file.
-            match archives.rename_id(&previous_id, &id).await {
+            match library.rekey_archive(&previous_id, &id).await {
                 Ok(()) => {
                     // New bytes under the old record: the carried-over fingerprint is stale (027).
                     let fingerprint = fingerprint(path, blake3).await?;
@@ -414,8 +404,7 @@ pub async fn ingest_file_with_policy(
                 });
             }
             DuplicatePolicy::Overwrite => {
-                delete_existing_archive(archives, config_pool, search_pool, equivalence, &existing)
-                    .await?;
+                delete_existing_archive(library, config_pool, &existing).await?;
             }
         }
     }
@@ -440,9 +429,7 @@ pub async fn ingest_file_with_policy(
     };
     let fingerprint = fingerprint(path, blake3.or(remembered.as_deref())).await?;
     catalogue_new_archive(
-        archives,
-        search_pool,
-        equivalence,
+        library,
         thumb_dir,
         &id,
         path,
@@ -531,10 +518,8 @@ fn now_unix() -> u64 {
 /// [`DuplicatePolicy::Overwrite`]. The new file is catalogued as a brand-new archive afterward
 /// (never reusing `existing`'s own ID), matching legacy's real `replacedupe` semantics.
 async fn delete_existing_archive(
-    archives: &ArchiveRepository,
+    library: &Library,
     config_pool: &Pool,
-    search_pool: &Pool,
-    equivalence: &Equivalence,
     existing: &Archive,
 ) -> Result<(), PipelineError> {
     let _ = tokio::fs::remove_file(&existing.file).await;
@@ -545,7 +530,7 @@ async fn delete_existing_archive(
     // right after this). Same cleanup `archives.rs::delete_archive`'s own docs already established
     // for the single-delete API path — best-effort, matching that path's reasoning.
     let _ = tokio::fs::remove_file(crate::patch::patch_path_for(Path::new(&existing.file))).await;
-    archives.delete(&existing.id).await?;
+    library.delete_archive(&existing.id).await?;
     // This archive id stops naming anything the moment the record above is gone, so its thumbnail
     // failure memory goes too — an id is only `SHA-1(first 512 KB)`, and the file landing at this
     // same path next is a *different* one that must not inherit a blacklist written about its
@@ -555,44 +540,12 @@ async fn delete_existing_archive(
             .await;
     let mut config_conn = config_pool.get().await?;
     let _: () = config_conn.hdel(FILEMAP_KEY, &existing.file).await?;
-    // Confirmed missing live (issue found during unrelated manual QA): without this, the deleted
-    // archive's title/tags stayed in the search index (`LRR_TITLES`/tag sets), and since the new
-    // archive being catalogued right after this reuses the exact same filename, a subsequent
-    // library-list hover/search could still surface the OLD title/source/uploader tags — the new
-    // archive's own real ones were correct once opened directly, only the index-backed summary
-    // view was stale. Mirrors `archives.rs::delete_archive`'s own best-effort index cleanup
-    // (a failure here shouldn't undo the deletion already committed above, just leave a ghost
-    // index entry for a future rescan to reconcile, logged for visibility).
-    if let Err(e) = lanrurugi_search::indexer::remove_archive_index(
-        search_pool,
-        equivalence,
-        existing.id.as_str(),
-        &existing.title,
-        &existing.tags.as_string(),
-    )
-    .await
-    {
-        tracing::warn!(error = %e, "failed to remove replaced archive from search index");
-    }
-    if !existing.summary.is_empty()
-        && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-            search_pool,
-            equivalence,
-            existing.id.as_str(),
-            &existing.summary,
-        )
-        .await
-    {
-        tracing::warn!(id = %existing.id, error = %e, "failed to remove overwritten archive from search index");
-    }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn catalogue_new_archive(
-    archives: &ArchiveRepository,
-    search_pool: &Pool,
-    equivalence: &Equivalence,
+    library: &Library,
     thumb_dir: &Path,
     id: &ArchiveId,
     path: &Path,
@@ -730,7 +683,8 @@ async fn catalogue_new_archive(
             )
         })),
     };
-    archives.create_or_replace(&archive).await?;
+    // The record and every index it belongs in, together (spec 036).
+    library.put_archive(&archive).await?;
     // The sidecar is written after the record exists and the bytes are final, never before: a
     // snapshot of an archive nobody can open would be worse than no snapshot. Only hash-layout
     // archives get one (020) — by-name archives carry their original name in the name itself.
@@ -780,35 +734,6 @@ async fn catalogue_new_archive(
         }
     }
 
-    if let Err(e) = lanrurugi_search::indexer::index_new_archive(
-        search_pool,
-        equivalence,
-        id.as_str(),
-        &archive.title,
-    )
-    .await
-    {
-        tracing::warn!(%id, error = %e, "failed to index new archive for search");
-    }
-
-    // `index_new_archive` only writes the title/new/untagged entries. The record's own tags
-    // (`date_added:…`, and whatever a caller stamps right after) need their `INDEX_<tag>` sets
-    // here too — otherwise a freshly catalogued archive is invisible to every tag search
-    // (`source:`, `date_added:`, …) until something edits its tags again. Found live: four
-    // archives showed on the homepage but `source:` could not find them, while the same page's
-    // untagged/title searches worked.
-    if let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-        search_pool,
-        equivalence,
-        id.as_str(),
-        "",
-        &archive.tags.as_string(),
-    )
-    .await
-    {
-        tracing::warn!(%id, error = %e, "failed to index a new archive's tags for search");
-    }
-
     if pagecount > 0 {
         let shard = &id.as_str()[0..2.min(id.len())];
         let output = thumb_dir
@@ -826,8 +751,8 @@ async fn catalogue_new_archive(
             // Only the hash: the record is live by now, and the reader or a plugin may have
             // changed it while the thumbnail rendered.
             Ok(thumbhash) => {
-                archives
-                    .update(&archive.id, |a| a.thumbhash = thumbhash)
+                library
+                    .update_archive(&archive.id, |a| a.thumbhash = thumbhash)
                     .await?;
             }
             Err(e) => {
@@ -910,6 +835,14 @@ fn content_mutex(id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 
 #[cfg(test)]
 mod tests {
+    fn library_for(archives: &ArchiveRepository, search_pool: &Pool) -> Library {
+        Library::with_pools(
+            archives.pool().clone(),
+            search_pool.clone(),
+            std::sync::Arc::new(Equivalence::default()),
+        )
+    }
+
     use super::*;
 
     // See full_scan.rs's own identical helper for why this takes a db offset — both modules'
@@ -960,10 +893,8 @@ mod tests {
         let path = make_zip_with_pages(dir.path(), "book.zip", 3);
 
         let outcome = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -979,10 +910,8 @@ mod tests {
 
         // Re-ingesting the same byte-identical file should be a no-op, not a duplicate.
         let second = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -1014,10 +943,8 @@ mod tests {
         let path = make_zip_with_pages(dir.path(), "book.zip", 2);
 
         let first = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -1038,10 +965,8 @@ mod tests {
         assert_eq!(mapped.as_deref(), Some(id.as_str()));
 
         let second = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -1080,10 +1005,8 @@ mod tests {
         let staged_path = make_zip_with_pages(dir.path(), "download-9602cda7e6d04444.zip", 2);
 
         let outcome = ingest_file_with_policy(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &staged_path,
             IngestOptions {
@@ -1140,10 +1063,8 @@ mod tests {
         let path = make_zip_with_pages(dir.path(), "book.zip", 1);
 
         let first = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -1156,10 +1077,8 @@ mod tests {
         // Rewrite the file with different content -> different ID.
         let _ = make_zip_with_pages(dir.path(), "book.zip", 5);
         let second = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &path,
         )
@@ -1202,10 +1121,8 @@ mod tests {
         // the sibling test below) still respects `Overwrite`.
         let first_path = make_zip_with_pages(dir.path(), "first.zip", 2);
         let first = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &first_path,
         )
@@ -1219,10 +1136,8 @@ mod tests {
         let second_path = dir.path().join("second.zip");
 
         let second = ingest_file_with_policy(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &second_path,
             IngestOptions {
@@ -1279,10 +1194,8 @@ mod tests {
         // how a real download's staging path differs from its intended filename.
         let existing_staged_path = make_zip_with_pages(dir.path(), "existing-staged.zip", 1);
         let existing = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &existing_staged_path,
         )
@@ -1302,10 +1215,8 @@ mod tests {
         let new_staged_path = make_zip_with_pages(dir.path(), "new-staged.zip", 4);
 
         let outcome = ingest_file_with_policy(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &new_staged_path,
             IngestOptions::named(DuplicatePolicy::Overwrite, &shared_name),
@@ -1370,10 +1281,8 @@ mod tests {
 
         let first_path = make_zip_with_pages(dir.path(), "first.zip", 2);
         let first = ingest_file(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &first_path,
         )
@@ -1390,10 +1299,8 @@ mod tests {
         // identically to `ingest_file`'s own pre-existing `Unchanged`-on-collision behavior, just
         // surfaced through the new `Rejected` variant instead.
         let second = ingest_file_with_policy(
-            &archives,
+            &library_for(&archives, &search_pool),
             &config_pool,
-            &search_pool,
-            &Equivalence::default(),
             thumb_dir.path(),
             &second_path,
             IngestOptions::default(),

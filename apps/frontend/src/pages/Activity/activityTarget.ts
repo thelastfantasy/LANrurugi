@@ -22,6 +22,7 @@ const ACTION_TYPE_NAMESPACE_ORDER = [
   "share",
   "tankoubon",
   "database",
+  "library",
   "plugin",
   "scanner",
   "metadata_plugin",

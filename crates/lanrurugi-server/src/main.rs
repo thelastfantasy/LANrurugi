@@ -574,16 +574,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ));
     // 033 (constitution 2.0.0): LANraragi-era shapes still in the library are converted once, after a
     // snapshot, before anything reads them. A failure is fatal: the runtime reads only new shapes.
-    let upgrade = lanrurugi_server::upgrade_033::run(
-        &redis,
-        &args.library_path,
-        &lanrurugi_search::Equivalence::default(),
-    )
-    .await?;
+    let upgrade = lanrurugi_server::upgrade_033::run(&redis, &args.library_path).await?;
     // Chapters stored as a `{page: name}` object become the entry array, then preset labels become
     // codes; each once, after a snapshot (see those modules).
     lanrurugi_server::upgrade_toc_array::run(&redis, &args.library_path).await?;
     lanrurugi_server::upgrade_toc_codes::run(&redis, &args.library_path).await?;
+    // 036: the grouped search's old row set goes, after a backup, reporting what it had hidden.
+    let upgrade_036 = lanrurugi_server::upgrade_036::run(&redis, &args.library_path).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );
@@ -665,9 +662,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // fail server boot outright, not the first real request that happens to hit `require_session`.
     lanrurugi_api::authz::Authz::get().await;
 
+    let equivalence = std::sync::Arc::new(lanrurugi_search::Equivalence::default());
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
-        equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            equivalence.clone(),
+        )),
+        equivalence,
         redis: redis.clone(),
         repos: repos.clone(),
         jobs: jobs.clone(),
@@ -732,6 +734,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         activity_dedup,
         import_snapshots,
     };
+
+    if let Some(report) = upgrade_036 {
+        lanrurugi_api::activity::record_automatic(
+            &state,
+            "library",
+            lanrurugi_storage::activity::action_types::LIBRARY_UPGRADE_036,
+            lanrurugi_storage::activity::ActivityTarget {
+                id: None,
+                label: Some(report.backup_file.clone()),
+                kind: Some("database".to_string()),
+            },
+            lanrurugi_storage::activity::Outcome::Success,
+            serde_json::to_value(&report).ok(),
+            None,
+        )
+        .await;
+    }
 
     if let Some(report) = upgrade.filter(|r| r.snapshot.is_some()) {
         lanrurugi_api::activity::record_manual(
@@ -914,6 +933,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "activity log retention sweep failed"),
                 }
+            }
+        });
+    }
+
+    {
+        // The library check once a day too: a server that never restarts would otherwise only
+        // check its derived data after the start-up scan (spec 036).
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await; // the start-up scan runs the first one
+            loop {
+                interval.tick().await;
+                run_library_check(&state).await;
             }
         });
     }
@@ -1453,51 +1487,19 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             let diagnostics = scan_summary.diagnostics_json();
             lanrurugi_core::memory::release_free_heap_soon("startup scan finished");
             // Same pools as the scan above — this is background work, not a request.
-            let heal_summary =
-                lanrurugi_scanner::full_scan::heal_pagecounts(&redis.scanner.archives()).await;
-            // An upgrade can change how a value folds — 1.0.0-beta.8 collapsed small kana, which
-            // bumped `RULE_REVISION` — and a stale fingerprint leaves the engine in its
-            // legacy-fallback double-read indefinitely: results stay correct, but every query still
-            // pays for the old indexes and the new equivalence never reaches existing archives. The
-            // rebuild runs here rather than on the HTTP path because it is the whole library, and
-            // after the scan above so archives it just catalogued are included.
-            let fingerprint_stale = !lanrurugi_search::indexer::fold_fingerprint_matches(
-                &state.redis.search,
-                &state.equivalence,
+            let heal_summary = lanrurugi_scanner::full_scan::heal_pagecounts(
+                &lanrurugi_library::Library::with_pools(
+                    redis.scanner.archive.clone(),
+                    redis.scanner.search.clone(),
+                    state.equivalence.clone(),
+                ),
             )
-            .await
-            .unwrap_or(false);
-            let search_index_rebuild = if fingerprint_stale {
-                match lanrurugi_search::indexer::rebuild_folded_indexes(
-                    &state.repos.archives,
-                    &state.repos.groupings,
-                    &state.redis.search,
-                    &state.equivalence,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        if let Err(e) = lanrurugi_search::indexer::set_fold_fingerprint(
-                            &state.redis.search,
-                            &state.equivalence.fingerprint(),
-                        )
-                        .await
-                        {
-                            tracing::warn!(error = %e, "failed to record fold fingerprint after the automatic rebuild");
-                        }
-                        tracing::info!(
-                            "stale search-index fingerprint: rebuilt the folded indexes"
-                        );
-                        serde_json::json!({ "rebuilt": true })
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "automatic search-index rebuild failed");
-                        serde_json::json!({ "rebuilt": false, "error": e.to_string() })
-                    }
-                }
-            } else {
-                serde_json::json!({ "rebuilt": false, "reason": "fingerprint current" })
-            };
+            .await;
+            // Every derived set checked against the records (spec 036): drift is rewritten one
+            // record at a time and reported. It is also the rebuild a folding-rule change needs —
+            // a stale fingerprint just means every index entry disagrees — so it runs after the
+            // scan above, which may have catalogued archives it should include.
+            let search_index_rebuild = run_library_check(&state).await;
             jobs.finish(
                 &job_id,
                 serde_json::json!({
@@ -1719,9 +1721,8 @@ async fn resolve_pending_renames(state: &AppState) {
 
         if new_exists {
             let renamed = state
-                .repos
-                .archives
-                .update(&id, |archive| {
+                .lifecycle
+                .update_archive(&id, |archive| {
                     archive.file = new_path.to_string();
                     if let Some(new_name) = std::path::Path::new(new_path)
                         .file_stem()
@@ -1843,9 +1844,8 @@ async fn repair_zombie_archives(state: &AppState) {
             let old_file = std::mem::take(&mut archive.file);
             archive.file = candidate.to_string_lossy().to_string();
             if let Err(e) = state
-                .repos
-                .archives
-                .update(&archive.id, |a| a.file = archive.file.clone())
+                .lifecycle
+                .update_archive(&archive.id, |a| a.file = archive.file.clone())
                 .await
             {
                 tracing::warn!(id = %archive.id, error = %e, "failed to save repaired archive file path");
@@ -1877,29 +1877,7 @@ async fn repair_zombie_archives(state: &AppState) {
             file = %archive.file,
             "deleting zombie archive record whose file is gone"
         );
-        if let Err(e) = lanrurugi_search::indexer::remove_archive_index(
-            &state.redis.search,
-            &state.equivalence,
-            archive.id.as_str(),
-            &archive.title,
-            &archive.tags.as_string(),
-        )
-        .await
-        {
-            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive from search index");
-        }
-        if !archive.summary.is_empty()
-            && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-                &state.redis.search,
-                &state.equivalence,
-                archive.id.as_str(),
-                &archive.summary,
-            )
-            .await
-        {
-            tracing::warn!(id = %archive.id, error = %e, "failed to remove zombie archive summary from search index");
-        }
-        if let Err(e) = state.repos.archives.delete(&archive.id).await {
+        if let Err(e) = state.lifecycle.delete_archive(&archive.id).await {
             tracing::warn!(id = %archive.id, error = %e, "failed to delete zombie archive record");
         }
         // The record is gone, so nothing can ever ask for its thumbnail again; keeping the entry
@@ -1968,4 +1946,48 @@ async fn reset_safety_password(args: ResetSafetyPasswordArgs) -> anyhow::Result<
         "safety password cleared ({removed} lockout key(s) removed); set a new one in Settings"
     );
     Ok(())
+}
+
+/// The library check (spec 036): every derived set against the records, drift rewritten and
+/// reported — a clean pass is one info line; drift is a warning (a telemetry event) and an
+/// activity record. Run after the start-up scan and once a day after that.
+async fn run_library_check(state: &AppState) -> serde_json::Value {
+    match state.lifecycle.reconcile().await {
+        Ok(report) => {
+            let json = serde_json::to_value(&report).unwrap_or_default();
+            if report.is_clean() {
+                tracing::info!(
+                    archives = report.archives_checked,
+                    tanks = report.tanks_checked,
+                    elapsed_ms = report.elapsed_ms,
+                    "library check: derived data matches the records"
+                );
+            } else {
+                tracing::warn!(
+                    report = %json,
+                    "library check: derived data disagreed with the records and was rewritten"
+                );
+                lanrurugi_api::activity::record_automatic(
+                    state,
+                    "library",
+                    lanrurugi_storage::activity::action_types::LIBRARY_RECONCILE,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: None,
+                        label: None,
+                        kind: Some("database".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    Some(json.clone()),
+                    None,
+                )
+                .await;
+            }
+            lanrurugi_core::memory::release_free_heap_soon("library check finished");
+            json
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "library check failed");
+            serde_json::json!({ "error": e.to_string() })
+        }
+    }
 }

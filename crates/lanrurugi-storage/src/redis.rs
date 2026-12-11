@@ -9,7 +9,7 @@
 //! | archive | 0 | Archive/Category/Tankoubon/Stamp hashes — the main data store |
 //! | minion  | 1 | Legacy job-queue state (superseded by `lanrurugi-core::jobs`, kept for reference) |
 //! | config  | 2 | `LRR_CONFIG`, `LRR_FILEMAP`, `LRR_TAGRULES` |
-//! | search  | 3 | `LRR_TITLES`, `INDEX_*`, `LRR_STATS`, `LRR_NEW`, `LRR_UNTAGGED`, `LRR_TANKGROUPED`, `LRR_SEARCHCACHE`, `LRR_URLMAP` |
+//! | search  | 3 | `LRR_TITLES`, `INDEX_*`, `LRR_STATS`, `LRR_NEW`, `LRR_UNTAGGED`, `LRR_SEARCHCACHE`, `LRR_URLMAP` |
 //! | metrics | 4 | Legacy Prometheus-style metrics |
 //!
 //! Connecting only to DB 0 (the easy-to-assume "just use Redis" default) would silently fail to
@@ -17,7 +17,7 @@
 //! that would be invisible until a user noticed their tags weren't there. `RedisDbs` connects to
 //! all five explicitly so this can't happen by omission.
 
-use deadpool_redis::{Config, Pool, PoolConfig, Runtime};
+use deadpool_redis::{Pool, Runtime};
 use thiserror::Error;
 
 /// Legacy default logical-DB indices, per `lrr.conf`. A from-scratch LANrurugi install has no
@@ -100,15 +100,34 @@ impl ScannerPools {
     }
 }
 
-/// `max_size: None` keeps deadpool's own default (`cores × 2`).
+/// How long one Redis reply may take. The client's own default is 500 ms, and a whole-library
+/// read (`KEYS`, a library-sized index) on 100k archives right after a burst of writes — Redis busy
+/// persisting — took longer than that and failed outright (spec 036's benchmark). A request still
+/// fails, just no longer on a pause that a moment later would have answered.
+pub const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The connection settings every pool uses ([`RESPONSE_TIMEOUT`]).
+pub fn connection_config() -> deadpool_redis::redis::AsyncConnectionConfig {
+    deadpool_redis::redis::AsyncConnectionConfig::new().set_response_timeout(Some(RESPONSE_TIMEOUT))
+}
+
+/// A pool on `url` with [`connection_config`]; `max_size: None` keeps deadpool's own default
+/// (`cores × 2`).
+pub fn pool_for_url(url: &str, max_size: Option<usize>) -> Result<Pool, RedisPoolError> {
+    let manager = deadpool_redis::Manager::new_with_config(url, connection_config())
+        .map_err(|e| RedisPoolError::InvalidUrl(url.to_string(), e))?;
+    let mut builder = Pool::builder(manager).runtime(Runtime::Tokio1);
+    if let Some(max_size) = max_size {
+        builder = builder.max_size(max_size.max(1));
+    }
+    builder
+        .build()
+        .map_err(|e| RedisPoolError::Build(deadpool_redis::CreatePoolError::Build(e)))
+}
+
 fn pool_for_db(base_url: &str, db: u8, max_size: Option<usize>) -> Result<Pool, RedisPoolError> {
     let url = format!("{}/{db}", base_url.trim_end_matches('/'));
-    let mut cfg = Config::from_url(&url);
-    if let Some(max_size) = max_size {
-        cfg.pool = Some(PoolConfig::new(max_size.max(1)));
-    }
-    cfg.create_pool(Some(Runtime::Tokio1))
-        .map_err(RedisPoolError::from)
+    pool_for_url(&url, max_size)
 }
 
 #[cfg(test)]

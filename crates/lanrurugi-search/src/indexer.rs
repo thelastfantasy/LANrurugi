@@ -8,6 +8,8 @@
 //! `archives.rs::has_meaningful_tags`'s list exactly — kept in one place there and mirrored here
 //! only for the untagged-set bookkeeping, not duplicated search logic.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
 use thiserror::Error;
@@ -17,7 +19,7 @@ use lanrurugi_storage::repository::{ArchiveRepository, GroupingRepository};
 
 use crate::keys::{
     FOLD_FINGERPRINT_KEY, NEW_KEY, SOURCE_TAGGED_KEY, SOURCE_TAGGED_READY_KEY,
-    SUMMARIES_FOLDED_KEY, TANKGROUPED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -45,12 +47,12 @@ const BASIC_NAMESPACES: &[&str] = &[
 ];
 
 /// Any `source:` tag at all — the `has:source` membership test.
-fn has_source_tag(tags: &str) -> bool {
+pub fn has_source_tag(tags: &str) -> bool {
     tags.split(',')
         .any(|t| t.trim().to_ascii_lowercase().starts_with("source:"))
 }
 
-fn has_meaningful_tags(tags: &str) -> bool {
+pub fn has_meaningful_tags(tags: &str) -> bool {
     tags.split(',').any(|t| {
         let t = t.trim().to_ascii_lowercase();
         !t.is_empty() && !BASIC_NAMESPACES.iter().any(|ns| t.starts_with(ns))
@@ -58,18 +60,18 @@ fn has_meaningful_tags(tags: &str) -> bool {
 }
 
 /// Original (display/sort) title-index member.
-fn title_member(title: &str, id: &str) -> String {
+pub fn title_member(title: &str, id: &str) -> String {
     format!("{}\0{}", title.to_lowercase(), id)
 }
 
 /// Canonical title-index member, used only for matching.
-fn folded_title_member(eq: &Equivalence, title: &str, id: &str) -> String {
+pub fn folded_title_member(eq: &Equivalence, title: &str, id: &str) -> String {
     format!("{}\0{}", eq.fold(&title.to_lowercase()), id)
 }
 
 /// Canonical summary-index member, used only for matching — same `"<text>\0<id>"` shape as the
 /// title index, so `engine::collect_title_matches` can scan it unchanged.
-fn folded_summary_member(eq: &Equivalence, summary: &str, id: &str) -> String {
+pub fn folded_summary_member(eq: &Equivalence, summary: &str, id: &str) -> String {
     format!("{}\0{}", eq.fold(&summary.to_lowercase()), id)
 }
 
@@ -98,9 +100,9 @@ async fn write_summary_indexes(
 /// Canonical tag index key. Lower-casing happens before `fold` so index and query sides apply the
 /// same order (grammar already lowercases query tokens).
 ///
-/// `pub(crate)` for `engine::lookup_sources`, which must spell these keys exactly as the writer
-/// does — a second copy of the format would drift silently and just stop matching.
-pub(crate) fn folded_tag_key(eq: &Equivalence, tag: &str) -> String {
+/// Public for `engine::lookup_sources` and `lanrurugi-library`, which must spell these keys exactly
+/// as the writer does — a second copy of the format would drift silently and just stop matching.
+pub fn folded_tag_key(eq: &Equivalence, tag: &str) -> String {
     format!("INDEX_{}", eq.fold(&tag.trim().to_lowercase()))
 }
 
@@ -231,14 +233,13 @@ pub async fn backfill_source_tagged(
 }
 
 /// Registers a freshly-catalogued archive in every search-side set it should start in: title
-/// index, untagged (new archives have no tags yet), not-in-a-tank, and new-flag.
+/// index, untagged (new archives have no tags yet) and new-flag. Whether it shows on its own in a
+/// grouped search is worked out from the Tankoubons at search time (`crate::grouping`).
 ///
 /// Issued as a single atomic pipeline (`MULTI`/`EXEC`), not four sequential `.await`s — a
 /// mid-sequence failure (a transient connection hiccup, timeout, ...) used to leave the archive
-/// half-indexed: e.g. present in `LRR_UNTAGGED` but missing from `LRR_TANKGROUPED`/`LRR_NEW`,
-/// which made it permanently invisible to the default (`groupby_tanks=true`) search despite
-/// `ArchiveRepository::create_or_replace` having already succeeded — a real "ghost record" observed in
-/// practice, not just a theoretical race. All four writes now succeed or fail together.
+/// half-indexed — a real "ghost record" observed in practice. All the writes succeed or fail
+/// together.
 pub async fn index_new_archive(
     search_pool: &Pool,
     eq: &Equivalence,
@@ -253,7 +254,6 @@ pub async fn index_new_archive(
         .zadd(TITLES_KEY, title_key, 0)
         .zadd(TITLES_FOLDED_KEY, folded_title_key, 0)
         .sadd(UNTAGGED_KEY, id)
-        .sadd(TANKGROUPED_KEY, id)
         .sadd(NEW_KEY, id)
         .query_async(&mut conn)
         .await?;
@@ -261,12 +261,12 @@ pub async fn index_new_archive(
 }
 
 /// Strips a deleted archive out of every search-side set/index it could be a member of: title
-/// index, untagged, not-in-a-tank, new-flag, and every `INDEX_<tag>` set for its current tags.
+/// index, untagged, has-source, new-flag, and every `INDEX_<tag>` set for its current tags.
 ///
 /// Legacy's own `delete_archive` (`~/LANraragi/lib/LANraragi/Model/Archive.pm:375-415`) never
 /// cleans these up either — it only `DEL`s the archive hash itself — so this is a real
 /// improvement over legacy's own (buggy) behavior, not a parity requirement. Without it, a
-/// deleted id lingers in `LRR_TANKGROUPED`/`LRR_UNTAGGED`/`LRR_NEW`/`INDEX_<tag>` forever: default
+/// deleted id lingers in `LRR_UNTAGGED`/`LRR_NEW`/`INDEX_<tag>` forever: default
 /// search silently returns a smaller `data` array than `recordsTotal` claims whenever it's paged
 /// past, and endpoints that pick a candidate id at random (`/search/random`) can select the ghost
 /// id, fail the `ArchiveRepository::get` lookup for it, and surface as an inexplicably empty
@@ -287,7 +287,6 @@ pub async fn remove_archive_index(
         .zrem(TITLES_FOLDED_KEY, folded_title_key)
         .srem(UNTAGGED_KEY, id)
         .srem(SOURCE_TAGGED_KEY, id)
-        .srem(TANKGROUPED_KEY, id)
         .srem(NEW_KEY, id);
     for tag in tags.split(',') {
         if !tag.trim().is_empty() {
@@ -437,63 +436,6 @@ pub async fn set_isnew_index(search_pool: &Pool, id: &str, isnew: bool) -> Resul
     Ok(())
 }
 
-/// Keeps `LRR_TANKGROUPED` consistent with a Tankoubon's own member-archive list whenever it
-/// changes (bulk archive-list replace, single add, single remove — see `TANKGROUPED_KEY`'s own
-/// doc comment for the set's real semantics). Does **not** touch the tank's own id — that's
-/// [`add_tank_to_index`]/[`remove_tank_from_index`]'s job, called once at create/delete time only,
-/// deliberately independent of membership count: a Tankoubon with zero members is still a real,
-/// user-visible record (until explicitly deleted), not something that should vanish from the
-/// default grouped search the moment its last archive is removed — a tank that silently disappears
-/// the instant it empties out has no discoverable path back for the user to repopulate or delete
-/// it, becoming unreachable garbage instead of an intentionally-empty placeholder. Matches how its
-/// `LRR_TITLES` entry is also written unconditionally at creation, not conditioned on membership.
-///
-/// Takes pre-computed deltas rather than diffing a before/after list itself: `joined` (archives
-/// pulled out of the pool because they're now folded into this tank) and `left` (archives put
-/// back because they no longer are) — because "no longer a member of *this* tank" isn't the same
-/// as "should rejoin the pool." An archive can belong to more than one Tankoubon at once (real,
-/// observed data, not just a theoretical edge case), so a caller must first confirm an archive
-/// isn't still a member of some *other* tank before including it in `left` — matches legacy's own
-/// `get_tankoubons_containing_archive` guard in `delete_tankoubon` — otherwise it would wrongly
-/// reappear as a standalone search result while still visually folded into its other tank(s).
-pub async fn sync_tank_membership(
-    search_pool: &Pool,
-    joined: &[String],
-    left: &[String],
-) -> Result<()> {
-    if joined.is_empty() && left.is_empty() {
-        return Ok(());
-    }
-    let mut conn = search_pool.get().await?;
-    let mut pipe = deadpool_redis::redis::pipe();
-    pipe.atomic();
-    for id in joined {
-        pipe.srem(TANKGROUPED_KEY, id.as_str());
-    }
-    for id in left {
-        pipe.sadd(TANKGROUPED_KEY, id.as_str());
-    }
-    let _: () = pipe.query_async(&mut conn).await?;
-    Ok(())
-}
-
-/// Adds a freshly-created Tankoubon's own id to `LRR_TANKGROUPED` — called once, at creation,
-/// unconditionally of whether it has any members yet (see [`sync_tank_membership`]'s own docs for
-/// why membership count must never gate this). The counterpart to [`remove_tank_from_index`].
-pub async fn add_tank_to_index(search_pool: &Pool, tank_id: &str) -> Result<()> {
-    let mut conn = search_pool.get().await?;
-    let _: () = conn.sadd(TANKGROUPED_KEY, tank_id).await?;
-    Ok(())
-}
-
-/// Removes a Tankoubon's own id from `LRR_TANKGROUPED` on outright deletion — the only thing that
-/// should ever make a tank disappear from the default grouped search, not merely emptying it out.
-pub async fn remove_tank_from_index(search_pool: &Pool, tank_id: &str) -> Result<()> {
-    let mut conn = search_pool.get().await?;
-    let _: () = conn.srem(TANKGROUPED_KEY, tank_id).await?;
-    Ok(())
-}
-
 /// Records the `Equivalence` fingerprint for the just-rebuilt folded indexes.
 pub async fn set_fold_fingerprint(search_pool: &Pool, fingerprint: &str) -> Result<()> {
     let mut conn = search_pool.get().await?;
@@ -530,7 +472,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn new_archive_lands_in_untagged_new_and_ungrouped_sets() {
+    async fn new_archive_lands_in_untagged_and_new_sets() {
         let Some(pool) = test_pool().await else {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
@@ -544,14 +486,11 @@ mod tests {
         let mut conn = pool.get().await.unwrap();
         let untagged: bool = conn.sismember(UNTAGGED_KEY, &id).await.unwrap();
         let is_new: bool = conn.sismember(NEW_KEY, &id).await.unwrap();
-        let ungrouped: bool = conn.sismember(TANKGROUPED_KEY, &id).await.unwrap();
         assert!(untagged);
         assert!(is_new);
-        assert!(ungrouped);
 
         let _: () = conn.srem(UNTAGGED_KEY, &id).await.unwrap();
         let _: () = conn.srem(NEW_KEY, &id).await.unwrap();
-        let _: () = conn.srem(TANKGROUPED_KEY, &id).await.unwrap();
         let _: () = conn
             .zrem(TITLES_KEY, format!("my title\0{id}"))
             .await
@@ -584,7 +523,6 @@ mod tests {
         let mut conn = pool.get().await.unwrap();
         let untagged: bool = conn.sismember(UNTAGGED_KEY, &id).await.unwrap();
         let is_new: bool = conn.sismember(NEW_KEY, &id).await.unwrap();
-        let ungrouped: bool = conn.sismember(TANKGROUPED_KEY, &id).await.unwrap();
         let in_tag_index: bool = conn.sismember("INDEX_artist:jane", &id).await.unwrap();
         let title_score: Option<f64> = conn
             .zscore(TITLES_KEY, format!("ghost title\0{id}"))
@@ -595,7 +533,6 @@ mod tests {
             "delete should remove the untagged membership too"
         );
         assert!(!is_new);
-        assert!(!ungrouped);
         assert!(!in_tag_index);
         assert!(title_score.is_none());
     }

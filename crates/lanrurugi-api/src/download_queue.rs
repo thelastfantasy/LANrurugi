@@ -925,7 +925,29 @@ async fn start_selected(
     start_many(&state, auth.as_ref().map(|e| &e.0), body.ids.clone()).await
 }
 
+/// `ids` in the queue's own order (oldest first), whatever order the caller listed them in: each
+/// start takes its place in the plugin's line (`DownloadManager::take_job_turn`) as it runs, so the
+/// order of this loop is the order the downloads begin. Unknown ids keep their relative order, last.
+fn in_queue_order(
+    ids: Vec<String>,
+    queue: &[lanrurugi_storage::download_queue::DownloadQueueItem],
+) -> Vec<String> {
+    let position: std::collections::HashMap<&str, usize> = queue
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.id.as_str(), i))
+        .collect();
+    let mut ids = ids;
+    ids.sort_by_key(|id| position.get(id.as_str()).copied().unwrap_or(usize::MAX));
+    ids
+}
+
 async fn start_many(state: &AppState, auth: Option<&AuthContext>, ids: Vec<String>) -> Response {
+    // `list_all` is sorted by `created_at`.
+    let ids = match state.download_queue.list_all().await {
+        Ok(queue) => in_queue_order(ids, &queue),
+        Err(_) => ids,
+    };
     let mut started = Vec::new();
     let mut skipped = Vec::new();
     for id in ids {
@@ -1164,8 +1186,9 @@ pub(crate) async fn start_items_from_subscription(
                 .collect();
         }
     };
-    let mut results = Vec::with_capacity(item_ids.len());
-    for id in item_ids {
+    let ordered = in_queue_order(item_ids.to_vec(), &snapshot);
+    let mut results = Vec::with_capacity(ordered.len());
+    for id in &ordered {
         let result = start_one_in(state, None, id, None, false, Some(&mut snapshot))
             .await
             .map_err(|e| start_error_message(&e));
@@ -1971,6 +1994,23 @@ mod tests {
     use lanrurugi_storage::download_queue::DownloadQueueItem;
 
     use super::*;
+
+    /// A batch starts in the queue's order however the caller listed it: the start order is the
+    /// order the downloads take their turns in.
+    #[test]
+    fn a_batch_starts_in_queue_order() {
+        let queue: Vec<DownloadQueueItem> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| item(id, "https://example.org/x", DownloadQueueState::Queued))
+            .collect();
+        let ids = vec![
+            "c".to_string(),
+            "x".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+        ];
+        assert_eq!(in_queue_order(ids, &queue), ["a", "b", "c", "x"]);
+    }
 
     #[test]
     fn the_same_source_written_another_way_is_still_a_running_duplicate() {

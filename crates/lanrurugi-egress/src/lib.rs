@@ -14,6 +14,8 @@
 //! `127.0.0.1`) and `localhost` callbacks are not egress and binding them to `tun0` would break
 //! resolution rather than secure it.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: http-client")]
+
 use std::ffi::{c_int, c_void, CString};
 use std::sync::OnceLock;
 

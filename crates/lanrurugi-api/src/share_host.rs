@@ -215,36 +215,32 @@ impl ImportHost for AppState {
     /// as a book's own outline does. Bookmarks and stamps are the sharer's own and are not carried.
     fn apply_shared_metadata(&self, id: ArchiveId, shared: SharedMetadata) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let updated = self.repos.archives.update_then(
-                &id,
-                |archive| {
-                    if !shared.title.is_empty() {
-                        archive.title = shared.title.clone();
-                    }
-                    if !shared.summary.is_empty() {
-                        archive.summary = shared.summary.clone();
-                    }
-                    if archive.toc.is_empty() {
-                        archive.toc = shared
-                            .toc
-                            .iter()
-                            .filter(|c| c.page >= 1 && c.page <= archive.pagecount.max(1))
-                            .map(|c| lanrurugi_core::entities::TocEntry {
-                                page: c.page,
-                                name: c.name.clone(),
-                                anchor: None,
-                            })
-                            .collect();
-                    }
-                    // The importer's own source wins: it knows where *this* copy came from.
-                    if archive.primary_source.is_none()
-                        && let Some(source) = shared.primary_source.clone()
-                    {
-                        archive.primary_source = Some(source);
-                    }
-                },
-                |old, new| crate::archives::reindex_title_and_tags(self, old, new),
-            );
+            let updated = self.lifecycle.update_archive(&id, |archive| {
+                if !shared.title.is_empty() {
+                    archive.title = shared.title.clone();
+                }
+                if !shared.summary.is_empty() {
+                    archive.summary = shared.summary.clone();
+                }
+                if archive.toc.is_empty() {
+                    archive.toc = shared
+                        .toc
+                        .iter()
+                        .filter(|c| c.page >= 1 && c.page <= archive.pagecount.max(1))
+                        .map(|c| lanrurugi_core::entities::TocEntry {
+                            page: c.page,
+                            name: c.name.clone(),
+                            anchor: None,
+                        })
+                        .collect();
+                }
+                // The importer's own source wins: it knows where *this* copy came from.
+                if archive.primary_source.is_none()
+                    && let Some(source) = shared.primary_source.clone()
+                {
+                    archive.primary_source = Some(source);
+                }
+            });
             if let Ok(Some(archive)) = updated.await {
                 crate::download_sources::sync_sidecar_primary(self, &archive).await;
             }
@@ -256,13 +252,8 @@ impl ImportHost for AppState {
     fn set_archive_tags(&self, id: ArchiveId, tags: String) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let _ = self
-                .repos
-                .archives
-                .update_then(
-                    &id,
-                    |archive| archive.tags.set_from(&tags),
-                    |old, new| crate::archives::reindex_title_and_tags(self, old, new),
-                )
+                .lifecycle
+                .update_archive(&id, |archive| archive.tags.set_from(&tags))
                 .await;
         })
     }

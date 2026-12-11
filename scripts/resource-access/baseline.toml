@@ -1,0 +1,569 @@
+# Resource-access violations per file and rule. May only shrink: run
+# `mise run resource-baseline` after fixing some; see docs/dev/resource-access.md.
+
+["crates/lanrurugi-anchoring/src/picture_e2e.rs"]
+fs-write = 3
+
+["crates/lanrurugi-api-docgen/src/main.rs"]
+fs-write = 2
+
+["crates/lanrurugi-api/src/archive_split.rs"]
+fs-write = 17
+
+["crates/lanrurugi-api/src/archives.rs"]
+fs-write = 17
+key-literal = 4
+redis-conn = 9
+
+["crates/lanrurugi-api/src/auth.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/auth_bridge.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/auto_update.rs"]
+key-literal = 1
+redis-conn = 4
+
+["crates/lanrurugi-api/src/bookmarks.rs"]
+key-literal = 2
+
+["crates/lanrurugi-api/src/common.rs"]
+fs-write = 1
+
+["crates/lanrurugi-api/src/cors.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/database.rs"]
+redis-conn = 5
+
+["crates/lanrurugi-api/src/deletions.rs"]
+redis-conn = 12
+
+["crates/lanrurugi-api/src/diagnostics/bundle.rs"]
+key-literal = 1
+
+["crates/lanrurugi-api/src/diagnostics/forward.rs"]
+http-client = 4
+key-literal = 3
+redis-conn = 7
+
+["crates/lanrurugi-api/src/diagnostics/mod.rs"]
+fs-write = 3
+http-client = 1
+key-literal = 3
+redis-conn = 3
+
+["crates/lanrurugi-api/src/diagnostics/symbolicate.rs"]
+key-literal = 1
+
+["crates/lanrurugi-api/src/diagnostics_settings.rs"]
+key-literal = 2
+redis-conn = 3
+
+["crates/lanrurugi-api/src/download_manager/bundle.rs"]
+fs-write = 2
+
+["crates/lanrurugi-api/src/download_manager/ingest.rs"]
+fs-write = 18
+redis-conn = 1
+
+["crates/lanrurugi-api/src/download_manager/mod.rs"]
+fs-write = 4
+
+["crates/lanrurugi-api/src/download_manager/outbound.rs"]
+http-client = 1
+
+["crates/lanrurugi-api/src/download_manager/resume_support.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/download_manager/stream.rs"]
+fs-write = 11
+
+["crates/lanrurugi-api/src/download_queue.rs"]
+fs-write = 6
+plugin-pool = 2
+
+["crates/lanrurugi-api/src/download_sources.rs"]
+key-literal = 3
+redis-conn = 5
+
+["crates/lanrurugi-api/src/duplicates/compare_cache.rs"]
+fs-write = 5
+
+["crates/lanrurugi-api/src/duplicates/cover.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/duplicates/decisions.rs"]
+key-literal = 2
+redis-conn = 4
+
+["crates/lanrurugi-api/src/duplicates/mod.rs"]
+key-literal = 1
+redis-conn = 14
+
+["crates/lanrurugi-api/src/duplicates/patching.rs"]
+fs-write = 3
+
+["crates/lanrurugi-api/src/duplicates/review.rs"]
+key-literal = 1
+redis-conn = 3
+
+["crates/lanrurugi-api/src/duplicates/scan.rs"]
+fs-write = 1
+key-literal = 3
+redis-conn = 8
+
+["crates/lanrurugi-api/src/embed_worker_client.rs"]
+fs-write = 1
+key-literal = 3
+subprocess = 1
+
+["crates/lanrurugi-api/src/geoip.rs"]
+key-literal = 2
+
+["crates/lanrurugi-api/src/gpu_worker_client.rs"]
+fs-write = 1
+key-literal = 4
+subprocess = 2
+
+["crates/lanrurugi-api/src/health.rs"]
+http-client = 1
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/heartbeat.rs"]
+http-client = 1
+key-literal = 2
+redis-conn = 1
+
+["crates/lanrurugi-api/src/integrity_scan.rs"]
+key-literal = 2
+redis-conn = 8
+
+["crates/lanrurugi-api/src/job_worker.rs"]
+key-literal = 1
+
+["crates/lanrurugi-api/src/llm_usage.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/login.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/misc.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/opds.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/origin.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/page_dimensions.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/page_identity_jobs.rs"]
+key-literal = 3
+redis-conn = 2
+
+["crates/lanrurugi-api/src/patch_provenance.rs"]
+key-literal = 1
+redis-conn = 3
+
+["crates/lanrurugi-api/src/plugin_wizard/fetch.rs"]
+http-client = 1
+
+["crates/lanrurugi-api/src/plugin_wizard/generate.rs"]
+subprocess = 2
+
+["crates/lanrurugi-api/src/plugin_wizard/lookup.rs"]
+plugin-pool = 2
+
+["crates/lanrurugi-api/src/plugin_wizard/record.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/plugin_wizard/save.rs"]
+fs-write = 5
+plugin-pool = 1
+
+["crates/lanrurugi-api/src/plugin_wizard/trial_run.rs"]
+fs-write = 3
+plugin-pool = 9
+
+["crates/lanrurugi-api/src/plugins.rs"]
+fs-write = 9
+key-literal = 1
+redis-conn = 8
+
+["crates/lanrurugi-api/src/preferences.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/read_stats.rs"]
+key-literal = 2
+
+["crates/lanrurugi-api/src/recommend.rs"]
+key-literal = 2
+redis-conn = 1
+
+["crates/lanrurugi-api/src/recommend_llm.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/recycle.rs"]
+fs-write = 5
+redis-conn = 8
+
+["crates/lanrurugi-api/src/redownload_restore.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/resources/gpu.rs"]
+key-literal = 1
+subprocess = 1
+
+["crates/lanrurugi-api/src/resources/heap_profile.rs"]
+fs-write = 5
+key-literal = 2
+subprocess = 1
+
+["crates/lanrurugi-api/src/resources/mod.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/resources/models.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/revision_carryover.rs"]
+key-literal = 1
+redis-conn = 1
+
+["crates/lanrurugi-api/src/revision_check.rs"]
+key-literal = 1
+plugin-pool = 2
+
+["crates/lanrurugi-api/src/revision_diff.rs"]
+key-literal = 1
+redis-conn = 3
+
+["crates/lanrurugi-api/src/safety_password.rs"]
+redis-conn = 8
+
+["crates/lanrurugi-api/src/scripts.rs"]
+key-literal = 2
+
+["crates/lanrurugi-api/src/search.rs"]
+key-literal = 4
+redis-conn = 3
+
+["crates/lanrurugi-api/src/search_history.rs"]
+key-literal = 1
+redis-conn = 4
+
+["crates/lanrurugi-api/src/settings.rs"]
+redis-conn = 27
+
+["crates/lanrurugi-api/src/share_imports.rs"]
+fs-write = 1
+
+["crates/lanrurugi-api/src/share_net/blobs.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/share_settings.rs"]
+redis-conn = 3
+
+["crates/lanrurugi-api/src/shares.rs"]
+redis-conn = 3
+
+["crates/lanrurugi-api/src/shinobu.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-api/src/snapshots.rs"]
+fs-write = 10
+redis-conn = 15
+
+["crates/lanrurugi-api/src/snapshots/full_restore.rs"]
+fs-write = 7
+redis-conn = 8
+
+["crates/lanrurugi-api/src/source_lookup.rs"]
+redis-conn = 3
+
+["crates/lanrurugi-api/src/stats.rs"]
+redis-conn = 6
+
+["crates/lanrurugi-api/src/storage_warnings.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/subscriptions/api.rs"]
+plugin-pool = 5
+
+["crates/lanrurugi-api/src/subscriptions/runner.rs"]
+plugin-pool = 4
+
+["crates/lanrurugi-api/src/tankoubon_grouping.rs"]
+key-literal = 2
+
+["crates/lanrurugi-api/src/tankoubon_grouping/merge.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-api/src/tankoubon_grouping/review.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/tankoubon_grouping/run.rs"]
+redis-conn = 3
+
+["crates/lanrurugi-api/src/tankoubon_zip.rs"]
+fs-write = 4
+
+["crates/lanrurugi-api/src/tankoubons.rs"]
+fs-write = 2
+key-literal = 5
+redis-conn = 3
+
+["crates/lanrurugi-api/src/thumbnail_failures.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-api/src/translation_pipeline.rs"]
+http-client = 1
+
+["crates/lanrurugi-api/src/upload.rs"]
+fs-write = 18
+
+["crates/lanrurugi-api/src/version.rs"]
+http-client = 1
+key-literal = 11
+subprocess = 1
+
+["crates/lanrurugi-api/src/version_chains.rs"]
+plugin-pool = 1
+
+["crates/lanrurugi-api/src/visibility.rs"]
+redis-conn = 7
+
+["crates/lanrurugi-backup/src/import_legacy.rs"]
+key-literal = 1
+
+["crates/lanrurugi-backup/src/import_snapshot.rs"]
+key-literal = 3
+redis-conn = 6
+
+["crates/lanrurugi-bench/src/synthetic_library.rs"]
+fs-write = 2
+
+["crates/lanrurugi-book-worker/src/backend/djvu.rs"]
+fs-write = 1
+key-literal = 1
+subprocess = 1
+
+["crates/lanrurugi-book-worker/src/backend/pdf.rs"]
+key-literal = 1
+
+["crates/lanrurugi-book-worker/src/flow/typeset.rs"]
+key-literal = 1
+
+["crates/lanrurugi-book/src/client.rs"]
+key-literal = 7
+
+["crates/lanrurugi-core/src/concurrency.rs"]
+key-literal = 3
+
+["crates/lanrurugi-core/src/entities.rs"]
+key-literal = 1
+
+["crates/lanrurugi-core/src/http_client.rs"]
+http-client = 3
+
+["crates/lanrurugi-core/src/io.rs"]
+fs-write = 3
+
+["crates/lanrurugi-egress/src/lib.rs"]
+key-literal = 2
+
+["crates/lanrurugi-embed-worker/src/main.rs"]
+fs-write = 1
+key-literal = 4
+
+["crates/lanrurugi-fontcache/src/entities.rs"]
+key-literal = 1
+
+["crates/lanrurugi-fontcache/src/storage.rs"]
+key-literal = 1
+redis-conn = 3
+
+["crates/lanrurugi-gpu-worker/src/main.rs"]
+fs-write = 1
+key-literal = 2
+
+["crates/lanrurugi-gpu-worker/src/vram_budget.rs"]
+subprocess = 1
+
+["crates/lanrurugi-inpaint/src/lib.rs"]
+key-literal = 2
+
+["crates/lanrurugi-inpaint/src/model_discovery.rs"]
+key-literal = 1
+
+["crates/lanrurugi-llm/src/lib.rs"]
+key-literal = 1
+redis-conn = 1
+
+["crates/lanrurugi-llm/src/usage.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-ocr/src/bubble_model_discovery.rs"]
+key-literal = 1
+
+["crates/lanrurugi-ocr/src/bubble_segment.rs"]
+key-literal = 2
+
+["crates/lanrurugi-ocr/src/model_discovery.rs"]
+key-literal = 1
+
+["crates/lanrurugi-ocr/src/recognize.rs"]
+key-literal = 2
+
+["crates/lanrurugi-plugin-converter/src/lib.rs"]
+fs-write = 2
+
+["crates/lanrurugi-plugin-converter/src/main.rs"]
+fs-write = 1
+key-literal = 1
+
+["crates/lanrurugi-plugin-converter/src/ppi.rs"]
+fs-write = 1
+subprocess = 1
+
+["crates/lanrurugi-plugin/src/egress.rs"]
+key-literal = 1
+
+["crates/lanrurugi-plugin/src/http.rs"]
+http-client = 2
+
+["crates/lanrurugi-plugin/src/pool.rs"]
+key-literal = 1
+
+["crates/lanrurugi-recommend/src/model_download.rs"]
+fs-write = 4
+key-literal = 4
+
+["crates/lanrurugi-scanner/src/full_scan.rs"]
+redis-conn = 4
+
+["crates/lanrurugi-scanner/src/pipeline.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-scanner/src/relocate.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-server/src/capabilities.rs"]
+key-literal = 2
+
+["crates/lanrurugi-server/src/cli/bench.rs"]
+fs-write = 7
+
+["crates/lanrurugi-server/src/cli/eval_grouping.rs"]
+key-literal = 1
+
+["crates/lanrurugi-server/src/cli/formats.rs"]
+key-literal = 1
+
+["crates/lanrurugi-server/src/cli/share_node.rs"]
+key-literal = 1
+
+["crates/lanrurugi-server/src/cli/snapshots.rs"]
+key-literal = 2
+
+["crates/lanrurugi-server/src/cli/telemetry_ingest.rs"]
+key-literal = 28
+redis-conn = 6
+
+["crates/lanrurugi-server/src/install_layout.rs"]
+key-literal = 7
+
+["crates/lanrurugi-server/src/main.rs"]
+fs-write = 12
+key-literal = 21
+redis-conn = 8
+
+["crates/lanrurugi-server/src/telemetry.rs"]
+fs-write = 3
+key-literal = 3
+redis-conn = 1
+
+["crates/lanrurugi-server/src/upgrade_033.rs"]
+key-literal = 6
+redis-conn = 6
+
+["crates/lanrurugi-server/src/upgrade_036.rs"]
+fs-write = 2
+redis-conn = 2
+
+["crates/lanrurugi-server/src/upgrade_toc_array.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-server/src/upgrade_toc_codes.rs"]
+key-literal = 1
+redis-conn = 2
+
+["crates/lanrurugi-share-proto/src/messages.rs"]
+key-literal = 1
+
+["crates/lanrurugi-share/src/blobs.rs"]
+fs-write = 8
+redis-conn = 2
+
+["crates/lanrurugi-share/src/import.rs"]
+fs-write = 8
+
+["crates/lanrurugi-share/src/node_service.rs"]
+fs-write = 2
+
+["crates/lanrurugi-share/src/nodes.rs"]
+fs-write = 1
+redis-conn = 2
+
+["crates/lanrurugi-share/src/proxy.rs"]
+http-client = 1
+
+["crates/lanrurugi-share/src/server.rs"]
+redis-conn = 1
+
+["crates/lanrurugi-share/src/shares.rs"]
+redis-conn = 2
+
+["crates/lanrurugi-translate/src/budget.rs"]
+key-literal = 5
+redis-conn = 3
+
+["crates/lanrurugi-translate/src/cache.rs"]
+fs-write = 4
+
+["crates/lanrurugi-translate/src/credentials.rs"]
+redis-conn = 4
+
+["crates/lanrurugi-translate/src/deepseek.rs"]
+key-literal = 1
+
+["crates/lanrurugi-translate/src/fonts.rs"]
+key-literal = 1
+
+["crates/lanrurugi-translate/src/glossary.rs"]
+key-literal = 2
+redis-conn = 3
+
+["crates/lanrurugi-translate/src/pricing.rs"]
+http-client = 1
+key-literal = 1
+redis-conn = 3
+
+["crates/lanrurugi-translate/src/regions.rs"]
+key-literal = 4
+redis-conn = 7
+
+["crates/lanrurugi-translate/src/settings.rs"]
+key-literal = 2
+redis-conn = 5

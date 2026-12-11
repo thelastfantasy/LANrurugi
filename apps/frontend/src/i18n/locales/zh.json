@@ -4315,5 +4315,12 @@
   "duplicates.statusLabel": "处理状态",
   "duplicates.reasonLabel": "分组理由",
   "duplicates.nothingHandled": "还没有已处理的分组。",
-  "common.loadMore": "加载更多"
+  "common.loadMore": "加载更多",
+  "activity.actionType.library.reconcile": "核对书库索引",
+  "activity.actionType.library.upgrade_036": "迁移合并显示名单",
+  "activity.libraryReconcileSummary": "修复了 {{fixed}} 处索引不一致（补上 {{missing}}，删除 {{extra}}），移除 {{dangling}} 个已不存在的单行本成员",
+  "activity.libraryUpgradeSummary": "{{hidden}} 本此前在默认搜索中被藏起来的档案已恢复显示，旧名单备份为 {{file}}",
+  "autoUpdate.weekdayFormat": "ddd",
+  "autoUpdate.weeklySchedule": "每{{weekday}} {{at}}",
+  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）"
 }

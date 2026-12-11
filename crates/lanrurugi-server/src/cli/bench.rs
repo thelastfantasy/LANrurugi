@@ -123,6 +123,10 @@ pub async fn run(args: BenchArgs) -> anyhow::Result<()> {
 
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),

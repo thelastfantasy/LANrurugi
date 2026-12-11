@@ -29,6 +29,8 @@
 //! protocol style for what is, at the wire level, an extremely similar problem (call out to a
 //! subprocess holding a loaded ONNX model, get a `Result` back).
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: subprocess")]
+
 use serde::{Deserialize, Serialize};
 
 /// Default Unix socket path the worker listens on and the client connects to. Overridable via

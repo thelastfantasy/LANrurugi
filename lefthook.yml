@@ -17,6 +17,8 @@ commit-msg:
   commands:
     commit-message:
       run: python3 scripts/check-commit-msg.py {1}
+    resource-baseline-raise:
+      run: python3 scripts/resource-access/raise-check.py {1}
 
 pre-commit:
   parallel: true
@@ -24,6 +26,11 @@ pre-commit:
     rust-check:
       glob: "crates/**/*.rs"
       run: mise run clippy && mise run fmt-check
+    # Redis key literals outside the keys modules (docs/dev/resource-access.md); the full count,
+    # with everything else the ratchet checks, runs inside `mise run clippy`.
+    resource-keys:
+      glob: "crates/**/*.rs"
+      run: python3 scripts/resource-access/ratchet.py keys {staged_files}
     frontend-lint:
       glob: "apps/frontend/{src,tests}/**/*.{ts,tsx}"
       root: "apps/frontend"

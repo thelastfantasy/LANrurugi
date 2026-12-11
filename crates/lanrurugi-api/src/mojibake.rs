@@ -102,9 +102,8 @@ pub async fn run(state: &AppState, apply: bool) -> Result<RepairReport, String> 
             // Repaired again on the record as it is now, under its lock: the scan above worked on
             // a list read at the start, and writing those copies back would undo edits made since.
             state
-                .repos
-                .archives
-                .update_then(
+                .lifecycle
+                .update_archive_then(
                     &archive.id,
                     |a| {
                         let mut again = Vec::new();
@@ -131,7 +130,6 @@ pub async fn run(state: &AppState, apply: bool) -> Result<RepairReport, String> 
                                 .await;
                             });
                         }
-                        crate::archives::reindex_title_and_tags(state, old, new).await;
                     },
                 )
                 .await
@@ -193,20 +191,13 @@ pub async fn run(state: &AppState, apply: bool) -> Result<RepairReport, String> 
         }
         if apply {
             state
-                .repos
-                .groupings
-                .update_then(
-                    &grouping.tankid,
-                    |g| {
-                        let mut again = Vec::new();
-                        repair_field(&mut again, "tankoubon", &id, "name", &mut g.name);
-                        repair_field(&mut again, "tankoubon", &id, "summary", &mut g.summary);
-                        repair_field(&mut again, "tankoubon", &id, "tags", &mut g.tags);
-                    },
-                    |old, new| {
-                        crate::tankoubons::reindex_tankoubon(state, &grouping.tankid, old, new)
-                    },
-                )
+                .lifecycle
+                .update_tank(&grouping.tankid, |g| {
+                    let mut again = Vec::new();
+                    repair_field(&mut again, "tankoubon", &id, "name", &mut g.name);
+                    repair_field(&mut again, "tankoubon", &id, "summary", &mut g.summary);
+                    repair_field(&mut again, "tankoubon", &id, "tags", &mut g.tags);
+                })
                 .await
                 .map_err(|e| e.to_string())?;
         }

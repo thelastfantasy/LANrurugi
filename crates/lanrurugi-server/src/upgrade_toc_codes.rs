@@ -113,9 +113,13 @@ pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<
         .map_err(anyhow::Error::msg)
         .context("chapter codes: the pre-upgrade snapshot failed, so nothing was converted")?;
         tracing::info!(snapshot = %snapshot.name, "chapter codes: pre-upgrade snapshot written");
+        let library = lanrurugi_library::Library::new(
+            redis,
+            Arc::new(lanrurugi_search::Equivalence::default()),
+        );
         for id in &pending {
-            archives
-                .update(id, |a| changed += convert(&mut a.toc))
+            library
+                .update_archive(id, |a| changed += convert(&mut a.toc))
                 .await?;
         }
         for mut entry in recycled {

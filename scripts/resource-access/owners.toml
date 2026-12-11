@@ -1,0 +1,27 @@
+# Modules allowed to opt out of a resource-access rule with
+#   #![expect(clippy::disallowed_methods, reason = "resource-owner: <rule>[, <rule>]")]
+# and the rules each one owns. docs/dev/resource-access.md explains why each is an owner.
+"crates/lanrurugi-library/src/lib.rs" = ["library-write", "redis-conn"]
+"crates/lanrurugi-storage/src/repository.rs" = ["library-write"]
+# Whole-library re-keying (033) and the tag tidy pass: storage-internal bulk writers; the library's
+# check rewrites the derived data after them.
+"crates/lanrurugi-storage/src/rebuild.rs" = ["library-write"]
+"crates/lanrurugi-storage/src/tidy_tags.rs" = ["library-write"]
+"crates/lanrurugi-search/src/indexer.rs" = ["library-write"]
+# Backup restore and LANraragi import write records in bulk; their callers run Library::reconcile
+# once afterwards (database.rs `run_rebuild_sequence` / restore).
+"crates/lanrurugi-backup/src/import_legacy.rs" = ["library-write"]
+"crates/lanrurugi-backup/src/restore.rs" = ["library-write"]
+# Whole crates / modules owning a resource; see docs/dev/resource-access.md for each.
+"crates/lanrurugi-storage/src/lib.rs" = ["redis-conn", "fs-write"]
+"crates/lanrurugi-search/src/lib.rs" = ["redis-conn"]
+"crates/lanrurugi-scanner/src/lib.rs" = ["fs-write"]
+"crates/lanrurugi-plugin/src/lib.rs" = ["subprocess", "plugin-pool", "fs-write"]
+# Its render cache (<temp>/book/) is its own: written only here.
+"crates/lanrurugi-book/src/lib.rs" = ["subprocess", "fs-write"]
+"crates/lanrurugi-gpu-ipc/src/lib.rs" = ["subprocess"]
+"crates/lanrurugi-embed-ipc/src/lib.rs" = ["subprocess"]
+"crates/lanrurugi-egress/src/lib.rs" = ["http-client"]
+"crates/lanrurugi-llm/src/lib.rs" = ["http-client"]
+"crates/lanrurugi-api/src/job_worker.rs" = ["subprocess"]
+"crates/lanrurugi-api/src/plugins.rs" = ["plugin-pool"]
