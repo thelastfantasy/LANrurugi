@@ -588,9 +588,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let api_tokens = Arc::new(lanrurugi_storage::api_tokens::ApiTokenRepository::new(
         redis.config.clone(),
     ));
-    let activity = Arc::new(lanrurugi_storage::activity::ActivityRepository::new(
-        redis.config.clone(),
-    ));
+    // The activity log's cold archive. Inside the thumbnail directory on purpose: it is the one
+    // data directory every existing deployment already mounts, so the archive survives a container
+    // replacement. (`thumb/../activity` did not: with `database`, `thumb`, `cache` and `log` each
+    // bind-mounted separately, the parent is the container's writable layer.) `LANRURUGI_DATA_DIR`
+    // still wins in the entrypoint, which sets this variable to `<DATA_DIR>/activity` directly.
+    let activity_dir = std::env::var("LANRURUGI_ACTIVITY_DIR")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| args.thumb_dir.join("activity"));
+    std::fs::create_dir_all(&activity_dir)?;
+    let activity = Arc::new(
+        lanrurugi_storage::activity::ActivityRepository::new(redis.config.clone())
+            .with_archive_dir(activity_dir.clone()),
+    );
     let activity_dedup = Arc::new(lanrurugi_storage::activity_dedup::ActivityDedupGate::new(
         redis.config.clone(),
     ));
@@ -644,17 +656,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .parent()
         .unwrap_or(&args.thumb_dir)
         .join("models");
-    // The activity log's cold archive. Inside the thumbnail directory on purpose: it is the one
-    // data directory every existing deployment already mounts, so the archive survives a container
-    // replacement. (`thumb/../activity` did not: with `database`, `thumb`, `cache` and `log` each
-    // bind-mounted separately, the parent is the container's writable layer.) `LANRURUGI_DATA_DIR`
-    // still wins in the entrypoint, which sets this variable to `<DATA_DIR>/activity` directly.
-    let activity_dir = std::env::var("LANRURUGI_ACTIVITY_DIR")
-        .ok()
-        .filter(|dir| !dir.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| args.thumb_dir.join("activity"));
-    std::fs::create_dir_all(&activity_dir)?;
     let recommender = Arc::new(lanrurugi_api::recommend::RecommendService::new(models_dir));
     tokio::spawn(recommender.embed_worker_client().run_idle_reaper());
 

@@ -619,6 +619,135 @@ pub struct ActivityFacets {
     pub actors: Vec<ActivityFacetValue>,
 }
 
+/// The archive's month files, newest first (`activity-YYYY-MM.jsonl.gz`; an `unknown` month last).
+fn archive_months(dir: &std::path::Path) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut months: Vec<String> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_prefix("activity-")?
+                .strip_suffix(".jsonl.gz")
+                .map(str::to_string)
+        })
+        .collect();
+    months.sort_unstable_by(|a, b| {
+        let unknown = |m: &str| !m.starts_with(|c: char| c.is_ascii_digit());
+        unknown(a).cmp(&unknown(b)).then_with(|| b.cmp(a))
+    });
+    months
+}
+
+fn month_of(timestamp: i64) -> String {
+    jiff::Timestamp::from_second(timestamp)
+        .map(|at| at.strftime("%Y-%m").to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+fn archived_entry_matches(filter: &ActivityFilter, entry: &ActivityEntry) -> bool {
+    filter.start_ts.is_none_or(|t| entry.timestamp >= t)
+        && filter.end_ts.is_none_or(|t| entry.timestamp <= t)
+        && (filter.actor_keys.is_empty()
+            || filter.actor_keys.contains(&actor_index_key(&entry.actor)))
+        && (filter.action_types.is_empty() || filter.action_types.contains(&entry.action_type))
+        && (filter.outcome_keys.is_empty()
+            || filter
+                .outcome_keys
+                .iter()
+                .any(|k| k == outcome_index_key(&entry.outcome)))
+}
+
+/// Calls `visit` with each archived entry `filter` matches and that sorts before `before`, month
+/// by month from the newest month (entries within a month in file order), until it returns
+/// `false`. Months outside the filter's time range or after the cursor are not opened.
+fn for_each_archived(
+    dir: &std::path::Path,
+    filter: &ActivityFilter,
+    before: Option<&(i64, String)>,
+    mut visit: impl FnMut((&str, ActivityEntry)) -> bool,
+) -> Result<()> {
+    use std::io::BufRead as _;
+    let newest = before
+        .map(|(ts, _)| month_of(*ts))
+        .or_else(|| filter.end_ts.map(month_of));
+    let oldest = filter.start_ts.map(month_of);
+    for month in archive_months(dir) {
+        let dated = month.starts_with(|c: char| c.is_ascii_digit());
+        if dated
+            && (newest.as_ref().is_some_and(|n| &month > n)
+                || oldest.as_ref().is_some_and(|o| &month < o))
+        {
+            continue;
+        }
+        let path = dir.join(format!("activity-{month}.jsonl.gz"));
+        let file =
+            std::fs::File::open(&path).map_err(|e| ActivityStorageError::Archive(e.to_string()))?;
+        let reader = std::io::BufReader::new(flate2::read::MultiGzDecoder::new(file));
+        for line in reader.lines() {
+            let line = line.map_err(|e| ActivityStorageError::Archive(e.to_string()))?;
+            let Ok(entry) = serde_json::from_str::<ActivityEntry>(&line) else {
+                continue;
+            };
+            let older = before.is_none_or(|(ts, id)| (entry.timestamp, &entry.id) < (*ts, id));
+            if older && archived_entry_matches(filter, &entry) && !visit((&month, entry)) {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Months hold only their own entries, so reading newest to oldest until a page is full gives the
+/// page exactly; an entry archived twice (a sweep interrupted between append and delete) appears
+/// once.
+fn read_archived_page(
+    dir: &std::path::Path,
+    filter: &ActivityFilter,
+    before: Option<(i64, String)>,
+    limit: usize,
+) -> Result<ActivityPage> {
+    let limit = limit.max(1);
+    let mut found: Vec<ActivityEntry> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut month_start = 0;
+    let mut current: Option<String> = None;
+    // Entries arrive month by month (newest month first); each month is sorted once it is complete.
+    let finish_month = |found: &mut Vec<ActivityEntry>, start: usize| {
+        found[start..].sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+    };
+    let mut more_after_page = false;
+    for_each_archived(dir, filter, before.as_ref(), |(month, entry)| {
+        if current.as_deref() != Some(month) {
+            if current.is_some() {
+                finish_month(&mut found, month_start);
+                if found.len() >= limit {
+                    more_after_page = true;
+                    return false;
+                }
+            }
+            current = Some(month.to_string());
+            month_start = found.len();
+        }
+        if seen.insert(entry.id.clone()) {
+            found.push(entry);
+        }
+        true
+    })?;
+    finish_month(&mut found, month_start);
+    let has_more = more_after_page || found.len() > limit;
+    found.truncate(limit);
+    let next_cursor = has_more
+        .then(|| found.last().map(|e| encode_cursor(e.timestamp, &e.id)))
+        .flatten();
+    Ok(ActivityPage {
+        entries: found,
+        next_cursor,
+        total_estimate: None,
+    })
+}
+
 fn encode_cursor(timestamp: i64, id: &str) -> String {
     format!("{timestamp}_{id}")
 }
@@ -636,11 +765,63 @@ fn decode_cursor(cursor: &str) -> Result<(i64, String)> {
 #[derive(Clone)]
 pub struct ActivityRepository {
     pool: Pool,
+    /// Where the retention sweep archives expired entries; read back by [`Self::list_archived`].
+    archive_dir: Option<std::path::PathBuf>,
 }
 
 impl ActivityRepository {
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            archive_dir: None,
+        }
+    }
+
+    pub fn with_archive_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.archive_dir = Some(dir);
+        self
+    }
+
+    /// Whether the archive holds any entry `filter` matches, so the list offers to load it only
+    /// when there is something to show. Stops at the first match.
+    pub async fn has_archived(&self, filter: &ActivityFilter) -> bool {
+        let Some(dir) = self.archive_dir.clone() else {
+            return false;
+        };
+        let filter = filter.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut found = false;
+            let _ = for_each_archived(&dir, &filter, None, |_| {
+                found = true;
+                false
+            });
+            found
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// A page of archived entries, newest first, continuing from `cursor` (an earlier page's
+    /// `next_cursor`). Filters like [`Self::list_page`]. Each month file is one gzip stream read
+    /// whole, so a page costs reading the months it spans.
+    pub async fn list_archived(
+        &self,
+        filter: &ActivityFilter,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<ActivityPage> {
+        let Some(dir) = self.archive_dir.clone() else {
+            return Ok(ActivityPage {
+                entries: Vec::new(),
+                next_cursor: None,
+                total_estimate: None,
+            });
+        };
+        let before = cursor.map(decode_cursor).transpose()?;
+        let filter = filter.clone();
+        tokio::task::spawn_blocking(move || read_archived_page(&dir, &filter, before, limit))
+            .await
+            .map_err(|e| ActivityStorageError::Archive(e.to_string()))?
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<ActivityEntry>> {
@@ -1378,6 +1559,84 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         assert_eq!(text, "{\"id\":\"a\"}\n{\"id\":\"b\"}\n");
+    }
+
+    /// Pages run newest first across month files, continue from the cursor without repeats, skip
+    /// a record archived twice, and apply the same filters as the live list.
+    #[test]
+    fn archived_entries_page_newest_first_across_months() {
+        let dir = tempfile::tempdir().unwrap();
+        let nov = 1_700_000_000; // 2023-11-14
+        let dec = 1_702_000_000; // 2023-12-08
+        let line = |id: &str, at: i64, action: &str| {
+            let entry = sample_entry(id, at, session_actor(), action);
+            (at, serde_json::to_string(&entry).unwrap())
+        };
+        append_archive(
+            dir.path(),
+            &[
+                line("n1", nov, "archive.ingest"),
+                line("n2", nov + 1, "tag.update"),
+            ],
+        )
+        .unwrap();
+        append_archive(
+            dir.path(),
+            &[
+                line("d1", dec, "archive.ingest"),
+                line("d2", dec + 1, "archive.ingest"),
+            ],
+        )
+        .unwrap();
+        // The same record again, as an interrupted sweep would leave it.
+        append_archive(dir.path(), &[line("d2", dec + 1, "archive.ingest")]).unwrap();
+
+        let all = ActivityFilter::default();
+        let first = read_archived_page(dir.path(), &all, None, 2).unwrap();
+        let ids: Vec<&str> = first.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["d2", "d1"]);
+        let cursor = decode_cursor(first.next_cursor.as_deref().unwrap()).unwrap();
+        let second = read_archived_page(dir.path(), &all, Some(cursor), 2).unwrap();
+        let ids: Vec<&str> = second.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["n2", "n1"]);
+        assert!(second.next_cursor.is_none());
+
+        let ingest = ActivityFilter {
+            action_types: vec!["archive.ingest".to_string()],
+            ..ActivityFilter::default()
+        };
+        let page = read_archived_page(dir.path(), &ingest, None, 10).unwrap();
+        let ids: Vec<&str> = page.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["d2", "d1", "n1"]);
+
+        let november = ActivityFilter {
+            end_ts: Some(nov + 100),
+            ..ActivityFilter::default()
+        };
+        let page = read_archived_page(dir.path(), &november, None, 10).unwrap();
+        assert_eq!(page.entries.len(), 2);
+        let mut matched = 0;
+        for_each_archived(dir.path(), &ingest, None, |_| {
+            matched += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(matched, 1, "stops at the first match");
+        let nothing = ActivityFilter {
+            action_types: vec!["token.create".to_string()],
+            ..ActivityFilter::default()
+        };
+        let mut any = false;
+        for_each_archived(dir.path(), &nothing, None, |_| {
+            any = true;
+            false
+        })
+        .unwrap();
+        assert!(!any);
+        assert!(read_archived_page(&dir.path().join("none"), &all, None, 10)
+            .unwrap()
+            .entries
+            .is_empty());
     }
 
     async fn test_pool() -> Option<Pool> {

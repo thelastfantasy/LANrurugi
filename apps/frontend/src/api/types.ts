@@ -1579,6 +1579,8 @@ export interface ActivityPage {
   entries: ActivityEntry[]
   next_cursor: string | null
   total_estimate: number | null
+  /** On the live list's last page: older entries were moved to the on-disk archive. */
+  has_archive?: boolean
 }
 
 export interface ActivityFacetActionType {
@@ -1609,6 +1611,8 @@ export interface ActivityFilter {
   actionTypes?: string[]
   /** `"success"` | `"failure"`, OR'd together. */
   outcomes?: string[]
+  /** Read the on-disk archive (`/activity/archived`) instead of the live list. */
+  archived?: boolean
 }
 
 export interface ActivityRetention {

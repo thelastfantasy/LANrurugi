@@ -1742,6 +1742,8 @@ export function useApiTokens() {
   return useQuery({
     queryKey: ["api-tokens"],
     queryFn: () => fetchJson<ApiToken[]>("/tokens"),
+    // Every activity row reads it; with the default staleTime of 0 each newly mounted row refetched.
+    staleTime: 60_000,
   })
 }
 
@@ -2807,7 +2809,8 @@ export function useActivity(filter: ActivityFilter) {
         params.set("action_type", filter.actionTypes.join(","))
       }
       if (filter.outcomes && filter.outcomes.length > 0) params.set("outcome", filter.outcomes.join(","))
-      return fetchJson<ActivityPage>(`/activity?${params.toString()}`)
+      const path = filter.archived ? "/activity/archived" : "/activity"
+      return fetchJson<ActivityPage>(`${path}?${params.toString()}`)
     },
     placeholderData: keepPreviousData,
   })

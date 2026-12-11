@@ -108,6 +108,11 @@ export function RetentionSettingsMenu() {
               ))}
             </select>
           </PopupMenuItem>
+          {/* width 0 + min-width 100%: the hint wraps inside the width the label and select give
+              the menu instead of widening it. */}
+          <PopupMenuItem disabled style={{ display: "block", whiteSpace: "normal", width: 0, minWidth: "100%", boxSizing: "border-box", opacity: 0.75 }}>
+            {t("activity.retentionArchiveHint")}
+          </PopupMenuItem>
         </PopupMenu>
       )}
     </span>

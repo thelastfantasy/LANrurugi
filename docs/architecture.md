@@ -150,7 +150,7 @@ flowchart LR
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
 | `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
 | `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
-| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期：存了 `LANRURUGI_ACTIVITY_RETENTION_SECS` 就按它；只有 `LANRURUGI_ACTIVITY_RETENTION_CONFIGURED` 存在而窗口缺失时表示「永久保留」；两者都没有（从没设置过）按默认 30 天（`DEFAULT_RETENTION_SECS`）。`serve` 启动时清一次、之后每 6 小时检查、由 `LANRURUGI_ACTIVITY_SWEPT_AT` 保证最多每 24 小时真正扫一次；每次先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
+| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期：存了 `LANRURUGI_ACTIVITY_RETENTION_SECS` 就按它；只有 `LANRURUGI_ACTIVITY_RETENTION_CONFIGURED` 存在而窗口缺失时表示「永久保留」；两者都没有（从没设置过）按默认 30 天（`DEFAULT_RETENTION_SECS`）。`serve` 启动时清一次、之后每 6 小时检查、由 `LANRURUGI_ACTIVITY_SWEPT_AT` 保证最多每 24 小时真正扫一次；每次先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除（归档可由 `GET /api/activity/archived` 按同样的筛选只读翻阅，活动记录页翻到最后一页时加载）；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
 | `LANRURUGI_RECOMMEND_VECTOR_<档案ID>` | 2 | String | 推荐向量：标题的原始 `f32` 小端字节（384 维 = 1536 B）+ 标题字节，供推荐请求全库排序；不再有每档案 Top-N 表（每本 150 条曾占 83 MiB，而请求本来就要重算，见 5.11 例外） | `api::recommend*` |
 | `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
