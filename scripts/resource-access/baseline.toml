@@ -185,17 +185,11 @@ plugin-pool = 2
 redis-conn = 2
 
 ["crates/lanrurugi-api/src/plugin_wizard/save.rs"]
-fs-write = 5
 plugin-pool = 1
 
 ["crates/lanrurugi-api/src/plugin_wizard/trial_run.rs"]
 fs-write = 3
 plugin-pool = 9
-
-["crates/lanrurugi-api/src/plugins.rs"]
-fs-write = 9
-key-literal = 1
-redis-conn = 8
 
 ["crates/lanrurugi-api/src/preferences.rs"]
 key-literal = 1

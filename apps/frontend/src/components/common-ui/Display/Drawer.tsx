@@ -3,6 +3,7 @@ import { createContext, type ReactNode, useContext, useState } from "react"
 import { createPortal } from "react-dom"
 
 import { IconButton } from "@/components/common-ui/Form"
+import { useSwipe } from "@/hooks/useSwipe"
 
 const FooterSlot = createContext<HTMLElement | null>(null)
 
@@ -16,7 +17,8 @@ export function DrawerFooter({ children }: { children: ReactNode }) {
 /** Full-height side panel that slides in from the right, built on Base UI's `Drawer`, on the same
  * `.id1` box as `Modal`. Unlike `Modal`, the caller keeps it mounted and drives `open`: the
  * content is only rendered while open (and through its exit slide), so effects inside `children`
- * run each time it opens. Swipe right or press Escape/outside to close. Content scrolls between a
+ * run each time it opens. Swipe right or press Escape/outside to close (or, with `onSwipeBack`, a
+ * swipe on the content goes back a level). Content scrolls between a
  * fixed title bar and an optional fixed bottom bar (`DrawerFooter`). */
 export function Drawer({
   open,
@@ -25,6 +27,7 @@ export function Drawer({
   children,
   width = 560,
   swipeToClose = true,
+  onSwipeBack,
   headerActions,
   onCloseButton,
   onExited,
@@ -38,6 +41,10 @@ export function Drawer({
    * otherwise fight the drawer's swipe-right-to-close. Only the content stops closing on a swipe:
    * the title and bottom bars still do. */
   swipeToClose?: boolean
+  /** The content shows a second level (a sub-view with a back button): a rightward swipe on the
+   *  content goes back with this instead of closing the drawer. The title and bottom bars still
+   *  close it. */
+  onSwipeBack?: () => void
   /** Extra buttons in the title bar, before the close button. */
   headerActions?: ReactNode
   /** What the title bar's ✕ does, when it means more than a swipe, Escape or the backdrop
@@ -47,6 +54,23 @@ export function Drawer({
   onExited?: () => void
 }) {
   const [footer, setFooter] = useState<HTMLDivElement | null>(null)
+  const [content, setContent] = useState<HTMLDivElement | null>(null)
+  // Moves the content with the finger during a swipe back.
+  const slide = (target: HTMLElement, offset: number | null, animate: boolean) => {
+    target.style.transition = animate ? "transform 0.2s cubic-bezier(0.32, 0.72, 0, 1)" : "none"
+    target.style.transform = offset === null ? "" : `translateX(${offset}px)`
+  }
+  useSwipe(content, {
+    directions: onSwipeBack ? ["right"] : [],
+    threshold: 60,
+    claim: true,
+    onDrag: (offset, target) => slide(target, Math.max(0, offset), false),
+    onSwipe: () => {
+      if (content) slide(content, null, false)
+      onSwipeBack?.()
+    },
+    onCancel: (target) => slide(target, null, true),
+  })
   return (
     <BaseDrawer.Root
       open={open}
@@ -108,9 +132,10 @@ export function Drawer({
               )}
             </div>
             <BaseDrawer.Content
+              ref={setContent}
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
               style={{ padding: "4px 20px 20px" }}
-              data-base-ui-swipe-ignore={swipeToClose ? undefined : ""}
+              data-base-ui-swipe-ignore={swipeToClose && !onSwipeBack ? undefined : ""}
             >
               <FooterSlot.Provider value={footer}>{children}</FooterSlot.Provider>
             </BaseDrawer.Content>

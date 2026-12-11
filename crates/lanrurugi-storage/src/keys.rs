@@ -36,6 +36,11 @@ pub const PENDING_VISIBILITY_SET: &str = "LANRURUGI_PENDING_VISIBILITY";
 /// nothing read them). Only the startup sweep still uses it, to delete leftovers.
 pub const LEGACY_PENDING_VISIBILITY_PREFIX: &str = "LANRURUGI_PENDING_VISIBILITY:";
 
+/// A plugin's own settings hash (`customargs`, `enabled`, `priority`), in the config DB.
+pub fn plugin_settings_key(namespace: &str) -> String {
+    format!("LRR_PLUGIN_{}", namespace.to_uppercase())
+}
+
 /// Additive, LANrurugi-only. Reverse index (a Redis Set) from one archive ID to every static
 /// category it's currently a member of — `SET_<id>` members are the *forward* direction (a
 /// category's own `archives` field), and until this index existed, answering "which categories is

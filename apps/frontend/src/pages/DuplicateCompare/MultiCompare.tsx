@@ -77,6 +77,15 @@ interface Column {
  * member N's button or digit key shows that copy, releasing returns to A, like Shift in the pair
  * view. Executing keeps the ticked members and recycles the rest.
  */
+/** Fewer aligned pages than this and two archives are not the same work: a picked-by-mistake
+ *  archive, or one a cover match grouped wrongly. A few stock pages (blank, credits) can align by
+ *  chance, hence not just zero. */
+const UNRELATED_BELOW = 3
+
+export function isUnrelated(data: DuplicateCompare): boolean {
+  return data.aligned_pairs < UNRELATED_BELOW
+}
+
 export function MultiCompare({
   group,
   anchor,
@@ -100,7 +109,8 @@ export function MultiCompare({
   onAnchor: (member: string) => void
   /** Patch `from`'s pages that `into` lacks into `into`. */
   onPatch: (from: string, into: string) => void
-  onExecute: (decisions: Record<string, "keep" | "discard">, notDuplicate: boolean) => void
+  /** Without it the view only compares: no keep boxes, no execute buttons. */
+  onExecute?: (decisions: Record<string, "keep" | "discard">, notDuplicate: boolean) => void
 }) {
   const { t } = useTranslation()
   const others = useMemo(() => group.members.map((m) => m.id).filter((id) => id !== anchor), [group.members, anchor])
@@ -188,6 +198,11 @@ export function MultiCompare({
       if (!keep.has(id) && count > 0) losses.push({ from: id, into: anchor, count })
     }
   }
+  const unrelated = new Set(others.filter((id) => {
+    const data = results[id]?.data
+    return data !== undefined && isUnrelated(data)
+  }))
+  const anchorUnrelated = others.length > 0 && done === others.length && unrelated.size === others.length
   const letterOf = (id: string) => memberLetter(columns.find((c) => c.id === id)?.index ?? 0)
 
   const cell = { padding: "4px 6px", whiteSpace: "nowrap" as const }
@@ -202,11 +217,18 @@ export function MultiCompare({
             </div>
           )}
 
+          {anchorUnrelated && (
+            <div role="status" style={{ fontSize: FONT_SIZE_SM, color: "#e67e22" }}>
+              <i className="fa fa-exclamation-triangle" aria-hidden="true" style={{ marginRight: 6 }} />
+              {t("duplicates.anchorUnrelated")}
+            </div>
+          )}
+
           <div style={{ overflowX: "auto", fontSize: FONT_SIZE_SM }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>
               <thead>
                 <tr style={{ opacity: 0.7, fontSize: FONT_SIZE_XS, textAlign: "left" }}>
-                  <th style={cell}>{t("duplicates.multiKeep")}</th>
+                  {onExecute && <th style={cell}>{t("duplicates.multiKeep")}</th>}
                   <th style={cell} />
                   <th style={cell}>{t("duplicates.title")}</th>
                   <th style={cell}>{t("duplicates.pages")}</th>
@@ -230,8 +252,12 @@ export function MultiCompare({
                   return (
                     <tr
                       key={column.id}
-                      style={{ borderTop: "1px solid rgba(255,255,255,0.1)", opacity: keep.has(column.id) ? 1 : 0.55 }}
+                      style={{
+                        borderTop: "1px solid rgba(255,255,255,0.1)",
+                        opacity: unrelated.has(column.id) || (onExecute && !keep.has(column.id)) ? 0.55 : 1,
+                      }}
                     >
+                      {onExecute && (
                       <td style={{ ...cell, width: 32, textAlign: "center" }}>
                         <input
                           type="checkbox"
@@ -248,6 +274,7 @@ export function MultiCompare({
                           style={{ width: 20, height: 20, margin: 0 }}
                         />
                       </td>
+                      )}
                       <td style={{ ...cell, width: 24 }}>
                         <LetterBadge letter={memberLetter(column.index)} color={memberColor(column.index)} />
                       </td>
@@ -263,6 +290,12 @@ export function MultiCompare({
                           >
                             <i className="fa fa-robot" aria-hidden="true" style={{ marginRight: 4 }} />
                             {group.review.notes[column.id]}
+                          </div>
+                        )}
+                        {unrelated.has(column.id) && (
+                          <div style={{ fontSize: FONT_SIZE_XS, color: "#e67e22" }}>
+                            <i className="fa fa-unlink" aria-hidden="true" style={{ marginRight: 4 }} />
+                            {t("duplicates.unrelatedToA")}
                           </div>
                         )}
                         {result?.error && <div style={{ fontSize: FONT_SIZE_XS, color: "#ff8a80" }}>{result.error}</div>}
@@ -318,6 +351,7 @@ export function MultiCompare({
                 }
               })}
               shown={held ?? 0}
+              holding={held !== null}
               lens={lens?.row === row ? lens : null}
               narrow={narrow}
               onLens={(fx, fy) => setLens(fx === null || fy === null ? null : { row, fx, fy })}
@@ -326,6 +360,7 @@ export function MultiCompare({
         </div>
       </div>
 
+      {onExecute && (
       <div
         style={{
           display: "grid",
@@ -356,15 +391,16 @@ export function MultiCompare({
           type="button"
           className="stdbtn"
           disabled={busy}
-          onClick={() => onExecute(Object.fromEntries(columns.map((c) => [c.id, "keep"])), false)}
+          onClick={() => onExecute?.(Object.fromEntries(columns.map((c) => [c.id, "keep"])), false)}
           style={footerButton(narrow)}
         >
           {t("duplicates.multiKeepAll")}
         </button>
-        <button type="button" className="stdbtn" disabled={busy} onClick={() => onExecute({}, true)} style={footerButton(narrow)}>
+        <button type="button" className="stdbtn" disabled={busy} onClick={() => onExecute?.({}, true)} style={footerButton(narrow)}>
           {t("duplicates.notDuplicate")}
         </button>
       </div>
+      )}
 
       {confirming && (
         <div
@@ -424,7 +460,7 @@ export function MultiCompare({
                 style={{ margin: 0, minHeight: 40, fontWeight: 700 }}
                 onClick={() => {
                   setConfirming(false)
-                  onExecute(decisions, false)
+                  onExecute?.(decisions, false)
                 }}
               >
                 {t("duplicates.multiConfirmYes", { discard: discardCount })}
@@ -489,12 +525,15 @@ interface Layer {
 function StackedCell({
   layers,
   shown,
+  holding,
   lens,
   narrow,
   onLens,
 }: {
   layers: Layer[]
   shown: number
+  /** A member's button or digit key is held — A's included: the frame shows whichever is up. */
+  holding: boolean
   lens: { fx: number; fy: number } | null
   narrow: boolean
   onLens: (fx: number | null, fy: number | null) => void
@@ -569,7 +608,7 @@ function StackedCell({
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: FONT_SIZE_XS, alignSelf: "stretch" }}>
-        <LetterBadge letter={layer.letter} color={layer.color} size={18} active={shown > 0} />
+        <LetterBadge letter={layer.letter} color={layer.color} size={18} active={holding} />
         {layer.page !== undefined
           ? t("duplicates.pageN", { page: layer.page + 1 })
           : layer.pending
@@ -591,7 +630,7 @@ function StackedCell({
           cursor: "zoom-in",
           WebkitTouchCallout: "none",
           userSelect: "none",
-          outline: shown > 0 ? `2px solid ${layer.color}` : undefined,
+          outline: holding ? `2px solid ${layer.color}` : undefined,
           outlineOffset: 2,
           borderRadius: 4,
         }}
