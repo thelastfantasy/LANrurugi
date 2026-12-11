@@ -27,6 +27,7 @@ import {
   useIsNarrowViewport,
 } from "@/hooks/useIsNarrowViewport";
 import { useMenuPalette } from "@/hooks/useMenuPalette";
+import { useSwipe } from "@/hooks/useSwipe";
 import { copyWithToast } from "@/lib/clipboard";
 import { routes } from "@/lib/routes";
 import { splitTagsByNamespace } from "@/lib/tagFormat";
@@ -125,8 +126,18 @@ export function ArchiveContextMenu({
   }, []);
   const summary = archive.summary?.trim() ?? "";
   // An upward swipe anywhere on the sheet unfolds the summary too — except while text is being
-  // selected, where the same drag is how the id chip gets copied.
-  const sheetSwipeY = useRef<{ y: number; selecting: boolean } | null>(null);
+  // selected, where the same drag is how the id chip gets copied. Only watched: downward is the
+  // sheet's own swipe, which carries the exit animation.
+  const [sheetBody, setSheetBody] = useState<HTMLDivElement | null>(null);
+  useSwipe(sheetBody, {
+    directions: ["up"],
+    threshold: 30,
+    canStart: () => !window.getSelection()?.toString(),
+    onSwipe: () => {
+      if (window.getSelection()?.toString()) return;
+      if (summary && !summaryOpen) setSummaryOpen(true);
+    },
+  });
   const palette = useMenuPalette();
   // Phone width gets a bottom action sheet instead of the floating menu.
   const narrow = useIsNarrowViewport(PHONE_QUERY);
@@ -347,24 +358,7 @@ export function ArchiveContextMenu({
           />
         }
       >
-        <div
-          // An upward swipe unfolds the summary. Downward is left to the sheet's own swipe, which
-          // carries the exit animation.
-          onTouchStart={(e) => {
-            const touch = e.touches[0];
-            sheetSwipeY.current = touch
-              ? { y: touch.clientY, selecting: !!window.getSelection()?.toString() }
-              : null;
-          }}
-          onTouchEnd={(e) => {
-            const start = sheetSwipeY.current;
-            sheetSwipeY.current = null;
-            const end = e.changedTouches[0]?.clientY;
-            if (!start || end === undefined) return;
-            if (start.selecting || window.getSelection()?.toString()) return;
-            if (start.y - end > 30 && summary && !summaryOpen) setSummaryOpen(true);
-          }}
-        >
+        <div ref={setSheetBody}>
         <div className="flex items-start gap-3" style={{ padding: "8px 0 12px", textAlign: "left", minHeight: COVER_HEIGHT - COVER_RISE + 6 }}>
           <div className="relative shrink-0" style={{ width: COVER_WIDTH, alignSelf: "stretch" }}>
             {/* Pinned to the column's bottom rather than laid out after a spacer: the strip under
