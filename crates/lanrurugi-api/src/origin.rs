@@ -164,39 +164,46 @@ async fn tankoubon_origins(State(state): State<AppState>, Path(id): Path<TankId>
 
 /// Gives archives catalogued before 035 the origin their records still tell: a download-queue row
 /// that produced them, else their `archive.ingest` activity entry. Runs once; only empty origins
-/// are written, so a rerun changes nothing.
-pub async fn backfill_once(state: AppState) {
+/// are written, so a rerun changes nothing. `true` once it has completed (now or earlier): a read
+/// that failed leaves the marker unset, so the next start tries again — and the caller must not
+/// delete the activity records it reads until then.
+pub async fn backfill_once(state: AppState) -> bool {
     let done = match state.redis.config.get().await {
-        Ok(mut conn) => conn
-            .exists::<_, bool>(ORIGIN_BACKFILL_MARKER_KEY)
-            .await
-            .unwrap_or(false),
-        Err(_) => return,
+        Ok(mut conn) => match conn.exists::<_, bool>(ORIGIN_BACKFILL_MARKER_KEY).await {
+            Ok(done) => done,
+            Err(_) => return false,
+        },
+        Err(_) => return false,
     };
     if done {
-        return;
+        return true;
     }
     let mut known: HashMap<String, ArchiveOrigin> = HashMap::new();
-    if let Ok(items) = state.download_queue.list_all().await {
-        for item in items {
-            let Some(ids) = &item.archive_ids else {
-                continue;
-            };
-            let at = item
-                .finished_at
-                .map(|ms| (ms / 1000) as u64)
-                .unwrap_or_else(|| (item.created_at / 1000) as u64);
-            let origin = from_queue_item(&state, &item, at).await;
-            for id in ids {
-                known.entry(id.clone()).or_insert_with(|| ArchiveOrigin {
-                    backfilled: true,
-                    ..origin.clone()
-                });
-            }
+    let Ok(items) = state.download_queue.list_all().await else {
+        tracing::warn!("archive origins: download queue unreadable; will retry next start");
+        return false;
+    };
+    for item in items {
+        let Some(ids) = &item.archive_ids else {
+            continue;
+        };
+        let at = item
+            .finished_at
+            .map(|ms| (ms / 1000) as u64)
+            .unwrap_or_else(|| (item.created_at / 1000) as u64);
+        let origin = from_queue_item(&state, &item, at).await;
+        for id in ids {
+            known.entry(id.clone()).or_insert_with(|| ArchiveOrigin {
+                backfilled: true,
+                ..origin.clone()
+            });
         }
     }
     share_import_origins(&state, &mut known).await;
-    ingest_activity_origins(&state, &mut known).await;
+    if !ingest_activity_origins(&state, &mut known).await {
+        tracing::warn!("archive origins: activity log unreadable; will retry next start");
+        return false;
+    }
 
     let mut written = 0usize;
     for (id, origin) in known {
@@ -214,17 +221,26 @@ pub async fn backfill_once(state: AppState) {
         }
         tokio::task::yield_now().await;
     }
-    if let Ok(mut conn) = state.redis.config.get().await {
-        let _: Result<(), _> = conn.set(ORIGIN_BACKFILL_MARKER_KEY, now_secs()).await;
-    }
+    let marked = match state.redis.config.get().await {
+        Ok(mut conn) => conn
+            .set::<_, _, ()>(ORIGIN_BACKFILL_MARKER_KEY, now_secs())
+            .await
+            .is_ok(),
+        Err(_) => false,
+    };
     tracing::info!(written, "archive origins backfilled");
+    marked
 }
 
 /// What the activity log says about how each archive no queue row accounts for came in: the
 /// ingest records (upload, download — a subscription's when the scheduler started it — and scan,
 /// replacements included), and the archives a split created. The log lists newest first, so the
 /// earliest record per archive is the one kept.
-async fn ingest_activity_origins(state: &AppState, known: &mut HashMap<String, ArchiveOrigin>) {
+/// `false` when a page could not be read (nothing from the log is used then).
+async fn ingest_activity_origins(
+    state: &AppState,
+    known: &mut HashMap<String, ArchiveOrigin>,
+) -> bool {
     use lanrurugi_storage::activity::{action_types, ActivityFilter};
     let filter = ActivityFilter {
         action_types: vec![
@@ -242,7 +258,7 @@ async fn ingest_activity_origins(state: &AppState, known: &mut HashMap<String, A
             .list_page(&filter, cursor.as_deref(), 500)
             .await
         else {
-            break;
+            return false;
         };
         for entry in &page.entries {
             if !matches!(entry.outcome, lanrurugi_storage::activity::Outcome::Success) {
@@ -264,6 +280,7 @@ async fn ingest_activity_origins(state: &AppState, known: &mut HashMap<String, A
         }
     }
     known.extend(from_activity);
+    true
 }
 
 /// One activity record as an origin, when it records an archive coming in.

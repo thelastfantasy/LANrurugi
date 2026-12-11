@@ -5,9 +5,6 @@
 //! `Archive`s and were always arrays. [`MARKER_KEY`] records completion, after which a start costs
 //! one `EXISTS`. Runs before [`crate::upgrade_toc_codes`], which reads chapters through the runtime.
 
-use std::path::Path;
-use std::sync::Arc;
-
 use anyhow::Context;
 use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::ids::ArchiveId;
@@ -19,7 +16,10 @@ pub const MARKER_KEY: &str = "LANRURUGI_TOC_ARRAY_V1";
 
 /// Converts what is left in the object shape if it has not run yet; how many archives changed,
 /// `None` when it had already completed earlier.
-pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<usize>> {
+pub async fn run(
+    redis: &RedisDbs,
+    backup: &crate::pre_upgrade::PreUpgradeBackup<'_>,
+) -> anyhow::Result<Option<usize>> {
     let mut config = redis.config.get().await?;
     let done: bool = config.exists(MARKER_KEY).await?;
     if done {
@@ -38,16 +38,10 @@ pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<
 
     let mut converted = 0;
     if !pending.is_empty() {
-        let snapshot = lanrurugi_api::snapshots::take_full_backup_in(
-            redis,
-            archive_dir,
-            "pre-upgrade",
-            Arc::new(lanrurugi_api::snapshots::NoProgress),
-        )
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("ToC array: the pre-upgrade snapshot failed, so nothing was converted")?;
-        tracing::info!(snapshot = %snapshot.name, "ToC array: pre-upgrade snapshot written");
+        backup
+            .ensure()
+            .await
+            .context("ToC array: the pre-upgrade snapshot failed, so nothing was converted")?;
         for id in &pending {
             if archives.convert_legacy_toc(id).await? {
                 converted += 1;

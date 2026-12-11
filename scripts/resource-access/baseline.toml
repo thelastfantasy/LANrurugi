@@ -492,7 +492,6 @@ key-literal = 6
 redis-conn = 6
 
 ["crates/lanrurugi-server/src/upgrade_036.rs"]
-fs-write = 2
 redis-conn = 2
 
 ["crates/lanrurugi-server/src/upgrade_toc_array.rs"]

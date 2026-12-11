@@ -936,9 +936,17 @@ pub fn retention_plan(
         }
         // Full Redis backups keep `full_keep` each *per schedule*, so adding a second schedule does
         // not evict the first one's history — and the manual ones (`None`) form one bucket of their
-        // own.
+        // own. The safety copies the server writes itself (`pre-upgrade`, `pre-restore`) get a
+        // bucket per reason: a start that runs two conversions must not push out the operator's
+        // own manual backups. The `reason:` prefix keeps them apart from any schedule id.
         if entry.kind == SnapshotKind::Backup {
-            let count = backup_seen.entry(entry.schedule_id.clone()).or_insert(0);
+            let bucket = entry.schedule_id.clone().or_else(|| {
+                entry
+                    .reason
+                    .starts_with("pre-")
+                    .then(|| format!("reason:{}", entry.reason))
+            });
+            let count = backup_seen.entry(bucket).or_insert(0);
             if *count < full_keep {
                 *count += 1;
             } else {
@@ -2225,8 +2233,8 @@ mod tests {
         assert!(!victims.contains(&"export-20261108T050000Z-manual.json".to_string()));
     }
 
-    /// Full backups are their own flat tier: three regardless of reason, and independent of the
-    /// export tiers happening in the same directory.
+    /// Full backups are their own tier: three per bucket (the ones a person or an earlier build wrote
+    /// share one), independent of the export tiers in the same directory.
     #[test]
     fn retention_keeps_only_the_newest_three_full_backups() {
         let mut entries = Vec::new();
@@ -2252,6 +2260,30 @@ mod tests {
         let victims = retention_plan(&entries, 7, 4, FULL_BACKUP_KEEP, &pinned);
         assert_eq!(victims.len(), 2);
         assert!(!victims.contains(&"snapshot-20261101T050000Z-daily.rdb".to_string()));
+    }
+
+    /// Safety copies the server writes before a conversion or a restore keep their own three; they
+    /// never push out the operator's manual backups.
+    #[test]
+    fn pre_upgrade_backups_do_not_evict_manual_ones() {
+        let mut entries = vec![
+            entry("snapshot-20261101T050000Z-manual.rdb", true),
+            entry("snapshot-20261102T050000Z-manual.rdb", true),
+            entry("snapshot-20261103T050000Z-manual.rdb", true),
+        ];
+        for day in 4..=8 {
+            entries.push(entry(
+                &format!("snapshot-202611{day:02}T050000Z-pre-upgrade.rdb"),
+                true,
+            ));
+        }
+        let victims = retention_plan(&entries, 7, 4, FULL_BACKUP_KEEP, &no_pins());
+        assert!(
+            victims.iter().all(|v| v.contains("pre-upgrade")),
+            "{victims:?}"
+        );
+        assert_eq!(victims.len(), 2, "5 pre-upgrade -> 3 kept");
+        assert!(victims.contains(&"snapshot-20261104T050000Z-pre-upgrade.rdb".to_string()));
     }
 
     /// The whole point of a pin: a file the tier caps would otherwise drop is never selected.

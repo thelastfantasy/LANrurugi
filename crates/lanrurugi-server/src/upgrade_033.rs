@@ -8,7 +8,6 @@
 //! `EXISTS` and no file is read again.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -90,19 +89,13 @@ pub type Snapshot<'a> =
     Box<dyn FnOnce() -> futures::future::BoxFuture<'a, Result<String, String>> + Send + 'a>;
 
 /// Runs the upgrade if it has not run yet. `None` when it had already completed earlier.
-pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<UpgradeReport>> {
-    let snapshot: Snapshot<'_> = Box::new(move || {
-        Box::pin(async move {
-            lanrurugi_api::snapshots::take_full_backup_in(
-                redis,
-                archive_dir,
-                "pre-upgrade",
-                Arc::new(lanrurugi_api::snapshots::NoProgress),
-            )
-            .await
-            .map(|entry| entry.name)
-        })
-    });
+pub async fn run(
+    redis: &RedisDbs,
+    archive_dir: &Path,
+    backup: &crate::pre_upgrade::PreUpgradeBackup<'_>,
+) -> anyhow::Result<Option<UpgradeReport>> {
+    let snapshot: Snapshot<'_> =
+        Box::new(move || Box::pin(async move { backup.ensure().await.map_err(|e| e.to_string()) }));
     run_with(redis, archive_dir, snapshot).await
 }
 

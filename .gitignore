@@ -107,3 +107,6 @@ __pycache__/
 
 # `wrangler pages dev` local state (checking the docs/SDK Pages output locally).
 .wrangler/
+
+# A copy of a real deployment's Redis for `mise run upgrade-replay` (docs/dev/release.md).
+/.upgrade-replay/

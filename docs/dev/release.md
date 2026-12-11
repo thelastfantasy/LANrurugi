@@ -40,6 +40,33 @@ mise run release-precheck      # 先重新生成 API 参考（docs-api），再�
 
 发现的问题按普通改动开 PR 修进 `dev`，再进入第 3 步。
 
+**这次发版改了数据格式**（新增或改动了 `crates/lanrurugi-server/src/upgrade_*.rs`、启动时的一次性回填，
+或者 `git diff v<上一版本>..origin/dev -- crates/lanrurugi-storage` 里有存储格式变化）时，还要在 NAS
+数据的副本上把启动转换演练一遍。只读地从 NAS 复制，绝不连 NAS 上正在运行的 Redis：
+
+```sh
+mkdir -p .upgrade-replay/database          # 已在 .gitignore 里，内容是真实书库的元数据，不要提交
+ssh truenas 'sudo tar -C /mnt/apps/lanrurugi-beta/data/database -cf - appendonlydir' \
+  | tar -C .upgrade-replay/database -xf -
+podman run -d --name lrr-nas-replay --network host \
+  -v "$PWD/.upgrade-replay/database":/workspace/.upgrade-replay/database:Z \
+  docker.io/library/redis:<Dockerfile 里的 REDIS_VERSION>-bookworm redis-server --port 6390 \
+  --dir /workspace/.upgrade-replay/database --dbfilename database.rdb \
+  --appendonly yes --appenddirname appendonlydir
+mise run upgrade-replay -- redis://127.0.0.1:6390 /workspace/.upgrade-replay/library
+podman rm -f lrr-nas-replay
+```
+
+（Redis 的数据目录要在构建容器里以同一路径可见：转换前的完整备份是从 Redis 自己的数据目录复制 RDB。）
+它按 `serve` 的顺序跑完所有启动转换和书库核对，再整套跑第二遍，输出每一步做了什么、花了多久。要确认：
+
+- 第一遍每一步都成功，没有中断启动的错误；
+- 第二遍每一步都是「无事可做」（`None` / 0），说明转换只做一次；
+- 只写了一份 `pre-upgrade` 备份；
+- 结尾没有残留：旧格式计数为 0，被淘汰的键已不存在。
+
+耗时写进安装文档「升级」一节（「实测 1.3 万本档案的书库，这一版的转换约……」），让用户知道升级后第一次启动要等多久。
+
 ### 2. 处理 Dependabot
 
 **每一步开始前都执行这一节**（第 3 步之前、第 4 步之前、第 5 步之前各一次）：

@@ -1,15 +1,14 @@
 //! Retires `LRR_TANKGROUPED` (spec 036). Grouped searches now work out their rows from the
 //! Tankoubons themselves (`lanrurugi_search::grouping`), so the set — which about ten writers kept
 //! by hand and nothing ever checked — has no reader left. Before it goes, once and before the
-//! server takes requests: its members are written to a JSON file next to the snapshots (the
-//! backup Principle I asks for; it holds nothing a Tankoubon record does not), and it is compared
-//! with what the Tankoubons say, so the log and the activity record name every archive the old set
-//! had been hiding from the default search. Afterwards a start costs one `EXISTS`.
+//! server takes requests: the shared pre-upgrade backup is taken (it holds the set; no file of its
+//! own is left behind), and the set is compared with what the Tankoubons say, so the log and the
+//! activity record name every archive the old set had been hiding from the default search.
+//! Afterwards a start costs one `EXISTS`.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::future::Future;
 
-use anyhow::Context;
 use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_search::grouping::{archive_ids, TankView};
 use lanrurugi_search::keys::LEGACY_TANKGROUPED_KEY;
@@ -21,6 +20,7 @@ const SAMPLE: usize = 20;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Upgrade036Report {
+    /// The pre-upgrade full backup holding the old set.
     pub backup_file: String,
     pub legacy_entries: usize,
     /// Archives the grouped search shows now that the old set had left out.
@@ -32,23 +32,28 @@ pub struct Upgrade036Report {
 }
 
 /// Runs if the old set still exists; `None` when there is nothing to do.
-pub async fn run(redis: &RedisDbs, archive_dir: &Path) -> anyhow::Result<Option<Upgrade036Report>> {
+pub async fn run(
+    redis: &RedisDbs,
+    backup: &crate::pre_upgrade::PreUpgradeBackup<'_>,
+) -> anyhow::Result<Option<Upgrade036Report>> {
+    run_with(redis, || backup.ensure()).await
+}
+
+async fn run_with<F, Fut>(redis: &RedisDbs, backup: F) -> anyhow::Result<Option<Upgrade036Report>>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = anyhow::Result<String>>,
+{
     let mut search = redis.search.get().await?;
     let exists: bool = search.exists(LEGACY_TANKGROUPED_KEY).await?;
     if !exists {
         return Ok(None);
     }
+    let backup_file = backup().await.map_err(|e| {
+        e.context("036 upgrade: the pre-upgrade backup failed, so the old set was kept")
+    })?;
     let mut legacy: Vec<String> = search.smembers(LEGACY_TANKGROUPED_KEY).await?;
     legacy.sort_unstable();
-
-    let dir = lanrurugi_storage::paths::snapshot_dir(archive_dir);
-    std::fs::create_dir_all(&dir).context("036 upgrade: cannot create the snapshot directory")?;
-    let backup_file = format!(
-        "pre-upgrade-036-tankgrouped-{}.json",
-        jiff::Timestamp::now().as_second()
-    );
-    std::fs::write(dir.join(&backup_file), serde_json::to_vec(&legacy)?)
-        .context("036 upgrade: the backup of LRR_TANKGROUPED failed, so it was kept")?;
 
     let mut archive = redis.archive.get().await?;
     let view = TankView::load(&mut archive).await?;
@@ -130,30 +135,48 @@ mod tests {
             .await
             .unwrap();
 
-        let dir = tempfile::tempdir().unwrap();
-        let report = run(&redis, dir.path())
+        let backup = || async { anyhow::Ok("snapshot-test-pre-upgrade.rdb".to_string()) };
+        let report = run_with(&redis, backup)
             .await
             .unwrap()
             .expect("the set existed");
+        assert_eq!(report.backup_file, "snapshot-test-pre-upgrade.rdb");
 
         let hidden = &report.previously_hidden_ids;
         assert!(hidden.contains(&hidden_a) || report.previously_hidden > SAMPLE);
         assert!(report.previously_hidden >= 2);
         assert!(!hidden.contains(&shown) && !hidden.contains(&member));
         assert!(report.previously_extra >= 1);
-        let backup = lanrurugi_storage::paths::snapshot_dir(dir.path()).join(&report.backup_file);
-        let saved: Vec<String> = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
-        assert!(saved.contains(&member) && saved.contains(&tank));
         let exists: bool = search.exists(LEGACY_TANKGROUPED_KEY).await.unwrap();
         assert!(!exists);
         assert!(
-            run(&redis, dir.path()).await.unwrap().is_none(),
+            run_with(&redis, backup).await.unwrap().is_none(),
             "once only"
         );
 
         for id in [&hidden_a, &hidden_b, &shown, &member, &tank] {
             let _: () = archive.del(id).await.unwrap();
         }
+        lock.release().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_backup_keeps_the_old_set() {
+        let Some(redis) = test_redis_dbs().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let lock = RedisTestLock::acquire(&redis.config, "upgrade-036").await;
+        let mut search = redis.search.get().await.unwrap();
+        let _: () = search
+            .sadd(LEGACY_TANKGROUPED_KEY, "TANK_0000000001")
+            .await
+            .unwrap();
+        let failing = || async { Err(anyhow::anyhow!("disk full")) };
+        assert!(run_with(&redis, failing).await.is_err());
+        let exists: bool = search.exists(LEGACY_TANKGROUPED_KEY).await.unwrap();
+        assert!(exists);
+        let _: () = search.del(LEGACY_TANKGROUPED_KEY).await.unwrap();
         lock.release().await;
     }
 }
