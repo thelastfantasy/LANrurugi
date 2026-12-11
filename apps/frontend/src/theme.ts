@@ -122,6 +122,11 @@ export const Z_OVERLAY_ABOVE_DRAWER = 9200
 // overview 9500). Below 9700, which tooltips inside a `Modal` use.
 export const Z_DIALOG = 9600
 
+// Tooltips on controls inside a `Modal`, a drawer or the legacy overview, including ones beside a
+// popover opened at `Z_OVERLAY_ABOVE_LEGACY_MODAL`: the default `Z_OVERLAY_TOOLTIP` is under all of
+// them, so such a tooltip never shows.
+export const Z_TOOLTIP_ABOVE_OVERLAYS = 9700
+
 const LEGACY_STRUCTURAL_CSS_ID = "legacy-structural-css"
 const LEGACY_THEME_CSS_ID = "legacy-theme-css"
 const LEGACY_FILEUPLOAD_CSS_ID = "legacy-fileupload-css"

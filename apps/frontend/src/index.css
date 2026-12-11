@@ -254,9 +254,27 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 .revision-update-notice-head {
   display: flex;
   align-items: baseline;
+  /* A fixed line height, so the icon can be centred on the first line by arithmetic: with
+     `normal` it depends on the font, and the icon's own `1lh` did not match the text's line. */
+  line-height: 1.5;
   gap: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* An SVG's baseline is its bottom edge, so on the head's baseline it sat a few pixels above the
+   text. Taken out of baseline alignment and centred on the first 1.5em line instead (a wrapped
+   title keeps the icon by its first line). */
+.revision-update-notice-icon {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 0.25em;
+}
+/* A volume's title in a tank's notice: one line, shortened rather than wrapped. */
+.revision-update-member-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The checkbox (and its schedule) on the left, the download button on the right; they stack on a
    narrow screen rather than squeezing the button. */

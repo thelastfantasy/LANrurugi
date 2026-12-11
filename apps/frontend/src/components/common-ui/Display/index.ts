@@ -6,6 +6,8 @@ export * from "./BottomSheet"
 
 export * from "./ConfirmSheet"
 
+export * from "./Disclosure"
+
 export * from "./BubbleActionMenu"
 
 export * from "./Drawer"

@@ -6,16 +6,16 @@ import { FaCircleUp } from "react-icons/fa6"
 import { fetchJson } from "@/api/client"
 import { useArchiveAutoUpdate, useArchiveMetadata, useArchiveUpdates, useDownloadNewerRevision, useSettings, useTankoubonFull } from "@/api/hooks"
 import type { ArchiveUpdate } from "@/api/types"
-import { Popover, Tooltip } from "@/components/common-ui/Display"
+import { Disclosure, Popover, Tooltip } from "@/components/common-ui/Display"
 import { Link } from "@/components/common-ui/Link"
 import { confirmDialog } from "@/dialog"
 import { formatDate } from "@/lib/dateFormat"
 import { routes } from "@/lib/routes"
 import { type RevisionRow,RevisionRows } from "@/pages/Activity/RevisionHistory"
-import { FONT_SIZE_SM, Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
+import { FONT_SIZE_SM, Z_OVERLAY_ABOVE_LEGACY_MODAL, Z_TOOLTIP_ABOVE_OVERLAYS } from "@/theme"
 import { toast } from "@/toast"
 
-import { AutoUpdateControl } from "./AutoUpdate"
+import { AutoUpdateControl, useScheduleLabel } from "./AutoUpdate"
 
 const ArchiveUpdatesContext = createContext<Record<string, ArchiveUpdate> | undefined>(undefined)
 
@@ -106,48 +106,33 @@ function TankOutdatedBadge({ update }: { update: ArchiveUpdate }) {
   )
 }
 
-/** The tank overview's member updates: the site has a newer revision of these volumes, and each
- *  one can be queued here. Nothing is shown when every member is current. */
+/** The tank overview's member updates: one line per volume with revisions (see
+ *  {@link TankMemberRevision}), headed by how many have a newer one. Nothing when none has
+ *  revisions at all. */
 export function TankMemberUpdates({ tankId }: { tankId: string }) {
   const { t } = useTranslation()
   const full = useTankoubonFull(tankId)
   const members = full.data?.result.full_data ?? []
   const updates = useArchiveUpdates(members.map((m) => m.arcid))
-  const outdated = members.flatMap((member) => {
+  const shown = members.flatMap((member) => {
     const update = updates.data?.[member.arcid]
-    return update?.state === "outdated" && update.newest ? [{ member, update }] : []
+    return update && (update.state === "outdated" || update.versioned) ? [{ member, update }] : []
   })
-  if (outdated.length === 0) return null
+  if (shown.length === 0) return null
+  const outdated = shown.filter(({ update }) => update.state === "outdated" && update.newest).length
   return (
     <div className="revision-update-notice" style={{ fontSize: FONT_SIZE_SM }}>
-      <div className="revision-update-notice-head">
-        <FaCircleUp size="1em" aria-hidden="true" />
-        <span>{t("revision.tankMembersOutdated", { count: outdated.length })}</span>
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-        {outdated.map(({ member, update }) => (
-          <TankMemberRow key={member.arcid} title={member.title} update={update} />
+      {outdated > 0 && (
+        <div className="revision-update-notice-head">
+          <FaCircleUp className="revision-update-notice-icon" size="1em" aria-hidden="true" />
+          <span>{t("revision.tankMembersOutdated", { count: outdated })}</span>
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        {shown.map(({ member, update }) => (
+          <TankMemberRevision key={member.arcid} archiveId={member.arcid} title={member.title} update={update} />
         ))}
       </div>
-    </div>
-  )
-}
-
-function TankMemberRow({ title, update }: { title: string; update: ArchiveUpdate }) {
-  const { t } = useTranslation()
-  const label = useNewestLabel(update)
-  const { offer, pending } = useOfferDownload(update, label)
-  return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <span
-        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-        title={title}
-      >
-        {title}
-      </span>
-      <button type="button" className="stdbtn" disabled={pending} onClick={() => void offer()}>
-        {t("revision.download")}
-      </button>
     </div>
   )
 }
@@ -180,21 +165,73 @@ function OutdatedBadge({ update }: { update: ArchiveUpdate }) {
 
 /** The overview's line about the site's newer revision, with the button that downloads it. */
 export function RevisionUpdateNotice({ archiveId }: { archiveId: string }) {
-  const { t } = useTranslation()
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const updates = useArchiveUpdates([archiveId])
-  const update = updates.data?.[archiveId]
-  const autoUpdate = useArchiveAutoUpdate(archiveId)
+  const update = useArchiveUpdates([archiveId]).data?.[archiveId]
   if (!update) return null
-  // A gallery that never had another revision is a one-off: nothing to show until the site posts a
-  // newer one. An automatic update already set stays visible, or there would be no way to turn it off.
-  if (update.state !== "outdated" && update.state !== "newer_in_library" && !update.versioned && !autoUpdate.data) {
-    return null
-  }
   // An older revision kept beside a newer one: never "update me", only where the newer one is.
   if (update.state === "newer_in_library") {
     return update.newer_archive ? <NewerInLibraryNotice archiveId={update.newer_archive} /> : null
   }
+  return <RevisionUpdateBody archiveId={archiveId} update={update} />
+}
+
+/** One volume of a tank's notice on one line — title, a mark for a newer revision, its automatic
+ *  update's schedule, history and download — with the revision line and the automatic-update
+ *  setting folded under it. */
+function TankMemberRevision({ archiveId, title, update }: { archiveId: string; title: string; update: ArchiveUpdate }) {
+  const { t } = useTranslation()
+  const autoUpdate = useArchiveAutoUpdate(archiveId)
+  const scheduleLabel = useScheduleLabel()
+  const outdated = update.state === "outdated" && update.newest ? update : null
+  const newerText = t("revision.newerAvailable", { title: useNewestLabel(update) })
+  return (
+    <Disclosure
+      summary={
+        <>
+          <span className="revision-update-member-title" title={title}>
+            {title}
+          </span>
+          {outdated && (
+            <span className="flex-none" role="img" title={newerText} aria-label={newerText}>
+              <FaCircleUp size="1em" aria-hidden="true" style={{ verticalAlign: "-0.125em" }} />
+            </span>
+          )}
+          {autoUpdate.data && (
+            <span className="flex-none" style={{ opacity: 0.75 }}>
+              <i className="fa fa-clock" aria-hidden="true"></i> {scheduleLabel(autoUpdate.data)}
+            </span>
+          )}
+        </>
+      }
+      actions={
+        <span className={outdated ? "revision-update-notice-buttons is-joined" : "revision-update-notice-buttons"}>
+          <RevisionHistoryButton archiveId={archiveId} update={update} labelled={!outdated} />
+          {outdated && <DownloadNewerButton update={outdated} />}
+        </span>
+      }
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {outdated ? (
+          <OutdatedHead update={outdated} />
+        ) : (
+          <div className="revision-update-notice-head" style={{ opacity: 0.8 }}>
+            <i className="fa fa-circle-check" aria-hidden="true"></i>
+            <span>{t(update.state === "current" ? "autoUpdate.current" : "autoUpdate.unknown")}</span>
+          </div>
+        )}
+        <AutoUpdateControl archiveId={archiveId} />
+      </div>
+    </Disclosure>
+  )
+}
+
+/** One archive's revision state, automatic-update setting, history and download button. */
+function RevisionUpdateBody({ archiveId, update }: { archiveId: string; update: ArchiveUpdate }) {
+  const { t } = useTranslation()
+  const autoUpdate = useArchiveAutoUpdate(archiveId)
+  // A gallery that never had another revision is a one-off: nothing to show until the site posts a
+  // newer one. An automatic update already set stays visible, or there would be no way to turn it off.
+  if (update.state !== "outdated" && !update.versioned && !autoUpdate.data) return null
+  if (update.state === "newer_in_library") return null
   const outdated = update.state === "outdated" && update.newest ? update : null
   return (
     <div className="revision-update-notice" style={{ fontSize: FONT_SIZE_SM }}>
@@ -209,39 +246,50 @@ export function RevisionUpdateNotice({ archiveId }: { archiveId: string }) {
       <div className="revision-update-notice-actions">
         <AutoUpdateControl archiveId={archiveId} />
         {/* With a download button the history is its caret, joined on its left; otherwise a
-            labelled button. A popover either way: opening it must not push the overview down. */}
+            labelled button. */}
         <span className={outdated ? "revision-update-notice-buttons is-joined" : "revision-update-notice-buttons"}>
-          <Popover
-            open={historyOpen}
-            onOpenChange={setHistoryOpen}
-            sideOffset={8}
-            // The reader overview is a legacy overlay at z-index 9000.
-            zIndex={Z_OVERLAY_ABOVE_LEGACY_MODAL}
-            trigger={
-              <button
-                type="button"
-                className="stdbtn revision-history-caret"
-                aria-label={t("revision.history")}
-                title={t("revision.history")}
-              >
-                {!outdated && <>{t("revision.history")} </>}
-                <i
-                  className="fa fa-fw fa-caret-down"
-                  aria-hidden="true"
-                  // One caret turned over, as the home page's carousel header does.
-                  style={{ transform: historyOpen ? "rotate(180deg)" : undefined, transition: "transform 0.2s ease" }}
-                ></i>
-              </button>
-            }
-          >
-            <div className="revision-history-popup">
-              <ArchiveRevisionHistory archiveId={archiveId} update={update} />
-            </div>
-          </Popover>
+          <RevisionHistoryButton archiveId={archiveId} update={update} labelled={!outdated} />
           {outdated && <DownloadNewerButton update={outdated} />}
         </span>
       </div>
     </div>
+  )
+}
+
+/** The archive's revision history in a popover: a caret joined to a download button's left, or a
+ *  labelled button when there is nothing to download. A popover, so opening it never pushes the
+ *  overview down. */
+function RevisionHistoryButton({ archiveId, update, labelled }: { archiveId: string; update: ArchiveUpdate; labelled: boolean }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      sideOffset={8}
+      // The reader overview is a legacy overlay at z-index 9000.
+      zIndex={Z_OVERLAY_ABOVE_LEGACY_MODAL}
+      trigger={
+        <button
+          type="button"
+          className="stdbtn revision-history-caret"
+          aria-label={t("revision.history")}
+          title={t("revision.history")}
+        >
+          {labelled && <>{t("revision.history")} </>}
+          <i
+            className="fa fa-fw fa-caret-down"
+            aria-hidden="true"
+            // One caret turned over, as the home page's carousel header does.
+            style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 0.2s ease" }}
+          ></i>
+        </button>
+      }
+    >
+      <div className="revision-history-popup">
+        <ArchiveRevisionHistory archiveId={archiveId} update={update} />
+      </div>
+    </Popover>
   )
 }
 
@@ -273,7 +321,7 @@ function OutdatedHead({ update }: { update: ArchiveUpdate }) {
   const label = useNewestLabel(update)
   return (
     <div className="revision-update-notice-head">
-      <i className="fa fa-circle-up" aria-hidden="true"></i>
+      <FaCircleUp className="revision-update-notice-icon" size="1em" aria-hidden="true" />
       <span>{t("revision.newerAvailable", { title: label })}</span>
     </div>
   )
@@ -284,7 +332,7 @@ function DownloadNewerButton({ update }: { update: ArchiveUpdate }) {
   const label = useNewestLabel(update)
   const { offer, pending } = useOfferDownload(update, label)
   return (
-    <Tooltip label={t("revision.download")}>
+    <Tooltip label={t("revision.download")} zIndex={Z_TOOLTIP_ABOVE_OVERLAYS}>
       <button
         type="button"
         className="stdbtn revision-download-button"
