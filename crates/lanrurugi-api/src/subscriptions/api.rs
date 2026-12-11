@@ -107,6 +107,9 @@ pub struct SubscriptionBody {
     /// archive (FR-012d).
     #[serde(default)]
     pub on_source_removed: SourceRemovalPolicy,
+    /// What to do with a matching work the source has withdrawn (E-Hentai's "expunged").
+    #[serde(default)]
+    pub on_withdrawn: lanrurugi_storage::subscriptions::WithdrawnPolicy,
 }
 
 fn default_true() -> bool {
@@ -195,12 +198,7 @@ async fn validate(state: &AppState, body: &SubscriptionBody) -> Result<(), Respo
     Ok(())
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_secs;
 
 async fn list(State(state): State<AppState>) -> Response {
     match state.subscriptions.list_all().await {
@@ -302,6 +300,7 @@ async fn create(
         credentials: body.credentials,
         on_source_changed: body.on_source_changed,
         on_source_removed: body.on_source_removed,
+        on_withdrawn: body.on_withdrawn,
         state: if body.enabled {
             SubscriptionState::Enabled
         } else {
@@ -374,6 +373,7 @@ async fn update(
             credentials: body.credentials,
             on_source_changed: body.on_source_changed,
             on_source_removed: body.on_source_removed,
+            on_withdrawn: body.on_withdrawn,
             // Restarts the settle window on every edit, not only on creation: changing a rule is as
             // likely to be a mistake as writing one, and the check that follows is just as unattended.
             settings_changed_at: Some(now_secs()),
@@ -1252,6 +1252,7 @@ fn draft_subscription(body: SubscriptionBody) -> Subscription {
         credentials: body.credentials,
         on_source_changed: body.on_source_changed,
         on_source_removed: body.on_source_removed,
+        on_withdrawn: body.on_withdrawn,
         state: SubscriptionState::Enabled,
         last_checked_at: None,
         created_at: now_secs(),
@@ -1291,6 +1292,7 @@ async fn preview_draft(
         credentials: body.credentials,
         on_source_changed: body.on_source_changed,
         on_source_removed: body.on_source_removed,
+        on_withdrawn: body.on_withdrawn,
         state: SubscriptionState::Enabled,
         last_checked_at: None,
         created_at: now_secs(),

@@ -5,6 +5,9 @@ from it by `scripts/vendor-forks.sh` (release + `*.patch`, `Cargo.append.toml` +
 
 ## Diff
 
+- `src/lib.rs` (`0002-allow-deprecated-ring.patch`): `#![allow(deprecated)]`. rustls 0.23.48 deprecates
+  `rustls::crypto::ring::default_provider` (no post-quantum key exchange), which this crate uses
+  throughout, and any warning fails the workspace's clippy gate.
 - `Cargo.toml`: `socket2 = "0.6"` (already in this workspace's lockfile), appended from
   `Cargo.append.toml`.
 - `src/client.rs`: `set_bind_device` + `bind_device`, the process-global interface pin.

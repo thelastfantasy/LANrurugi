@@ -7,6 +7,8 @@
 //! (`usage`). Failures are an [`LlmError`], whose message is the human-readable text callers have
 //! always shown and which converts losslessly into `String`.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: http-client")]
+
 pub mod error;
 pub mod prefix;
 pub mod retry;

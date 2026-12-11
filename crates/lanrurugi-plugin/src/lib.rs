@@ -1,5 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "resource-owner: subprocess, plugin-pool, fs-write"
+)]
+
 pub mod egress;
 pub mod http;
+pub mod install;
 pub mod permissions;
 pub mod pool;
 pub mod protocol;

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
+import { useSwipe } from "./useSwipe"
+
 const SLIDE_MS = 260
 const EASE = "cubic-bezier(0.32, 0.72, 0, 1)"
 /** A drag past this share of the page width (or this many px, whichever is less) turns the page. */
@@ -60,71 +62,27 @@ export function useSwipePager({
     [setOffset],
   )
 
-  useEffect(() => {
-    if (!area) return
-    let drag: { x: number; y: number; dx: number; axis: "x" | "y" | null } | null = null
-
-    // Moves and the release are taken on `window` in the capture phase, ahead of Base UI's drawer
-    // (which listens on `document` and would otherwise claim a sideways drag as its own swipe).
-    const onMove = (e: TouchEvent) => {
-      const touch = e.touches[0]
-      if (!drag || !touch || e.touches.length !== 1) return
-      const dx = touch.clientX - drag.x
-      const dy = touch.clientY - drag.y
-      if (!drag.axis) {
-        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
-        drag.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y"
-        if (drag.axis === "x" && dx > 0 && latest.current.page === 0) {
-          end()
-          return
-        }
-      }
-      if (drag.axis !== "x") return
-      e.stopPropagation()
+  // A rightward drag on the first page is not ours: an enclosing drawer closes on it.
+  useSwipe(area, {
+    directions: page === 0 ? ["left"] : ["left", "right"],
+    threshold: () => Math.min(TURN_MAX_PX, (trackRef.current?.offsetWidth ?? 0) * TURN_FRACTION),
+    claim: true,
+    canStart: () => !busy.current,
+    onDrag: (dx) => {
       const { page: current, count: total } = latest.current
       const atEdge = (dx > 0 && current === 0) || (dx < 0 && current === total - 1)
-      drag.dx = atEdge ? dx * EDGE_RESISTANCE : dx
-      setOffset(`${drag.dx}px`, false)
-    }
-    const onEnd = () => {
-      const d = drag
-      end()
-      if (!d || d.axis !== "x") return
-      const width = trackRef.current?.offsetWidth ?? 0
-      const { page: current, count: total } = latest.current
-      const target = current + (d.dx < 0 ? 1 : -1)
-      if (Math.abs(d.dx) > Math.min(TURN_MAX_PX, width * TURN_FRACTION) && target >= 0 && target < total) {
-        go(d.dx < 0 ? 1 : -1)
-      } else {
-        setOffset(null, true)
-      }
-    }
-    const onCancel = () => {
-      const claimed = drag?.axis === "x"
-      end()
-      if (claimed && !busy.current) setOffset(null, true)
-    }
-    const end = () => {
-      drag = null
-      window.removeEventListener("touchmove", onMove, true)
-      window.removeEventListener("touchend", onEnd, true)
-      window.removeEventListener("touchcancel", onCancel, true)
-    }
-    const onStart = (e: TouchEvent) => {
-      const touch = e.touches[0]
-      end()
-      if (!touch || e.touches.length !== 1 || busy.current) return
-      drag = { x: touch.clientX, y: touch.clientY, dx: 0, axis: null }
-      window.addEventListener("touchmove", onMove, true)
-      window.addEventListener("touchend", onEnd, true)
-      window.addEventListener("touchcancel", onCancel, true)
-    }
-    area.addEventListener("touchstart", onStart, { passive: true })
-    return () => {
-      end()
-      area.removeEventListener("touchstart", onStart)
-    }
-  }, [area, go, setOffset])
+      setOffset(`${atEdge ? dx * EDGE_RESISTANCE : dx}px`, false)
+    },
+    onSwipe: (direction) => {
+      const delta = direction === "left" ? 1 : -1
+      const target = latest.current.page + delta
+      if (target >= 0 && target < latest.current.count) go(delta)
+      else setOffset(null, true)
+    },
+    onCancel: () => {
+      if (!busy.current) setOffset(null, true)
+    },
+  })
 
   /** Where each rendered page sits: the current one in flow, its neighbours one width to either
    * side (overflowing downward rather than stretching the current page's height). */

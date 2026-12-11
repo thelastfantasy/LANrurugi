@@ -14,6 +14,8 @@
       (it does, as `newer_archive`) or `unknown` (the site could not answer — never read it as up to
       date). `newest.url` with `plugin` is what to add to the download queue to fetch the newer
       revision; the download plugin's overwrite policy then decides what happens to this archive.
+      `versioned` is whether the archive's version chain records more than one revision; the
+      reader hides its update line for an unversioned archive that is `current`.
     tags: [revision_check]
     requestBody:
       required: true
@@ -54,6 +56,7 @@
                           posted_at: { type: [string, "null"] }
                           title: { type: [string, "null"] }
                       newer_archive: { type: string }
+                      versioned: { type: boolean }
       "400": { description: More than 100 ids. }
 "/api/archives/{id}/revisions":
   get:
@@ -67,3 +70,48 @@
     tags: [revision_check]
     responses:
       "200": { description: The rows. }
+"/api/archives/{id}/revision-diff":
+  get:
+    summary: Pages a newer revision changed
+    description: |
+      For an archive that replaced an older revision of the same work: `diff` is
+      `{from, from_title, from_pages, pages, changed, removed, at}`, where `changed` lists this
+      archive's 1-based pages with no byte-identical page (SHA-1 of the file) in the old revision,
+      whatever their names or order, and `removed` counts the old revision's pages with none here.
+      Taken when the replacement happens; `null` for an archive that replaced nothing, a book, or
+      one replaced before this was recorded.
+    tags: [revision_check]
+    responses:
+      "200": { description: "`diff`, or `null`." }
+"/api/archives/version-chains":
+  post:
+    summary: Check and store archives' version chains
+    description: |
+      A background job (`job` in the answer; poll `GET /api/jobs/{id}`, whose `progress` advances as
+      each site answers). For each archive, its source's checking plugin is asked, with
+      `with_history`, whether the work has other revisions and for the whole chain; a chain the
+      library lacks, or lacks part of, is stored onto the archive. One job at a time: while one runs,
+      its id is answered with `already_running: true`.
+
+      The finished job's `notes` counts `filled`, `present`, `none`, `unsupported` and `error`, and
+      lists every archive except those with no other revision as
+      `{id, title, status, revisions?, added?, error?, auto_update}`.
+    tags: [revision_check]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids: { type: array, items: { type: string } }
+    responses:
+      "200": { description: "`job`, the started (or already running) job's id." }
+"/api/archives/version-chains/stop":
+  post:
+    summary: Stop a running version-chain check
+    description: The job stops after the site call in flight and finishes with what it has.
+    tags: [revision_check]
+    responses:
+      "200": { description: "`stopped` says whether one was running." }

@@ -92,6 +92,12 @@
  *
  * ## Versions
  *
+ * - **2.5.0** — {@linkcode RevisionCheck.has_other_revisions}: a revision check can say whether the
+ *   site knows other revisions of a work at all, so the reader shows its update controls for a work
+ *   with earlier revisions even when the library has no record of them. With
+ *   {@linkcode CheckRevisionsArgs.with_history} it also returns the whole chain
+ *   ({@linkcode RevisionCheck.version_history}), which the library's batch "check version chains"
+ *   stores for archives that never recorded one.
  * - **2.4.0** — {@linkcode CheckRevisions} (capability `"check_revisions"`): a download plugin can
  *   say whether its site has a newer revision of works already in the library, which the reader's
  *   overview and the library cards show as "a newer version exists". A metadata plugin's
@@ -123,7 +129,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.4.0";
+export const SDK_VERSION = "2.6.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -505,6 +511,10 @@ export interface CheckRevisionsArgs {
   /** Sources of works the library holds, each as this plugin's own {@linkcode canonicalizeSource}
    * wrote it (a `version_history` entry or a `source:` tag). At most a few hundred per call. */
   sources: string[];
+  /** Also return each work's whole revision chain ({@linkcode RevisionCheck.version_history}): the
+   * library asks this when an archive's chain was never recorded. Slower, so only when set. Since
+   * 2.5.0. */
+  with_history?: boolean;
 }
 
 /** {@linkcode CheckRevisions}'s answer for one asked source. */
@@ -522,6 +532,14 @@ export interface RevisionCheck {
   /** Set instead of `newest` when the site could not answer for this source (signed out, removed,
    * a challenge page). The host shows nothing then: "could not tell" is never "up to date". */
   error?: string;
+  /** Whether the site knows any other revision of this work, older or newer. A work with none is a
+   * one-off, and the reader hides its update controls until the site reports a newer revision;
+   * omit it when the site cannot tell. Since 2.5.0. */
+  has_other_revisions?: boolean;
+  /** Every known revision of the work, the asked one included, when
+   * {@linkcode CheckRevisionsArgs.with_history} was set and the work has other revisions; the same
+   * shape as {@linkcode DownloadResult.version_history}. Since 2.5.0. */
+  version_history?: VersionHistoryEntry[];
 }
 
 /** Whether the site has a newer revision of works the library already holds. Optional; a plugin
@@ -616,6 +634,10 @@ export interface DiscoveredCandidate {
    *  a work that is simply too large before any of it is fetched. Absent when the source does not
    *  report it — a `size` rule then reads as "not yet known" rather than as a rejection. */
   size?: number;
+  /** The source has withdrawn the work (E-Hentai's "expunged"): still readable by its address,
+   *  gone from searches. A subscription may be set to skip such works; leave it unset when the
+   *  source cannot tell. Since SDK 2.6.0. */
+  withdrawn?: boolean;
 }
 
 /** `discover`'s return shape.

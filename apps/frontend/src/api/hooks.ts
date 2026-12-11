@@ -28,6 +28,13 @@ import {
 } from "./client"
 import { collectClientReportedInfo } from "./clientReportedInfo"
 import type {
+  ArchiveOrigin,
+  ArchiveStats,
+  BatchStats,
+  RelatedGroup,
+  StatsWindow,
+} from "./types"
+import type {
   ActivityFacets,
   ActivityFilter,
   ActivityPage,
@@ -63,6 +70,7 @@ import type {
   DuplicateGroupsResponse,
   DuplicatePatchPick,
   DuplicatePatchResult,
+  DuplicateReason,
   EmptyBinResult,
   HistoryEntry,
   HoverPageOrderResponse,
@@ -93,6 +101,7 @@ import type {
   RestoreBackupResponse,
   RestoreDeletionResponse,
   RestoreResult,
+  RevisionDiff,
   SafetyPasswordStatus,
   SearchResponse,
   ServerInfo,
@@ -453,6 +462,16 @@ export function useArchiveMetadata(id: string | null, enabled = true) {
   })
 }
 
+/** `useArchiveMetadata` over several archives at once; shares its cache. */
+export function useArchivesMetadata(ids: string[]) {
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ["archive", id],
+      queryFn: () => fetchJson<ArchiveMetadata>(`/archives/${id}/metadata`),
+    })),
+  })
+}
+
 export function useArchivePages(id: string | null) {
   return useQuery({
     queryKey: ["archive-pages", id],
@@ -483,8 +502,16 @@ export function useUpdateProgress(id: string | null) {
       // The new values are already known, so write them into the cache instead.
       if (id !== null) {
         const lastreadtime = Math.floor(Date.now() / 1000)
+        // The furthest page follows the server's rule: it only rises, and page 0 clears it.
         queryClient.setQueryData<ArchiveMetadata>(["archive", id], (previous) =>
-          previous === undefined ? previous : { ...previous, progress: page, lastreadtime },
+          previous === undefined
+            ? previous
+            : {
+                ...previous,
+                progress: page,
+                lastreadtime,
+                furthest_page: page === 0 ? 0 : Math.max(previous.furthest_page ?? 0, previous.progress, page),
+              },
         )
       }
       // `['archives']` is left alone on purpose: it has no staleTime, so the library refetches it
@@ -493,11 +520,13 @@ export function useUpdateProgress(id: string | null) {
   })
 }
 
-/** Unbound `useUpdateProgress`; also invalidates `['search', ...]` queries via predicate. */
-export function useSetArchiveProgress() {
+/** "Mark as read" / "mark as unread" — not a page turn, so no reading statistic counts it; also
+ *  invalidates `['search', ...]` queries via predicate. */
+export function useSetArchiveReadState() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, page }: { id: string; page: number }) => sendJson("PUT", `/archives/${id}/progress/${page}`),
+    mutationFn: ({ id, read }: { id: string; read: boolean }) =>
+      sendJson("PUT", `/archives/${id}/read-state`, { read }),
     onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({ queryKey: ["archive", id] })
       queryClient.invalidateQueries({ queryKey: ["archives"] })
@@ -517,6 +546,11 @@ export function useSearch(options: SearchOptions) {
       return takeInitialSearch<SearchResponse>(path) ?? fetchJson<SearchResponse>(path)
     },
     enabled: options.enabled ?? true,
+    // Paging must not blank the grid: with no data the results area collapses to one line, the
+    // document shrinks, and the browser clamps the scroll position — the toolbar row visibly jumps
+    // up and back for every page turn. Keeping the previous page on screen holds the layout still
+    // while the next one loads (`isPlaceholderData` dims it in the library view).
+    placeholderData: (previous) => previous,
   })
 }
 
@@ -540,6 +574,20 @@ export function fetchAllSearchResults(options: Omit<SearchOptions, "start" | "en
   return fetchJson<SearchResponse>(`/search?${searchParams({ ...options, start: -1 }).toString()}`)
 }
 
+/** Locks or unlocks an archive's title against automatic sources. */
+export function useSetTitleLock(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (locked: boolean) =>
+      sendJson<{ title_locked: boolean }>(locked ? "PUT" : "DELETE", `/archives/${id}/title-lock`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["archive", id] })
+      queryClient.invalidateQueries({ queryKey: ["archives"] })
+      queryClient.invalidateQueries({ queryKey: ["search"] })
+    },
+  })
+}
+
 export function useUpdateArchiveMetadata(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -549,6 +597,8 @@ export function useUpdateArchiveMetadata(id: string) {
       tags?: string
       /** Which tags a person typed; omitted keeps the stored marks wherever the tag still exists. */
       manual_tags?: string
+      /** `"1"`: the title was typed by a person, so changing it also locks it. */
+      lock_title?: "1"
     }) => {
       const query = new URLSearchParams(
         Object.entries(fields).filter(([, v]) => v !== undefined) as [string, string][],
@@ -598,7 +648,9 @@ export interface ArchiveSplitSuggestion {
 export function useArchiveSplitSuggestion(id: string | null) {
   return useQuery({
     queryKey: ["archive-split-suggestion", id],
-    queryFn: () => fetchJson<{ suggestion: ArchiveSplitSuggestion | null }>(`/archives/${id}/split-suggestion`),
+    // `running`: a split of this archive is under way on the server right now.
+    queryFn: () =>
+      fetchJson<{ suggestion: ArchiveSplitSuggestion | null; running?: boolean }>(`/archives/${id}/split-suggestion`),
     enabled: id !== null,
     retry: false,
   })
@@ -637,10 +689,13 @@ export function useExecuteArchiveSplit() {
       id,
       deleteOriginal,
       createTankoubon,
+      tags,
     }: {
       id: string
       deleteOriginal?: boolean
       createTankoubon?: boolean
+      /** Every volume's tags in place of the source's; omitted, they inherit the source's. */
+      tags?: string
     }) => {
       const params = new URLSearchParams()
       if (deleteOriginal !== undefined) params.set("delete_original", String(deleteOriginal))
@@ -649,6 +704,7 @@ export function useExecuteArchiveSplit() {
       return sendJson<{ job_id: string; success: number }>(
         "POST",
         `/archives/${id}/split/execute${query ? `?${query}` : ""}`,
+        tags !== undefined ? { tags } : undefined,
       )
     },
     onSuccess: () => {
@@ -770,7 +826,9 @@ export function useUpdateTankoubon(id: string) {
       archives?: string[]
       metadata?: { name?: string; summary?: string; tags?: string; chapter_names?: { id: string; name: string }[] }
     }) => sendJson("PUT", `/tankoubons/${id}`, body),
-    onSuccess: () => {
+    // Settled, not only succeeded: a caller may have written its change into the cache ahead of
+    // the save (the rating), and a failure has to bring the stored value back.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["tankoubon", id] })
       queryClient.invalidateQueries({ queryKey: ["tankoubon-full", id] })
       queryClient.invalidateQueries({ queryKey: ["tankoubons"] })
@@ -1700,6 +1758,8 @@ export function useApiTokens() {
   return useQuery({
     queryKey: ["api-tokens"],
     queryFn: () => fetchJson<ApiToken[]>("/tokens"),
+    // Every activity row reads it; with the default staleTime of 0 each newly mounted row refetched.
+    staleTime: 60_000,
   })
 }
 
@@ -2142,10 +2202,38 @@ export function useDropDatabase() {
   })
 }
 
-export function useDuplicateGroups() {
-  return useQuery({
-    queryKey: ["duplicates", "groups"],
-    queryFn: () => fetchJson<DuplicateGroupsResponse>("/database/duplicates/groups"),
+export interface DuplicateListParams {
+  reason: DuplicateReason | "all"
+  status: "pending" | "handled"
+  q: string
+}
+
+/**
+ * Groups a page at a time; the next page loads as the list scrolls to its end. The cursor is the
+ * previous page's last group id, not a count, so a scan rewriting the table mid-scroll cannot make
+ * the next request overlap or skip groups.
+ */
+export function useDuplicateGroups(params: DuplicateListParams) {
+  return useInfiniteQuery({
+    queryKey: ["duplicates", "groups", params],
+    queryFn: ({ pageParam }) => {
+      const search = new URLSearchParams({ status: params.status, limit: "30" })
+      // A string is a cursor from the server; a number is the count fallback for a backend that
+      // predates cursors, so a stale dev server still pages instead of stopping at 30 groups.
+      if (typeof pageParam === "string") search.set("cursor", pageParam)
+      else if (typeof pageParam === "number" && pageParam > 0) search.set("offset", String(pageParam))
+      if (params.reason !== "all") search.set("reason", params.reason)
+      if (params.q.trim()) search.set("q", params.q.trim())
+      return fetchJson<DuplicateGroupsResponse>(`/database/duplicates/groups?${search}`)
+    },
+    initialPageParam: null as string | number | null,
+    getNextPageParam: (last, pages) => {
+      if (last.next_cursor) return last.next_cursor
+      const loaded = pages.reduce((n, page) => n + page.groups.length, 0)
+      return loaded < last.total ? loaded : undefined
+    },
+    // A new filter keeps the cards on screen until its first page arrives.
+    placeholderData: keepPreviousData,
   })
 }
 
@@ -2434,7 +2522,11 @@ export function useArchiveUpdates(ids: string[], enabled = true) {
         (r) => r.updates,
       ),
     enabled: enabled && unique.length > 0,
-    staleTime: 60 * 60 * 1000,
+    // An answer with nothing in it is kept only a minute: a server just started can answer empty
+    // while its plugins are still loading, and an hour of that hid the overview's update line
+    // until a reload.
+    staleTime: (query) =>
+      query.state.data && Object.keys(query.state.data).length === 0 ? 60 * 1000 : 60 * 60 * 1000,
     retry: false,
   })
 }
@@ -2465,6 +2557,18 @@ export function useAutoUpdates() {
   return useQuery({
     queryKey: ["auto-updates"],
     queryFn: () => fetchJson<{ auto_updates: AutoUpdate[] }>("/auto-updates").then((r) => r.auto_updates),
+  })
+}
+
+export function useRevisionDiff(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["revision-diff", id],
+    queryFn: () =>
+      fetchJson<{ diff: RevisionDiff | null }>(`/archives/${encodeURIComponent(id)}/revision-diff`).then(
+        (r) => r.diff,
+      ),
+    enabled,
+    staleTime: Infinity,
   })
 }
 
@@ -2721,7 +2825,8 @@ export function useActivity(filter: ActivityFilter) {
         params.set("action_type", filter.actionTypes.join(","))
       }
       if (filter.outcomes && filter.outcomes.length > 0) params.set("outcome", filter.outcomes.join(","))
-      return fetchJson<ActivityPage>(`/activity?${params.toString()}`)
+      const path = filter.archived ? "/activity/archived" : "/activity"
+      return fetchJson<ActivityPage>(`${path}?${params.toString()}`)
     },
     placeholderData: keepPreviousData,
   })
@@ -3179,5 +3284,82 @@ export function useRestoreAllDeletions() {
   return useMutation({
     mutationFn: () => sendJson<RestoreAllDeletionsResponse>("POST", "/deletions/restore-all"),
     onSuccess: () => invalidateAfterDataRestore(queryClient),
+  })
+}
+
+// 035: origins and reading statistics.
+
+export function useArchiveOrigin(id: string | null) {
+  return useQuery({
+    queryKey: ["archive-origin", id],
+    queryFn: () =>
+      fetchJson<{
+        origin: ArchiveOrigin | null
+        refs?: { split_from_exists?: boolean; split_from_title?: string; subscription_exists?: boolean }
+      }>(`/archives/${id}/origin`),
+    enabled: id !== null,
+  })
+}
+
+export function useTankoubonOrigins(id: string | null) {
+  return useQuery({
+    queryKey: ["tankoubon-origins", id],
+    queryFn: () =>
+      fetchJson<{ members: { id: string; title: string; origin: ArchiveOrigin | null }[] }>(
+        `/tankoubons/${id}/origins`,
+      ),
+    enabled: id !== null,
+  })
+}
+
+export function useArchiveStats(id: string, window: StatsWindow) {
+  return useQuery({
+    queryKey: ["archive-stats", id, window],
+    // Switching the period keeps what is shown until the new figures arrive.
+    placeholderData: (previous) => (previous?.id === id ? previous : undefined),
+    queryFn: () =>
+      fetchJson<ArchiveStats>(
+        isTankoubonId(id) ? `/tankoubons/${id}/stats?window=${window}` : `/archives/${id}/stats?window=${window}`,
+      ),
+  })
+}
+
+export function useRelatedArchives(id: string | null) {
+  return useQuery({
+    queryKey: ["archive-related", id],
+    queryFn: () => fetchJson<{ groups: RelatedGroup[] }>(`/archives/${id}/related`),
+    enabled: id !== null,
+  })
+}
+
+export function useBatchStats(ids: string[], window: StatsWindow) {
+  return useQuery({
+    queryKey: ["batch-stats", ids, window],
+    placeholderData: (previous) => previous,
+    queryFn: () => sendJson<BatchStats>("POST", "/stats/archives", { ids, window }),
+    enabled: ids.length > 0,
+  })
+}
+
+export function useExportStats() {
+  return useMutation({
+    mutationFn: (body: {
+      ids: string[]
+      window: StatsWindow
+      format: "csv" | "xlsx"
+      labels: Record<string, string>
+    }) =>
+      sendJsonForBlob("POST", "/stats/export", body),
+  })
+}
+
+export function useClearGuestStats() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => sendJson<{ archives: number }>("DELETE", "/stats/guests"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["archive-stats"] })
+      queryClient.invalidateQueries({ queryKey: ["batch-stats"] })
+    },
   })
 }

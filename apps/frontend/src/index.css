@@ -254,9 +254,27 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 .revision-update-notice-head {
   display: flex;
   align-items: baseline;
+  /* A fixed line height, so the icon can be centred on the first line by arithmetic: with
+     `normal` it depends on the font, and the icon's own `1lh` did not match the text's line. */
+  line-height: 1.5;
   gap: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* An SVG's baseline is its bottom edge, so on the head's baseline it sat a few pixels above the
+   text. Taken out of baseline alignment and centred on the first 1.5em line instead (a wrapped
+   title keeps the icon by its first line). */
+.revision-update-notice-icon {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 0.25em;
+}
+/* A volume's title in a tank's notice: one line, shortened rather than wrapped. */
+.revision-update-member-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The checkbox (and its schedule) on the left, the download button on the right; they stack on a
    narrow screen rather than squeezing the button. */
@@ -1158,6 +1176,16 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   transform-origin: 0 0;
 }
 
+/* The overview's B preview is read, not glanced at: it gets most of the viewport, unlike the
+   library's compact 1-9 peek. */
+.page-peek.is-large {
+  max-width: min(92vw, 1400px);
+}
+
+.page-peek.is-large .page-peek-frame img {
+  max-width: min(calc(92vw - 12px), 1388px);
+}
+
 .page-peek-loading {
   display: flex;
   align-items: center;
@@ -1506,6 +1534,12 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   /* Fit-height gives the page this frame's whole content box; legacy's 5px bottom padding was
      only a strip of empty margin under it. */
   padding-bottom: 0;
+  /* Headless shows the page alone: the theme's panel (border, fill, rounding, shadow) is dropped,
+     so the frame's exact width while a page loads no longer shows either. */
+  border-color: transparent;
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 @media all and (max-width: 1000px) {
@@ -3755,8 +3789,8 @@ input[type="number"].number-input-no-native-spinner::-webkit-outer-spin-button {
 }
 
 /* Page-image placeholder in the reader's page lightbox: a block roughly the size the page will
-   take, pulsing on the same rhythm. Absolute so swapping it for the image never moves the frame. */
-.reader-lightbox-skeleton {
+   take, so swapping it for the image never moves the frame. `ImagePlaceholder` fills it. */
+.reader-lightbox-skeleton-box {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -3764,21 +3798,8 @@ input[type="number"].number-input-no-native-spinner::-webkit-outer-spin-button {
   height: 82%;
   aspect-ratio: 3 / 4;
   max-width: 86%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  overflow: hidden;
   border-radius: 6px;
-  border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
-  opacity: 0.55;
-}
-
-/* Filmstrip thumbnails in the same lightbox — a pulsing block until each thumbnail arrives. */
-.reader-thumb-skeleton {
-  position: absolute;
-  inset: 0;
-  background-color: currentColor;
-  opacity: 0.1;
-  animation: preview-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
 .preview-skeleton-row:nth-child(even) .preview-skeleton-bar,
@@ -3800,8 +3821,7 @@ input[type="number"].number-input-no-native-spinner::-webkit-outer-spin-button {
 
 @media (prefers-reduced-motion: reduce) {
   .preview-skeleton-bar,
-  .skeleton-bar,
-  .reader-thumb-skeleton {
+  .skeleton-bar {
     animation: none;
   }
 }
@@ -5434,6 +5454,13 @@ div.gt.gt-single > span {
   opacity: 0.6;
 }
 
+/* In a prompt they are inserts, not the dialog's actions: lower than its field and buttons. */
+.stdbtn.backup-preset.prompt-preset {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+}
+
 .stdbtn.backup-preset:hover,
 .stdbtn.backup-preset.queue-tab-active {
   opacity: 1;
@@ -6169,4 +6196,122 @@ div.gt.gt-single > span {
         grid-template-columns: 1fr;
         gap: 2px;
     }
+}
+
+/* Duplicate-review cover placeholder (`Duplicates.tsx`'s `CoverImage`): the box keeps the row's
+ * height while the thumbnail decodes, and a sweep across it reads as "loading" rather than as a
+ * missing cover. The colours live in each theme file; this block is layout/motion only. */
+/* Every image placeholder (`ImagePlaceholder`): fills the box the caller already sized, so the
+   frame does not move when the image arrives. The colour is per theme (public/legacy/themes). */
+/* One square, em-sized box for every mark on a library card (status icons, update badge, match
+   reason): they are flex items of a single row, so equal boxes mean equal centres. */
+.archive-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.image-placeholder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Colours only in the theme files: a copy here can load after the theme (the dev server injects
+   this sheet late) and paint every theme in g.css's beige. */
+.image-placeholder-sheen {
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  animation: image-placeholder-sweep 1.6s ease-in-out infinite;
+}
+
+/* Sheets only ever move down. Base UI writes the drag offset inline, so this needs `!important`
+   to beat it: an upward drag would otherwise lift the sheet, which reads as a glitch on a sheet
+   that opens upward. The ending/starting overrides keep Base UI's own entry and exit slides. */
+.sheet-popup {
+  transform: translateY(max(0px, var(--drawer-swipe-movement-y, 0px))) !important;
+}
+
+.sheet-popup[data-starting-style],
+.sheet-popup[data-ending-style] {
+  transform: translateY(100%) !important;
+}
+
+/* Base UI leaves `transition: none` on the popup while a finger is down; without this the
+   swipe-dismiss would jump off-screen instead of sliding. */
+.sheet-popup[data-ending-style] {
+  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1) !important;
+}
+
+/* Thin scrollbar for the sheet's folded summary: the bar must not eat one of its three lines. */
+.sheet-summary-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar {
+  width: 2px;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar-thumb {
+  background: currentColor;
+  opacity: 0.35;
+  border-radius: 2px;
+}
+
+.sheet-summary-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.image-placeholder > i {
+  opacity: 0.25;
+}
+
+/* A card cover is not the whole `div.id3` box: legacy sizes its `<img>` at 95% of the width,
+   centres it and rounds it 7px (`div.id3 img`), so a full-bleed square skeleton would visibly
+   jump when the image arrives. Mirror those numbers here. In `nocrop` the image keeps its own
+   aspect ratio, so the skeleton takes a fixed page-box height instead of guessing one. */
+.image-placeholder--cover {
+  left: 50%;
+  right: auto;
+  width: 95%;
+  transform: translateX(-50%);
+  border-radius: 7px;
+}
+
+.id3.nocrop .image-placeholder--cover {
+  bottom: auto;
+  width: auto;
+  height: min(100%, 275px);
+  aspect-ratio: 3 / 4;
+}
+
+@media all and (max-width: 560px) {
+  .id3.nocrop .image-placeholder--cover {
+    height: min(100%, 196px);
+  }
+}
+
+@keyframes image-placeholder-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-placeholder-sheen {
+    animation: none;
+    opacity: 0;
+  }
 }

@@ -1,24 +1,45 @@
 import { useQueryClient } from "@tanstack/react-query"
 import type { TFunction } from "i18next"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { IconType } from "react-icons"
+import { FaChartColumn, FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTableColumns, FaTags } from "react-icons/fa6"
 
-import { ApiError, fetchJson, sendJson, sleep } from "@/api/client"
-import { useBatchDeleteArchives, useCategories, usePlugins, useSettings } from "@/api/hooks"
-import type { ArchiveMetadata, TankoubonMetadata } from "@/api/types"
-import { Input, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
+import {
+  useBatchDeleteArchives,
+  useCategories,
+  useDeleteAutoUpdate,
+  usePlugins,
+  useSetAutoUpdate,
+  useSettings,
+  useStats,
+} from "@/api/hooks"
+import type {
+  ArchiveMetadata,
+  TankoubonMetadata,
+  VersionChainResult,
+  VersionChainSummary,
+} from "@/api/types"
+import { BatchStats } from "@/components/ArchiveStats/BatchStats"
+import { CheckboxField, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { Link } from "@/components/common-ui/Link"
+import { TagInput } from "@/components/Form"
 import { invalidateLibraryData } from "@/CrossTabSync"
 import { choiceDialog, confirmDialog } from "@/dialog"
 import { postDataChange } from "@/lib/crossTabData"
+import { routes } from "@/lib/routes"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
+import { SelectionCompare } from "@/pages/DuplicateCompare/SelectionCompare"
+import { MEMBER_COLORS } from "@/pages/DuplicateCompare/sideColors"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addcat"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "stats" | "compare"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -64,6 +85,7 @@ export function useBatchActions(
   const [status, setStatus] = useState<string | null>(null)
 
   const archiveIds = ids.filter((id) => !isTankoubonId(id))
+  const [chains, setChains] = useState<VersionChainSummary | null>(null)
 
   function finish(changed: string[]) {
     invalidateLibraryData(queryClient)
@@ -88,7 +110,8 @@ export function useBatchActions(
   const replaceTitles = settings.data?.replacetitles ?? true
 
   /** Runs one plugin on one archive and writes its answer straight back (a batch has no review
-   *  step, unlike the Edit page's staging-then-Save flow). Tags are merged, never replaced. */
+   *  step, unlike the Edit page's staging-then-Save flow). Tags are merged, never replaced; a
+   *  locked title is left as it is. */
   async function runPluginOn(id: string, plugin: string, arg = ""): Promise<boolean> {
     const result = await sendJson<{
       success: number
@@ -98,6 +121,7 @@ export function useBatchActions(
     const { tags: newTags, title, summary } = result.data
     if (newTags || (title && replaceTitles) || summary) {
       const archive = await fetchArchive(id)
+      const newTitle = title && replaceTitles && !archive.title_locked ? title : undefined
       const mergedTags = newTags
         ? Array.from(
             new Set([...archive.tags.split(","), ...newTags.split(",")].map((tg) => tg.trim()).filter(Boolean)),
@@ -106,7 +130,7 @@ export function useBatchActions(
       await fetch(
         `/api/archives/${id}/metadata?${new URLSearchParams({
           ...(mergedTags !== undefined && { tags: mergedTags }),
-          ...(title && replaceTitles && { title }),
+          ...(newTitle && { title: newTitle }),
           ...(summary && { summary }),
         })}`,
         { method: "PUT" },
@@ -152,12 +176,38 @@ export function useBatchActions(
       await fetch(`/api/archives/${id}/isnew`, { method: "DELETE" })
     })
 
-  const addTag = (tag: string) =>
+  /** Adds `newTags` (comma-separated) to every archive, skipping any it already carries. */
+  const addTags = (newTags: string) =>
     eachArchive(async (id) => {
       const archive = await fetchArchive(id)
-      const tags = [archive.tags, tag].filter(Boolean).join(", ")
+      const have = archive.tags.split(",").map((tg) => tg.trim()).filter(Boolean)
+      const lower = new Set(have.map((tg) => tg.toLowerCase()))
+      const extra = newTags
+        .split(",")
+        .map((tg) => tg.trim())
+        .filter((tg) => tg && !lower.has(tg.toLowerCase()))
+      if (extra.length === 0) return
+      const tags = [...have, ...extra].join(", ")
       await fetch(`/api/archives/${id}/metadata?${new URLSearchParams({ tags })}`, { method: "PUT" })
     })
+
+  /** Legacy's "apply tag rules": the configured rules rewrite each archive's tags; an archive they
+   *  leave unchanged is not written. */
+  async function applyTagRules() {
+    let changed = 0
+    await eachArchive(async (id) => {
+      const archive = await fetchArchive(id)
+      const { tags } = await sendJson<{ tags: string }>("POST", "/tag-rules/apply", { tags: archive.tags })
+      const normalize = (value: string) =>
+        value.split(",").map((tg) => tg.trim()).filter(Boolean).join(",")
+      if (normalize(tags) === normalize(archive.tags)) return
+      await fetch(`/api/archives/${id}/metadata?${new URLSearchParams({ tags })}`, { method: "PUT" })
+      changed += 1
+    })
+    const text = t("batch.tagRulesSummary", { changed, total: archiveIds.length })
+    setStatus(text)
+    toast({ text, icon: "success" })
+  }
 
   const addToCategory = (categoryId: string) =>
     eachArchive(async (id) => {
@@ -235,14 +285,52 @@ export function useBatchActions(
     }
   }
 
+  /** A server-side job: a selection can be thousands of archives, asked at each site's own pace. */
+  async function checkVersionChains() {
+    setBusy(true)
+    setChains(null)
+    setStatus(formatProgress(t, 0, archiveIds.length))
+    try {
+      const { job } = await sendJson<{ job: string }>("POST", "/archives/version-chains", { ids: archiveIds })
+      let record = await pollJob(job)
+      while (record.state === "inactive" || record.state === "active") {
+        setStatus(formatProgress(t, Math.round((record.progress ?? 0) * archiveIds.length), archiveIds.length))
+        await sleep(1000)
+        record = await pollJob(job)
+      }
+      if (record.state === "failed" || !record.notes) throw new Error(record.error ?? "failed")
+      const summary = record.notes as VersionChainSummary
+      setChains(summary)
+      const text = t("batch.chainsSummary", {
+        filled: summary.filled,
+        present: summary.present,
+        none: summary.none,
+        unsupported: summary.unsupported,
+        error: summary.error,
+      })
+      setStatus(text)
+      toast({ text, icon: summary.unsupported + summary.error > 0 ? "warning" : "success" })
+    } catch (err) {
+      setStatus(null)
+      toast({ text: err instanceof ApiError ? err.message : String(err), icon: "error" })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return {
     busy,
     status,
+    chains,
+    setChains,
+    checkVersionChains,
+    ids,
     archiveCount: archiveIds.length,
     plugins: plugins.data,
     scrape,
     clearNewFlag,
-    addTag,
+    addTags,
+    applyTagRules,
     addToCategory,
     deleteSelected,
   }
@@ -253,6 +341,9 @@ export function useBatchActions(
 export function BatchOperations({ actions }: { actions: BatchActions }) {
   const { t } = useTranslation()
   const categories = useCategories()
+  const settings = useSettings()
+  const stats = useStats(2)
+  const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
   const { busy, status, archiveCount } = actions
 
   const [operation, setOperation] = useState<Operation>("plugin")
@@ -261,12 +352,22 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const [pluginNamespace, setPluginNamespace] = useState("")
   const [scrapeMode, setScrapeMode] = useState<"auto" | "plugin">("auto")
   const [pluginInterval, setPluginInterval] = useState(0)
+  const [comparing, setComparing] = useState(false)
+  // Archives only (a Tankoubon has no pages of its own to line up), and no more than the view has
+  // colors and digit keys for.
+  const compareBlocked = actions.ids.some(isTankoubonId)
+    ? t("batch.compareNoTankoubon")
+    : actions.ids.length < 2
+      ? t("batch.compareNeedsTwo")
+      : actions.ids.length > MEMBER_COLORS.length
+        ? t("batch.compareTooMany", { n: MEMBER_COLORS.length })
+        : null
 
   const ready =
     archiveCount > 0 &&
     (operation === "plugin"
       ? scrapeMode === "auto" || Boolean(pluginNamespace)
-      : operation === "tagrules"
+      : operation === "addtags"
         ? Boolean(tagToAdd.trim())
         : operation === "addcat"
           ? Boolean(categoryTarget)
@@ -276,15 +377,31 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "plugin") return actions.scrape(scrapeMode === "auto" ? "" : pluginNamespace, pluginInterval)
     if (operation === "clearnew") return actions.clearNewFlag()
     if (operation === "addcat") return actions.addToCategory(categoryTarget)
-    await actions.addTag(tagToAdd)
+    if (operation === "chains") return actions.checkVersionChains()
+    if (operation === "tagrules") return actions.applyTagRules()
+    await actions.addTags(tagToAdd)
     setTagToAdd("")
   }
 
-  const operations: { value: Operation; label: string }[] = [
-    { value: "plugin", label: `🧩 ${t("batch.scrapeMetadata")}` },
-    { value: "clearnew", label: `🆕 ${t("batch.removeNewFlag")}` },
-    { value: "tagrules", label: `📏 ${t("batch.applyTagRules")}` },
-    { value: "addcat", label: `📚 ${t("batch.addToCategory")}` },
+  // Icons rather than emoji: emoji glyphs differ in width from font to font, so the labels after
+  // them did not line up; every icon here sits in the same fixed-width box.
+  const opLabel = (Icon: IconType, text: string) => (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <span style={{ display: "inline-flex", justifyContent: "center", width: "1.25em", flex: "0 0 auto" }}>
+        <Icon aria-hidden="true" />
+      </span>
+      {text}
+    </span>
+  )
+  const operations: { value: Operation; label: ReactNode }[] = [
+    { value: "plugin", label: opLabel(FaPuzzlePiece, t("batch.scrapeMetadata")) },
+    { value: "clearnew", label: opLabel(FaEraser, t("batch.removeNewFlag")) },
+    { value: "addtags", label: opLabel(FaTags, t("batch.addTags")) },
+    { value: "tagrules", label: opLabel(FaRuler, t("batch.applyTagRules")) },
+    { value: "addcat", label: opLabel(FaFolderPlus, t("batch.addToCategory")) },
+    { value: "chains", label: opLabel(FaLink, t("batch.checkVersionChains")) },
+    { value: "stats", label: opLabel(FaChartColumn, t("readStats.action")) },
+    { value: "compare", label: opLabel(FaTableColumns, t("batch.compare")) },
   ]
 
   return (
@@ -340,13 +457,24 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         </div>
       )}
       {operation === "clearnew" && <p className="batch-ops-note">{t("batch.thisRemovesTheNewFlag")}</p>}
+      {operation === "chains" && <p className="batch-ops-hint">{t("batch.checkVersionChainsHelp")}</p>}
+      {operation === "addtags" && (
+        <>
+          <TagInput value={tagToAdd} onChange={setTagToAdd} suggestions={tagSuggestions} timezone={settings.data?.timezone} />
+          <p className="batch-ops-hint">{t("batch.addTagsHelp")}</p>
+        </>
+      )}
       {operation === "tagrules" && (
-        <Input
-          value={tagToAdd}
-          onValueChange={(v) => setTagToAdd(v)}
-          placeholder={t("common.tags") ?? undefined}
-          style={CONTROL}
-        />
+        <>
+          <p className="batch-ops-hint">{t("batch.tagRulesHelp")}</p>
+          <textarea
+            className="stdinput"
+            readOnly
+            value={settings.data?.tagrules ?? ""}
+            style={{ width: "100%", height: 160, boxSizing: "border-box", maxWidth: "none" }}
+          />
+          <Link to={routes.settings("tags-thumbnails")}>{t("batch.editTagRules")}</Link>
+        </>
       )}
       {operation === "addcat" && (
         <Select
@@ -362,11 +490,116 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         />
       )}
 
-      <button type="button" className="stdbtn batch-ops-start" disabled={busy || !ready} onClick={() => void run()}>
-        {busy && <i className="fa fa-cog fa-spin" aria-hidden="true" />}
-        {t("batch.startTask")}
-      </button>
+      {/* Statistics only read, so they show straight away with no task to start. */}
+      {operation === "stats" ? (
+        <BatchStats ids={actions.ids} />
+      ) : operation === "compare" ? (
+        <>
+          <p className="batch-ops-hint">{compareBlocked ?? t("batch.compareHelp")}</p>
+          <button
+            type="button"
+            className="stdbtn batch-ops-start"
+            disabled={compareBlocked !== null}
+            onClick={() => setComparing(true)}
+          >
+            {t("batch.startCompare")}
+          </button>
+          {comparing && <SelectionCompare ids={actions.ids} onClose={() => setComparing(false)} />}
+        </>
+      ) : (
+        <button type="button" className="stdbtn batch-ops-start" disabled={busy || !ready} onClick={() => void run()}>
+          {busy && <i className="fa fa-cog fa-spin" aria-hidden="true" />}
+          {t("batch.startTask")}
+        </button>
+      )}
       {status && <p className="batch-ops-note">{status}</p>}
+      {operation === "chains" && actions.chains && (
+        <VersionChainResults
+          summary={actions.chains}
+          onChange={(next) => actions.setChains((prev) => (prev ? { ...prev, results: next } : prev))}
+        />
+      )}
+    </div>
+  )
+}
+
+const AUTO_UPDATE_DEFAULT = { at: "00:00", every_hours: 24 }
+
+/** The chains job's listed archives: a warning for those it could not check, and for each archive
+ *  with a chain an automatic-update checkbox (the same setting as the overview's). */
+function VersionChainResults({
+  summary,
+  onChange,
+}: {
+  summary: VersionChainSummary
+  onChange: (results: VersionChainResult[]) => void
+}) {
+  const { t } = useTranslation()
+  const setAuto = useSetAutoUpdate()
+  const removeAuto = useDeleteAutoUpdate()
+  const [pending, setPending] = useState<string | null>(null)
+
+  async function toggle(row: VersionChainResult, on: boolean) {
+    setPending(row.id)
+    try {
+      if (on) await setAuto.mutateAsync({ id: row.id, ...AUTO_UPDATE_DEFAULT })
+      else await removeAuto.mutateAsync(row.id)
+      onChange(summary.results.map((r) => (r.id === row.id ? { ...r, auto_update: on } : r)))
+    } catch (err) {
+      toast({ text: String(err), icon: "error" })
+    } finally {
+      setPending(null)
+    }
+  }
+
+  function describe(row: VersionChainResult): string {
+    switch (row.status) {
+      case "filled":
+        return t("batch.chainFilled", { n: row.revisions ?? 0, added: row.added ?? 0 })
+      case "present":
+        return row.revisions ? t("batch.chainPresent", { n: row.revisions }) : t("batch.chainOnSite")
+      case "unsupported":
+        return t("batch.chainUnsupported")
+      case "missing":
+        return t("batch.chainMissing")
+      default:
+        return t("batch.chainError", { error: row.error ?? "" })
+    }
+  }
+
+  const unchecked = summary.unsupported + summary.error
+  const chained = summary.results.filter((r) => r.status === "filled" || r.status === "present")
+  return (
+    <div className="batch-chain-results">
+      {unchecked > 0 && (
+        <p className="batch-ops-note">
+          <i className="fa fa-triangle-exclamation" aria-hidden="true" />{" "}
+          {t("batch.chainsPartial", { unsupported: summary.unsupported, error: summary.error })}
+        </p>
+      )}
+      {chained.length > 0 && <p className="batch-ops-hint">{t("batch.chainsAutoUpdateHint")}</p>}
+      <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        {summary.results.map((row) => (
+          <li
+            key={row.id}
+            style={{ display: "flex", flexDirection: "column", gap: 2, padding: "6px 0", textAlign: "left" }}
+          >
+            <Link to={routes.reader(row.id)} style={{ wordBreak: "break-word" }}>
+              {row.title || row.id}
+            </Link>
+            <span style={{ opacity: 0.75 }}>{describe(row)}</span>
+            {(row.status === "filled" || row.status === "present") && (
+              <CheckboxField
+                checked={row.auto_update}
+                disabled={pending === row.id}
+                onCheckedChange={(on) => void toggle(row, on)}
+              >
+                {t("autoUpdate.toggle")}
+              </CheckboxField>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

@@ -7,19 +7,20 @@
 //! `plugins_dir`, without its `.ts` extension (`metadata/ehentai.ts` → `metadata/ehentai`) — see
 //! `lanrurugi_plugin::pool::is_safe_namespace` for why multi-component namespaces are safe here.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: plugin-pool")]
+
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::entities::is_system_tag;
 use lanrurugi_plugin::protocol::{
     DownloadRequest as PluginDownloadRequest, DownloadResult as PluginDownloadResult, PluginError,
     PluginInfo,
 };
 use lanrurugi_storage::id::ARCHIVE_ID_LEN;
-use lanrurugi_storage::keys::CONFIG_KEY;
+use lanrurugi_storage::plugin_settings::{PluginSettingsError, PluginSettingsRepository};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -72,8 +73,8 @@ fn plugin_method(kind: &str) -> &'static str {
 /// (`~/LANraragi/lib/LANraragi/Utils/Plugins.pm:106-167`), on the same `config` logical DB legacy
 /// itself uses (`Model/Config.pm::get_redis_config`) so a value configured through a legacy
 /// instance sharing this Redis is read correctly here with zero migration (Principle I).
-fn plugin_settings_key(namespace: &str) -> String {
-    format!("LRR_PLUGIN_{}", namespace.to_uppercase())
+fn settings_repo(state: &AppState) -> PluginSettingsRepository {
+    PluginSettingsRepository::new(state.redis.config.clone())
 }
 
 /// A plugin's persisted custom-parameter values, JSON-encoded as a single array under the
@@ -94,9 +95,9 @@ pub(crate) async fn set_plugin_customargs(
     namespace: &str,
     customargs: &[Value],
 ) -> Result<(), String> {
-    let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
     let encoded = serde_json::to_string(customargs).map_err(|e| e.to_string())?;
-    conn.hset::<_, _, _, ()>(plugin_settings_key(namespace), "customargs", encoded)
+    settings_repo(state)
+        .set_customargs(namespace, &encoded)
         .await
         .map_err(|e| e.to_string())
 }
@@ -120,13 +121,9 @@ pub(crate) async fn get_plugin_customargs(
         .iter()
         .map(|p| default_customarg(p.param_type.as_deref()))
         .collect();
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(raw) = settings_repo(state).customargs(namespace).await else {
         return args;
     };
-    let raw: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "customargs")
-        .await
-        .unwrap_or_default();
     if let Some(raw) = raw
         && let Ok(saved) = serde_json::from_str::<Vec<Value>>(&raw)
     {
@@ -214,12 +211,11 @@ fn coerce_customarg(param_type: Option<&str>, value: Value) -> Value {
 /// discovery order among themselves), so a newly installed plugin doesn't jump ahead of ones a
 /// user already arranged.
 async fn get_plugin_priority(state: &AppState, namespace: &str) -> Option<i64> {
-    let mut conn = state.redis.config.get().await.ok()?;
-    let raw: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "priority")
+    settings_repo(state)
+        .priority(namespace)
         .await
-        .unwrap_or_default();
-    raw?.parse().ok()
+        .ok()
+        .flatten()
 }
 
 /// Orders `namespaces` by the same (explicit `priority`, discovery-order fallback) rule
@@ -476,14 +472,10 @@ async fn get_plugin_settings(
 }
 
 async fn get_plugin_enabled(state: &AppState, namespace: &str) -> bool {
-    let Ok(mut conn) = state.redis.config.get().await else {
-        return false;
-    };
-    let value: Option<String> = conn
-        .hget(plugin_settings_key(namespace), "enabled")
+    settings_repo(state)
+        .enabled(namespace)
         .await
-        .unwrap_or_default();
-    value.as_deref() == Some("1")
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -501,8 +493,13 @@ async fn put_plugin_settings(
     Query(query): Query<PluginSettingsQuery>,
     axum::Json(body): axum::Json<PutPluginSettingsBody>,
 ) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
+    let customargs = match body
+        .customargs
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+    {
+        Ok(encoded) => encoded,
         Err(e) => {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -511,30 +508,10 @@ async fn put_plugin_settings(
             )
         }
     };
-    let key = plugin_settings_key(&query.namespace);
-    let mut fields: Vec<(&str, String)> = Vec::new();
-    if let Some(customargs) = &body.customargs {
-        let encoded = match serde_json::to_string(customargs) {
-            Ok(s) => s,
-            Err(e) => {
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "put_plugin_settings",
-                    e.to_string(),
-                )
-            }
-        };
-        fields.push(("customargs", encoded));
-    }
-    if let Some(enabled) = body.enabled {
-        fields.push(("enabled", if enabled { "1" } else { "0" }.to_string()));
-    }
-    if fields.is_empty() {
-        return axum::Json(json!({ "operation": "put_plugin_settings", "success": 1 }))
-            .into_response();
-    }
-    let result: Result<(), _> = conn.hset_multiple(&key, &fields).await;
-    match result {
+    match settings_repo(&state)
+        .put(&query.namespace, customargs.as_deref(), body.enabled)
+        .await
+    {
         Ok(()) => {
             axum::Json(json!({ "operation": "put_plugin_settings", "success": 1 })).into_response()
         }
@@ -571,16 +548,7 @@ async fn put_plugin_priority(
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     axum::Json(body): axum::Json<PutPluginPriorityBody>,
 ) -> Response {
-    let mut conn = match state.redis.config.get().await {
-        Ok(c) => c,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "put_plugin_priority",
-                e.to_string(),
-            )
-        }
-    };
+    let settings = settings_repo(&state);
     let mut skipped = Vec::new();
     for (index, namespace) in body.order.iter().enumerate() {
         let matches_type = state
@@ -593,9 +561,7 @@ async fn put_plugin_priority(
             skipped.push(namespace.clone());
             continue;
         }
-        let key = plugin_settings_key(namespace);
-        let result: Result<(), _> = conn.hset(&key, "priority", index.to_string()).await;
-        if let Err(e) = result {
+        if let Err(e) = settings.set_priority(namespace, index as i64).await {
             // A real attempted priority write (the namespace already passed the type check above)
             // that failed on the actual Redis write — worth recording.
             crate::activity::record_manual(
@@ -1435,8 +1401,11 @@ fn relevant_settings(fields: &std::collections::HashMap<String, String>) -> Valu
 /// The whole config hash, or `None` when Redis is unreachable — the callers below each turn that
 /// into their own "carry on without settings" answer, so the distinction has to survive this far.
 async fn read_config_fields(state: &AppState) -> Option<std::collections::HashMap<String, String>> {
-    let mut conn = state.redis.config.get().await.ok()?;
-    Some(conn.hgetall(CONFIG_KEY).await.unwrap_or_default())
+    match settings_repo(state).config().await {
+        Ok(fields) => Some(fields),
+        Err(PluginSettingsError::Pool(_)) => None,
+        Err(PluginSettingsError::Redis(_)) => Some(Default::default()),
+    }
 }
 
 /// Both `LRR_CONFIG` reads one metadata-plugin run needs, from a single round trip: the hash is the
@@ -1468,6 +1437,15 @@ impl PluginRunConfig {
 pub(crate) async fn get_computed_tagrules(state: &AppState) -> Option<String> {
     let fields = read_config_fields(state).await?;
     tag_rules_text(&fields)
+}
+
+/// The `tagrules` text whether or not `tagruleson` is set: the batch drawer's "apply tag rules"
+/// is an explicit request, which the switch (for plugins and ingest) does not govern.
+pub(crate) async fn configured_tagrules(state: &AppState) -> String {
+    read_config_fields(state)
+        .await
+        .and_then(|fields| fields.get("tagrules").cloned())
+        .unwrap_or_else(|| crate::settings::default_tagrules().to_string())
 }
 
 fn tag_rules_text(fields: &std::collections::HashMap<String, String>) -> Option<String> {
@@ -1617,9 +1595,8 @@ async fn script_tag_updates(state: &AppState, data: &Value) {
             continue;
         };
         let _ = state
-            .repos
-            .archives
-            .update(&lanrurugi_core::ids::ArchiveId(id.to_string()), |archive| {
+            .lifecycle
+            .update_archive(&lanrurugi_core::ids::ArchiveId(id.to_string()), |archive| {
                 archive.tags.set_from(tags);
             })
             .await;
@@ -1815,9 +1792,8 @@ pub async fn run_enabled_metadata_plugins_on_archive(
     // (`source:`/`date_added:`/`timestamp:`) nobody types, which are protected by namespace.
     if replace_auto {
         let stripped = state
-            .repos
-            .archives
-            .update_then(
+            .lifecycle
+            .update_archive(
                 &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
                 |archive| {
                     // A hand-typed tag is kept; plugin output goes, except the system namespaces,
@@ -1826,7 +1802,6 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                         .tags
                         .retain(|tag| tag.is_manual || is_system_tag(&tag.tag));
                 },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
             )
             .await;
         if let Err(e) = stripped {
@@ -1937,10 +1912,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             .filter(|s| !s.is_empty());
 
         // Merged onto the record as it is now (the plugin run took a while), under its lock.
+        let mut title_applied = false;
         let updated = state
-            .repos
-            .archives
-            .update_then(
+            .lifecycle
+            .update_archive(
                 &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
                 |archive| {
                     // `set_tags($id, $newtags, 1)`'s append+dedupe semantics (`Utils/Database.pm`):
@@ -1948,8 +1923,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                     if let Some(new_tags) = &new_tags {
                         archive.tags.merge_from(new_tags);
                     }
-                    if let Some(title) = new_title {
+                    // A title the user locked is theirs; tags and summary still update.
+                    if let Some(title) = new_title.filter(|_| !archive.title_locked) {
                         archive.title = title.to_string();
+                        title_applied = true;
                     }
                     if let Some(summary_text) = new_summary {
                         archive.summary = summary_text.to_string();
@@ -1965,7 +1942,6 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                         }
                     }
                 },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
             )
             .await;
         if updated.as_ref().is_ok_and(|a| a.is_some()) {
@@ -1973,7 +1949,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                 summary.added_tags +=
                     new_tags.split(',').filter(|t| !t.trim().is_empty()).count() as u32;
             }
-            if let Some(title) = new_title {
+            if let Some(title) = new_title.filter(|_| title_applied) {
                 summary.new_title = Some(title.to_string());
             }
         }
@@ -2272,12 +2248,7 @@ pub struct DownloadUrlParams {
 
 /// Wall-clock milliseconds, matching `created_at`/`metadata_preview_at` on the wire and the unit
 /// `lanrurugi_storage::download_queue` stamps its own `started_at`/`finished_at` in.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 /// The in-library revision the ones just catalogued supersede: per chain, the **newest** revision
 /// held besides them, and only when they are newer still. Older revisions coexisting with it (kept
@@ -3207,6 +3178,19 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 &lanrurugi_core::ids::ArchiveId(superseded.clone()),
                             )
                             .await;
+                            // Both files still exist only now: which pages the new revision
+                            // changed, for the overview's filter.
+                            let diff = match ids.first() {
+                                Some(new_id) => {
+                                    crate::revision_diff::compute(
+                                        &state_for_task,
+                                        &lanrurugi_core::ids::ArchiveId(superseded.clone()),
+                                        &lanrurugi_core::ids::ArchiveId(new_id.clone()),
+                                    )
+                                    .await
+                                }
+                                None => None,
+                            };
                             // The newer revision takes its tankoubon slots first: the delete
                             // below would otherwise drop the member (or a tank it alone was in).
                             if let Some(new_id) = ids.first() {
@@ -3252,6 +3236,12 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         replaced_by = ?ids,
                                         "removed archive superseded by a newer revision"
                                     );
+                                    crate::revision_diff::remove(&state_for_task, &superseded)
+                                        .await;
+                                    if let (Some(diff), Some(new_id)) = (&diff, ids.first()) {
+                                        crate::revision_diff::save(&state_for_task, new_id, diff)
+                                            .await;
+                                    }
                                     if let Some(new_revision) = &new_revision {
                                         crate::deletions::note_replacement(
                                             &state_for_task,
@@ -3288,9 +3278,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
                             if let Err(e) = state_for_task
-                                .repos
-                                .archives
-                                .update(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
+                                .lifecycle.update_archive(&lanrurugi_core::ids::ArchiveId(new_id.clone()), |a| {
                                     a.replaced_at = Some(now)
                                 })
                                 .await
@@ -3982,11 +3970,9 @@ pub(crate) async fn resolve_queue_overwrite_on_duplicate(
     ) {
         return value;
     }
-    let Ok(mut conn) = state.redis.config.get().await else {
+    let Ok(fields) = settings_repo(state).config().await else {
         return false;
     };
-    let fields: std::collections::HashMap<String, String> =
-        conn.hgetall(CONFIG_KEY).await.unwrap_or_default();
     fields.get("replacedupe").map(|v| v != "0").unwrap_or(false)
 }
 
@@ -4204,9 +4190,8 @@ pub(crate) async fn ensure_metadata_cached(
 /// already present, leaves existing ones untouched. Updates the archive record + search index.
 pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, metadata_tags: &str) {
     let updated = state
-        .repos
-        .archives
-        .update_then(
+        .lifecycle
+        .update_archive(
             &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
             |archive| {
                 // `seen` starts from the archive's own tags and then absorbs each accepted input
@@ -4225,8 +4210,6 @@ pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, meta
                     archive.tags.merge_from(tag);
                 }
             },
-            // Re-indexed under the lock, so the new tags are searchable immediately and in order.
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
         .await;
     if let Err(e) = updated {
@@ -4761,31 +4744,23 @@ pub(crate) async fn move_into_category(
     operation: &str,
     allow_overwrite: bool,
 ) -> Result<String, Response> {
-    let final_dir = staging_dir.join(kind);
-    if let Err(e) = tokio::fs::create_dir_all(&final_dir).await {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            operation,
-            e.to_string(),
-        ));
-    }
-    let final_path = final_dir.join(file_name);
-    if final_path.exists() && !allow_overwrite {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::CONFLICT,
-            operation,
-            format!("A {kind} plugin named {file_name:?} is already installed."),
-        ));
-    }
-    if let Err(e) = tokio::fs::rename(staged_path, &final_path).await {
-        let _ = tokio::fs::remove_file(staged_path).await;
-        return Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            operation,
-            e.to_string(),
-        ));
+    use lanrurugi_plugin::install::{place, InstallError};
+    match place(staging_dir, staged_path, file_name, kind, allow_overwrite).await {
+        Ok(_) => {}
+        Err(InstallError::Exists) => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                operation,
+                format!("A {kind} plugin named {file_name:?} is already installed."),
+            ))
+        }
+        Err(InstallError::Io(e)) => {
+            return Err(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                operation,
+                e.to_string(),
+            ))
+        }
     }
 
     Ok(format!(
@@ -4834,54 +4809,50 @@ async fn upload_plugin(
     let staged_namespace = format!("{CUSTOM_PLUGIN_DIR}/{}", file_name.trim_end_matches(".ts"));
 
     let staging_dir = state.plugins_dir.join(CUSTOM_PLUGIN_DIR);
-    if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "upload_plugin",
-            e.to_string(),
-        );
-    }
-    let staged_path = staging_dir.join(&file_name);
-    if staged_path.exists() {
-        return error(
-            StatusCode::CONFLICT,
-            "upload_plugin",
-            format!("A plugin named {file_name:?} is already installed."),
-        );
-    }
-    if let Err(e) = tokio::fs::write(&staged_path, &bytes).await {
-        // A real attempted plugin-file upload (past the name-conflict check, a real file really
-        // submitted) that failed on the actual disk write — worth recording, unlike the
-        // pre-execution "no file provided"/"not a .ts file" rejections above.
-        crate::activity::record_manual(
-            &state,
-            auth.as_ref().map(|e| &e.0),
-            lanrurugi_storage::activity::action_types::PLUGIN_UPLOAD,
-            lanrurugi_storage::activity::ActivityTarget {
-                id: Some(staged_namespace.clone()),
-                label: Some(file_name.clone()),
-                kind: Some("plugin".to_string()),
-            },
-            lanrurugi_storage::activity::Outcome::Failure {
-                reason: e.to_string(),
-            },
-            None,
-            None,
-        )
-        .await;
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "upload_plugin",
-            e.to_string(),
-        );
-    }
+    let staged_path =
+        match lanrurugi_plugin::install::stage(&staging_dir, &file_name, &bytes, true).await {
+            Ok(path) => path,
+            Err(lanrurugi_plugin::install::InstallError::Exists) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    "upload_plugin",
+                    format!("A plugin named {file_name:?} is already installed."),
+                )
+            }
+            Err(lanrurugi_plugin::install::InstallError::Io(e)) => {
+                // A real attempted plugin-file upload (a real file really submitted) that failed
+                // on the disk write — worth recording, unlike the "no file provided"/"not a .ts
+                // file" rejections above.
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    lanrurugi_storage::activity::action_types::PLUGIN_UPLOAD,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(staged_namespace.clone()),
+                        label: Some(file_name.clone()),
+                        kind: Some("plugin".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Failure {
+                        reason: e.to_string(),
+                    },
+                    None,
+                    None,
+                )
+                .await;
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "upload_plugin",
+                    e.to_string(),
+                );
+            }
+        };
 
     // Ask the plugin itself what it is — never trust a client-supplied category (constitution
     // Principle IV: only the sandboxed plugin's own declared metadata is authoritative here).
     let info = match state.plugins.plugin_info(&staged_namespace).await {
         Ok(info) => info,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&staged_path).await;
+            lanrurugi_plugin::install::discard(&staged_path).await;
             return error(
                 StatusCode::BAD_REQUEST,
                 "upload_plugin",
@@ -4893,7 +4864,7 @@ async fn upload_plugin(
     };
 
     if !PLUGIN_CATEGORIES.contains(&info.kind.as_str()) {
-        let _ = tokio::fs::remove_file(&staged_path).await;
+        lanrurugi_plugin::install::discard(&staged_path).await;
         return error(
             StatusCode::BAD_REQUEST,
             "upload_plugin",
@@ -4994,7 +4965,9 @@ pub(crate) mod login_cache_tests {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use deadpool_redis::redis::AsyncCommands;
     use lanrurugi_plugin::protocol::PluginParameter;
+    use lanrurugi_storage::keys::CONFIG_KEY;
     use lanrurugi_storage::plugin_options::DomainRuleOverride;
 
     #[test]
@@ -5295,6 +5268,10 @@ pub(crate) mod tests {
         let repos = crate::Repositories::new(&redis);
         Some(AppState {
             restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),

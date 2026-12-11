@@ -4,10 +4,12 @@ members = [
     "crates/lanrurugi-core",
     "crates/lanrurugi-storage",
     "crates/lanrurugi-scanner",
+    "crates/lanrurugi-anchoring",
     "crates/lanrurugi-plugin",
     "crates/lanrurugi-api",
     "crates/lanrurugi-api-docgen",
     "crates/lanrurugi-search",
+    "crates/lanrurugi-library",
     "crates/lanrurugi-equivalence",
     "crates/lanrurugi-backup",
     "crates/lanrurugi-server",
@@ -32,15 +34,17 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-if-addrs = "0.15"
+if-addrs = "0.16"
 lanrurugi-core = { path = "crates/lanrurugi-core" }
 lanrurugi-storage = { path = "crates/lanrurugi-storage" }
 lanrurugi-scanner = { path = "crates/lanrurugi-scanner" }
+lanrurugi-anchoring = { path = "crates/lanrurugi-anchoring" }
+lanrurugi-library = { path = "crates/lanrurugi-library" }
 lanrurugi-plugin = { path = "crates/lanrurugi-plugin" }
 lanrurugi-api = { path = "crates/lanrurugi-api" }
 lanrurugi-search = { path = "crates/lanrurugi-search" }
@@ -193,11 +197,10 @@ unicode-normalization = "0.1"
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 wana_kana = "5.0"
 ferrous-opencc = { version = "0.4", default-features = false, features = ["t2s-conversion", "japanese-conversion"] }
-# `chrono` + `chrono-tz`: only used for `date_added` date-range search/display math (converting a
-# Unix timestamp to a `yyyy-mm-dd` in an arbitrary IANA timezone, including DST) — `std::time`
-# can't do that on its own. `chrono-tz` carries its own bundled tzdata (no system `tzdata` dep).
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10"
+# Dates, times and time zones (`lanrurugi_core::clock` is the one way to read "now"). The tz database is compiled in: the runtime image has no
+# /usr/share/zoneinfo, and native packages should behave the same as it.
+jiff = { version = "=1.1.0", features = ["tzdb-bundle-always"] }
+rust_xlsxwriter = "=0.105.0"
 sysinfo = "0.40"
 # `011-api-docs-site`: `syn` parses Rust source (never runs it) to recover the route table, since
 # axum's `Router` exposes no way to enumerate what was registered; `serde-saphyr` reads the vendored
@@ -207,7 +210,7 @@ syn = { version = "3.0", features = ["full", "visit"] }
 # `span-locations` is what makes `syn`'s spans carry line numbers — the route scanner's error
 # messages ("this route is not a string literal") are useless without them.
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
-serde-saphyr = "2.0"
+serde-saphyr = "3.0"
 # Sharing (specs/017-archive-sharing). Versions are the latest stable releases checked on crates.io
 # on 2026-10-24. iroh's own `ed25519-dalek` 3 and `blake3` 1.8 are reused so keys and hashes are one
 # type across the transport and the protocol crate.

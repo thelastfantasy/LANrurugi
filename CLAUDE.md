@@ -63,8 +63,8 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   descriptor cache keyed by `mtime`+`size`+`ctime`+`inode` (so a `cp -p`-style replacement still
   invalidates it; the 10-minute TTL is only a backstop), single-flight plus an automatic cap on
   transient declaration processes (`worker_limit()` in `crates/lanrurugi-plugin/src/pool.rs` —
-  cores/2 clamped to 2–8; persistent per-plugin workers are deliberately never evicted, and they
-  have no idle timeout either), one lock **per plugin namespace** rather than one
+  cores/2 clamped to 2–8; persistent per-plugin workers are never evicted for count, but one
+  unused for 15 minutes is stopped — `IDLE_WORKER_TIMEOUT`, checked once a minute), one lock **per plugin namespace** rather than one
   for the whole worker table (so a plugin waiting on its site cannot delay another plugin's calls, while
   one namespace still answers one call at a time from one process), skipping the metadata plugin whose
   answer the queue row already carries, a `download_url` transaction with one span per phase, and the
@@ -143,6 +143,25 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   (`LANRURUGI_PAGE_ANCHORS_034`). Pages 7–12 bits apart also match when mutually nearest by a 5-bit lead
   (`alignment::distinct_matches`). It also fixed 031's `Picture::decode`, which read every still hash whose
   hex began with `a` (1 page in 16) as a broken animation. See its `tasks.md`.
+
+- **Code implemented, user verification outstanding**: `035-archive-details-stats` (issue #362 + #385;
+  36/36). Each archive records its `origin` at ingest (`lanrurugi_core::origin`; `IngestOptions.origin`,
+  else a task-local set by upload / share import / the download's queue row, else `scan`), backfilled
+  once for older archives (`LANRURUGI_ORIGIN_BACKFILL_035`). Reading statistics come only through
+  `POST /archives/{id}/read-events` (session / token / guest, never touching progress) into
+  `LANRURUGI_READSTAT:<id>[:<date>]` (`lanrurugi_storage::read_stats`, Lua write, 50-guest cap,
+  `guest_read_stats` off by default). `crates/lanrurugi-api/src/read_stats.rs` serves the
+  「统计信息」 modal (file facts + reading), tankoubon, batch, related and CSV/XLSX export. See its
+  `tasks.md` Implementation Record for what was verified.
+
+- **Code implemented, NAS verification outstanding**: `036-resource-access-discipline`
+  (53/54; constitution 2.1.0 Principle VIII; only the NAS check after release is open). External resources only through their owning modules,
+  enforced by clippy `disallowed-methods` plus `scripts/resource-access/ratchet.py` (`mise run clippy`;
+  per-file baseline that only shrinks, `mise run resource-baseline`). Archives and Tankoubons change only
+  through `lanrurugi-library` (`state.lifecycle`), which rewrites derived data from the whole record;
+  `LRR_TANKGROUPED` is gone (grouped rows are computed from the Tankoubons, `lanrurugi_search::grouping`),
+  retired at start-up by `upgrade_036` (backup + report of previously hidden archives); `Library::reconcile`
+  checks every derived set after the start-up scan and daily. See its `tasks.md` Implementation Record.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
@@ -345,6 +364,12 @@ actually been run and the values shown to agree — not assumed, not eyeballed f
   `create_or_replace` is for new records and deliberate whole replacements only (constitution
   Principle III, #302). Writes/moves into library directories go through `fsutil::in_dir` (a
   concurrent prune can remove a bucket directory); the file also has a race-hunting checklist.
+- `docs/dev/resource-access.md` — constitution Principle VIII: Redis, library/cache files,
+  subprocesses, outbound HTTP, the plugin pool and Redis key names are reached only through their
+  owning modules. `mise run clippy` counts violations against `scripts/resource-access/baseline.toml`
+  (only shrinks; `mise run resource-baseline` after fixing some).
+- `docs/dev/library-lifecycle.md` — archives and Tankoubons change only through `state.lifecycle`
+  (`lanrurugi-library`), which rewrites derived data from the whole record and checks it at start-up.
 - `docs/dev/release.md` — the release order (Dependabot, version bump, `dev` → `main`, tag,
   post-release checks).
 - `docs/dev/labels.md` — every issue and PR gets one `type:` label and at least one `area:` label;

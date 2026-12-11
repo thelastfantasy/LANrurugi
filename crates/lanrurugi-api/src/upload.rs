@@ -133,10 +133,7 @@ fn session_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// Same extension-carrying naming as [`staging_path_for`], with the session id in place of a random
@@ -219,11 +216,10 @@ async fn drop_session(state: &AppState, id: &str) {
     .await;
 }
 
-/// Reclaims sessions nobody has touched for [`SESSION_TTL_SECS`]. Run on the session endpoints
-/// themselves rather than from a scheduler: this is the only feature touching these files, the
-/// directory holds at most a handful of them, and a sweep on the operations that *create* the
-/// garbage cannot drift out of sync with them.
-async fn sweep_expired_sessions(state: &AppState) {
+/// Reclaims sessions nobody has touched for [`SESSION_TTL_SECS`]. Run when a session is created and
+/// on an hourly timer: the first alone left an abandoned partial on disk for as long as nobody
+/// uploaded again.
+pub async fn sweep_expired_sessions(state: &AppState) {
     let Ok(mut entries) = tokio::fs::read_dir(&state.library.temp_dir).await else {
         return;
     };
@@ -923,7 +919,25 @@ async fn finalize_staged_upload(
     // path has that the download/scanner sources don't.
     // Stays hidden until the second plugin pass below (spec 025, D7). The guard is taken before
     // the next `.await`, so a cancelled request still publishes it.
-    let ingested = ingest_uploaded_file(state, &downloaded, false).await;
+    let origin = crate::origin::from_queue_item(state, &queue_item, 0).await;
+    let ingested = match crate::origin::scoped(
+        origin,
+        ingest_uploaded_file(state, &downloaded, false),
+    )
+    .await
+    {
+        // The ingest hands back an existing record as success because a download racing the file
+        // watcher can land there; an upload is staged outside the library, so it only means these
+        // exact bytes are already catalogued — a duplicate, and the uploader's title, tags and a
+        // fresh plugin run must not land on that record.
+        Ok(existing) if !existing.is_new => Err(
+            crate::download_manager::ingest::IngestDownloadError::Duplicate {
+                existing_id: existing.archive_id,
+                reason: lanrurugi_scanner::pipeline::DuplicateReason::ContentHash,
+            },
+        ),
+        other => other,
+    };
     let pending = ingested
         .as_ref()
         .ok()
@@ -949,9 +963,8 @@ async fn finalize_staged_upload(
                 // The ingest already indexed the record; what the uploader typed has to reach the
                 // search index too, or it is not searchable until a rebuild.
                 let _ = state
-                    .repos
-                    .archives
-                    .update_then(
+                    .lifecycle
+                    .update_archive(
                         &lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone()),
                         |archive| {
                             if let Some(t) = title {
@@ -977,7 +990,6 @@ async fn finalize_staged_upload(
                                 }
                             }
                         },
-                        |old, new| crate::archives::reindex_title_and_tags(state, old, new),
                     )
                     .await;
             }

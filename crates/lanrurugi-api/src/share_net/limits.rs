@@ -1,7 +1,5 @@
 //! Sharing-side upload caps: the engine-side half, parameterised by a settings view and a zone.
 
-use chrono_tz::Tz;
-
 use lanrurugi_share::settings::ShareSettings;
 
 use crate::AppState;
@@ -9,10 +7,10 @@ use crate::AppState;
 /// The current mode and caps, read from storage.
 pub async fn current(state: &AppState) -> (ModeStatus, Caps, Caps) {
     let settings = crate::share_settings::load(state).await;
-    current_with(&settings, timezone(state).await)
+    current_with(&settings, &timezone(state).await)
 }
 
-pub fn current_with(settings: &ShareSettings, tz: Tz) -> (ModeStatus, Caps, Caps) {
+pub fn current_with(settings: &ShareSettings, tz: &jiff::tz::TimeZone) -> (ModeStatus, Caps, Caps) {
     lanrurugi_share::limits::current(settings, tz)
 }
 
@@ -25,15 +23,6 @@ pub async fn admit(state: &AppState, group: Group, peer: &str) -> Result<Caps, H
 pub use lanrurugi_share::limits::*;
 
 /// The configured zone, or UTC when unset/unreadable.
-pub async fn timezone(state: &AppState) -> Tz {
-    use deadpool_redis::redis::AsyncCommands;
-    let name: Option<String> = match state.redis.config.get().await {
-        Ok(mut conn) => conn
-            .hget(lanrurugi_storage::keys::CONFIG_KEY, "timezone")
-            .await
-            .ok()
-            .flatten(),
-        Err(_) => None,
-    };
-    name.and_then(|n| n.parse().ok()).unwrap_or(chrono_tz::UTC)
+pub async fn timezone(state: &AppState) -> jiff::tz::TimeZone {
+    crate::settings::read_timezone(state).await
 }

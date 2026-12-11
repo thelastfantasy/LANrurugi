@@ -64,6 +64,10 @@ async fn test_app() -> Option<(axum::Router, RedisDbs)> {
     );
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -246,16 +250,13 @@ const ARCHIVE_METADATA_REQUIRED_FIELDS: &[&str] = &[
 ];
 
 /// Additive raw-archive search (`GET /search/archives`) regression coverage: an archive that
-/// has been folded into a Tankoubon is removed from `LRR_TANKGROUPED`, so the existing grouped
+/// has been folded into a Tankoubon is not a row of the grouped search, so the existing grouped
 /// `/search/ids` endpoint correctly returns no standalone result for it. That is the wrong answer
 /// when a caller is checking whether the archive itself is in the library, so the new endpoint
 /// must force `groupby_tanks=false` (and ignore `tankonly`) and return the underlying archive
 /// record instead of making the member invisible.
 #[tokio::test]
 async fn ungrouped_search_finds_archives_folded_into_tankoubons() {
-    use deadpool_redis::redis::AsyncCommands;
-    use lanrurugi_search::keys::TANKGROUPED_KEY;
-
     let Some((app, redis)) = test_app().await else {
         eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
         return;
@@ -285,9 +286,12 @@ async fn ungrouped_search_finds_archives_folded_into_tankoubons() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     })
     .await
     .unwrap();
@@ -333,11 +337,6 @@ async fn ungrouped_search_finds_archives_folded_into_tankoubons() {
         })
         .await
         .unwrap();
-
-    // What a real Tankoubon membership change does (`indexer::sync_tank_membership`'s `joined`
-    // half): a member archive no longer appears in the grouped search candidate set.
-    let mut sconn = redis.search.get().await.unwrap();
-    let _: () = sconn.srem(TANKGROUPED_KEY, &id).await.unwrap();
 
     let (status, grouped) = get_json(
         &app,
@@ -432,9 +431,12 @@ async fn bookmark_search_operators_see_bookmarks_where_the_router_stores_them() 
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     })
     .await
     .unwrap();
@@ -552,12 +554,12 @@ fn encode_filter(filter: &str) -> String {
 async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
     // Serialized with the other tests that create and delete Tankoubons in this shared scratch
     // Redis (`subfolders_to_categories_...`/`subfolders_to_tankoubons_...` take this same lock):
-    // `LRR_TANKGROUPED` is global mutable state and this matrix asserts on tank membership.
+    // the set of Tankoubons is global state and this matrix asserts on tank membership.
     let _serial = GLOBAL_LISTING_LOCK.lock().await;
     use deadpool_redis::redis::AsyncCommands;
     use lanrurugi_core::entities::{Archive, Category, Grouping};
     use lanrurugi_core::ids::{ArchiveId, CategoryId, TankId};
-    use lanrurugi_search::keys::{NEW_KEY, TANKGROUPED_KEY};
+    use lanrurugi_search::keys::NEW_KEY;
 
     let Some((app, redis)) = test_app().await else {
         eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
@@ -588,10 +590,10 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
     const C: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
     const D: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
     const E: &str = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5";
-    /// The one fixture folded into a Tankoubon: `in:tank` is *defined* as "absent from
-    /// `LRR_TANKGROUPED`", and with `groupby_tanks=true` that same set is the search's own candidate
-    /// scope — so this state has to live on a dedicated archive, or it would hide that archive from
-    /// every other case in the matrix.
+    /// The one fixture folded into a Tankoubon: `in:tank` is *defined* as "some Tankoubon lists
+    /// it", and with `groupby_tanks=true` such an archive is not a row of its own — so this state
+    /// has to live on a dedicated archive, or it would hide that archive from every other case in
+    /// the matrix.
     const F: &str = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6";
     // `TANK_` + exactly 10 characters: legacy's own glossary glob, which both the grouping
     // repository and the search side enumerate tanks with.
@@ -685,9 +687,12 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: *has_patch,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         })
         .await
         .unwrap();
@@ -714,9 +719,7 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
     // Two traps here, both legacy's own id shapes: the tank id must match
     // `TANK_??????????` (the glob both `GroupingRepository::list_all` and the search side's own
     // tank enumeration use — a `TANK_zzsynmatrix1` fixture is simply invisible to them), and it is
-    // built through the repository plus `indexer::add_tank_to_index` rather than through
-    // `PUT /api/tankoubons/{id}/{archive}`, because that endpoint re-syncs Tankoubon membership
-    // globally and would undo the hand-written `srem` another test in this binary relies on.
+    // built through the repository rather than `PUT /api/tankoubons/{id}/{archive}`.
     groupings
         .create_or_replace(&Grouping {
             tankid: TankId(tank.clone()),
@@ -735,12 +738,9 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
         })
         .await
         .unwrap();
-    lanrurugi_search::indexer::add_tank_to_index(&redis.search, &tank)
-        .await
-        .unwrap();
     // Without its own title-index entry a tank stays invisible to the *ordered* result page even
-    // though `LRR_TANKGROUPED` lists it as a candidate — `tankoubons.rs`'s own create path says so
-    // in as many words, and this fixture reproduced it by omitting exactly this call.
+    // though it is a grouped row — `tankoubons.rs`'s own create path says so in as many words, and
+    // this fixture reproduced it by omitting exactly this call.
     lanrurugi_search::indexer::update_title_index(
         &redis.search,
         &eq,
@@ -750,10 +750,6 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
     )
     .await
     .unwrap();
-    // What joining a Tankoubon does to a member: it leaves the standalone set, which is exactly
-    // what `in:tank` reads.
-    let _: () = sconn.srem(TANKGROUPED_KEY, F).await.unwrap();
-
     // Static category (a only) and a dynamic one whose predicate matches a and b — `has:category`
     // must see the first and not the second, `category:` must see both.
     // `CategoryRepository::list_all` scans legacy's own `SET_??????????` glob, so a fixture id of
@@ -1015,8 +1011,8 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
             }
         }
     }
-    // `in:tank` needs the *raw* scope: with `groupby_tanks=true` the candidate set is
-    // `LRR_TANKGROUPED` itself, so a folded archive is absent by construction and the operator
+    // `in:tank` needs the *raw* scope: with `groupby_tanks=true` the candidates are the grouped
+    // rows, so a folded archive is absent by construction and the operator
     // could only ever answer "nothing". Asserted from both sides — f is folded in, b is not.
     let raw_folded = ids_for_with(format!("{run} in:tank"), false).await;
     if !raw_folded.iter().any(|id| id == F) {
@@ -1095,9 +1091,6 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
             .unwrap();
         repo.delete(&ArchiveId(id.to_string())).await.unwrap();
     }
-    lanrurugi_search::indexer::remove_tank_from_index(&redis.search, &tank)
-        .await
-        .unwrap();
     groupings.delete(&TankId(tank.clone())).await.unwrap();
     categories.delete(&static_cat).await.unwrap();
     categories.delete(&dynamic_cat).await.unwrap();
@@ -1135,9 +1128,12 @@ async fn get_archives_matches_recorded_archive_metadata_shape() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     })
     .await
     .unwrap();
@@ -1248,9 +1244,12 @@ async fn delete_archive_matches_recorded_response_shape() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     })
     .await
     .unwrap();
@@ -1330,6 +1329,10 @@ async fn static_frontend_is_served_with_spa_fallback() {
     );
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -1509,6 +1512,10 @@ async fn docs_dir_is_served_under_docs_and_not_shadowed_by_the_spa_fallback() {
     );
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -1790,15 +1797,22 @@ async fn subfolders_to_categories_creates_a_category_visible_in_list_all() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         })
         .await
         .unwrap();
 
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -2008,9 +2022,12 @@ async fn subfolders_to_tankoubons_creates_tankoubons_visible_in_list_all() {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
+                origin: None,
             })
             .await
             .unwrap();
@@ -2018,6 +2035,10 @@ async fn subfolders_to_tankoubons_creates_tankoubons_visible_in_list_all() {
 
     let state = AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -2259,9 +2280,12 @@ async fn seed_real_archive(redis: &RedisDbs, dir: &std::path::Path, id: &str) ->
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     };
     lanrurugi_storage::repository::ArchiveRepository::new(redis.archive.clone())
         .create_or_replace(&archive)
@@ -2607,15 +2631,12 @@ async fn recycling_a_tankoubon_keeps_it_as_one_restorable_entry() {
 
 /// `POST /archives/lookup` — the batch counterpart of `GET /search?filter=source:<url>`.
 ///
-/// What matters is that it answers at the *archive* level: a member archive removed from
-/// `LRR_TANKGROUPED` (folded into a Tankoubon) is hidden from grouped search, but the tag index
+/// What matters is that it answers at the *archive* level: a member archive folded into a
+/// Tankoubon is hidden from grouped search, but the tag index
 /// still has it, and that is exactly the answer a "is this gallery already here?" client needs.
 /// Also pins the spellings a client may send (scheme, trailing slash) and the miss shape.
 #[tokio::test]
 async fn source_lookup_answers_at_the_archive_level_for_a_batch() {
-    use deadpool_redis::redis::AsyncCommands;
-    use lanrurugi_search::keys::TANKGROUPED_KEY;
-
     let Some((app, redis)) = test_app().await else {
         eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
         return;
@@ -2647,9 +2668,12 @@ async fn source_lookup_answers_at_the_archive_level_for_a_batch() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     })
     .await
     .unwrap();
@@ -2662,10 +2686,26 @@ async fn source_lookup_answers_at_the_archive_level_for_a_batch() {
 
     // Fold it into a Tankoubon: grouped search no longer lists the archive itself. The lookup reads
     // the tag index instead, so this must not change its answer.
-    {
-        let mut conn = redis.search.get().await.unwrap();
-        let _: () = conn.srem(TANKGROUPED_KEY, &id).await.unwrap();
-    }
+    let tank = lanrurugi_core::ids::TankId("TANK_9170000002".to_string());
+    let groupings = lanrurugi_storage::repository::GroupingRepository::new(redis.archive.clone());
+    groupings
+        .create_or_replace(&lanrurugi_core::entities::Grouping {
+            tankid: tank.clone(),
+            name: "Batch Lookup Fixture Tank".to_string(),
+            summary: String::new(),
+            tags: String::new(),
+            progress: 0,
+            lastreadtime: None,
+            archives: vec![lanrurugi_core::ids::ArchiveId(id.clone())],
+            thumbnail_manual: false,
+            thumbnail_source_archive: None,
+            thumbnail_source_page: None,
+            chapter_names: Default::default(),
+            created_at: None,
+            updated_at: None,
+        })
+        .await
+        .unwrap();
 
     let (status, body) = json_call(
         &app,
@@ -2712,6 +2752,7 @@ async fn source_lookup_answers_at_the_archive_level_for_a_batch() {
     .await;
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 
+    groupings.delete(&tank).await.unwrap();
     let repo = lanrurugi_storage::repository::ArchiveRepository::new(redis.archive.clone());
     repo.delete(&lanrurugi_core::ids::ArchiveId(id.clone()))
         .await

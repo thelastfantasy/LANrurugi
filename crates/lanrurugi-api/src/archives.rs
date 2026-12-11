@@ -88,9 +88,9 @@ pub(crate) fn effective_isnew(a: &lanrurugi_core::entities::Archive, mode: &str)
     }
     match mode {
         "until_opened" => true,
-        "until_finished" => a.lastreadpage < a.pagecount,
+        "until_finished" => a.furthest() < a.pagecount,
         _ => {
-            if a.pagecount > 0 && a.lastreadpage >= a.pagecount {
+            if a.pagecount > 0 && a.furthest() >= a.pagecount {
                 return false;
             }
             let Some(days) = mode.strip_suffix('d').and_then(|d| d.parse::<u64>().ok()) else {
@@ -163,6 +163,9 @@ pub struct ArchiveMetadataJson {
     pub isnew: bool,
     pub extension: String,
     pub progress: u32,
+    /// The furthest page ever reached (`Archive::furthest`): what the card's progress bar and the
+    /// "mark as unread / read" choice go by, while `progress` is where reading resumes.
+    pub furthest_page: u32,
     pub pagecount: u32,
     pub lastreadtime: u64,
     pub size: u64,
@@ -189,6 +192,7 @@ impl From<&Archive> for ArchiveMetadataJson {
             isnew: a.isnew,
             extension: a.extension(),
             progress: a.lastreadpage,
+            furthest_page: a.furthest(),
             pagecount: a.pagecount,
             lastreadtime: a.lastreadtime,
             size: a.arcsize,
@@ -215,6 +219,7 @@ impl From<Archive> for ArchiveMetadataJson {
             extension: a.extension(),
             isnew: a.isnew,
             progress: a.lastreadpage,
+            furthest_page: a.furthest(),
             pagecount: a.pagecount,
             lastreadtime: a.lastreadtime,
             size: a.arcsize,
@@ -282,7 +287,12 @@ pub fn router() -> Router<AppState> {
             "/archives/{id}/isnew",
             put(set_new_flag).delete(clear_new_flag),
         )
+        .route(
+            "/archives/{id}/title-lock",
+            put(lock_title).delete(unlock_title),
+        )
         .route("/archives/{id}/progress/{page}", put(update_progress))
+        .route("/archives/{id}/read-state", put(set_read_state))
         .route("/regen_thumbs", axum::routing::post(regen_thumbs))
 }
 
@@ -563,8 +573,9 @@ pub(crate) async fn purge_one_archive(
         crate::deletions::journal_put_best_effort(state, &archive, options.journal_source).await;
     let journaled = matches!(journal, crate::deletions::JournalWrite::Recorded);
     let journal_failed = matches!(journal, crate::deletions::JournalWrite::Failed);
-    match state.repos.archives.delete(id).await {
-        Ok(()) => {
+    // The library takes the record out of every derived set along with it.
+    match state.lifecycle.delete_archive(id).await {
+        Ok(_) => {
             // The only success-path log line this handler had before this was added — every other
             // outcome below is a best-effort cleanup failure (`warn!`) or silently discarded
             // (`let _ =`), so a normal, successful delete previously produced zero tracing output
@@ -599,32 +610,6 @@ pub(crate) async fn purge_one_archive(
                     Some(json!({ "file": archive.file })),
                 )
                 .await;
-            }
-            // Best-effort, matching every other indexer call site in this file (`update_title_index`/
-            // `update_tag_indexes` above) — a search-index cleanup failure shouldn't undo an already
-            // committed archive deletion, just leave a ghost id behind (logged) for a future rescan
-            // to eventually reconcile.
-            if let Err(e) = lanrurugi_search::indexer::remove_archive_index(
-                &state.redis.search,
-                &state.equivalence,
-                id,
-                &archive.title,
-                &archive.tags.as_string(),
-            )
-            .await
-            {
-                tracing::warn!(%id, error = %e, "failed to remove deleted archive from search index");
-            }
-            if !archive.summary.is_empty()
-                && let Err(e) = lanrurugi_search::indexer::remove_summary_index(
-                    &state.redis.search,
-                    &state.equivalence,
-                    id,
-                    &archive.summary,
-                )
-                .await
-            {
-                tracing::warn!(%id, error = %e, "failed to remove deleted archive summary search index");
             }
             if let Err(e) = state.recommend_cache.delete_for(id.as_str()).await {
                 tracing::warn!(%id, error = %e, "failed to remove deleted archive from recommendation cache");
@@ -1037,21 +1022,6 @@ async fn get_archive_tankoubons(
     }
 }
 
-/// Reserved chapter/ToC identifiers the frontend's quick-add presets and 0-9 keyboard shortcut
-/// send as `title` instead of localized display text (`c1`-`c20` for "Chapter N", `toc` for
-/// "Table of Contents") — kept in sync with the frontend's own `RESERVED_TOC_IDENTIFIERS`
-/// (`apps/frontend/src/lib/tocValidation.ts`). 20 chapters covers real doujin/manga volume counts
-/// comfortably (the frontend's own quick-add `<select>` offers the same range).
-fn is_reserved_toc_identifier(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower == "toc"
-        || (2..=3).contains(&lower.len())
-            && lower.starts_with('c')
-            && lower[1..]
-                .parse::<u8>()
-                .is_ok_and(|n| (1..=20).contains(&n))
-}
-
 #[derive(Debug, Deserialize)]
 pub struct TocParams {
     page: u32,
@@ -1061,6 +1031,7 @@ pub struct TocParams {
 async fn add_toc_entry(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<TocParams>,
 ) -> Response {
     if id.0.starts_with("TANK_") {
@@ -1074,33 +1045,92 @@ async fn add_toc_entry(
         return error(StatusCode::BAD_REQUEST, "update_toc", "title is required.");
     };
     let page = params.page;
+    // Snapshot what the write is about to change before touching the record: the activity entry
+    // must name the marker and the page it came from, and a unique code moving pages is one
+    // update, not a remove plus an add (see `ARCHIVE_TOC_UPDATE`).
+    let before_archive = state.repos.archives.get(&id).await.ok().flatten();
+    let label = before_archive.as_ref().map(|a| a.title.clone());
+    let replaced_at_page = before_archive
+        .as_ref()
+        .and_then(|a| a.toc.iter().find(|t| t.page == page))
+        .map(|t| t.name.clone());
+    let moved_from = if lanrurugi_core::toc_codes::is_unique(&title) {
+        before_archive
+            .as_ref()
+            .and_then(|a| a.toc.iter().find(|t| t.name == title))
+            .map(|t| t.page)
+    } else {
+        None
+    };
+
     let updated = state
-        .repos
-        .archives
-        .update(&id, |archive| {
+        .lifecycle
+        .update_archive(&id, |archive| {
             archive.toc.retain(|t| t.page != page);
-            // Reserved chapter/ToC identifiers (`c1`-`c20`, `toc`) are meant to be unique per archive —
-            // the frontend's quick-add/keyboard-shortcut flows send these instead of localized display
-            // text specifically so re-setting "chapter 4" on a new page moves it rather than creating a
-            // second, stale "chapter 4" entry at the old page. Plain free-text titles (anything not one
-            // of these reserved identifiers) keep the old page-only dedup — a user is free to have two
-            // different pages both titled the same custom text if they want.
-            if is_reserved_toc_identifier(&title) {
+            // A unique code (`toc-codes.json`) set on a new page moves there; anything
+            // else is unique per page only.
+            if lanrurugi_core::toc_codes::is_unique(&title) {
                 archive.toc.retain(|t| t.name != title);
             }
-            archive.toc.push(TocEntry { page, name: title });
+            archive.toc.push(TocEntry {
+                page,
+                name: title.clone(),
+                anchor: None,
+            });
             archive.toc.sort_by_key(|t| t.page);
         })
         .await;
     match updated {
         Ok(None) => not_found("update_toc", format!("{id} does not exist.")),
-        Ok(Some(_)) => ok(
-            "update_toc",
-            [(
-                "successMessage",
-                json!(format!("Added ToC entry for page {}.", params.page)),
-            )],
-        ),
+        Ok(Some(archive)) => {
+            // Record which page this chapter is on, in the background, exactly like a bookmark or
+            // a stamp: a later revision can then put it back on the same page.
+            crate::page_relocate::anchor_later(
+                &state,
+                &archive,
+                page,
+                crate::page_relocate::AnchorTarget::Toc(title.clone()),
+            );
+            let unchanged = replaced_at_page.as_deref() == Some(title.as_str())
+                && moved_from.is_none_or(|from| from == page);
+            if !unchanged {
+                let action = if moved_from.is_some() || replaced_at_page.is_some() {
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_UPDATE
+                } else {
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_ADD
+                };
+                // A move names the marker that moved, from its old page; a same-page replace
+                // names the marker it displaced. Never mix the two into one misleading pair.
+                let before = moved_from
+                    .map(|from| json!({ "page": from, "name": title }))
+                    .or_else(|| {
+                        replaced_at_page
+                            .as_ref()
+                            .map(|prev| json!({ "page": page, "name": prev }))
+                    });
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    action,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(id.to_string()),
+                        label,
+                        kind: Some("archive".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    before,
+                    Some(json!({ "page": page, "name": title })),
+                )
+                .await;
+            }
+            ok(
+                "update_toc",
+                [(
+                    "successMessage",
+                    json!(format!("Added ToC entry for page {}.", params.page)),
+                )],
+            )
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "update_toc",
@@ -1117,6 +1147,7 @@ pub struct TocDeleteParams {
 async fn remove_toc_entry(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Query(params): Query<TocDeleteParams>,
 ) -> Response {
     if id.0.starts_with("TANK_") {
@@ -1127,20 +1158,43 @@ async fn remove_toc_entry(
         );
     }
     let page = params.page;
+    let before_archive = state.repos.archives.get(&id).await.ok().flatten();
+    let label = before_archive.as_ref().map(|a| a.title.clone());
+    let removed = before_archive
+        .as_ref()
+        .and_then(|a| a.toc.iter().find(|t| t.page == page))
+        .cloned();
     match state
-        .repos
-        .archives
-        .update(&id, |archive| archive.toc.retain(|t| t.page != page))
+        .lifecycle
+        .update_archive(&id, |archive| archive.toc.retain(|t| t.page != page))
         .await
     {
         Ok(None) => not_found("remove_toc", format!("{id} does not exist.")),
-        Ok(Some(_)) => ok(
-            "remove_toc",
-            [(
-                "successMessage",
-                json!(format!("Removed ToC entry for page {}.", params.page)),
-            )],
-        ),
+        Ok(Some(_)) => {
+            if let Some(entry) = removed {
+                crate::activity::record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    lanrurugi_storage::activity::action_types::ARCHIVE_TOC_REMOVE,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(id.to_string()),
+                        label,
+                        kind: Some("archive".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    Some(json!({ "page": entry.page, "name": entry.name })),
+                    None,
+                )
+                .await;
+            }
+            ok(
+                "remove_toc",
+                [(
+                    "successMessage",
+                    json!(format!("Removed ToC entry for page {}.", params.page)),
+                )],
+            )
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "remove_toc",
@@ -2059,9 +2113,8 @@ async fn delete_patch(
     }
     if archive.has_patch
         && let Err(e) = state
-            .repos
-            .archives
-            .update(&archive.id, |a| a.has_patch = false)
+            .lifecycle
+            .update_archive(&archive.id, |a| a.has_patch = false)
             .await
     {
         // Patch file removal already succeeded above; only the DB flag write failed — still
@@ -2785,9 +2838,8 @@ async fn update_thumbnail(
             if thumbhash.is_some() {
                 // The render took a while: write just the hash onto the record as it is now.
                 if let Err(e) = state
-                    .repos
-                    .archives
-                    .update(&id, |a| a.thumbhash = thumbhash)
+                    .lifecycle
+                    .update_archive(&id, |a| a.thumbhash = thumbhash)
                     .await
                 {
                     tracing::warn!(id = %id, error = %e, "failed to persist updated thumbhash");
@@ -2821,17 +2873,50 @@ async fn set_isnew(state: &AppState, id: &lanrurugi_core::ids::ArchiveId, isnew:
     // The flag alone, never the whole record: the reader clears it as it opens an archive, in the
     // same instant it saves the first page, and a whole-record save from a snapshot taken a moment
     // earlier erased that progress (#302).
-    match state.repos.archives.set_isnew(id, isnew).await {
+    match state.lifecycle.set_new(id, isnew).await {
         Ok(true) => {
-            if let Err(e) =
-                lanrurugi_search::indexer::set_isnew_index(&state.redis.search, id.as_str(), isnew)
-                    .await
-            {
-                tracing::warn!(%id, error = %e, "failed to update isnew search index");
-            }
             axum::Json(json!({ "operation": operation, "id": id, "success": 1 })).into_response()
         }
         Ok(false) => not_found(operation, format!("{id} does not exist.")),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, operation, e.to_string()),
+    }
+}
+
+async fn lock_title(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+) -> Response {
+    set_title_lock(&state, &id, true).await
+}
+
+async fn unlock_title(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+) -> Response {
+    set_title_lock(&state, &id, false).await
+}
+
+/// A locked title is left alone by every automatic source (metadata plugins, batch scraping, a
+/// download's or a share's metadata); editing it by hand still works.
+async fn set_title_lock(
+    state: &AppState,
+    id: &lanrurugi_core::ids::ArchiveId,
+    locked: bool,
+) -> Response {
+    let operation = if locked { "lock_title" } else { "unlock_title" };
+    match state
+        .lifecycle
+        .update_archive(id, |archive| archive.title_locked = locked)
+        .await
+    {
+        Ok(Some(_)) => axum::Json(json!({
+            "operation": operation,
+            "id": id,
+            "title_locked": locked,
+            "success": 1,
+        }))
+        .into_response(),
+        Ok(None) => not_found(operation, format!("{id} does not exist.")),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, operation, e.to_string()),
     }
 }
@@ -2873,8 +2958,8 @@ async fn update_progress(
             // One pipelined round trip for all of it: this runs once per page turn, and the
             // commands were five sequential round trips.
             if let Ok(mut conn) = state.redis.config.get().await {
-                let day = chrono::DateTime::from_timestamp(now as i64, 0)
-                    .map(|t| t.format("%Y-%m-%d").to_string())
+                let day = jiff::Timestamp::from_second(now as i64)
+                    .map(|t| t.strftime("%Y-%m-%d").to_string())
                     .unwrap_or_default();
                 let mut pipe = deadpool_redis::redis::pipe();
                 pipe.cmd("INCR").arg(TOTAL_PAGES_STAT_KEY);
@@ -2909,6 +2994,46 @@ async fn update_progress(
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "update_progress",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadStateBody {
+    read: bool,
+}
+
+/// "Mark as read" / "mark as unread". Unlike a page turn it counts towards no reading statistic:
+/// nobody read a page.
+async fn set_read_state(
+    State(state): State<AppState>,
+    Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    axum::Json(body): axum::Json<ReadStateBody>,
+) -> Response {
+    let Some(archive) = state.repos.archives.get(&id).await.ok().flatten() else {
+        return not_found("set_read_state", format!("{id} does not exist."));
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match state
+        .repos
+        .archives
+        .set_read_state(&id, body.read, archive.pagecount, now)
+        .await
+    {
+        Ok(()) => axum::Json(json!({
+            "operation": "set_read_state",
+            "id": id,
+            "read": body.read,
+            "success": 1,
+        }))
+        .into_response(),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "set_read_state",
             e.to_string(),
         ),
     }
@@ -3074,9 +3199,8 @@ pub(crate) async fn regen_thumbnails_job(
                     // Only the hash: `archives` was listed before a library-wide render, and
                     // writing those copies back would undo every edit made meanwhile.
                     if let Err(e) = ctx
-                        .repos
-                        .archives
-                        .update(&archive.id, |a| a.thumbhash = thumbhash)
+                        .lifecycle
+                        .update_archive(&archive.id, |a| a.thumbhash = thumbhash)
                         .await
                     {
                         tracing::warn!(id = %archive.id, error = %e, "failed to persist regenerated thumbhash");
@@ -3129,6 +3253,9 @@ pub struct UpdateMetadataParams {
     tag_list: Option<String>,
     /// `manual_tags` as a JSON array of strings; wins over `manual_tags`.
     manual_tag_list: Option<String>,
+    /// `1`: the title was typed by a person, so a change to it also locks it against automatic
+    /// sources. The Edit page's save sends it; plugin results written back through here do not.
+    lock_title: Option<String>,
 }
 
 /// One of the `*_list` parameters: a JSON array of strings, or an error message naming it.
@@ -3140,56 +3267,8 @@ fn parse_tag_list(name: &str, raw: Option<String>) -> Result<Option<Vec<String>>
     .transpose()
 }
 
-/// `PUT /archives/{id}/metadata` (US3): overwrites title/tags/summary and keeps the search
-/// indexes (title index, tag indexes, untagged set) in sync, matching legacy `set_title`/
-/// `set_tags`/`set_summary`'s side effects (`Utils/Database.pm`).
-/// Brings the title and tag indexes from `old` to `new`. Pass it to `update_then`, so it runs
-/// under the record's lock: these are diffs, and two of them applied in the other order leave a
-/// stale index.
-pub(crate) async fn reindex_title_and_tags(
-    state: &AppState,
-    old: lanrurugi_core::entities::Archive,
-    new: lanrurugi_core::entities::Archive,
-) {
-    let id = new.id.as_str();
-    if old.title != new.title
-        && let Err(e) = lanrurugi_search::indexer::update_title_index(
-            &state.redis.search,
-            &state.equivalence,
-            id,
-            &old.title,
-            &new.title,
-        )
-        .await
-    {
-        tracing::warn!(%id, error = %e, "failed to update title search index");
-    }
-    if old.summary != new.summary
-        && let Err(e) = lanrurugi_search::indexer::update_summary_index(
-            &state.redis.search,
-            &state.equivalence,
-            id,
-            &old.summary,
-            &new.summary,
-        )
-        .await
-    {
-        tracing::warn!(%id, error = %e, "failed to update summary search index");
-    }
-    if old.tags != new.tags
-        && let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-            &state.redis.search,
-            &state.equivalence,
-            id,
-            &old.tags.as_string(),
-            &new.tags.as_string(),
-        )
-        .await
-    {
-        tracing::warn!(%id, error = %e, "failed to update tag search index");
-    }
-}
-
+/// `PUT /archives/{id}/metadata` (US3): overwrites title/tags/summary; the library keeps the
+/// search indexes in step with the record (spec 036).
 async fn update_archive_metadata(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
@@ -3203,7 +3282,9 @@ async fn update_archive_metadata(
         manual_tags,
         tag_list,
         manual_tag_list,
+        lock_title,
     } = params;
+    let lock_title = lock_title.as_deref() == Some("1");
     // Both shapes become one list per field: a `*_list` as given, else the comma string split.
     let split = |raw: Option<String>| {
         raw.map(|raw| {
@@ -3235,61 +3316,59 @@ async fn update_archive_metadata(
     // yet — the sidecar is written after the record write succeeds, never before.
     let mut source_changed = false;
     let updated = state
-        .repos
-        .archives
-        .update_then(
-            &id,
-            |archive| {
-                before = Some((
-                    archive.title.clone(),
-                    archive.tags.as_string(),
-                    archive.summary.clone(),
-                ));
-                if let Some(title) = title.filter(|t| !t.is_empty()) {
-                    archive.title = title;
+        .lifecycle
+        .update_archive(&id, |archive| {
+            before = Some((
+                archive.title.clone(),
+                archive.tags.as_string(),
+                archive.summary.clone(),
+            ));
+            if let Some(title) = title.filter(|t| !t.is_empty()) {
+                if lock_title && archive.title != title {
+                    archive.title_locked = true;
                 }
-                if let Some(tags) = &tags {
-                    // `set_names` keeps the mark of every tag that survives the edit, so a plain
-                    // text edit cannot silently turn hand-typed tags back into plugin output.
-                    archive.tags.set_names(tags.clone());
-                    // A hand-typed (or plugin-supplied) `source:` tag is the archive's origin, and
-                    // the record's `primary_source` plus its sidecar copy are where a rebuild reads
-                    // that from. Removing the tag deliberately does *not* clear `primary_source`:
-                    // where an archive came from is history, not a live tag.
-                    if let Some(source) =
-                        crate::download_sources::source_tag_value(&archive.tags.as_string())
-                        && archive.primary_source.as_deref() != Some(source.as_str())
-                    {
-                        archive.primary_source = Some(source);
-                        source_changed = true;
-                    }
+                archive.title = title;
+            }
+            if let Some(tags) = &tags {
+                // `set_names` keeps the mark of every tag that survives the edit, so a plain
+                // text edit cannot silently turn hand-typed tags back into plugin output.
+                archive.tags.set_names(tags.clone());
+                // A hand-typed (or plugin-supplied) `source:` tag is the archive's origin, and
+                // the record's `primary_source` plus its sidecar copy are where a rebuild reads
+                // that from. Removing the tag deliberately does *not* clear `primary_source`:
+                // where an archive came from is history, not a live tag.
+                if let Some(source) =
+                    crate::download_sources::source_tag_value(&archive.tags.as_string())
+                    && archive.primary_source.as_deref() != Some(source.as_str())
+                {
+                    archive.primary_source = Some(source);
+                    source_changed = true;
                 }
-                if let Some(summary) = summary {
-                    archive.summary = summary;
-                }
-                // Where each tag came from: an explicit set from the client wins (it is the side
-                // that knows what a person typed), otherwise the marks already on the record
-                // stand — including for tags this edit did not touch. Both are clamped to the tags
-                // the record actually carries, so a deleted tag cannot keep counting as manual.
-                if tags_given || manual_given {
-                    let marked: std::collections::HashSet<String> = match &manual_tags {
-                        Some(explicit) => explicit
-                            .iter()
-                            .map(|t| t.trim().to_owned())
-                            .filter(|t| !t.is_empty())
-                            .collect(),
-                        None => archive
-                            .tags
-                            .manual_names()
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
-                    };
-                    archive.tags.set_marks_of(&marked);
-                }
-            },
-            |old, new| reindex_title_and_tags(&state, old, new),
-        )
+            }
+            if let Some(summary) = summary {
+                archive.summary = summary;
+            }
+            // Where each tag came from: an explicit set from the client wins (it is the side
+            // that knows what a person typed), otherwise the marks already on the record
+            // stand — including for tags this edit did not touch. Both are clamped to the tags
+            // the record actually carries, so a deleted tag cannot keep counting as manual.
+            if tags_given || manual_given {
+                let marked: std::collections::HashSet<String> = match &manual_tags {
+                    Some(explicit) => explicit
+                        .iter()
+                        .map(|t| t.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                        .collect(),
+                    None => archive
+                        .tags
+                        .manual_names()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                };
+                archive.tags.set_marks_of(&marked);
+            }
+        })
         .await;
     let (old_title, old_tags, old_summary) = before.unwrap_or_default();
 
@@ -4465,9 +4544,8 @@ fn patch_entry_key(path: &str) -> String {
 async fn mark_page_corrupted(state: &AppState, id: &str, entry: &str) {
     let archive_id = ArchiveId(id.to_string());
     let updated = state
-        .repos
-        .archives
-        .update(&archive_id, |archive| {
+        .lifecycle
+        .update_archive(&archive_id, |archive| {
             if !archive.corrupted_pages.iter().any(|page| page == entry) {
                 archive.corrupted_pages.push(entry.to_string());
             }
@@ -5523,9 +5601,8 @@ async fn generate_page_thumbnails(
     if !newly_corrupted.is_empty() {
         // Added to the list as it is now: the generation above took a while.
         let added = state
-            .repos
-            .archives
-            .update(&id, |a| {
+            .lifecycle
+            .update_archive(&id, |a| {
                 for page in newly_corrupted {
                     if !a.corrupted_pages.contains(&page) {
                         a.corrupted_pages.push(page);
@@ -5697,15 +5774,7 @@ pub async fn fill_missing_date_added(state: &AppState) {
     };
     let mut filled = 0usize;
     for archive in archives.iter().filter(|a| !a.tags.has_date_added()) {
-        let updated = state
-            .repos
-            .archives
-            .update_then(
-                &archive.id,
-                |_| {},
-                |old, new| reindex_title_and_tags(state, old, new),
-            )
-            .await;
+        let updated = state.lifecycle.update_archive(&archive.id, |_| {}).await;
         if matches!(updated, Ok(Some(_))) {
             filled += 1;
         }
@@ -5960,9 +6029,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

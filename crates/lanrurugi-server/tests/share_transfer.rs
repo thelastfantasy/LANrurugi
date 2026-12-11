@@ -103,9 +103,12 @@ async fn an_archive_transfers_verified_and_revocation_stops_renewal() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         })
         .await
         .unwrap();
@@ -334,9 +337,12 @@ fn archive_record(id: &str, file: &std::path::Path, size: u64) -> Archive {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     }
 }
 

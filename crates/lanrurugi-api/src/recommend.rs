@@ -16,6 +16,7 @@
 //! comment) but the observable behavior at this boundary is unchanged.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -45,6 +46,59 @@ pub enum RecommendServiceError {
     Embedding(#[from] crate::embed_worker_client::EmbedWorkerError),
 }
 
+/// How wide a similarity pool the rerank step gets, from the `recommendprecision` setting
+/// (`settings.rs`). The cosine ranking always covers the whole library; this is how many of its
+/// top rows are hydrated (one `archives.get()` each) and handed to `reading::rank`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecommendPrecision {
+    Low,
+    Medium,
+    High,
+}
+
+impl RecommendPrecision {
+    pub fn from_setting(s: &str) -> Self {
+        match s {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Medium,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Never below [`crate::recommend_llm::PREFILTER_COUNT`]: `reading::rank` drops finished works
+    /// and the LLM prompt only keeps `MAX_PROMPT_CANDIDATES`, so a pool shorter than the documented
+    /// shortlist would silently starve it.
+    pub fn candidate_pool(self) -> usize {
+        let pool = match self {
+            Self::Low => 150,
+            Self::Medium => 300,
+            Self::High => 600,
+        };
+        pool.max(crate::recommend_llm::PREFILTER_COUNT)
+    }
+}
+
+pub(crate) async fn read_precision(state: &AppState) -> RecommendPrecision {
+    use deadpool_redis::redis::AsyncCommands;
+    let raw: Option<String> = match state.redis.config.get().await {
+        Ok(mut conn) => conn
+            .hget(lanrurugi_storage::keys::CONFIG_KEY, "recommendprecision")
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    RecommendPrecision::from_setting(raw.as_deref().unwrap_or("medium"))
+}
+
 /// `archive id → (title it was embedded from, vector)`.
 type VectorCache = HashMap<String, (String, Arc<Vec<f32>>)>;
 
@@ -52,9 +106,12 @@ type VectorCache = HashMap<String, (String, Arc<Vec<f32>>)>;
 /// `AppState`.
 pub struct RecommendService {
     embedder: EmbedWorkerClient,
-    /// Re-embed only when the title changed, so a steady library is recommended against with
-    /// zero inference.
+    /// Every archive's persisted vector, keyed by id, with the title it was embedded from.
     vectors: Mutex<VectorCache>,
+    /// Set once `vectors` has been filled from Redis; see `ensure_vectors_loaded`.
+    loaded: AtomicBool,
+    /// Serializes that one-time fill, so N requests arriving together read Redis once.
+    load_lock: tokio::sync::Mutex<()>,
 }
 
 impl RecommendService {
@@ -64,6 +121,8 @@ impl RecommendService {
         Self {
             embedder: EmbedWorkerClient::new(models_dir),
             vectors: Mutex::new(HashMap::new()),
+            loaded: AtomicBool::new(false),
+            load_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -75,6 +134,46 @@ impl RecommendService {
             .map(|(id, (title, vector))| id.len() + title.len() + vector.len() * 4)
             .sum();
         (cache.len(), bytes)
+    }
+
+    /// Reads every persisted vector into memory, once per process.
+    ///
+    /// Ranking needs the whole library's vectors anyway (a cosine per archive, not a lookup), and
+    /// this is 18 MB at 12k archives — cheaper to hold than to fetch 12k keys per request. A
+    /// failed load leaves `loaded` unset so the next request retries, and a partially loaded map
+    /// still answers (only the archives whose vector is present can be recommended).
+    async fn ensure_vectors_loaded(&self, state: &AppState) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let _guard = self.load_lock.lock().await;
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        match state.recommend_cache.get_vectors_all().await {
+            Ok(all) => {
+                let count = all.len();
+                {
+                    let mut cache = self.vectors.lock().unwrap();
+                    for (id, title, vector) in all {
+                        cache.insert(id, (title, Arc::new(vector)));
+                    }
+                }
+                self.loaded.store(true, Ordering::Release);
+                tracing::info!(vectors = count, "recommendation vectors loaded");
+            }
+            Err(e) => tracing::warn!(error = %e, "failed to load recommendation vectors"),
+        }
+    }
+
+    /// Puts a freshly written vector into the in-memory map, so the next recommendation sees it
+    /// without waiting for a restart or a re-read of Redis.
+    pub(crate) fn remember_vector(&self, archive_id: &str, title: &str, vector: &[f32]) {
+        let mut cache = self.vectors.lock().unwrap();
+        cache.insert(
+            archive_id.to_string(),
+            (title.to_string(), Arc::new(vector.to_vec())),
+        );
     }
 
     /// Whether the embed worker currently has a live, connected session — informational only
@@ -101,17 +200,17 @@ impl RecommendService {
         self.embedder.clone()
     }
 
-    /// Ranks the whole library by embedding similarity to `archive_id`'s title. Prefers the
-    /// persisted cache (`lanrurugi_storage::recommend_cache`, written by
-    /// `recommend_precompute.rs` at catalogue/title-change time) — a hit skips both the O(n)
-    /// `archives.list_all()` Redis read and any ONNX inference entirely, so latency stops growing
-    /// with library size (issue #70: the un-cached path below took 3.13s/1k, 18.06s/5k,
-    /// 56.61s/20k archives cold, and didn't finish within a 2-minute timeout at 100k). On a miss —
-    /// a fresh install before the first-time backfill completes, or an archive
-    /// `precompute_one` hasn't gotten to yet — this falls through unchanged to the original
-    /// current-request embedding path (embedding work runs inside `spawn_blocking` so an HTTP
-    /// handler thread isn't pinned while ONNX infers), and fires a background `precompute_one`
-    /// so the *next* request for this archive hits the cache instead.
+    /// Ranks the whole library by embedding similarity to `archive_id`'s title.
+    ///
+    /// The vectors are the only persisted cache (`lanrurugi_storage::recommend_cache`, written by
+    /// `recommend_precompute.rs` at catalogue/title-change time); the ranking itself is one
+    /// embedding of the anchor plus a cosine per library row in `spawn_blocking`. A per-archive
+    /// Top-N list used to sit in front of this, but the request re-scored it against a freshly
+    /// embedded title anyway — so it bought nothing while being Redis's largest table.
+    ///
+    /// Before the first-time backfill has finished (a fresh install, or right after a
+    /// title-normalization change purged the vectors) only the archives already embedded are
+    /// candidates — the panel fills in as the background job progresses.
     pub async fn recommendations(
         &self,
         state: &AppState,
@@ -126,83 +225,38 @@ impl RecommendService {
             .await
             .map_err(|e| RecommendServiceError::Embedding(embed_err_from_repo(e)))?
             .ok_or_else(|| RecommendServiceError::ArchiveNotFound(archive_id.to_string()))?;
+        self.ensure_vectors_loaded(state).await;
+
         let current_title = current.title.clone();
+        let current_vec = Arc::new(
+            self.embedder
+                .embed(&lanrurugi_recommend::recommend::normalize_title(
+                    &current_title,
+                ))
+                .await?,
+        );
 
-        if let Some(cached) = self
-            .recommendations_from_cache(state, archive_id, &current, limit, exclude_ids)
-            .await
-        {
-            return Ok(cached);
-        }
-
-        let all = state
-            .repos
-            .archives
-            .list_all()
-            .await
-            .map_err(|e| RecommendServiceError::Embedding(embed_err_from_repo(e)))?;
-        let candidates: Vec<ArchiveMeta> = all
-            .iter()
-            .map(|a| ArchiveMeta {
-                id: a.id.to_string(),
-                title: a.title.clone(),
-                tags: a.tags.as_string(),
-                pagecount: a.pagecount,
-            })
-            .collect();
-
-        // Embed everything not yet cached (or whose title changed) — each `embed()` call is now an
-        // IPC round trip to `lanrurugi-embed-worker` rather than in-process ONNX inference, so
-        // there's no longer a `spawn_blocking` to bounce onto (the call is already async and
-        // doesn't block this handler's own thread). The cache lock is NOT held across the `await`
-        // (a `std::sync::MutexGuard` isn't `Send`, which would break the handler future) —
-        // collect the missing ids under the lock, release it, await each embed call in turn, then
-        // re-lock to insert. A failed individual embed (`.ok()`) is skipped rather than failing
-        // the whole request — same degrade-gracefully behavior the pre-refactor `filter_map` had.
-        let missing: Vec<(String, String)> = {
-            let mut cache = self.vectors.lock().unwrap();
-            // Deleted archives leave the cache here, the one place that sees the whole library.
-            let live: std::collections::HashSet<&str> =
-                candidates.iter().map(|c| c.id.as_str()).collect();
-            cache.retain(|id, _| live.contains(id.as_str()));
-            candidates
-                .iter()
-                .filter(|c| cache.get(&c.id).map(|(t, _)| t.as_str()) != Some(c.title.as_str()))
-                .map(|c| (c.id.clone(), c.title.clone()))
-                .collect()
-        };
-        if !missing.is_empty() {
-            let mut embedded: Vec<(String, String, Arc<Vec<f32>>)> =
-                Vec::with_capacity(missing.len());
-            for (id, title) in &missing {
-                if let Ok(v) = self.embedder.embed(title).await {
-                    embedded.push((id.clone(), title.clone(), Arc::new(v)));
-                }
-            }
-            let mut cache = self.vectors.lock().unwrap();
-            for (id, title, vec) in embedded {
-                cache.insert(id, (title, vec));
-            }
-        }
-        let vectors_snapshot = {
+        // This request just paid to embed the anchor; keep its row current instead of leaving a
+        // stale title in the vector table (the ingest/title-change hooks normally do this, but
+        // they can lag or have failed).
+        let stale = {
             let cache = self.vectors.lock().unwrap();
             cache
-                .iter()
-                .map(|(id, (title, vec))| {
-                    (
-                        ArchiveMeta {
-                            id: id.clone(),
-                            title: title.clone(),
-                            tags: String::new(),
-                            pagecount: 0,
-                        },
-                        vec.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
+                .get(archive_id)
+                .map(|(title, _)| title.as_str() != current_title.as_str())
+                .unwrap_or(true)
         };
+        if stale {
+            if let Err(e) = state
+                .recommend_cache
+                .put_vector(archive_id, &current_title, current_vec.as_slice())
+                .await
+            {
+                tracing::debug!(archive_id, error = %e, "failed to persist the anchor's vector");
+            }
+            self.remember_vector(archive_id, &current_title, current_vec.as_slice());
+        }
 
-        // Pure dot products, ranked on the blocking thread so the handler thread stays free.
         // Beyond the anchor itself, exclude every other member of the same Tankoubon (if the
         // caller resolved a Tankoubon down to its last volume as the anchor) — the reader has
         // already read all of them, so recommending a sibling volume back would just point at
@@ -212,200 +266,77 @@ impl RecommendService {
             .cloned()
             .chain([archive_id.to_string()])
             .collect();
-        let current_vec = self
-            .embedder
-            .embed(&lanrurugi_recommend::recommend::normalize_title(
-                &current_title,
-            ))
-            .await?;
-        // Two-tier: the embedding order below is the pre-filter. Reading state is layered on
-        // afterwards (`lanrurugi_recommend::reading`) so a finished work never reaches the prompt
-        // and a same-series unread volume gets its boost even if embedding ranked it a few places
-        // down. No truncation here — the boost can move an item into the top-N.
-        let scored: Vec<(String, String, f32)> = tokio::task::spawn_blocking(move || {
-            let mut scored: Vec<(String, String, f32)> = Vec::with_capacity(vectors_snapshot.len());
-            for (meta, vec) in &vectors_snapshot {
-                if exclude_set.contains(&meta.id) {
-                    continue;
-                }
-                scored.push((
-                    meta.id.clone(),
-                    meta.title.clone(),
-                    lanrurugi_recommend::embedding::cosine_similarity(&current_vec, vec),
-                ));
-            }
+        let snapshot: Vec<(String, Arc<Vec<f32>>)> = {
+            let cache = self.vectors.lock().unwrap();
+            cache
+                .iter()
+                .filter(|(id, _)| !exclude_set.contains(*id))
+                .map(|(id, (_, vector))| (id.clone(), vector.clone()))
+                .collect()
+        };
+        if snapshot.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let prefilter_limit = limit.max(crate::recommend_llm::PREFILTER_COUNT);
+        // Hydrating each candidate's metadata is the expensive half of this request, so only a
+        // pool sized by the user's precision setting is fetched; `reading::rank` then drops
+        // finished works and the LLM prompt keeps at most `MAX_PROMPT_CANDIDATES`.
+        let pool = read_precision(state)
+            .await
+            .candidate_pool()
+            .max(prefilter_limit);
+        let current_vec_for_scoring = current_vec.clone();
+        let scored: Vec<(String, f32)> = tokio::task::spawn_blocking(move || {
+            let mut scored: Vec<(String, f32)> = snapshot
+                .iter()
+                .map(|(id, vector)| {
+                    (
+                        id.clone(),
+                        lanrurugi_recommend::embedding::cosine_similarity(
+                            &current_vec_for_scoring,
+                            vector,
+                        ),
+                    )
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            scored.truncate(pool);
             scored
         })
         .await
         .map_err(|e| RecommendServiceError::Embedding(embed_err_from_join(e)))?;
 
-        let current_tags = current.tags.as_string();
-        let current_pagecount = current.pagecount;
-        let anchor = ArchiveMeta {
-            id: archive_id.to_string(),
-            title: current_title.clone(),
-            tags: current_tags,
-            pagecount: current_pagecount,
-        };
-        let all_by_id: std::collections::HashMap<String, (String, u32, u32, u64)> = all
-            .iter()
-            .map(|a| {
-                (
-                    a.id.to_string(),
-                    (
-                        a.tags.as_string(),
-                        a.pagecount,
-                        a.lastreadpage,
-                        a.lastreadtime,
-                    ),
-                )
-            })
-            .collect();
-        let candidates: Vec<RankedCandidate> = scored
-            .into_iter()
-            .filter_map(|(id, title, similarity)| {
-                let (tags, pagecount, last_read_page, last_read_time) = all_by_id.get(&id)?;
-                Some(RankedCandidate {
-                    meta: ArchiveMeta {
-                        id,
-                        title,
-                        tags: tags.clone(),
-                        pagecount: *pagecount,
-                    },
-                    state: ReadingState::new(*last_read_page, *pagecount, *last_read_time),
-                    similarity,
-                })
-            })
-            .collect();
-
-        let prefilter_limit = limit.max(crate::recommend_llm::PREFILTER_COUNT);
-        let outcome = rank(&anchor, &candidates, prefilter_limit);
-        let result: Vec<Recommendation> = if outcome.fallback_used {
-            tracing::debug!(
-                archive_id,
-                "every recommendation candidate is finished — returning the similarity top-3"
-            );
-            outcome.items
-        } else {
-            let ordered: Vec<RankedCandidate> = outcome
-                .order
-                .iter()
-                .map(|&i| candidates[i].clone())
-                .collect();
-            match crate::recommend_llm::llm_rerank(
-                state,
-                archive_id,
-                &anchor,
-                reading_state(&current),
-                &ordered,
-                limit,
-            )
-            .await
-            {
-                Some(llm_ranked) => llm_ranked,
-                None => outcome.items.into_iter().take(limit).collect(),
-            }
-        };
-
-        // Fire-and-forget: this request paid the O(n) embed-everything cost because the cache
-        // missed for `archive_id`. Precompute it now so the *next* request for this archive (or
-        // one whose one-way backfill lands on it) hits the fast path instead. Not awaited — the
-        // response above must not wait on this.
-        {
-            let state = state.clone();
-            let archive_id = archive_id.to_string();
-            let current_title = current_title.clone();
-            tokio::spawn(async move {
-                crate::recommend_precompute::precompute_one(&state, &archive_id, &current_title)
-                    .await;
-            });
-        }
-
-        Ok(result)
-    }
-
-    /// Cache-hit fast path: reads `archive_id`'s persisted Top-N list, hydrates each id into an
-    /// [`ArchiveMeta`] via `archives.get()` (a `HashMap` keyed by id avoids the O(n) linear
-    /// `.find()` the fallback path uses — irrelevant there since it already holds the full list in
-    /// memory, but this path deliberately never loads the full list at all), re-scores against a
-    /// freshly-embedded current title (cheap for ≤~few hundred cached ids — avoids serving a
-    /// score that's gone stale relative to whatever the cache last computed it against), then
-    /// runs the same LLM-rerank-with-fallback tail as the miss path. Returns `None` on any miss
-    /// (no cached Top-N, cache read error, or every cached id having since been deleted) so the
-    /// caller falls through to full recomputation — never an error, since a miss here is an
-    /// expected, common state (fresh install, archive not yet precomputed).
-    async fn recommendations_from_cache(
-        &self,
-        state: &AppState,
-        archive_id: &str,
-        current: &lanrurugi_core::entities::Archive,
-        limit: usize,
-        exclude_ids: &[String],
-    ) -> Option<Vec<Recommendation>> {
-        let cached_ids = state.recommend_cache.get_topn(archive_id).await.ok()??;
-        if cached_ids.is_empty() {
-            return None;
-        }
-
-        let exclude_set: std::collections::HashSet<String> = exclude_ids
-            .iter()
-            .cloned()
-            .chain([archive_id.to_string()])
-            .collect();
-
-        let current_title = current.title.clone();
-        let current_vec = self
-            .embedder
-            .embed(&lanrurugi_recommend::recommend::normalize_title(
-                &current_title,
-            ))
-            .await
-            .ok()?;
-
-        // Hydrate each cached id into an ArchiveMeta + its persisted vector in one pass, skipping
-        // any id that's since been deleted (a dangling reference `recommend_cache::delete_for`
-        // deliberately leaves behind rather than scrubbing every other archive's Top-N on every
-        // delete — see that method's own docs) or excluded (Tankoubon sibling).
-        let prefilter_limit = limit.max(crate::recommend_llm::PREFILTER_COUNT);
-        let mut candidates: Vec<RankedCandidate> = Vec::with_capacity(prefilter_limit);
-        for id in cached_ids.iter().take(prefilter_limit * 2) {
-            if exclude_set.contains(id) {
-                continue;
-            }
-            let Some((_, vec)) = state.recommend_cache.get_vector(id).await.ok().flatten() else {
-                continue;
-            };
-            let Some(meta) = state
+        let mut candidates: Vec<RankedCandidate> = Vec::with_capacity(scored.len());
+        for (id, similarity) in scored {
+            let Some(archive) = state
                 .repos
                 .archives
                 .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
                 .await
-                .ok()
-                .flatten()
+                .map_err(|e| RecommendServiceError::Embedding(embed_err_from_repo(e)))?
             else {
+                // Deleted since it was embedded.
                 continue;
             };
-            let state = reading_state(&meta);
             candidates.push(RankedCandidate {
                 meta: ArchiveMeta {
-                    id: id.clone(),
-                    title: meta.title,
-                    tags: meta.tags.as_string(),
-                    pagecount: meta.pagecount,
+                    id,
+                    title: archive.title.clone(),
+                    tags: archive.tags.as_string(),
+                    pagecount: archive.pagecount,
                 },
-                state,
-                similarity: lanrurugi_recommend::embedding::cosine_similarity(&current_vec, &vec),
+                state: reading_state(&archive),
+                similarity,
             });
-            if candidates.len() >= prefilter_limit {
-                break;
-            }
         }
         if candidates.is_empty() {
-            return None;
+            return Ok(Vec::new());
         }
+
         let anchor = ArchiveMeta {
             id: archive_id.to_string(),
-            title: current.title.clone(),
+            title: current_title,
             tags: current.tags.as_string(),
             pagecount: current.pagecount,
         };
@@ -413,16 +344,16 @@ impl RecommendService {
         if outcome.fallback_used {
             tracing::debug!(
                 archive_id,
-                "every cached candidate is finished — returning the similarity top-3"
+                "every recommendation candidate is finished — returning the similarity top-3"
             );
-            return Some(outcome.items);
+            return Ok(outcome.items);
         }
         let ordered: Vec<RankedCandidate> = outcome
             .order
             .iter()
             .map(|&i| candidates[i].clone())
             .collect();
-        let anchor_state = reading_state(current);
+        let anchor_state = reading_state(&current);
         match crate::recommend_llm::llm_rerank_cached(
             state,
             archive_id,
@@ -432,7 +363,7 @@ impl RecommendService {
         )
         .await
         {
-            Some(llm_ranked) => Some(llm_ranked),
+            Some(llm_ranked) => Ok(llm_ranked),
             // The model call behind this runs 6–64 s, and the panel is already on screen by then:
             // answer with the reading-aware order now, and let the rerank land in the cache for
             // the next open (usually the background prefetch the reader fires on mount).
@@ -450,14 +381,14 @@ impl RecommendService {
                     )
                     .await;
                 });
-                Some(outcome.items.into_iter().take(limit).collect())
+                Ok(outcome.items.into_iter().take(limit).collect())
             }
         }
     }
 }
 
 fn reading_state(a: &lanrurugi_core::entities::Archive) -> ReadingState {
-    ReadingState::new(a.lastreadpage, a.pagecount, a.lastreadtime)
+    ReadingState::new(a.furthest(), a.pagecount, a.lastreadtime)
 }
 
 fn embed_err_from_repo(e: impl std::fmt::Display) -> crate::embed_worker_client::EmbedWorkerError {
@@ -555,7 +486,7 @@ async fn get_recommendations(
                     "score": r.score,
                     "isnew": meta.as_ref().map(|a| a.isnew).unwrap_or(false),
                     "is_read": meta.as_ref()
-                        .map(|a| a.lastreadpage > 0 && a.lastreadpage >= a.pagecount)
+                        .map(|a| a.furthest() > 0 && a.furthest() >= a.pagecount)
                         .unwrap_or(false),
                     "is_tank": r.id.starts_with("TANK_"),
                     "extension": meta.as_ref().map(|a| a.extension()).unwrap_or_default(),

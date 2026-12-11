@@ -276,7 +276,9 @@ export function TagInput({
   }
 
   return (
-    <div style={{ position: "relative" }}>
+    // Full width of whatever holds it: inside a column laid out `align-items: flex-start` (the Edit
+    // page's, which stacks the eraser under the box) it otherwise shrank to its tags.
+    <div style={{ position: "relative", width: "100%" }}>
       {/* Overrides legacy theme CSS's `.tagger` (display: table-cell; max-width: 450px; width: 60%),
           which doesn't lay out correctly without a real table ancestor (issue #45). */}
       <div

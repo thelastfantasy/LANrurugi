@@ -46,9 +46,7 @@ impl Window {
     }
 }
 
-fn now_ms() -> i64 {
-    super::now_ms()
-}
+use lanrurugi_core::clock::now_ms;
 
 /// A parsed tracker DSN: where to send, and the key to send with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -623,8 +621,9 @@ fn feedback_envelope(
 /// Sentry contexts expect for a timestamp. `format_instant` stops at minutes (it is a human-facing
 /// label), so this one goes through chrono.
 fn humantime_secs(millis: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(millis)
-        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    jiff::Timestamp::from_millisecond(millis)
+        .ok()
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 

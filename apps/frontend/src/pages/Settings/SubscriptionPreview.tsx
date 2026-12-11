@@ -14,7 +14,7 @@ import { formatDateTime, fromSeconds } from "@/lib/dateFormat"
 import { ICON_BUTTON_STYLE } from "@/pages/Upload/shared"
 
 import { CandidateTitleLink } from "./CandidateTitleLink"
-import { tooSoonText } from "./subscriptionVerdicts"
+import { rejectedText, tooSoonText } from "./subscriptionVerdicts"
 
 /** Which band a candidate falls into.
  *
@@ -139,7 +139,7 @@ export function reasonText(
     case "rejected":
       return {
         short: t("subscriptions.verdictShort.rejected"),
-        full: t("subscriptions.verdictRejected", { rule: v.rule }),
+        full: rejectedText(t, v.rule),
       }
     case "reserved":
       return {

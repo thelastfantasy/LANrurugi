@@ -18,7 +18,7 @@ AI 推理在按需启动的子进程里运行。它有自己的数据库，不�
    合集和 stamps 会恢复，阅读进度不在备份里。
 :::
 
-不想用容器的话，也可以用 Linux、macOS（Apple Silicon）和 FreeBSD 的[原生安装包](../install-native/)。
+不想用容器的话，也可以用 Linux、macOS（Apple Silicon）的[原生安装包](../install-native/)（FreeBSD 安装包暂停发布，原因见该页）。
 
 ## 用 Compose 部署（推荐）
 
@@ -39,7 +39,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志都在这个目录里
+      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志 / 活动记录归档都在这个目录里
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -57,7 +57,7 @@ services:
       - "3000:3000"
     volumes:
       - ./data/manga:/home/koyomi/lanrurugi/content
-      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志都在这个目录里
+      # 运行数据：缩略图 / Redis 数据库 / 模型 / 日志 / 活动记录归档都在这个目录里
       - ./data/lanrurugi:/data
     environment:
       - LANRURUGI_DATA_DIR=/data
@@ -79,11 +79,13 @@ docker compose up -d      # 或 podman compose up -d
 | 宿主机路径 | 容器内路径 | 用途 |
 |---|---|---|
 | `./data/manga` | `/home/koyomi/lanrurugi/content` | 你的档案库 |
-| `./data/lanrurugi` | `/data` | 所有运行数据：缩略图、Redis 数据库、推荐模型、分类日志 |
+| `./data/lanrurugi` | `/data` | 所有运行数据：缩略图、Redis 数据库、推荐模型、分类日志、活动记录归档（`activity`） |
 
 `LANRURUGI_DATA_DIR=/data` 让服务端把这些都放进同一个目录（Redis 的 `dir` 由容器入口脚本一并改掉），
-所以**升级/重建容器只要这个卷还在，数据就都在**。想分层存放（比如缩略图放 HDD、数据库放 SSD）不用这个
-变量，改回按路径单独挂载即可，两种布局都支持。
+所以**升级/重建容器只要这个卷还在，数据就都在**。设了它之后，容器入口脚本会用 `/data` 下的子目录覆盖
+`LANRURUGI_THUMB_DIR`、`LANRURUGI_CACHE_DIR`、`LANRURUGI_LOG_DIRECTORY`、`LANRURUGI_TEMP_DIR`、
+`LANRURUGI_ACTIVITY_DIR`（包括镜像里写死的默认值）——所以这两个变量不要同时写，写了也会被覆盖。
+想分层存放（比如缩略图放 HDD、数据库放 SSD）不用这个变量，改回按路径单独挂载即可，两种布局都支持。
 
 要通过域名和 HTTPS 访问，见[反向代理](../reverse-proxy/)。
 
@@ -92,9 +94,8 @@ docker compose up -d      # 或 podman compose up -d
 ```sh
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
-  -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
-  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
-  -v /path/to/database:/home/koyomi/lanrurugi/database \
+  -v /path/to/data:/data \
+  -e LANRURUGI_DATA_DIR=/data \
   ghcr.io/thelastfantasy/lanrurugi:beta
 ```
 
@@ -162,6 +163,51 @@ podman compose up -d --build      # 或 docker compose up -d --build
 - **扫描是一次性的**：已经收录的档案不会被重扫，之后每次启动只补扫新增文件
 - 想先试跑：把书库指向一个小目录，确认收录和阅读都正常，再换成完整书库目录
 - 扫描忙时会让路（设置 →「后台程序」→「闲时扫描」，默认开）；关掉后它会一直占着机器往前扫
+
+## 升级
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+群晖 Container Manager、Portainer、TrueNAS 等面板：在应用里点「更新」，或重新拉取镜像后重新部署，效果一样。
+
+升级后的第一次启动，如果新版本改了数据的存放格式，服务会在**开始接受请求之前**先把旧数据转换好：
+
+- 转换前自动写一份完整备份，放在书库下的 `.lanrurugi-backups/`，文件名带 `pre-upgrade`，在设置 →
+  「数据库备份/恢复」里能看到。这类备份单独保留最近 3 份，不会挤掉你自己做的手动备份。
+- 转换期间网页打不开、日志里能看到转换进度，都属于正常，**不要中途停容器**。真被打断了也不会坏：
+  下次启动会从没转换完的地方接着做，已经转换过的不会重复。
+- 转换只做一次，之后的启动不再重复。实测 1.3 万本档案的书库，这一版的转换本身只要几秒，另外加上转换前写那份完整备份的时间（和数据库大小成正比，几百 MB 的数据库通常在一分钟以内）。
+
+### 已有部署改用一个数据目录（`LANRURUGI_DATA_DIR`）
+
+不改也完全可以，逐条挂载的布局一直支持。想改成上面「一个 `/data` 卷」的写法时，**先停容器、先搬数据，
+再改 compose**——不能只改 compose：
+
+1. `docker compose down`。数据都在宿主机目录里，删掉容器不影响它们。
+2. 在宿主机上准备新目录（例如 `./data/lanrurugi`），把原来挂载的目录按固定的子目录名搬进去：
+
+   | 原来挂到容器里的路径 | 搬到新目录下的 |
+   |---|---|
+   | `/home/koyomi/lanrurugi/thumb` | `thumb` |
+   | `/home/koyomi/lanrurugi/database` | `database` |
+   | `/home/koyomi/lanrurugi/cache`（如果挂过） | `cache` |
+   | `/home/koyomi/lanrurugi/models`（如果挂过） | `models` |
+   | `/log`（如果挂过） | `log` |
+
+   如果这些宿主机目录本来就叫 `thumb`、`database`……并且在同一个父目录下，就不用搬，直接把那个父目录
+   挂成 `/data`。缩略图目录里的 `activity/`（活动记录归档）跟着缩略图走就行，启动时会自动移到
+   `<新目录>/activity`。
+3. 改 compose：删掉这些逐条挂载，换成一行 `- <新目录>:/data`，在 `environment` 里加
+   `- LANRURUGI_DATA_DIR=/data`；如果写过 `LANRURUGI_THUMB_DIR` 这类逐路径变量，一并删掉（写了也会被覆盖）。
+   书库那一行不变。
+4. `docker compose pull && docker compose up -d`。
+
+换布局和升级版本可以一起做，顺序就是：停容器 → 搬目录 → 改 compose → 拉新镜像 → 启动。
+忘了搬数据库就启动的话，容器会拒绝启动并在日志里说明原因，而不会用一个空数据库启动（那样看起来像标签、
+分类和阅读进度全丢了，其实旧数据还在原来的目录里）。
 
 ## 首次登录
 

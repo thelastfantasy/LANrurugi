@@ -25,6 +25,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The commit-msg hook asks for a `Resource-Baseline-Raise:` line when a commit raises the
+  # resource-access baseline; this re-checks every commit of the push or PR, since a hook can be
+  # skipped on another machine (docs/dev/resource-access.md).
+  resource-baseline-raise:
+    name: Resource-access baseline raises are explained
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: every commit that raises the baseline says why
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "no base to compare with"; exit 0
+          fi
+          python3 scripts/resource-access/raise-check.py --range "$BASE..HEAD"
+
   rust:
     name: Rust (check, fmt, clippy, test)
     runs-on: ubuntu-latest
@@ -182,18 +201,20 @@ jobs:
             exit 1
           fi
 
-      # PRs and `dev` merges: a compile-only check (`--all-targets` still covers every test and
-      # bench target). `main`: the full lint gate, since that is the only place a lint can still
-      # stop a release. The pre-commit hook runs clippy locally, so a warning usually never gets
-      # this far. `--locked` as in `release.yml`: two lockfile PRs merged one after the other can
-      # leave a `Cargo.lock` cargo would silently rewrite, and the release build refuses it.
-      - name: cargo check
-        if: github.ref != 'refs/heads/main'
-        run: cargo check --locked --workspace --all-targets
+      # `--locked` as in `release.yml`: two lockfile PRs merged one after the other can leave a
+      # `Cargo.lock` cargo would silently rewrite, and the release build refuses it.
+      # Every branch: clippy compiles the same graph `cargo check` did, and the resource-access
+      # ratchet (constitution Principle VIII, docs/dev/resource-access.md) fails any warning other
+      # than the counted resource rules, and any count above or below its baseline.
+      - name: cargo clippy + resource-access ratchet
+        run: |
+          set -o pipefail
+          cargo clippy --locked --workspace --all-targets --message-format=json \
+            -- --force-warn clippy::disallowed_methods --force-warn clippy::disallowed_types \
+            | python3 scripts/resource-access/ratchet.py check
 
-      - name: cargo clippy
-        if: github.ref == 'refs/heads/main'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: resource-access scripts' own tests
+        run: python3 -m unittest scripts/resource-access/test_ratchet.py
 
       # Three tiers, because the expensive part of this job is *linking* test binaries, not running
       # them (620 s on a warm cache: 175 s executing, the rest linking 80+ integration binaries):

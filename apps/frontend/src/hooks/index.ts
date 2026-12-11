@@ -6,7 +6,6 @@ export * from "./useCustomColumnNamespace"
 
 export * from "./useDocumentTitle"
 
-export * from "./useHorizontalSwipe"
 
 export * from "./useIsNarrowViewport"
 
@@ -29,3 +28,5 @@ export * from "./useTagCloudHighlight"
 export * from "./useTankoubonReading"
 
 export * from "./useHasPhysicalKeyboard"
+
+export * from "./useSwipe"

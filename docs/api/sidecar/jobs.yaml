@@ -82,6 +82,7 @@
                   type: string
                   enum: [inactive, active, finished, failed]
                   description: "`inactive` is queued."
+                progress: { type: number, description: "0–1, best effort." }
                 notes: { description: "The job's result once finished, else null." }
                 error: { type: [string, "null"], description: "The failure message when failed." }
       "404":

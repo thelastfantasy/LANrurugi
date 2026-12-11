@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -254,10 +254,7 @@ fn default_true() -> bool {
 }
 
 fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs()
 }
 
 /// Everything a run (or a cache lookup) needs before the expensive part: the candidate ids, the
@@ -280,16 +277,12 @@ impl CandidateSet {
 /// Reads the candidate set. Cheap (two Redis reads and the Tankoubon list) — this is what lets a
 /// request decide "cache hit", "join the run" or "start one" without doing any real work.
 pub(crate) async fn candidate_set(state: &AppState) -> Result<CandidateSet, String> {
-    let mut search_conn = state.redis.search.get().await.map_err(|e| e.to_string())?;
-    // "Not currently a member of any Tankoubon" is exactly `LRR_TANKGROUPED`, minus the
-    // Tankoubons' own `TANK_` aggregate entries (see that key's docs in `lanrurugi-search::keys`).
-    let ungrouped_ids: Vec<String> = search_conn
-        .smembers::<_, Vec<String>>(lanrurugi_search::keys::TANKGROUPED_KEY)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|id| !id.starts_with("TANK_"))
-        .collect();
+    let mut archive_conn = state.redis.archive.get().await.map_err(|e| e.to_string())?;
+    // "Not currently a member of any Tankoubon", from the Tankoubons themselves.
+    let ungrouped_ids: Vec<String> =
+        lanrurugi_search::grouping::standalone_archives(&mut archive_conn)
+            .await
+            .map_err(|e| e.to_string())?;
     let tankoubons = state
         .repos
         .groupings

@@ -106,3 +106,16 @@ export function groupPickSets(
   }
   return [...byGroup.values()]
 }
+
+/** IDs of the completed rows whose download began before `cutoffMs` (epoch ms). The label says
+ * "completed", but the cutoff is judged by when the task started — the user's own rule, chosen so
+ * a run started yesterday evening is already "before today" however late it finished.
+ * `created_at` only covers rows that never stamped a start. */
+export function completedBefore(
+  items: readonly DownloadQueueItem[],
+  cutoffMs: number,
+): string[] {
+  return items
+    .filter((item) => item.state === "done" && (item.started_at ?? item.created_at) < cutoffMs)
+    .map((item) => item.id)
+}

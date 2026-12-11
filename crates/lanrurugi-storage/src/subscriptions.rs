@@ -82,6 +82,14 @@ fn rejected_at_key(subscription_id: &str) -> String {
     format!("LANRURUGI_SUBSCRIPTION_REJECTED_AT_{subscription_id}")
 }
 
+/// Works still waiting out a rule (published too recently, a field not yet known), `source -> epoch
+/// ms` first held. A waiting work is not seen, so it is only decided again when a listing shows it;
+/// this record lets a check re-read one that left the listing (withdrawn, edited out of the search)
+/// and still decide it once its wait is over.
+fn pending_at_key(subscription_id: &str) -> String {
+    format!("LANRURUGI_SUBSCRIPTION_PENDING_AT_{subscription_id}")
+}
+
 /// The last cycle sequence number handed out (`INCR`). Snapshot entries record their verdicts as
 /// ranges of these numbers, which is how one cycle's whole listing is rebuilt from the snapshot.
 fn cycle_seq_key(subscription_id: &str) -> String {
@@ -154,12 +162,7 @@ fn accept_times(value: &str) -> Vec<i64> {
 
 /// Epoch milliseconds, for ordering the blocked list. Local helper rather than a dependency on the
 /// jobs crate's own clock: this is the only timestamp this file needs.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 fn reservation_key(id: &str) -> String {
     format!("LANRURUGI_RESERVATION_{id}")
@@ -192,6 +195,10 @@ const LEGACY_CYCLES_KEPT: isize = 12;
 /// How long a rejected work stays reconsiderable. Past this it is simply seen: a rating that has not
 /// moved in a week is unlikely to, and every reconsiderable work costs a refresh each check.
 pub const RECONSIDER_DAYS: i64 = 7;
+
+/// How long a waiting work is re-read once it has left the listing. Longer than any age rule worth
+/// writing; past it a work that never came back is let go.
+pub const PENDING_DAYS: i64 = 30;
 
 /// How long a deleted work is remembered ([`deleted_key`], [`library_deleted_key`]). Long enough to
 /// explain a row the user still recognizes, short enough that the record cannot accumulate for ever;
@@ -265,6 +272,18 @@ pub enum SourceRemovalPolicy {
     Notify,
     /// Forget it silently.
     Ignore,
+}
+
+/// What to do with a matching work the source has withdrawn (E-Hentai's "expunged": still readable
+/// by its address, gone from searches) — typically one still waiting out its age rule when it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawnPolicy {
+    /// Treat it like any other match.
+    #[default]
+    Download,
+    /// Settle it as not downloaded; a withdrawal is often a duplicate or a superseded upload.
+    Skip,
 }
 
 /// Cookies and headers supplied by hand, for a source no login plugin covers.
@@ -517,6 +536,8 @@ pub struct Subscription {
     pub on_source_changed: SourceChangePolicy,
     #[serde(default)]
     pub on_source_removed: SourceRemovalPolicy,
+    #[serde(default)]
+    pub on_withdrawn: WithdrawnPolicy,
     pub state: SubscriptionState,
     /// Unix seconds. `None` means it has never run, which makes it due immediately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -838,6 +859,10 @@ pub struct SnapshotEntry {
     pub uploader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<u32>,
+    /// Whole-gallery bytes, when the source reports it — so a work that has left the listing can
+    /// still be judged on a size rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// When *we* first saw it, as distinct from `posted_at`.
     pub first_seen_at: i64,
     pub last_seen_at: i64,
@@ -985,6 +1010,7 @@ impl SubscriptionRepository {
         let _: () = conn.del(seen_key(id)).await?;
         let _: () = conn.del(rejected_key(id)).await?;
         let _: () = conn.del(rejected_at_key(id)).await?;
+        let _: () = conn.del(pending_at_key(id)).await?;
         let _: () = conn.del(cycle_seq_key(id)).await?;
         let _: () = conn.del(blocked_key(id)).await?;
         let _: () = conn.del(skipped_key(id)).await?;
@@ -1134,6 +1160,68 @@ impl SubscriptionRepository {
         migrate_rejected(&mut conn, subscription_id).await?;
         let _: () = conn.hdel(rejected_at_key(subscription_id), sources).await?;
         Ok(())
+    }
+
+    /// Records works still waiting out a rule. Only the first time is kept, so being held again on a
+    /// later check does not extend [`PENDING_DAYS`].
+    pub async fn mark_pending(&self, subscription_id: &str, sources: &[String]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.pool.get().await?;
+        let at = now_ms();
+        let mut pipe = deadpool_redis::redis::pipe();
+        for source in sources {
+            pipe.hset_nx(pending_at_key(subscription_id), source, at)
+                .ignore();
+        }
+        let _: () = pipe.query_async(&mut *conn).await?;
+        Ok(())
+    }
+
+    /// Drops works that are no longer waiting: decided one way or another.
+    pub async fn forget_pending(&self, subscription_id: &str, sources: &[String]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.pool.get().await?;
+        let _: () = conn.hdel(pending_at_key(subscription_id), sources).await?;
+        Ok(())
+    }
+
+    /// Every work still waiting, first held less than [`PENDING_DAYS`] ago.
+    pub async fn pending_all(&self, subscription_id: &str) -> Result<Vec<String>> {
+        let mut conn = self.pool.get().await?;
+        let all: std::collections::HashMap<String, i64> =
+            conn.hgetall(pending_at_key(subscription_id)).await?;
+        let cutoff = now_ms() - PENDING_DAYS * 86_400_000;
+        let mut out: Vec<String> = all
+            .into_iter()
+            .filter(|(_, at)| *at >= cutoff)
+            .map(|(source, _)| source)
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
+    /// Drops waiting works first held before `cutoff_ms`. Returns how many went.
+    pub async fn prune_pending_before(
+        &self,
+        subscription_id: &str,
+        cutoff_ms: i64,
+    ) -> Result<usize> {
+        let mut conn = self.pool.get().await?;
+        let key = pending_at_key(subscription_id);
+        let all: std::collections::HashMap<String, i64> = conn.hgetall(&key).await?;
+        let stale: Vec<String> = all
+            .into_iter()
+            .filter(|(_, at)| *at < cutoff_ms)
+            .map(|(source, _)| source)
+            .collect();
+        if !stale.is_empty() {
+            let _: () = conn.hdel(&key, &stale).await?;
+        }
+        Ok(stale.len())
     }
 
     /// Every work this subscription may consider again: rejected less than [`RECONSIDER_DAYS`] ago.
@@ -2036,6 +2124,55 @@ mod tests {
         repo.delete(id).await.unwrap();
     }
 
+    /// Waiting works keep their first time, are released once decided, expire past `PENDING_DAYS`,
+    /// and go with the subscription.
+    #[tokio::test]
+    async fn waiting_works_are_recorded_released_and_expired() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let id = "sub-pending";
+        let repo = SubscriptionRepository::new(pool.clone());
+        repo.delete(id).await.unwrap();
+        let a = "e-hentai.org/g/9301/aaaaaaaaaa".to_string();
+        let b = "e-hentai.org/g/9302/bbbbbbbbbb".to_string();
+        repo.mark_pending(id, &[a.clone(), b.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.pending_all(id).await.unwrap(),
+            vec![a.clone(), b.clone()]
+        );
+        repo.forget_pending(id, std::slice::from_ref(&a))
+            .await
+            .unwrap();
+        assert_eq!(repo.pending_all(id).await.unwrap(), vec![b.clone()]);
+        {
+            let mut conn = pool.get().await.unwrap();
+            let stale = now_ms() - (PENDING_DAYS + 1) * 86_400_000;
+            let _: () = conn.hset(pending_at_key(id), &b, stale).await.unwrap();
+        }
+        // Holding it again does not restart its time.
+        repo.mark_pending(id, std::slice::from_ref(&b))
+            .await
+            .unwrap();
+        assert!(repo.pending_all(id).await.unwrap().is_empty());
+        assert_eq!(
+            repo.prune_pending_before(id, now_ms() - 86_400_000)
+                .await
+                .unwrap(),
+            1
+        );
+        repo.mark_pending(id, std::slice::from_ref(&a))
+            .await
+            .unwrap();
+        repo.delete(id).await.unwrap();
+        let mut conn = pool.get().await.unwrap();
+        let left: bool = conn.exists(pending_at_key(id)).await.unwrap();
+        assert!(!left, "deleting the subscription removes its waiting list");
+    }
+
     /// The first summary trims the full-detail cycles written before summaries; later ones only roll
     /// the list.
     #[tokio::test]
@@ -2296,6 +2433,7 @@ mod tests {
             settings_changed_at: None,
             on_source_changed: SourceChangePolicy::default(),
             on_source_removed: SourceRemovalPolicy::default(),
+            on_withdrawn: WithdrawnPolicy::default(),
             state,
             last_checked_at: last,
             created_at: 0,

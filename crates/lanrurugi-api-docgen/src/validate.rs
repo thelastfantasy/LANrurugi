@@ -102,7 +102,9 @@ pub fn run(merged: &Merged, policy: &Policy) -> Result<()> {
     ///
     /// - `/api/archives/lookup`: batch "which archives carry these source tags". POST only because
     ///   a few hundred URLs do not fit in a URL; the handler writes nothing.
-    const GUEST_TOKEN_READ_ONLY_POSTS: &[&str] = &["/api/archives/lookup"];
+    // `read-events` (035) only counts a reader's own reading; it changes no archive.
+    const GUEST_TOKEN_READ_ONLY_POSTS: &[&str] =
+        &["/api/archives/lookup", "/api/archives/{id}/read-events"];
     for (path, method) in merged.operations.keys() {
         if !path.starts_with(AUTHENTICATED_PREFIX) {
             continue;

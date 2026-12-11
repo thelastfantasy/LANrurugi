@@ -1,6 +1,19 @@
 <!--
 Sync Impact Report
 ===================
+Version change: 2.0.0 → 2.1.0 (MINOR — one principle added, nothing removed or weakened)
+Added principle: VIII. "External Resources Through Their Owners" (spec 036). Redis, library and cache
+files, the plugin runtime, subprocesses, outbound HTTP and LLM calls are reached only through the
+module that owns each; archive and Tankoubon lifecycles have one owner (`lanrurugi-library`), which
+rewrites derived data from whole records and checks it at start-up. Enforced by clippy
+`disallowed-methods` plus a per-file baseline that may only shrink
+(`scripts/resource-access/`). Prompted by 64 archives a stray writer had dropped from the grouped
+search set, with no way left to find which writer.
+Templates: none change; plan/analyze already check every principle.
+Developer guides: `docs/dev/resource-access.md`, `docs/dev/library-lifecycle.md`.
+
+Previous amendment
+------------------
 Version change: 1.10.0 → 2.0.0 (MAJOR — Principles I and II redefined, issue #445)
 Modified principles:
 - I. "Legacy Data & User-Trust Compatibility" → "User Data Continuity, Not Legacy Compatibility":
@@ -290,6 +303,36 @@ requirements specific to reproducing an existing, already-shipped UI.
   field-by-field verification procedure (`getComputedStyle`/`getBoundingClientRect` against a live
   reference instance) this bullet requires.
 
+### VIII. External Resources Through Their Owners
+
+Every external resource has one owning module, and everything else reaches the resource only
+through that module's own operations — the way an ORM keeps business code from writing SQL.
+
+- **Owners.** Redis: the storage and search crates (repositories, index maintenance) and
+  `lanrurugi-library`. Library directories and caches: `lanrurugi_storage::fsutil`, the scanner and
+  each cache's own module. The plugin runtime: `lanrurugi-plugin` and `api::plugins`. Subprocesses:
+  the crates whose job is one (`lanrurugi-plugin`, `lanrurugi-book`, the `*-ipc` clients, the job
+  worker). Outbound HTTP: `lanrurugi-egress`; LLM calls: `lanrurugi-llm`. Request handlers, jobs and
+  scripts MUST NOT take a Redis connection, write a library file, spawn a process or build an HTTP
+  client themselves, and MUST NOT spell a Redis key.
+- **Archive and Tankoubon lifecycles have one owner.** Ingest, replacement, re-keying, metadata
+  changes, Tankoubon membership, recycling, restore and purge MUST go through `lanrurugi-library`,
+  which changes the record and everything derived from it together. Derived data (search indexes,
+  reverse indexes) MUST be rewritten from the whole record as it now is — never patched with "what
+  this call changed" — and MUST NOT be kept as a separate list when it can be computed from the
+  records when read. The library checks all derived data against the records at start-up, repairs
+  what has drifted and reports it.
+- **Enforced, not remembered.** The rules are clippy `disallowed-methods` entries; an owner module
+  opts out with `#![allow(clippy::disallowed_methods, reason = "resource-owner: …")]` registered in
+  `scripts/resource-access/owners.toml`. Existing violations are counted per file and rule in a
+  baseline that may only shrink: a new violation fails the build, a fixed one must lower the
+  baseline, and raising it needs a stated reason in the commit.
+- Rationale: an operation that bypasses the owner bypasses what the owner guarantees — the record
+  lock, the derived data, the activity record. With about ten writers keeping one derived set by
+  hand, 64 archives silently dropped out of the default search and the writer responsible could no
+  longer be found. One owner per resource makes such a writer impossible to add unnoticed.
+  How-to and review checklists: `docs/dev/resource-access.md`, `docs/dev/library-lifecycle.md`.
+
 ## Technology Stack Constraints
 
 - **Repository layout**: A single monorepo — one git repository, one Cargo workspace, one
@@ -491,4 +534,4 @@ convention and the language already used throughout the `001`/`002`/`003` artifa
 technical design documents, not chat communication, and English keeps them consistent with the
 Rust/TypeScript code, comments, and commit history they describe.
 
-**Version**: 2.0.0 | **Ratified**: 2026-07-05 | **Last Amended**: 2026-12-04
+**Version**: 2.1.0 | **Ratified**: 2026-07-05 | **Last Amended**: 2026-12-10

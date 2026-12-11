@@ -18,8 +18,16 @@ import { RetentionSettingsMenu } from "./RetentionSettingsInline"
 
 const PAGE_LIMIT = 50
 
+/** One step of the page stack: the live list, or (after it ends) the read-only on-disk archive. */
+interface PageRef {
+  archived: boolean
+  cursor?: string
+}
+
 /** Operator Activity page — cursor-paginated against `GET /activity`, with a client-side "page
- * stack" of cursors so Previous can step back without the backend needing reverse pagination. */
+ * stack" of cursors so Previous can step back without the backend needing reverse pagination.
+ * Past the live list's last page, entries the retention window archived load from
+ * `GET /activity/archived` into the same stack, read-only. */
 export function ActivityPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -28,14 +36,15 @@ export function ActivityPage() {
   const narrow = useIsNarrowViewport()
 
   const [filter, setFilter] = useState<ActivityFilterState>({ actors: [], actionTypes: [], outcomes: [] })
-  const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined])
+  const [cursorStack, setCursorStack] = useState<PageRef[]>([{ archived: false }])
   const [pageIndex, setPageIndex] = useState(0)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [detailEntry, setDetailEntry] = useState<ActivityEntry | null>(null)
 
-  const cursor = cursorStack[pageIndex]
+  const page = cursorStack[pageIndex]
   const activity = useActivity({
-    cursor,
+    cursor: page.cursor,
+    archived: page.archived,
     limit: PAGE_LIMIT,
     start_ts: filter.start_ts,
     end_ts: filter.end_ts,
@@ -48,7 +57,9 @@ export function ActivityPage() {
   const deleteOne = useDeleteActivityEntry()
 
   const entries = useMemo(() => activity.data?.entries ?? [], [activity.data])
-  const canDelete = true
+  const canDelete = !page.archived
+  // The live list ended and the retention sweep has archived older entries.
+  const canLoadArchive = !page.archived && !activity.isPlaceholderData && activity.data?.has_archive === true
 
   const allSelected = entries.length > 0 && entries.every((e) => selected.has(e.id))
   const someSelected = entries.some((e) => selected.has(e.id))
@@ -61,7 +72,7 @@ export function ActivityPage() {
 
   function updateFilter(next: ActivityFilterState) {
     setFilter(next)
-    setCursorStack([undefined])
+    setCursorStack([{ archived: false }])
     setPageIndex(0)
     setSelected(new Set())
   }
@@ -69,8 +80,14 @@ export function ActivityPage() {
   function goNext() {
     const next = activity.data?.next_cursor
     if (!next) return
-    setCursorStack((prev) => [...prev.slice(0, pageIndex + 1), next])
+    setCursorStack((prev) => [...prev.slice(0, pageIndex + 1), { archived: page.archived, cursor: next }])
     setPageIndex((prev) => prev + 1)
+  }
+
+  function loadArchive() {
+    setCursorStack((prev) => [...prev.slice(0, pageIndex + 1), { archived: true }])
+    setPageIndex((prev) => prev + 1)
+    setSelected(new Set())
   }
 
   function goPrevious() {
@@ -129,6 +146,11 @@ export function ActivityPage() {
 
   const navInCorner = useIsNarrowViewport(MOBILE_NAV_QUERY)
   const isEmpty = !activity.isLoading && entries.length === 0 && pageIndex === 0
+  const loadArchiveButton = canLoadArchive && (
+    <button type="button" className="stdbtn" onClick={loadArchive}>
+      {t("activity.loadArchived")}
+    </button>
+  )
   const gridColumns = canDelete ? "auto auto auto auto 1fr auto auto" : "auto auto auto 1fr auto"
 
   return (
@@ -160,6 +182,23 @@ export function ActivityPage() {
         <div style={{ textAlign: "center", margin: "24px 0" }}>
           <i className="fa fa-3x fa-list"></i>
           <p>{t("activity.noActivityYet")}</p>
+          {loadArchiveButton}
+        </div>
+      )}
+
+      {page.archived && (
+        <p style={{ fontSize: FONT_SIZE_SM, opacity: 0.75, marginTop: 12 }}>
+          <i className="fa fa-box-archive" style={{ marginRight: 6 }}></i>
+          {t("activity.archivedNotice")}
+        </p>
+      )}
+
+      {page.archived && !activity.isLoading && entries.length === 0 && (
+        <div style={{ textAlign: "center", margin: "24px 0" }}>
+          <p>{t("activity.noArchivedEntries")}</p>
+          <button type="button" className="stdbtn" onClick={goPrevious}>
+            {t("jobs.previous")}
+          </button>
         </div>
       )}
 
@@ -244,9 +283,13 @@ export function ActivityPage() {
               {t("jobs.previous")}
             </button>
             <span style={{ fontSize: FONT_SIZE_SM }}>{t("activity.pageN", { n: pageIndex + 1 })}</span>
-            <button type="button" className="stdbtn" disabled={!activity.data?.next_cursor} onClick={goNext}>
-              {t("jobs.next")}
-            </button>
+            {canLoadArchive ? (
+              loadArchiveButton
+            ) : (
+              <button type="button" className="stdbtn" disabled={!activity.data?.next_cursor} onClick={goNext}>
+                {t("jobs.next")}
+              </button>
+            )}
           </div>
         </>
       )}

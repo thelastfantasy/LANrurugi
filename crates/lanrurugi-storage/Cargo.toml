@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff.workspace = true
 blake3.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-share-proto.workspace = true
-chrono.workspace = true
 ipnet.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,6 +22,7 @@ rand.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 ts-rs.workspace = true

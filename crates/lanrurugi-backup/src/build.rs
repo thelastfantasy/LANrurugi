@@ -28,6 +28,9 @@ pub struct BackupArchive {
     pub summary: Option<String>,
     pub thumbhash: Option<String>,
     pub filename: String,
+    /// The archive's `title_locked`; absent (unlocked) in a backup written before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +188,7 @@ pub async fn build(
                 summary: (!a.summary.is_empty()).then_some(a.summary),
                 thumbhash: a.thumbhash,
                 filename: a.name,
+                title_locked: a.title_locked,
             })
             .collect(),
         categories: category_list.into_iter().map(to_backup_category).collect(),
@@ -357,9 +361,12 @@ mod tests {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
+                origin: None,
             })
             .await
             .unwrap();

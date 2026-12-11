@@ -18,7 +18,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
-use chrono::{SecondsFormat, TimeZone, Utc};
 use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::entities::Archive;
 use lanrurugi_core::ids::ArchiveId;
@@ -62,17 +61,11 @@ fn current_version() -> u32 {
     JOURNAL_VERSION
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use lanrurugi_core::clock::now_ms;
 
 fn rfc3339(ms: i64) -> String {
-    Utc.timestamp_millis_opt(ms)
-        .single()
-        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
+    jiff::Timestamp::from_millisecond(ms)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }
 
@@ -273,7 +266,7 @@ pub async fn restore_one(state: &AppState, id: &str) -> RestoreOne {
             tracing::warn!(%id, error = %reason, "could not restore from the recycle bin; restoring the journal record only");
         }
     }
-    if let Err(e) = state.repos.archives.create_or_replace(&entry.record).await {
+    if let Err(e) = state.lifecycle.put_archive(&entry.record).await {
         return RestoreOne::Failed(e.to_string());
     }
     if let Err(e) = forget_journal_entry(state, id).await {
@@ -322,36 +315,9 @@ pub async fn clear_restored_missing(state: &AppState, id: &str) {
     }
 }
 
-/// Re-adds a restored record to the search index and the filemap. Best-effort, matching every
-/// other derived-index write: the record itself is already safely back.
+/// Re-adds a restored record's path to the filemap (the library already re-indexed it). Best-effort:
+/// the record itself is already safely back.
 async fn reindex_restored(state: &AppState, record: &Archive) {
-    let search = &state.redis.search;
-    if let Err(e) = lanrurugi_search::indexer::index_new_archive(
-        search,
-        &state.equivalence,
-        record.id.as_str(),
-        &record.title,
-    )
-    .await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to re-index a restored archive");
-    }
-    if let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-        search,
-        &state.equivalence,
-        record.id.as_str(),
-        "",
-        &record.tags.as_string(),
-    )
-    .await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to re-index a restored archive's tags");
-    }
-    if let Err(e) =
-        lanrurugi_search::indexer::set_isnew_index(search, record.id.as_str(), record.isnew).await
-    {
-        tracing::warn!(id = %record.id, error = %e, "failed to restore the new flag index");
-    }
     // The path was dropped from the filemap when the record was deleted; restoring it before a
     // scan sees the file avoids re-hashing bytes that are already catalogued.
     if !record.file.is_empty()
@@ -797,9 +763,12 @@ mod tests {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
+                origin: None,
             },
             deleted_at_ms,
             source: "clean".to_string(),

@@ -27,12 +27,7 @@ use crate::common::error;
 use crate::AppState;
 use lanrurugi_storage::keys::CONFIG_KEY;
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 /// `NUMBER_FIELDS`' own defaults, re-exported so other modules' fallbacks (when a value is missing
 /// from `LRR_CONFIG` entirely, e.g. a fresh install before the Settings page's own defaulting
@@ -217,7 +212,8 @@ pub async fn direct_download_url(state: &AppState) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-async fn fetch_language(state: &AppState) -> Option<String> {
+/// The `language` setting: an ordered, comma-separated list of codes, or `auto`.
+pub async fn fetch_language(state: &AppState) -> Option<String> {
     let mut conn = state.redis.config.get().await.ok()?;
     let language: Option<String> = conn.hget(CONFIG_KEY, "language").await.ok()?;
     Some(language.unwrap_or_else(|| "auto".to_string()))
@@ -369,6 +365,11 @@ async fn read_bool(state: &AppState, key: &str, default: bool) -> bool {
     }
 }
 
+/// 035: whether guests' read events are recorded.
+pub(crate) async fn read_guest_read_stats(state: &AppState) -> bool {
+    read_bool(state, "guest_read_stats", false).await
+}
+
 /// specs/028: journal retention in days; `0` disables recording.
 pub(crate) async fn read_deletion_journal_days(state: &AppState) -> i64 {
     read_number(
@@ -396,7 +397,7 @@ pub(crate) async fn read_deletion_guard_min(state: &AppState) -> i64 {
 /// The IANA timezone the operator chose (`Asia/Tokyo`, `UTC`, …). Read live like every other
 /// scheduling input; an unset, empty or unparseable value falls back to UTC, matching the search
 /// side's own fallback (`lanrurugi_search::engine`).
-pub(crate) async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
+pub async fn read_timezone(state: &AppState) -> jiff::tz::TimeZone {
     let stored = match state.redis.config.get().await {
         Ok(mut conn) => conn
             .hget::<_, _, Option<String>>(CONFIG_KEY, "timezone")
@@ -410,15 +411,18 @@ pub(crate) async fn read_timezone(state: &AppState) -> chrono_tz::Tz {
         .map(str::trim)
         .filter(|name| !name.is_empty())
     else {
-        return chrono_tz::UTC;
+        return jiff::tz::TimeZone::UTC;
     };
-    match name.parse::<chrono_tz::Tz>() {
-        Ok(tz) => tz,
+    match jiff::tz::TimeZone::get(name) {
+        Ok(tz) => {
+            lanrurugi_core::display_timezone::set(name);
+            tz
+        }
         Err(_) => {
             // A stored but unreadable value schedules snapshots at the wrong hour, so it is
             // reported rather than silently treated as "no timezone configured".
             tracing::warn!(timezone = %name, "stored timezone is not a valid IANA name; using UTC");
-            chrono_tz::UTC
+            jiff::tz::TimeZone::UTC
         }
     }
 }
@@ -744,12 +748,10 @@ const STRING_FIELDS: &[(&str, &str)] = &[
     // regardless of whether it was ever opened). Consumed by `archives::effective_isnew` (badge
     // display) and `lanrurugi_search::engine`'s `newonly` filter so both stay consistent.
     ("newbadgemode", "until_opened"),
-    // Reader recommendation-cache precision (`low`/`medium`/`high` — see
-    // `recommend_precompute::RecommendPrecision`) — how many candidates
-    // `recommend_precompute.rs`'s background rebuild keeps per archive's cached Top-N similar-
-    // archive list. Changing this bumps `LANRURUGI_RECOMMEND_META`'s `rebuild_generation` and
-    // queues a full rebuild job (see the side-effect branch in `put_settings` below) since a
-    // tier change can't be applied retroactively by the incremental one-way backfill alone.
+    // How many of the similarity-ranked archives a recommendation request hydrates and hands to
+    // the rerank (`recommend::RecommendPrecision::candidate_pool`): `low` 150, `medium` 300,
+    // `high` 600, floored at `recommend_llm::PREFILTER_COUNT`. Nothing is persisted per archive,
+    // so changing it takes effect on the next request and needs no rebuild.
     ("recommendprecision", "medium"),
     // specs/028 follow-up: the scheduled snapshots — a JSON array of
     // `{id, label, enabled, preset, cron}`, each cron a crontab expression
@@ -924,6 +926,8 @@ const BOOL_FIELDS: &[(&str, bool)] = &[
     // 027 FR-014: read every block copied into the library back past the cache and compare. Only
     // useful when the library is a network mount; on local ZFS it cannot reach the disk at all.
     ("ingest_strict_verify", false),
+    // 035: record guests' reading statistics. Off by default: a guest's reading is theirs.
+    ("guest_read_stats", false),
     // First-run wizard's own "handled, don't auto-open again" marker. Written by the wizard page
     // (`/welcome`) when the user finishes or skips it, never by the Settings page — the same
     // "stored in `LRR_CONFIG` but driven from a page other than Settings" precedent as
@@ -1538,21 +1542,6 @@ async fn put_settings(
         .map(|v| v != "0")
         .unwrap_or(true);
 
-    // Same "captured before the write loop" pattern as `enablewebp` above — a tier change can't
-    // be applied retroactively by `precompute_one`'s incremental one-way backfill (it only ever
-    // widens/narrows the *one* archive it's called for), so it needs its own full rebuild,
-    // exactly like flipping `enablewebp` needs a full thumbnail regen rather than only affecting
-    // thumbnails generated from here on.
-    let new_recommend_precision = fields
-        .get("recommendprecision")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string());
-    let previous_recommend_precision: Option<String> = conn
-        .hget(CONFIG_KEY, "recommendprecision")
-        .await
-        .ok()
-        .flatten();
-
     // Same "captured before the write loop" pattern again — `artist_backfill.rs`'s per-archive
     // ingest hook only ever reaches archives ingested *after* an LLM key exists; a key added days
     // into using the app leaves every already-ingested archive permanently unbackfilled unless
@@ -1699,33 +1688,6 @@ async fn put_settings(
         crate::archives::spawn_regen_thumbnails_job(&state, true).await;
     }
 
-    if new_recommend_precision.is_some_and(|v| Some(&v) != previous_recommend_precision.as_ref()) {
-        // Avoid double-queueing if a rebuild (from this same tier change, or a still-running
-        // first-time backfill) is already in flight — matches the "check `by_name` before
-        // spawning" guard `duplicates.rs`'s own job-creation callers use elsewhere.
-        let already_running = state
-            .jobs
-            .by_name("recommend_precompute")
-            .await
-            .iter()
-            .any(|j| {
-                matches!(
-                    j.state,
-                    lanrurugi_core::jobs::JobState::Queued | lanrurugi_core::jobs::JobState::Active
-                )
-            });
-        if !already_running {
-            if let Err(e) = state.recommend_cache.bump_rebuild_generation().await {
-                tracing::warn!(error = %e, "failed to bump recommend-cache rebuild generation");
-            }
-            crate::recommend_precompute::spawn_full_precompute_job(
-                &state,
-                "precision tier changed",
-            )
-            .await;
-        }
-    }
-
     if !had_llm_api_key_before && new_llm_api_key.is_some_and(|k| !k.trim().is_empty()) {
         // Same "check `by_name` before spawning" double-queue guard as the recommend-precision
         // branch above.
@@ -1799,6 +1761,8 @@ async fn put_settings(
         }
     }
 
+    // Log rotation and other Redis-less readers follow the timezone as soon as it changes.
+    read_timezone(&state).await;
     let mut body = json!({ "operation": "put_settings", "success": 1 });
     if !warnings.is_empty() {
         body["warnings"] = json!(warnings);

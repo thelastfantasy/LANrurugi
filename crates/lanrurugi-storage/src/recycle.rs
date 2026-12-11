@@ -6,7 +6,6 @@
 //! every library walker by `lanrurugi_scanner::watcher::is_watched_archive_path`.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
@@ -71,6 +70,9 @@ pub struct RecycleSnapshot {
     pub toc: Vec<TocEntry>,
     #[serde(default)]
     pub has_patch: bool,
+    /// The archive's `title_locked`, so a restored title stays protected.
+    #[serde(default)]
+    pub title_locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blake3: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +80,12 @@ pub struct RecycleSnapshot {
     /// Travels with `lastreadpage`: the page list length it was counted in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_pages: Option<u32>,
+    /// The archive's `furthest_page`, so a restored record keeps having finished it.
+    #[serde(default)]
+    pub furthest_page: u32,
+    /// The archive's origin (035), so a restored record still says how it came in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<lanrurugi_core::origin::ArchiveOrigin>,
     #[serde(default)]
     pub corrupted_pages: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,12 +460,7 @@ pub fn meta_path(entry_dir: &Path) -> PathBuf {
     entry_dir.join("meta.json")
 }
 
-pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+pub use lanrurugi_core::clock::now_secs;
 
 /// Writes `meta.json` through a temp file + rename so a crash never leaves half a journal.
 pub async fn write_meta(entry_dir: &Path, entry: &RecycleEntry) -> Result<()> {
@@ -593,9 +596,12 @@ mod tests {
                 thumbhash: None,
                 toc: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
+                origin: None,
                 corrupted_pages: vec![],
                 heal_failed_at: None,
                 replaced_at: None,
@@ -631,9 +637,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

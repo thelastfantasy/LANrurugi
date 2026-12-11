@@ -396,9 +396,8 @@ pub async fn backfill_artist_tag(state: &AppState, archive_id: &str, title: &str
     // Checked and merged against the archive's current tags, under its lock (not the `tags`
     // snapshot passed in): this runs fire-and-forget, after the LLM call.
     let updated = state
-        .repos
-        .archives
-        .update_then(
+        .lifecycle
+        .update_archive(
             &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
             |archive| {
                 let already_has_any = new_tags.iter().any(|new_tag| {
@@ -426,7 +425,6 @@ pub async fn backfill_artist_tag(state: &AppState, archive_id: &str, title: &str
                     .collect();
                 archive.tags.set_from(&merged.join(","));
             },
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
         .await;
     if let Err(e) = updated {

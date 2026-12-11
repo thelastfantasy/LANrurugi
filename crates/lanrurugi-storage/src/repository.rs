@@ -5,8 +5,10 @@
 //! they are not split across the other four logical DBs.
 //!
 //! Scope note: this module covers the entity CRUD itself. Secondary search-index side effects
-//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, `LRR_TANKGROUPED`, ...) live in `lanrurugi-search` and
+//! (`LRR_TITLES`, `INDEX_*`, `LRR_UNTAGGED`, ...) live in `lanrurugi-search` and
 //! `lanrurugi-scanner`, which call into this module rather than duplicating its Redis access.
+
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
 
 use std::path::Path;
 
@@ -57,7 +59,7 @@ pub enum RepositoryError {
     },
 }
 
-type Result<T> = std::result::Result<T, RepositoryError>;
+pub type Result<T> = std::result::Result<T, RepositoryError>;
 
 /// Shared shape behind `ArchiveRepository`/`CategoryRepository`/`GroupingRepository`'s own
 /// `list_all`: list every key matching `glob`, then fetch+collect each one that still exists by
@@ -129,6 +131,11 @@ impl ArchiveRepository {
         Self { pool }
     }
 
+    /// The pool this repository reads and writes, for building a `Library` on the same one.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     pub async fn get(&self, id: &ArchiveId) -> Result<Option<Archive>> {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.exists(id.as_str()).await?;
@@ -175,7 +182,7 @@ impl ArchiveRepository {
     }
 
     pub async fn list_all(&self) -> Result<Vec<Archive>> {
-        // One `KEYS` + one pipelined `HGETALL` per id, in a single round trip.
+        // One `KEYS` + pipelined `HGETALL`s, a thousand ids per round trip.
         //
         // The generic `list_all_by_glob` below fetches each record with `get()`, which is *two*
         // round trips per archive (`EXISTS` then `HGETALL`) issued one after another — for a
@@ -188,12 +195,19 @@ impl ArchiveRepository {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut pipe = deadpool_redis::redis::pipe();
-        for id in &ids {
-            pipe.cmd("HGETALL").arg(id);
+        // In chunks: one pipeline for a whole 100k-archive library outlasts the client's response
+        // timeout before Redis has answered every `HGETALL` (found by spec 036's benchmark).
+        let mut hashes: Vec<std::collections::HashMap<String, String>> =
+            Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(1000) {
+            let mut pipe = deadpool_redis::redis::pipe();
+            for id in chunk {
+                pipe.cmd("HGETALL").arg(id);
+            }
+            let part: Vec<std::collections::HashMap<String, String>> =
+                pipe.query_async(&mut conn).await?;
+            hashes.extend(part);
         }
-        let hashes: Vec<std::collections::HashMap<String, String>> =
-            pipe.query_async(&mut conn).await?;
 
         let mut archives = Vec::with_capacity(ids.len());
         for (id, fields) in ids.into_iter().zip(hashes) {
@@ -350,13 +364,13 @@ impl ArchiveRepository {
             ("pagecount", Some(archive.pagecount.to_string())),
             ("isnew", flag(archive.isnew)),
             ("progress", Some(archive.lastreadpage.to_string())),
+            ("furthest_page", Some(archive.furthest_page.to_string())),
             ("lastreadtime", Some(archive.lastreadtime.to_string())),
+            // An entry array: the older `{page: name}` object could not carry a page's identity.
+            // Libraries still holding the object are converted at start-up (`upgrade_toc_array`).
             (
                 "toc",
-                Some(json(
-                    "toc",
-                    serde_json::to_string(&toc_to_legacy_map(&archive.toc)),
-                )?),
+                Some(json("toc", serde_json::to_string(&archive.toc))?),
             ),
             (
                 "stamps",
@@ -370,6 +384,7 @@ impl ArchiveRepository {
                 )?),
             ),
             ("has_patch", flag(archive.has_patch)),
+            ("title_locked", flag(archive.title_locked)),
             ("blake3", archive.blake3.clone()),
             ("primary_source", archive.primary_source.clone()),
             (
@@ -382,6 +397,13 @@ impl ArchiveRepository {
                 archive.heal_failed_at.map(|ts| ts.to_string()),
             ),
             ("replaced_at", archive.replaced_at.map(|ts| ts.to_string())),
+            (
+                "origin",
+                match &archive.origin {
+                    Some(origin) => Some(json("origin", serde_json::to_string(origin))?),
+                    None => None,
+                },
+            ),
         ])
     }
 
@@ -412,15 +434,16 @@ impl ArchiveRepository {
         let mut pipe = deadpool_redis::redis::pipe();
         for (field, value) in Self::stored_fields(archive)? {
             match (field, value) {
-                ("progress" | "lastreadtime" | "progress_pages", Some(value)) => {
+                ("progress" | "lastreadtime" | "progress_pages" | "furthest_page", Some(value)) => {
                     pipe.hset_nx(key, field, value).ignore();
                 }
                 (_, Some(value)) => {
                     pipe.hset(key, field, value).ignore();
                 }
-                // `replaced_at` survives a whole-record rewrite (rekey, restore): it is history.
+                // `replaced_at` and `origin` survive a whole-record rewrite (rekey, restore): history.
                 (
-                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at",
+                    "blake3" | "thumbhash" | "primary_source" | "progress_pages" | "replaced_at"
+                    | "origin",
                     None,
                 ) => {}
                 // `heal_failed_at`: a fresh catalogue must not inherit an old failure marker.
@@ -545,18 +568,27 @@ impl ArchiveRepository {
 
     /// Every archive's `tags` field exactly as stored, by id: one `KEYS` plus pipelined `HGET`s.
     pub async fn stored_tags(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.stored_field("tags").await
+    }
+
+    /// Every archive's `toc` field exactly as stored, by id.
+    pub async fn stored_tocs(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.stored_field("toc").await
+    }
+
+    async fn stored_field(&self, field: &str) -> Result<std::collections::HashMap<String, String>> {
         let mut conn = self.pool.get().await?;
         let ids: Vec<String> = conn.keys(ARCHIVE_KEY_GLOB).await?;
         let mut out = std::collections::HashMap::new();
         for chunk in ids.chunks(500) {
             let mut pipe = deadpool_redis::redis::pipe();
             for id in chunk {
-                pipe.cmd("HGET").arg(id).arg("tags");
+                pipe.cmd("HGET").arg(id).arg(field);
             }
-            let tags: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
-            for (id, tags) in chunk.iter().zip(tags) {
-                if let Some(tags) = tags {
-                    out.insert(id.clone(), tags);
+            let values: Vec<Option<String>> = pipe.query_async(&mut conn).await?;
+            for (id, value) in chunk.iter().zip(values) {
+                if let Some(value) = value {
+                    out.insert(id.clone(), value);
                 }
             }
         }
@@ -600,6 +632,40 @@ impl ArchiveRepository {
         let stored_count = raw.split(',').filter(|t| !t.trim().is_empty()).count();
         let _: () = conn.hset(id.as_str(), "tags", tags.to_stored()).await?;
         Ok(Some(stored_count.saturating_sub(tags.iter().count())))
+    }
+
+    /// Rewrites a `toc` field still in the pre-anchor `{page: name}` object shape as the entry array
+    /// this version reads, under the record's lock. `false` when it is already an array (or gone).
+    pub async fn convert_legacy_toc(&self, id: &ArchiveId) -> Result<bool> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let raw: Option<String> = conn.hget(id.as_str(), "toc").await?;
+        let Some(raw) = raw.filter(|raw| legacy_toc(raw)) else {
+            return Ok(false);
+        };
+        // An object this cannot read is left as stored rather than written back as no chapters: the
+        // runtime then logs it on every read, and the pre-upgrade backup still holds it.
+        if serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).is_err() {
+            tracing::error!(archive = %id, "ToC array: unreadable chapter object left as stored");
+            return Ok(false);
+        }
+        let entries = serde_json::to_string(&toc_from_legacy_json(&raw)).map_err(|source| {
+            RepositoryError::Json {
+                key: id.to_string(),
+                field: "toc",
+                source,
+            }
+        })?;
+        // Only into a record that still exists: a bare `HSET` would recreate a deleted archive as
+        // a hash holding nothing but `toc`.
+        const SCRIPT: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then \
+            redis.call('HSET', KEYS[1], 'toc', ARGV[1]) return 1 end return 0";
+        let written: i64 = deadpool_redis::redis::Script::new(SCRIPT)
+            .key(id.as_str())
+            .arg(entries)
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(written == 1)
     }
 
     pub async fn rewrite_stored_tags(&self, id: &ArchiveId) -> Result<Option<(String, String)>> {
@@ -876,6 +942,15 @@ impl ArchiveRepository {
     ) -> Result<()> {
         let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
         let mut conn = self.pool.get().await?;
+        // The furthest page only rises; progress 0 ("mark as unread") is what clears it. Under the
+        // record lock, so two page turns cannot both read the old value.
+        let (furthest, previous): (Option<u32>, Option<u32>) = deadpool_redis::redis::cmd("HMGET")
+            .arg(id.as_str())
+            .arg("furthest_page")
+            .arg("progress")
+            .query_async(&mut conn)
+            .await?;
+        let furthest = furthest.unwrap_or(0).max(previous.unwrap_or(0));
         let mut pipe = deadpool_redis::redis::pipe();
         pipe.hset_multiple(
             id.as_str(),
@@ -885,10 +960,44 @@ impl ArchiveRepository {
             ],
         )
         .ignore();
+        if page == 0 {
+            pipe.hdel(id.as_str(), "furthest_page").ignore();
+        } else {
+            pipe.hset(id.as_str(), "furthest_page", furthest.max(page))
+                .ignore();
+        }
         match pages {
             Some(pages) => pipe.hset(id.as_str(), "progress_pages", pages).ignore(),
             None => pipe.hdel(id.as_str(), "progress_pages").ignore(),
         };
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
+    /// "Mark as read" / "mark as unread": not a page turn, so no saved page-list length either.
+    /// Read is finished just now; unread is never opened, its read time cleared with the rest
+    /// (zeros rather than deletes, so a whole-record write's write-if-absent cannot bring them back).
+    pub async fn set_read_state(
+        &self,
+        id: &ArchiveId,
+        read: bool,
+        pagecount: u32,
+        now_unix: u64,
+    ) -> Result<()> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let (page, at) = if read { (pagecount, now_unix) } else { (0, 0) };
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.hset_multiple(
+            id.as_str(),
+            &[
+                ("progress", page.to_string()),
+                ("furthest_page", page.to_string()),
+                ("lastreadtime", at.to_string()),
+            ],
+        )
+        .ignore();
+        pipe.hdel(id.as_str(), "progress_pages").ignore();
         let _: () = pipe.query_async(&mut conn).await?;
         Ok(())
     }
@@ -910,10 +1019,24 @@ pub fn unreadable_tags(raw: &str) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with('[')
 }
 
-fn toc_to_legacy_map(toc: &[TocEntry]) -> std::collections::BTreeMap<String, String> {
-    toc.iter()
-        .map(|e| (e.page.to_string(), e.name.clone()))
-        .collect()
+/// Whether a stored `toc` is still the pre-anchor `{page: name}` object, which only the start-up
+/// conversion reads.
+pub fn legacy_toc(raw: &str) -> bool {
+    raw.trim_start().starts_with('{')
+}
+
+/// The stored ToC, an entry array. Anything else reads as no chapters, logged at error level so it
+/// reaches the diagnostics capture: the object shape older versions wrote is converted at start-up,
+/// before requests, so finding one here means something wrote it since. The stored value is left
+/// alone; only a chapter edit replaces it, since `update` writes changed fields only.
+fn toc_from_stored(id: &ArchiveId, raw: &str) -> Vec<TocEntry> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<TocEntry>>(raw).unwrap_or_else(|e| {
+        tracing::error!(archive = %id, error = %e, legacy = legacy_toc(raw), "unreadable stored toc; shown as none, kept as stored");
+        Vec::new()
+    })
 }
 
 fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
@@ -922,7 +1045,13 @@ fn toc_from_legacy_json(raw: &str) -> Vec<TocEntry> {
     };
     let mut entries: Vec<TocEntry> = map
         .into_iter()
-        .filter_map(|(page, name)| page.parse().ok().map(|page| TocEntry { page, name }))
+        .filter_map(|(page, name)| {
+            page.parse().ok().map(|page| TocEntry {
+                page,
+                name,
+                anchor: None,
+            })
+        })
         .collect();
     entries.sort_by_key(|e| e.page);
     entries
@@ -956,6 +1085,7 @@ fn archive_from_fields(
     let lastreadtime = fields.remove("lastreadtime").unwrap_or_default();
     let heal_failed_at = fields.remove("heal_failed_at").and_then(|s| s.parse().ok());
     let has_patch = fields.remove("has_patch").unwrap_or_default() == "true";
+    let title_locked = fields.remove("title_locked").unwrap_or_default() == "true";
 
     Ok(Archive {
         id: id.clone(),
@@ -979,16 +1109,24 @@ fn archive_from_fields(
         thumbhash: fields.remove("thumbhash"),
         toc: fields
             .get("toc")
-            .map(|raw| toc_from_legacy_json(raw))
+            .map(|raw| toc_from_stored(id, raw))
             .unwrap_or_default(),
         stamp_ids,
         heal_failed_at,
         replaced_at: fields.remove("replaced_at").and_then(|s| s.parse().ok()),
         corrupted_pages,
         has_patch,
+        title_locked,
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
         primary_source: fields.remove("primary_source").filter(|v| !v.is_empty()),
         progress_pages: fields.remove("progress_pages").and_then(|v| v.parse().ok()),
+        furthest_page: fields
+            .remove("furthest_page")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        origin: fields
+            .remove("origin")
+            .and_then(|v| serde_json::from_str(&v).ok()),
     })
 }
 
@@ -1393,9 +1531,28 @@ impl GroupingRepository {
         Ok(())
     }
 
+    /// Makes `archive`'s reverse-index entry for `tankid` agree with the tank's own member list,
+    /// under the tank's lock so a concurrent membership change cannot be undone: present when the
+    /// tank lists the archive, absent otherwise (also when the tank is gone). Whether it changed.
+    pub async fn resync_reverse_index(&self, tankid: &TankId, archive: &ArchiveId) -> Result<bool> {
+        let _guard = crate::record_lock::lock(&format!("tankoubon:{tankid}")).await;
+        let listed = self
+            .get(tankid)
+            .await?
+            .is_some_and(|g| g.archives.contains(archive));
+        let mut conn = self.pool.get().await?;
+        let key = crate::keys::archive_tankoubons_key(archive.as_str());
+        let changed: i64 = if listed {
+            conn.sadd(&key, tankid.as_str()).await?
+        } else {
+            conn.srem(&key, tankid.as_str()).await?
+        };
+        Ok(changed > 0)
+    }
+
     /// Writes metadata members and the ordered archive-membership members in one call. Intended
     /// for create/full-replace; incremental add/remove-one-archive belongs in a higher-level
-    /// service that also maintains `LRR_TANKGROUPED`/`LRR_TITLES` (lanrurugi-search).
+    /// service that also maintains `LRR_TITLES` (lanrurugi-search).
     ///
     /// Issue #67: also keeps the `archive_id -> [tankoubon_id]` reverse index
     /// ([`crate::keys::archive_tankoubons_key`]) in sync — same diff-against-previous-membership
@@ -1833,6 +1990,62 @@ mod tests {
     }
 
     #[test]
+    fn only_the_array_toc_is_read_at_runtime() {
+        let id = ArchiveId("0".repeat(40));
+        let array = r#"[{"page":3,"name":"c1"}]"#;
+        assert!(!legacy_toc(array));
+        assert_eq!(toc_from_stored(&id, array).len(), 1);
+
+        let object = r#"{"3":"c1","10":"c2"}"#;
+        assert!(legacy_toc(object));
+        assert!(toc_from_stored(&id, object).is_empty());
+        let converted = toc_from_legacy_json(object);
+        assert_eq!(
+            converted.iter().map(|e| e.page).collect::<Vec<_>>(),
+            [3, 10]
+        );
+    }
+
+    #[tokio::test]
+    async fn converting_a_legacy_toc_neither_clears_nor_recreates() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = ArchiveRepository::new(pool.clone());
+        let mut conn = pool.get().await.unwrap();
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = |tag: &str| ArchiveId(format!("{:0>40}", format!("{n}{tag}")));
+
+        let good = id("a");
+        let _: () = conn
+            .hset(good.as_str(), "toc", r#"{"3":"c1"}"#)
+            .await
+            .unwrap();
+        assert!(repo.convert_legacy_toc(&good).await.unwrap());
+        let stored: String = conn.hget(good.as_str(), "toc").await.unwrap();
+        assert_eq!(toc_from_stored(&good, &stored).len(), 1);
+
+        // Not `{page: name}` strings: left as stored, not written back as no chapters.
+        let odd = id("b");
+        let _: () = conn.hset(odd.as_str(), "toc", r#"{"3":5}"#).await.unwrap();
+        assert!(!repo.convert_legacy_toc(&odd).await.unwrap());
+        let stored: String = conn.hget(odd.as_str(), "toc").await.unwrap();
+        assert_eq!(stored, r#"{"3":5}"#);
+
+        // A record that is gone stays gone.
+        let gone = id("c");
+        assert!(!repo.convert_legacy_toc(&gone).await.unwrap());
+        let exists: bool = conn.exists(gone.as_str()).await.unwrap();
+        assert!(!exists);
+
+        let _: () = conn.del(&[good.as_str(), odd.as_str()]).await.unwrap();
+    }
+
+    #[test]
     fn revision_sources_key_every_spelling_of_one_gallery_alike() {
         let key = revision_source_key("e-hentai.org/g/4360774/1e1aa799fe");
         for spelling in [
@@ -1910,15 +2123,19 @@ mod tests {
             toc: vec![TocEntry {
                 page: 1,
                 name: "Chapter 1".to_string(),
+                anchor: None,
             }],
             stamp_ids: vec![],
             heal_failed_at: Some(1_700_000_500),
             replaced_at: None,
             corrupted_pages: vec!["page03.jpg".to_string(), "page07.jpg".to_string()],
             has_patch: true,
+            title_locked: true,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         };
 
         repo.create_or_replace(&archive).await.unwrap();
@@ -1996,9 +2213,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         };
         repo.create_or_replace(&archive).await.unwrap();
 
@@ -2056,9 +2276,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         })
         .await
         .unwrap();
@@ -2174,9 +2397,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         };
         repo.create_or_replace(&archive).await.unwrap();
         assert!(repo.set_blake3(&id, &"ab".repeat(32)).await.unwrap());
@@ -2393,9 +2619,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2477,9 +2706,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         };
         archive_repo.create_or_replace(&archive).await.unwrap();
 
@@ -2535,9 +2767,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

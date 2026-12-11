@@ -75,6 +75,10 @@ async fn test_app_with_static_dir() -> Option<(axum::Router, RedisDbs, tempfile:
             lanrurugi_storage::subscriptions::SubscriptionRepository::new(redis.config.clone()),
         ),
         subscriptions_in_flight: Default::default(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            &redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),

@@ -122,6 +122,11 @@ export const Z_OVERLAY_ABOVE_DRAWER = 9200
 // overview 9500). Below 9700, which tooltips inside a `Modal` use.
 export const Z_DIALOG = 9600
 
+// Tooltips on controls inside a `Modal`, a drawer or the legacy overview, including ones beside a
+// popover opened at `Z_OVERLAY_ABOVE_LEGACY_MODAL`: the default `Z_OVERLAY_TOOLTIP` is under all of
+// them, so such a tooltip never shows.
+export const Z_TOOLTIP_ABOVE_OVERLAYS = 9700
+
 const LEGACY_STRUCTURAL_CSS_ID = "legacy-structural-css"
 const LEGACY_THEME_CSS_ID = "legacy-theme-css"
 const LEGACY_FILEUPLOAD_CSS_ID = "legacy-fileupload-css"
@@ -137,7 +142,36 @@ export function ensureLink(id: string, href: string) {
     // same-specificity selectors are decided by source order, and legacy's CSS must win that.
     document.head.appendChild(link)
   }
-  if (link.href !== href) link.href = href
+  // Compared as written: `link.href` is the resolved absolute URL, so comparing it to a path
+  // reassigned (and re-fetched) the sheet on every call.
+  if (link.getAttribute("href") !== href) link.setAttribute("href", href)
+  return link
+}
+
+function whenLoaded(link: HTMLLinkElement): Promise<void> {
+  if (link.sheet) return Promise.resolve()
+  return new Promise((resolve) => {
+    link.addEventListener("load", () => resolve(), { once: true })
+    link.addEventListener("error", () => resolve(), { once: true })
+  })
+}
+
+/** Links legacy's structural stylesheets and resolves once they, and `index.html`'s theme sheet,
+ * have loaded (or failed), at most `timeoutMs` later. Script-added sheets do not block rendering,
+ * so mounting before they arrive painted the library unstyled for a moment — `ul` default
+ * indentation beside the carousel, among others. */
+export function loadLegacyStylesheets(timeoutMs = 3000): Promise<void> {
+  const links = [
+    ensureLink(LEGACY_STRUCTURAL_CSS_ID, "/legacy/lrr.css"),
+    ensureLink(LEGACY_FILEUPLOAD_CSS_ID, "/legacy/fileupload-vendor.css"),
+    ensureLink(LEGACY_COLLAPSIBLE_CSS_ID, "/legacy/allcollapsible.css"),
+  ]
+  const theme = document.getElementById(LEGACY_THEME_CSS_ID)
+  if (theme instanceof HTMLLinkElement) links.push(theme)
+  return Promise.race([
+    Promise.all(links.map(whenLoaded)).then(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ])
 }
 
 // Dev only (see `legacyCssHotReload` in vite.config.ts): re-fetch a legacy stylesheet in place when
@@ -185,9 +219,7 @@ export function useApplyTheme(opts?: { preferAdminTheme?: boolean }) {
   const publicTheme = usePublicSettings({ enabled: !isAdminSession })
 
   useEffect(() => {
-    ensureLink(LEGACY_STRUCTURAL_CSS_ID, "/legacy/lrr.css")
-    ensureLink(LEGACY_FILEUPLOAD_CSS_ID, "/legacy/fileupload-vendor.css")
-    ensureLink(LEGACY_COLLAPSIBLE_CSS_ID, "/legacy/allcollapsible.css")
+    void loadLegacyStylesheets()
   }, [])
 
   // Only fall back to `DEFAULT_THEME_ID` once both queries have genuinely settled — applying it

@@ -17,12 +17,7 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Seconds since the Unix epoch; 0 if the clock is before it.
-pub fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+pub use lanrurugi_core::clock::now_secs;
 
 #[cfg(test)]
 mod tests {

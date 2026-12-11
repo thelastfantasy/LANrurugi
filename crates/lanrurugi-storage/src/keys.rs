@@ -36,6 +36,11 @@ pub const PENDING_VISIBILITY_SET: &str = "LANRURUGI_PENDING_VISIBILITY";
 /// nothing read them). Only the startup sweep still uses it, to delete leftovers.
 pub const LEGACY_PENDING_VISIBILITY_PREFIX: &str = "LANRURUGI_PENDING_VISIBILITY:";
 
+/// A plugin's own settings hash (`customargs`, `enabled`, `priority`), in the config DB.
+pub fn plugin_settings_key(namespace: &str) -> String {
+    format!("LRR_PLUGIN_{}", namespace.to_uppercase())
+}
+
 /// Additive, LANrurugi-only. Reverse index (a Redis Set) from one archive ID to every static
 /// category it's currently a member of — `SET_<id>` members are the *forward* direction (a
 /// category's own `archives` field), and until this index existed, answering "which categories is
@@ -52,8 +57,11 @@ pub fn archive_categories_key(archive_id: &str) -> String {
 
 /// Additive, LANrurugi-only. Same reverse-index reasoning as [`archive_categories_key`], but for
 /// Tankoubon (`TANK_*`) membership — maintained by `GroupingRepository::create_or_replace`/`delete`.
+/// Prefix of [`archive_tankoubons_key`], for listing every entry.
+pub const ARCHIVE_TANKOUBONS_PREFIX: &str = "LANRURUGI_ARCHIVE_TANKOUBONS_";
+
 pub fn archive_tankoubons_key(archive_id: &str) -> String {
-    format!("LANRURUGI_ARCHIVE_TANKOUBONS_{archive_id}")
+    format!("{ARCHIVE_TANKOUBONS_PREFIX}{archive_id}")
 }
 
 /// Additive, LANrurugi-only. Per-day page-read counter, one key per UTC calendar day
@@ -355,3 +363,17 @@ pub const SAFETY_PASSWORD_SET_AT_FIELD: &str = "safety_password_set_at";
 pub const SAFETY_FAIL_KEY_PREFIX: &str = "LANRURUGI_SAFETY_FAIL:";
 /// Prefix for the per-login-family lock marker (string, TTL 300 s, value = unlock unix seconds).
 pub const SAFETY_LOCK_KEY_PREFIX: &str = "LANRURUGI_SAFETY_LOCK:";
+
+/// One archive's reading statistics by reader identity and page, all time (035). No TTL: bounded
+/// by its page count and the per-archive guest cap.
+pub fn read_stat_key(archive_id: &str) -> String {
+    format!("LANRURUGI_READSTAT:{archive_id}")
+}
+
+/// The same for one day (`YYYY-MM-DD` in the configured timezone); expires on its own.
+pub fn read_stat_day_key(archive_id: &str, date: &str) -> String {
+    format!("LANRURUGI_READSTAT:{archive_id}:{date}")
+}
+
+/// Config DB: set once every existing archive's origin has been backfilled (035).
+pub const ORIGIN_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ORIGIN_BACKFILL_035";

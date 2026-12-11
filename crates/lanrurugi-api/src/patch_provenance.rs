@@ -358,6 +358,7 @@ async fn plan_progress_shift(
             surviving_page(entry.page, patch_pages).map(|page| lanrurugi_core::entities::TocEntry {
                 page,
                 name: entry.name.clone(),
+                anchor: entry.anchor.clone(),
             })
         })
         .collect();
@@ -401,9 +402,8 @@ async fn apply_progress_shift(
 ) -> bool {
     let patch_pages = patch_pages.to_vec();
     let updated = state
-        .repos
-        .archives
-        .update(&archive.id, move |record| {
+        .lifecycle
+        .update_archive(&archive.id, move |record| {
             let known = shift.pages_before > 0 && shift.pages_before != shift.pages_after;
             let saved_in_old = known && record.progress_pages == Some(shift.pages_before);
             let saved_in_new = known && record.progress_pages == Some(shift.pages_after);
@@ -524,9 +524,8 @@ async fn shift_bookmarks_and_stamps(
     let mapping: std::collections::HashMap<StampId, StampId> = moved.iter().cloned().collect();
     let dropping = vanished.clone();
     let updated = state
-        .repos
-        .archives
-        .update(&archive.id, move |record| {
+        .lifecycle
+        .update_archive(&archive.id, move |record| {
             record
                 .stamp_ids
                 .retain(|stamp_id| !dropping.contains(stamp_id));
@@ -582,9 +581,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

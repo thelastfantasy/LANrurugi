@@ -64,6 +64,28 @@ pub async fn first_pages(
     blake3: Option<&str>,
     count: usize,
 ) -> Result<Vec<Option<(u32, u32)>>, String> {
+    pages(state, id, file, blake3, count, true).await
+}
+
+/// Every page's size as far as already known, opening nothing: for a summary over many archives,
+/// where measuring each one's pages would take far too long.
+pub async fn known_pages(
+    state: &AppState,
+    id: &str,
+    file: &str,
+    blake3: Option<&str>,
+) -> Result<Vec<Option<(u32, u32)>>, String> {
+    pages(state, id, file, blake3, usize::MAX, false).await
+}
+
+async fn pages(
+    state: &AppState,
+    id: &str,
+    file: &str,
+    blake3: Option<&str>,
+    count: usize,
+    measure: bool,
+) -> Result<Vec<Option<(u32, u32)>>, String> {
     let file = PathBuf::from(file);
     let patch = lanrurugi_scanner::patch::patch_path_for(&file);
     let listed = {
@@ -116,7 +138,11 @@ pub async fn first_pages(
         names.dedup();
         names
     };
-    let (missing_archive, missing_patch) = (missing(false), missing(true));
+    let (missing_archive, missing_patch) = if measure {
+        (missing(false), missing(true))
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let mut measured = Cached::default();
     for (source, names, slot) in [
         (&file, missing_archive, &mut measured.archive),

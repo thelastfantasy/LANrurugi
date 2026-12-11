@@ -45,6 +45,7 @@ pub mod misc;
 pub mod mojibake;
 pub mod opds;
 pub mod opensearch;
+pub mod origin;
 pub(crate) mod page_dimensions;
 pub mod page_identity_jobs;
 pub(crate) mod page_relocate;
@@ -53,6 +54,7 @@ pub mod plugin_wizard;
 pub mod plugins;
 pub mod preferences;
 pub mod procedure;
+pub mod read_stats;
 pub mod recommend;
 pub mod recommend_llm;
 pub mod recommend_precompute;
@@ -63,6 +65,7 @@ pub mod repair;
 pub mod resources;
 pub mod revision_carryover;
 pub mod revision_check;
+pub mod revision_diff;
 pub mod revision_history;
 pub mod safety_password;
 pub mod scripts;
@@ -73,6 +76,7 @@ pub mod settings;
 pub mod snapshots;
 pub mod source_lookup;
 pub mod tank_members;
+pub mod version_chains;
 pub use lanrurugi_share::attempts as share_attempts;
 pub mod ingest_clock;
 pub mod share_host;
@@ -120,6 +124,8 @@ pub fn router() -> Router<AppState> {
         .merge(api_tokens::router())
         .merge(archive_split::router())
         .merge(archives::router())
+        .merge(origin::router())
+        .merge(read_stats::router())
         .merge(integrity_backfill::router())
         .merge(page_identity_jobs::router())
         .merge(storage_warnings::router())
@@ -144,6 +150,9 @@ pub fn router() -> Router<AppState> {
         .merge(revision_check::router())
         .merge(auto_update::router())
         .merge(revision_history::router())
+        .merge(revision_diff::router())
+        .merge(version_chains::router())
+        .merge(tag_rules::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())

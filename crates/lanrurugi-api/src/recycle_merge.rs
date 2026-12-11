@@ -66,25 +66,10 @@ pub(crate) async fn merge_into_library(
 
     let mut summary = None;
     let merged = state
-        .repos
-        .archives
-        .update_then(
-            id,
-            |archive| summary = Some(merge_snapshot(archive, &entry)),
-            |old, new| async move {
-                if old.isnew != new.isnew
-                    && let Err(e) = lanrurugi_search::indexer::set_isnew_index(
-                        &state.redis.search,
-                        new.id.as_str(),
-                        new.isnew,
-                    )
-                    .await
-                {
-                    tracing::warn!(id = %new.id, error = %e, "failed to update the new flag index");
-                }
-                crate::archives::reindex_title_and_tags(state, old, new).await;
-            },
-        )
+        .lifecycle
+        .update_archive(id, |archive| {
+            summary = Some(merge_snapshot(archive, &entry))
+        })
         .await
         .map_err(|e| MergeError::Failed(e.to_string()))?
         .ok_or(MergeError::NoMatch)?;
@@ -140,21 +125,11 @@ pub(crate) async fn merge_into_library(
             lanrurugi_scanner::patch::patch_path_for(std::path::Path::new(&merged.file));
         if crate::recycle::take_patch_out_of_bin(state, id, &destination).await {
             let _ = state
-                .repos
-                .archives
-                .update(id, |archive| archive.has_patch = true)
+                .lifecycle
+                .update_archive(id, |archive| archive.has_patch = true)
                 .await;
         }
     }
-    if let Ok(tanks) = state.repos.groupings.for_archive(id).await {
-        let joined: Vec<String> = tanks.into_iter().map(|g| g.tankid.0).collect();
-        if let Err(e) =
-            lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[]).await
-        {
-            tracing::warn!(%id, error = %e, "failed to index a merged archive's tankoubons");
-        }
-    }
-
     if let Err(e) = crate::recycle::repository(state).remove(id).await {
         tracing::warn!(%id, error = %e, "failed to drop a merged entry from the bin inventory");
     }

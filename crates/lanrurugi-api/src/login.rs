@@ -11,8 +11,6 @@
 //! still go through `require_api_key`, but `route_policy.csv` explicitly allows `anonymous` /
 //! `guest_visitor` to reach them.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -72,10 +70,7 @@ struct LoginForm {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs()
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 /// The refresh cookie's own `Path` — narrower than the access cookie's `/` so the browser only

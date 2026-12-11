@@ -12,6 +12,8 @@
 //! scanner crate), orchestrated together by whichever caller drives the full rebuild
 //! (the LANraragi import's rebuild sequence and `lanrurugi-server`'s 033 upgrade).
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::path::Path;
 
 use lanrurugi_core::concurrency::parallel_map;
@@ -289,9 +291,12 @@ mod tests {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                title_locked: false,
                 blake3: None,
                 primary_source: None,
                 progress_pages: None,
+                furthest_page: 0,
+                origin: None,
             })
             .await
             .unwrap();

@@ -1271,16 +1271,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chrono-tz"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
-dependencies = [
- "chrono",
- "phf 0.12.1",
-]
-
-[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1948,7 +1938,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2314,7 +2304,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2396,7 +2386,7 @@ dependencies = [
  "anyhow",
  "ferrous-opencc-compiler",
  "fst",
- "phf 0.13.1",
+ "phf",
  "phf_codegen",
  "rkyv",
  "serde",
@@ -2850,9 +2840,9 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "2.2.0"
+version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8"
+checksum = "a5881e6505660c4aed7f51996c1de13aa09c1e9a61a09ab30132ed870bb26368"
 dependencies = [
  "arraydeque",
  "smallvec",
@@ -3389,9 +3379,9 @@ dependencies = [
 
 [[package]]
 name = "if-addrs"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3822,7 +3812,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3872,6 +3862,59 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
+]
 
 [[package]]
 name = "jixel"
@@ -4100,8 +4143,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
 
 [[package]]
+name = "lanrurugi-anchoring"
+version = "1.0.0-beta.17"
+dependencies = [
+ "image",
+ "lanrurugi-core",
+ "lanrurugi-imgcompare",
+ "lanrurugi-scanner",
+ "serde",
+ "tempfile",
+ "tracing",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "lanrurugi-api"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "axum",
  "backtrace",
@@ -4109,8 +4166,6 @@ dependencies = [
  "blake3",
  "bytes",
  "casbin",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "ed25519-dalek",
  "flate2",
@@ -4124,6 +4179,8 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "iroh-relay",
+ "jiff",
+ "lanrurugi-anchoring",
  "lanrurugi-backup",
  "lanrurugi-bench",
  "lanrurugi-book",
@@ -4133,6 +4190,7 @@ dependencies = [
  "lanrurugi-gpu-ipc",
  "lanrurugi-imgcompare",
  "lanrurugi-inpaint",
+ "lanrurugi-library",
  "lanrurugi-llm",
  "lanrurugi-ocr",
  "lanrurugi-plugin",
@@ -4154,6 +4212,7 @@ dependencies = [
  "rayon",
  "regex",
  "reqwest",
+ "rust_xlsxwriter",
  "rustls",
  "semver",
  "sentry",
@@ -4184,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-api-docgen"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "anyhow",
  "clap",
@@ -4197,7 +4256,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-backup"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "deadpool-redis",
  "lanrurugi-core",
@@ -4215,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-bench"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4241,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-book"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "serde",
  "serde_json",
@@ -4252,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-book-worker"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "base64 0.23.1",
  "chardetng",
@@ -4275,13 +4334,14 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-core"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "base64 0.23.1",
  "bcrypt",
  "blake3",
  "governor",
  "hmac",
+ "jiff",
  "libc",
  "rayon",
  "reqwest",
@@ -4298,14 +4358,14 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-egress"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "lanrurugi-embed-ipc"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "serde",
  "tarpc",
@@ -4314,7 +4374,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-embed-worker"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "futures",
  "lanrurugi-embed-ipc",
@@ -4328,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-equivalence"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "ferrous-opencc",
  "serde",
@@ -4340,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-fontcache"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "deadpool-redis",
  "image",
@@ -4355,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-gpu-ipc"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "bincode 2.0.1",
  "serde",
@@ -4365,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-gpu-worker"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "futures",
  "image",
@@ -4380,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-imgcompare"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "image",
  "image_hasher",
@@ -4397,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-inpaint"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "image",
  "imageproc",
@@ -4409,13 +4469,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lanrurugi-library"
+version = "1.0.0-beta.17"
+dependencies = [
+ "deadpool-redis",
+ "lanrurugi-core",
+ "lanrurugi-search",
+ "lanrurugi-storage",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "lanrurugi-llm"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "axum",
- "chrono",
  "deadpool-redis",
  "futures-util",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-storage",
  "reqwest",
@@ -4428,7 +4503,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-ocr"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "image",
  "imageproc",
@@ -4447,13 +4522,14 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-plugin"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "lanrurugi-core",
  "lanrurugi-storage",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4463,7 +4539,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-plugin-converter"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "anyhow",
  "axum",
@@ -4477,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-recommend"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "futures-util",
  "lanrurugi-core",
@@ -4496,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-scanner"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "avif-decode",
  "bytes",
@@ -4513,6 +4589,7 @@ dependencies = [
  "jxl-image-rs-integration",
  "lanrurugi-book",
  "lanrurugi-core",
+ "lanrurugi-library",
  "lanrurugi-recommend",
  "lanrurugi-search",
  "lanrurugi-storage",
@@ -4536,11 +4613,10 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-search"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
- "chrono",
- "chrono-tz",
  "deadpool-redis",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-equivalence",
  "lanrurugi-storage",
@@ -4556,7 +4632,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-server"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "anyhow",
  "axum",
@@ -4564,17 +4640,18 @@ dependencies = [
  "base64 0.23.1",
  "blake3",
  "bytes",
- "chrono",
  "clap",
  "deadpool-redis",
  "futures",
  "iroh",
+ "jiff",
  "lanrurugi-api",
  "lanrurugi-backup",
  "lanrurugi-bench",
  "lanrurugi-book",
  "lanrurugi-core",
  "lanrurugi-inpaint",
+ "lanrurugi-library",
  "lanrurugi-ocr",
  "lanrurugi-plugin",
  "lanrurugi-recommend",
@@ -4603,13 +4680,11 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-share"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "bao-tree",
  "blake3",
  "bytes",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "ed25519-dalek",
  "futures-util",
@@ -4618,6 +4693,7 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "iroh-relay",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-scanner",
  "lanrurugi-share-proto",
@@ -4645,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-share-proto"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -4663,12 +4739,13 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-storage"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "blake3",
- "chrono",
  "deadpool-redis",
+ "flate2",
  "ipnet",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-share-proto",
  "lockable",
@@ -4688,15 +4765,14 @@ dependencies = [
 
 [[package]]
 name = "lanrurugi-translate"
-version = "1.0.0-beta.16"
+version = "1.0.0-beta.17"
 dependencies = [
  "ab_glyph",
- "chrono",
- "chrono-tz",
  "deadpool-redis",
  "harfrust 0.16.2",
  "icu_segmenter",
  "image",
+ "jiff",
  "lanrurugi-core",
  "lanrurugi-fontcache",
  "lanrurugi-inpaint",
@@ -6359,14 +6435,13 @@ dependencies = [
 
 [[package]]
 name = "pdfium-render"
-version = "0.9.6"
+version = "0.9.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea2a078e29ca04924cfd9f5c718b9175d6dbe54ef0959322ae2055dcdb83f5cf"
+checksum = "cbe0cc90617bad4669615f4f5f74e9cf7804e2ba94324e30cef4abcf4a12cad2"
 dependencies = [
  "bitflags",
  "bytemuck",
  "bytes",
- "chrono",
  "console_error_panic_hook",
  "console_log",
  "image",
@@ -6441,21 +6516,12 @@ dependencies = [
 
 [[package]]
 name = "phf"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
-dependencies = [
- "phf_shared 0.12.1",
-]
-
-[[package]]
-name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
 dependencies = [
  "phf_macros",
- "phf_shared 0.13.1",
+ "phf_shared",
  "serde",
 ]
 
@@ -6466,7 +6532,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49aa7f9d80421bca176ca8dbfebe668cc7a2684708594ec9f3c0db0805d5d6e1"
 dependencies = [
  "phf_generator",
- "phf_shared 0.13.1",
+ "phf_shared",
 ]
 
 [[package]]
@@ -6476,7 +6542,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "135ace3a761e564ec88c03a77317a7c6b80bb7f7135ef2544dbe054243b89737"
 dependencies = [
  "fastrand",
- "phf_shared 0.13.1",
+ "phf_shared",
 ]
 
 [[package]]
@@ -6486,19 +6552,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "812f032b54b1e759ccd5f8b6677695d5268c588701effba24601f6932f8269ef"
 dependencies = [
  "phf_generator",
- "phf_shared 0.13.1",
+ "phf_shared",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "phf_shared"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
-dependencies = [
- "siphasher",
 ]
 
 [[package]]
@@ -6995,7 +7052,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7292,9 +7349,9 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "redis"
-version = "1.8.3"
+version = "1.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c85db9332bbc47e826283f0a6058d747c478ed2278976279cefd22154d541b98"
+checksum = "ece4ecb6aedca8e106b6c9adde031be35d31e0e8573cc90c4370e4709a2e715f"
 dependencies = [
  "arc-swap",
  "arcstr",
@@ -7544,6 +7601,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7606,14 +7672,14 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -7699,7 +7765,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7967,9 +8033,9 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "2.2.0"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
+checksum = "cc57e92db721674b093ae5f4381b58270e51703cb03c967c9b9cbb3a3195fe58"
 dependencies = [
  "annotate-snippets",
  "base64 0.23.1",
@@ -8014,9 +8080,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -8683,10 +8749,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9855,7 +9921,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

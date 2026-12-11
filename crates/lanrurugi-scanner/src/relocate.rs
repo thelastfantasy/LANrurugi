@@ -15,6 +15,7 @@ use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_storage::keys::FILEMAP_KEY;
 use lanrurugi_storage::paths;
+#[cfg(test)]
 use lanrurugi_storage::repository::ArchiveRepository;
 use lanrurugi_storage::repository::RepositoryError;
 
@@ -176,11 +177,11 @@ async fn prune_empty_parents(library: &Path, moved_from: &Path) {
 
 /// One pass over every catalogued archive, moving those outside both layouts into `_byname/`.
 pub async fn relocate_library(
-    archives: &ArchiveRepository,
+    owner: &lanrurugi_library::Library,
     filemap: &deadpool_redis::Pool,
     library: &Path,
 ) -> Result<RelocationReport, RepositoryError> {
-    let all = archives.list_all().await?;
+    let all = owner.archives().list_all().await?;
     let mut report = RelocationReport::default();
     let mut conn = match filemap.get().await {
         Ok(c) => c,
@@ -204,7 +205,7 @@ pub async fn relocate_library(
                         .unwrap_or(false);
                 if same_bytes {
                     archive.file = dest.to_string_lossy().to_string();
-                    match save_record(archives, &archive.id, &archive.file).await {
+                    match save_record(owner, &archive.id, &archive.file).await {
                         Ok(()) => {
                             let _: Result<(), _> = conn
                                 .hdel(FILEMAP_KEY, path.to_string_lossy().to_string())
@@ -245,7 +246,7 @@ pub async fn relocate_library(
                 let old = std::mem::replace(&mut archive.file, dest.to_string_lossy().to_string());
                 // A record that vanished while the file was moving fails here too: the file goes
                 // back where it came from and the next scan decides what that path is.
-                if let Err(e) = save_record(archives, &archive.id, &archive.file).await {
+                if let Err(e) = save_record(owner, &archive.id, &archive.file).await {
                     tracing::warn!(
                         id = %archive.id,
                         error = %e,
@@ -338,7 +339,7 @@ pub(crate) fn allow_saves() {
 /// before it, and a first run over a large library can take hours. A record deleted meanwhile is
 /// `NotFound` and is not recreated.
 async fn save_record(
-    archives: &ArchiveRepository,
+    owner: &lanrurugi_library::Library,
     id: &ArchiveId,
     file: &str,
 ) -> Result<(), RepositoryError> {
@@ -351,7 +352,10 @@ async fn save_record(
     {
         return Err(RepositoryError::NotFound("archive", id.to_string()));
     }
-    match archives.update(id, |a| a.file = file.to_string()).await? {
+    match owner
+        .update_archive(id, |a| a.file = file.to_string())
+        .await?
+    {
         Some(_) => Ok(()),
         None => Err(RepositoryError::NotFound("archive", id.to_string())),
     }
@@ -419,6 +423,17 @@ async fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The library on the test's own archive pool; the search side is not under test here.
+    fn owner_for(
+        archives: &lanrurugi_storage::repository::ArchiveRepository,
+    ) -> lanrurugi_library::Library {
+        lanrurugi_library::Library::with_pools(
+            archives.pool().clone(),
+            archives.pool().clone(),
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )
+    }
+
     use super::*;
     use lanrurugi_core::entities::Archive;
 
@@ -571,9 +586,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 
@@ -606,7 +624,7 @@ mod tests {
             .await
             .unwrap();
 
-        let report = relocate_library(&archives, &filemap, library)
+        let report = relocate_library(&owner_for(&archives), &filemap, library)
             .await
             .unwrap();
 
@@ -655,7 +673,7 @@ mod tests {
             .unwrap();
 
         fail_saves_for(id.as_str());
-        let report = relocate_library(&archives, &filemap, library).await;
+        let report = relocate_library(&owner_for(&archives), &filemap, library).await;
         allow_saves();
         let report = report.unwrap();
 

@@ -53,6 +53,24 @@ function currentLocale(): string {
 
 let displayTimeZone: string | undefined
 
+/** A time zone's name in the interface language at `at` (`日本标准时间`, `Japan Standard Time`), so a
+ *  summer-time zone names the season it is in. The IANA id when the browser cannot name it. */
+export function formatTimeZoneName(zone: string, at: Instant): string {
+  try {
+    const parts = new Intl.DateTimeFormat(currentLocale(), { timeZone: zone, timeZoneName: "long" }).formatToParts(
+      dayjs(at).toDate(),
+    )
+    return parts.find((p) => p.type === "timeZoneName")?.value ?? zone
+  } catch {
+    return zone
+  }
+}
+
+/** `text` in parentheses as the interface language writes them: full-width for Chinese and Japanese. */
+export function parenthesized(text: string): string {
+  return /^(zh|ja)/.test(i18n.language) ? `（${text}）` : ` (${text})`
+}
+
 /** Called once Settings is known; every later format uses that zone. */
 export function setDisplayTimeZone(zone: string | null | undefined): void {
   displayTimeZone = zone || undefined
@@ -105,6 +123,15 @@ export function formatDateTimeWithWeekday(
 }
 
 /** The date alone, e.g. `2026/12/06`. */
+/** The weekday alone, in a dayjs format (`ddd` short, `dddd` long), in the Settings zone. */
+export function formatWeekday(
+  value: Instant,
+  format: "ddd" | "dddd",
+  { timeZone = displayTimeZone }: Pick<FormatOptions, "timeZone"> = {},
+): string {
+  return zoned(value, timeZone)?.format(format) ?? ""
+}
+
 export function formatDate(value: Instant, { timeZone = displayTimeZone }: Pick<FormatOptions, "timeZone"> = {}): string {
   return zoned(value, timeZone)?.format("L") ?? ""
 }

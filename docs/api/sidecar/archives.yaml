@@ -1,5 +1,99 @@
 # Archive endpoints whose LANrurugi behaviour goes beyond the upstream contract. A sidecar entry
 # replaces the upstream operation as a whole, so each one here restates it in full.
+"/api/archives/{id}/title-lock":
+  put:
+    operationId: lockArchiveTitle
+    summary: Lock an archive's title
+    description: |
+      LANrurugi only. While locked, no automatic source changes the title: metadata plugins (on
+      ingest, on demand, or from a subscription), the library's batch scraping, a download's cached
+      metadata and a share's metadata all leave it as it is, while tags and summary still update.
+      Editing the title by hand still works and keeps the lock.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: The archive id.
+    responses:
+      "200":
+        description: The lock is set.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, operation, title_locked, success]
+              properties:
+                id: { type: string }
+                operation: { type: string, enum: [lock_title] }
+                title_locked: { type: boolean }
+                success: { type: integer, enum: [1] }
+      "404":
+        description: No archive with that id.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OperationResponse" }
+  delete:
+    operationId: unlockArchiveTitle
+    summary: Unlock an archive's title
+    description: LANrurugi only. Lets automatic sources change the title again.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: The archive id.
+    responses:
+      "200":
+        description: The lock is cleared.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, operation, title_locked, success]
+              properties:
+                id: { type: string }
+                operation: { type: string, enum: [unlock_title] }
+                title_locked: { type: boolean }
+                success: { type: integer, enum: [1] }
+      "404":
+        description: No archive with that id.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OperationResponse" }
+
+"/api/archives/{id}/read-state":
+  put:
+    operationId: setArchiveReadState
+    summary: Mark an archive as read or unread
+    description: |
+      LANrurugi only. `read: true` marks the archive finished now: its progress and furthest page
+      become its page count and its last-read time the current server time. `read: false` returns
+      it to never opened: progress, furthest page and last-read time are all cleared. Neither counts
+      towards the reading statistics, since no page was read.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: The archive id.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [read]
+            properties:
+              read: { type: boolean }
+    responses:
+      "200":
+        description: Saved.
+      "404":
+        description: No archive has this id.
 "/api/archives/{id}/progress/{page}":
   put:
     operationId: updateArchiveProgress
@@ -295,6 +389,14 @@
         required: false
         schema: { type: string }
         description: LANrurugi only. `manual_tags` as a JSON array of strings. Wins over `manual_tags`.
+      - name: lock_title
+        in: query
+        required: false
+        schema: { type: string, enum: ["1"] }
+        description: |
+          LANrurugi only. `1` says the title was typed by a person: if it differs from the stored one,
+          the title is also locked against automatic sources (see `/api/archives/{id}/title-lock`).
+          Left out — as when writing back a plugin's result — the lock is not touched.
     responses:
       "200":
         description: Metadata updated.

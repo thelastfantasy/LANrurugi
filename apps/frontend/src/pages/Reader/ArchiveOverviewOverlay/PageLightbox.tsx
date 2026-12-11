@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { useArchivePages } from "@/api/hooks"
 import type { ArchivePage } from "@/api/types"
-import { Tooltip } from "@/components/common-ui/Display"
+import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
 import { useBackToClose, useHorizontalScroll, useSupportsHover, useSwipeToDismiss } from "@/hooks"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import { fetchContentLengthKb } from "@/lib/utils/imageMeta"
@@ -58,7 +58,7 @@ function LightboxFilmstripFrame({
           outlineOffset: -1,
         }}
       >
-        {!loaded && <div className="reader-thumb-skeleton" aria-hidden="true" />}
+        {!loaded && <ImagePlaceholder />}
         <img
           src={`/api/archives/${archiveId}/thumbnail?page=${page}`}
           alt={`${page}`}
@@ -158,6 +158,9 @@ export function PageLightbox({
   const [measured, setMeasured] = useState<{ page: number; width: number; height: number; sizeKb: number | null } | null>(null)
   /** URL of the page image currently painted — anything else still needs its skeleton. */
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
+  /** Size of the pane the page is fitted into, so a very wide page can be checked against it. */
+  const [imageArea, setImageArea] = useState<{ width: number; height: number } | null>(null)
+  const imageAreaRef = useRef<HTMLDivElement | null>(null)
   const filmstripRef = useRef<HTMLDivElement>(null)
   const lenisRef = useHorizontalScroll(filmstripRef)
   const scrollFilmstripOnNextPage = useRef(false)
@@ -173,6 +176,31 @@ export function PageLightbox({
 
   const pageUrl = pages.data?.pages[previewPage - 1]?.url
   const dimensions = measured?.page === previewPage ? measured : null
+
+  useEffect(() => {
+    const el = imageAreaRef.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      setImageArea({ width, height })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // Fitting a landscape page by width alone leaves most of the pane empty (a 4:1 spread in a
+  // narrow window is barely a third as tall as the space it sits in). Below this share of the
+  // pane's height the page is scaled up to it instead, and the pane scrolls sideways.
+  const LANDSCAPE_MIN_HEIGHT_SHARE = 0.55
+  const wideScale =
+    dimensions && imageArea && imageArea.width > 0 && imageArea.height > 0 && dimensions.width > dimensions.height
+      ? Math.min(imageArea.width / dimensions.width, imageArea.height / dimensions.height)
+      : null
+  const wideFloor =
+    dimensions && imageArea && wideScale !== null
+      ? (imageArea.height * LANDSCAPE_MIN_HEIGHT_SHARE) / dimensions.height
+      : null
+  const zoomed = wideScale !== null && wideFloor !== null && wideFloor > wideScale
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -288,10 +316,22 @@ export function PageLightbox({
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", minHeight: 0, padding: 16 }}>
-          <div style={{ position: "relative", flex: "1 1 auto", minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div
+            ref={imageAreaRef}
+            style={{
+              position: "relative",
+              flex: "1 1 auto",
+              minHeight: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: zoomed ? "flex-start" : "center",
+              overflowX: zoomed ? "auto" : "hidden",
+              overflowY: "hidden",
+            }}
+          >
             {loadedUrl !== pageUrl && (
-              <div className="reader-lightbox-skeleton" aria-hidden="true">
-                <i className="fa fa-circle-notch fa-spin" />
+              <div className="reader-lightbox-skeleton-box">
+                <ImagePlaceholder />
               </div>
             )}
             {pageUrl && (
@@ -300,9 +340,16 @@ export function PageLightbox({
                 src={pageUrl}
                 alt={t("common.pageN", { n: previewPage }) ?? undefined}
                 style={{
-                  maxWidth: "100%",
-                  maxHeight: "100%",
-                  objectFit: "contain",
+                  // An explicitly sized wide page (see `zoomed`), otherwise fitted to the pane.
+                  ...(zoomed && dimensions && wideFloor !== null
+                    ? {
+                        width: dimensions.width * wideFloor,
+                        height: dimensions.height * wideFloor,
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+                    : { maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }),
+                  flex: "0 0 auto",
                   // Keep the loaded image out of sight until it has painted, so the skeleton — not a
                   // half-rendered frame — is what fills the switch between pages.
                   visibility: loadedUrl === pageUrl ? "visible" : "hidden",

@@ -1,6 +1,7 @@
+import i18n from "i18next"
 import { describe, expect, it } from "vitest"
 
-import { formatDateTime } from "@/lib/dateFormat"
+import { formatDateTime, formatTimeZoneName, loadDateLocale } from "@/lib/dateFormat"
 import {
   buildSearchToken,
   clearAutomaticTags,
@@ -155,10 +156,21 @@ describe("sourceTagValues", () => {
 })
 
 describe("tagValueTitle", () => {
+  it("names the zone in the interface language, in its own parentheses", async () => {
+    if (!i18n.isInitialized) await i18n.init({ lng: "en", resources: {} })
+    await loadDateLocale("zh")
+    await i18n.changeLanguage("zh")
+    try {
+      expect(tagValueTitle("date_added", "1733369425", "Asia/Tokyo")).toMatch(/12:30:25（日本标准时间）$/)
+    } finally {
+      await i18n.changeLanguage("en")
+    }
+  })
+
   it("gives a time tag's full local time, to the second, in the configured zone", () => {
     const title = tagValueTitle("date_added", "1733369425", "Asia/Tokyo")
     // 12:30:25 in Tokyo, in the test's interface language (English): seconds, then the zone.
-    expect(title).toBe("12/05/2024 12:30:25 PM (Asia/Tokyo)")
+    expect(title).toBe("12/05/2024 12:30:25 PM (Japan Standard Time)")
   })
 
   it("leaves other tags and unreadable times as they are", () => {
@@ -169,7 +181,7 @@ describe("tagValueTitle", () => {
   it("falls back to the browser's zone, and names it, for a zone name it does not know", () => {
     const browser = Intl.DateTimeFormat().resolvedOptions().timeZone
     expect(tagValueTitle("timestamp", "1733369425", "Not/AZone")).toBe(
-      `${formatDateTime(1733369425 * 1000, { timeZone: browser })} (${browser})`,
+      `${formatDateTime(1733369425 * 1000, { timeZone: browser })} (${formatTimeZoneName(browser, 1733369425 * 1000)})`,
     )
   })
 })

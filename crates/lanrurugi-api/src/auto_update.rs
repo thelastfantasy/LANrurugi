@@ -14,13 +14,16 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use deadpool_redis::redis::AsyncCommands;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
 
+use crate::auth_context::AuthContext;
 use crate::common::{error, ok};
 use crate::AppState;
 
@@ -93,6 +96,20 @@ fn one() -> u32 {
 }
 
 impl AutoUpdate {
+    /// Takes what a run decided (its check, queued download and history) from `run`, keeping this
+    /// record's schedule — which the user may have changed while the run was out checking sites.
+    fn take_run_state(&mut self, run: &AutoUpdate) {
+        self.last_checked_at = run.last_checked_at;
+        self.last_state = run.last_state.clone();
+        self.last_queued = run.last_queued.clone();
+        self.last_queued_at = run.last_queued_at;
+        self.last_error = run.last_error.clone();
+        self.pending_item = run.pending_item.clone();
+        self.pending_from = run.pending_from.clone();
+        self.pending_newest = run.pending_newest.clone();
+        self.history = run.history.clone();
+    }
+
     /// Adds `kind` to the front of the history; a check repeating the one before only bumps it.
     fn push_history(
         &mut self,
@@ -137,38 +154,34 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-fn parse_at(at: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(at, "%H:%M").ok()
+fn parse_at(at: &str) -> Option<Time> {
+    Time::strptime("%H:%M", at).ok()
 }
 
-/// A local wall-clock time as an instant; a time skipped by a DST jump moves an hour later.
-fn instant<Tz: TimeZone>(tz: &Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
-    let naive = date.and_time(time);
-    tz.from_local_datetime(&naive)
-        .earliest()
-        .or_else(|| {
-            tz.from_local_datetime(&(naive + chrono::Duration::hours(1)))
-                .earliest()
-        })
-        .map(|t| t.with_timezone(&Utc))
+/// A local wall-clock time as an instant; a time skipped by a DST jump moves past the gap.
+fn instant(tz: &TimeZone, date: Date, time: Time) -> Option<Timestamp> {
+    lanrurugi_core::clock::instant_at(tz, date.to_datetime(time))
 }
 
 /// The first scheduled run strictly after `after`.
-pub fn next_run<Tz: TimeZone>(
-    entry: &AutoUpdate,
-    tz: &Tz,
-    after: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
+pub fn next_run(entry: &AutoUpdate, tz: &TimeZone, after: Timestamp) -> Option<Timestamp> {
     let at = parse_at(&entry.at)?;
     let every = entry.every_hours;
-    let start = after.with_timezone(tz).date_naive() - chrono::Duration::days(1);
+    let start = after
+        .to_zoned_datetime(tz.clone())
+        .date()
+        .yesterday()
+        .ok()?;
+    let day = |n: i64| start.checked_add(Span::new().days(n)).ok();
     if every < 24 {
         let per_day = 24 / every;
-        for day in 0..3 {
-            let date = start + chrono::Duration::days(day);
-            let mut runs: Vec<DateTime<Utc>> = (0..per_day)
+        for n in 0..3 {
+            let Some(date) = day(n) else {
+                continue;
+            };
+            let mut runs: Vec<Timestamp> = (0..per_day)
                 .filter_map(|i| {
-                    let time = at + chrono::Duration::hours(i64::from(i * every));
+                    let time = at.wrapping_add(SignedDuration::from_hours(i64::from(i * every)));
                     instant(tz, date, time)
                 })
                 .collect();
@@ -180,10 +193,13 @@ pub fn next_run<Tz: TimeZone>(
         None
     } else {
         let days = i64::from(every / 24);
-        let since = NaiveDate::parse_from_str(&entry.since, "%Y-%m-%d").ok()?;
+        let since = entry.since.parse::<Date>().ok()?;
         for offset in 0..=days + 2 {
-            let date = start + chrono::Duration::days(offset);
-            if (date - since).num_days().rem_euclid(days) != 0 {
+            let Some(date) = day(offset) else {
+                continue;
+            };
+            let elapsed = i64::from(date.since(since).ok()?.get_days());
+            if elapsed.rem_euclid(days) != 0 {
                 continue;
             }
             if let Some(run) = instant(tz, date, at).filter(|r| *r > after) {
@@ -205,6 +221,15 @@ async fn load_all(state: &AppState) -> Vec<AutoUpdate> {
         .collect()
 }
 
+/// Every archive with an automatic update.
+pub(crate) async fn archive_ids(state: &AppState) -> std::collections::HashSet<String> {
+    load_all(state)
+        .await
+        .into_iter()
+        .map(|entry| entry.archive_id)
+        .collect()
+}
+
 async fn load(state: &AppState, id: &str) -> Option<AutoUpdate> {
     let mut conn = state.redis.config.get().await.ok()?;
     let raw: Option<String> = conn.hget(KEY, id).await.ok()?;
@@ -217,6 +242,30 @@ pub(crate) async fn is_pending_item(state: &AppState, item_id: &str) -> bool {
         .await
         .iter()
         .any(|entry| entry.pending_item.as_deref() == Some(item_id))
+}
+
+/// Serializes every write to [`KEY`]. Only this process writes it, and a scheduled run spends
+/// minutes on site checks between reading a record and storing its result: without the lock a
+/// schedule changed or turned off in between was overwritten or brought back.
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Re-reads `id` under [`WRITE_LOCK`], applies `change` and stores it. `None` (nothing written)
+/// when the record no longer exists.
+async fn update(
+    state: &AppState,
+    id: &str,
+    change: impl FnOnce(&mut AutoUpdate),
+) -> Option<AutoUpdate> {
+    let _guard = WRITE_LOCK.lock().await;
+    let mut entry = load(state, id).await?;
+    change(&mut entry);
+    save(state, &entry).await;
+    Some(entry)
+}
+
+/// Stores a run's outcome on the current record, if it still exists.
+async fn store_run(state: &AppState, run: &AutoUpdate) {
+    update(state, &run.archive_id, |fresh| fresh.take_run_state(run)).await;
 }
 
 async fn save(state: &AppState, entry: &AutoUpdate) {
@@ -239,6 +288,7 @@ async fn remove(state: &AppState, id: &str) {
 
 /// A newer revision replaced `old`: its automatic update now belongs to `new`.
 pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
+    let _guard = WRITE_LOCK.lock().await;
     let Some(mut entry) = load(state, old).await else {
         return;
     };
@@ -252,7 +302,7 @@ pub(crate) async fn carry(state: &AppState, old: &str, new: &str) {
 }
 
 fn now() -> i64 {
-    Utc::now().timestamp()
+    lanrurugi_core::clock::now_secs()
 }
 
 /// What the next run counts from: the latest of the last check, the last schedule change and
@@ -264,16 +314,17 @@ fn counted_from(entry: &AutoUpdate) -> i64 {
         .fold(entry.created_at, i64::max)
 }
 
-fn view(entry: &AutoUpdate, tz: &chrono_tz::Tz, title: Option<String>) -> Value {
-    let after = DateTime::from_timestamp(counted_from(entry), 0)
-        .unwrap_or_else(Utc::now)
-        .max(Utc::now() - chrono::Duration::minutes(1));
+fn view(entry: &AutoUpdate, tz: &TimeZone, title: Option<String>) -> Value {
+    let now = Timestamp::now();
+    let after = Timestamp::from_second(counted_from(entry))
+        .unwrap_or(now)
+        .max(now.checked_sub(SignedDuration::from_mins(1)).unwrap_or(now));
     json!({
         "archive_id": entry.archive_id,
         "title": title,
         "at": entry.at,
         "every_hours": entry.every_hours,
-        "next_run": next_run(entry, tz, after).map(|t| t.timestamp()),
+        "next_run": next_run(entry, tz, after).map(|t| t.as_second()),
         "last_checked_at": entry.last_checked_at,
         "last_state": entry.last_state,
         "last_queued": entry.last_queued,
@@ -318,6 +369,7 @@ async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 async fn put_one(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
     Json(body): Json<ScheduleBody>,
 ) -> Response {
     if parse_at(&body.at).is_none() {
@@ -335,16 +387,21 @@ async fn put_one(
         );
     }
     let archive_id = lanrurugi_core::ids::ArchiveId(id.clone());
-    if !matches!(state.repos.archives.get(&archive_id).await, Ok(Some(_))) {
+    let Ok(Some(archive)) = state.repos.archives.get(&archive_id).await else {
         return error(StatusCode::NOT_FOUND, "auto_update", "No such archive.");
-    }
+    };
     let tz = crate::settings::read_timezone(&state).await;
-    let today = Utc::now().with_timezone(&tz).date_naive();
-    let entry = match load(&state, &id).await {
+    let today = Timestamp::now().to_zoned_datetime(tz.clone()).date();
+    let guard = WRITE_LOCK.lock().await;
+    let previous = load(&state, &id).await;
+    let before = previous
+        .as_ref()
+        .map(|e| json!({ "at": e.at, "every_hours": e.every_hours }));
+    let entry = match previous {
         Some(mut entry) => {
             entry.at = body.at;
             entry.every_hours = body.every_hours;
-            entry.since = today.format("%Y-%m-%d").to_string();
+            entry.since = today.to_string();
             // Counted from now, so the edit does not make a run due at once. The last check and its
             // result stay as they were.
             entry.rescheduled_at = Some(now());
@@ -354,7 +411,7 @@ async fn put_one(
             archive_id: id,
             at: body.at,
             every_hours: body.every_hours,
-            since: today.format("%Y-%m-%d").to_string(),
+            since: today.to_string(),
             created_at: now(),
             rescheduled_at: None,
             last_checked_at: None,
@@ -369,13 +426,61 @@ async fn put_one(
         },
     };
     save(&state, &entry).await;
+    drop(guard);
+    crate::activity::record_manual(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        action_types::AUTO_UPDATE_SET,
+        archive_target(&entry.archive_id, Some(archive.title)),
+        Outcome::Success,
+        before,
+        Some(json!({ "at": entry.at, "every_hours": entry.every_hours })),
+    )
+    .await;
     ok("auto_update", [("auto_update", view(&entry, &tz, None))])
 }
 
 /// `DELETE /archives/{id}/auto-update` — turn it off.
-async fn delete_one(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    remove(&state, &id).await;
+async fn delete_one(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+) -> Response {
+    let previous = {
+        let _guard = WRITE_LOCK.lock().await;
+        let Some(previous) = load(&state, &id).await else {
+            return ok("auto_update", []);
+        };
+        remove(&state, &id).await;
+        previous
+    };
+    let title = state
+        .repos
+        .archives
+        .get(&lanrurugi_core::ids::ArchiveId(id.clone()))
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.title);
+    crate::activity::record_manual(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        action_types::AUTO_UPDATE_OFF,
+        archive_target(&id, title),
+        Outcome::Success,
+        Some(json!({ "at": previous.at, "every_hours": previous.every_hours })),
+        None,
+    )
+    .await;
     ok("auto_update", [])
+}
+
+fn archive_target(id: &str, title: Option<String>) -> ActivityTarget {
+    ActivityTarget {
+        id: Some(id.to_string()),
+        label: title,
+        kind: Some("archive".to_string()),
+    }
 }
 
 /// Runs due automatic updates once a minute, for the life of the server.
@@ -403,7 +508,7 @@ async fn settle_pending(state: &AppState) {
         let Some(item) = item else {
             // The row was removed before it ended: nothing to report.
             entry.pending_item = None;
-            save(state, &entry).await;
+            store_run(state, &entry).await;
             continue;
         };
         let result = match item.state {
@@ -420,7 +525,7 @@ async fn settle_pending(state: &AppState) {
             None,
             item.error.clone().filter(|_| result == "failed"),
         );
-        save(state, &entry).await;
+        store_run(state, &entry).await;
 
         let archive_id = item
             .archive_ids
@@ -489,10 +594,10 @@ async fn run_due(state: &AppState) {
         return;
     }
     let tz = crate::settings::read_timezone(state).await;
-    let now_at = Utc::now();
+    let now_at = Timestamp::now();
     let mut due: Vec<AutoUpdate> = Vec::new();
     for entry in entries {
-        let after = DateTime::from_timestamp(counted_from(&entry), 0).unwrap_or(now_at);
+        let after = Timestamp::from_second(counted_from(&entry)).unwrap_or(now_at);
         if next_run(&entry, &tz, after).is_some_and(|run| run <= now_at) {
             due.push(entry);
         }
@@ -518,8 +623,9 @@ async fn run_due(state: &AppState) {
             entry.last_checked_at = Some(now());
             entry.last_state = Some("missing".into());
             entry.push_history("missing", None, None);
-            save(state, &entry).await;
+            store_run(state, &entry).await;
         } else {
+            let _guard = WRITE_LOCK.lock().await;
             remove(state, &entry.archive_id).await;
         }
     }
@@ -546,7 +652,7 @@ async fn run_due(state: &AppState) {
         if !queued {
             entry.push_history("checked", entry.last_state.clone(), None);
         }
-        save(state, &entry).await;
+        store_run(state, &entry).await;
     }
 }
 
@@ -674,13 +780,33 @@ mod tests {
         }
     }
 
-    fn utc(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    fn utc(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_runs_outcome_keeps_a_schedule_changed_during_the_run() {
+        let mut run = entry("03:00", 24, "2026-12-01");
+        run.last_checked_at = Some(100);
+        run.last_state = Some("outdated".into());
+        run.pending_item = Some("item".into());
+        run.push_history("queued", Some("v2".into()), None);
+
+        let mut fresh = entry("05:30", 6, "2026-12-10");
+        fresh.rescheduled_at = Some(90);
+        fresh.take_run_state(&run);
+
+        assert_eq!((fresh.at.as_str(), fresh.every_hours), ("05:30", 6));
+        assert_eq!(fresh.since, "2026-12-10");
+        assert_eq!(fresh.rescheduled_at, Some(90));
+        assert_eq!(fresh.last_checked_at, Some(100));
+        assert_eq!(fresh.pending_item.as_deref(), Some("item"));
+        assert_eq!(fresh.history, run.history);
     }
 
     #[test]
     fn a_daily_run_is_midnight_in_the_settings_timezone() {
-        let tz = chrono_tz::Asia::Tokyo;
+        let tz = lanrurugi_core::clock::time_zone("Asia/Tokyo");
         let e = entry("00:00", 24, "2026-12-01");
         // 2026-12-05 20:00 UTC is 12-06 05:00 in Tokyo: next midnight there is 12-07 00:00 JST.
         assert_eq!(
@@ -696,7 +822,7 @@ mod tests {
 
     #[test]
     fn shorter_intervals_repeat_within_the_day() {
-        let tz = chrono_tz::UTC;
+        let tz = TimeZone::UTC;
         let e = entry("03:00", 6, "2026-12-01");
         assert_eq!(
             next_run(&e, &tz, utc("2026-12-05T10:00:00Z")),
@@ -710,7 +836,7 @@ mod tests {
 
     #[test]
     fn multi_day_intervals_count_from_the_day_they_were_set() {
-        let tz = chrono_tz::UTC;
+        let tz = TimeZone::UTC;
         let e = entry("00:00", 72, "2026-12-01");
         // Runs on 12-01, 12-04, 12-07 …
         assert_eq!(
@@ -725,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_daily_run_keeps_its_clock_time_across_a_dst_change() {
-        let tz = chrono_tz::Europe::Berlin;
+        let tz = lanrurugi_core::clock::time_zone("Europe/Berlin");
         let e = entry("00:00", 24, "2026-10-20");
         // Berlin leaves summer time on 2026-10-25: midnight is 22:00 UTC before, 23:00 UTC after.
         assert_eq!(
@@ -743,8 +869,8 @@ mod tests {
         assert_eq!(
             next_run(
                 &entry("25:00", 24, "2026-12-01"),
-                &chrono_tz::UTC,
-                Utc::now()
+                &TimeZone::UTC,
+                Timestamp::now()
             ),
             None
         );

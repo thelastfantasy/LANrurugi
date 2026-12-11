@@ -215,8 +215,16 @@ fn set_rotation(rotation: Rotation) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = rotation;
 }
 
-fn local_date(at: std::time::SystemTime) -> chrono::NaiveDate {
-    chrono::DateTime::<chrono::Local>::from(at).date_naive()
+/// The calendar day `at` falls on in the configured timezone, so logs roll over at the user's
+/// midnight rather than the container's (usually UTC).
+fn local_date(at: std::time::SystemTime) -> jiff::civil::Date {
+    let tz = lanrurugi_core::clock::time_zone(
+        &lanrurugi_core::display_timezone::get().unwrap_or_default(),
+    );
+    jiff::Timestamp::try_from(at)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .to_zoned_datetime(tz)
+        .date()
 }
 
 fn positive_env(name: &str) -> Option<u64> {
@@ -231,7 +239,7 @@ struct CategoryFile {
     file: Arc<Mutex<File>>,
     /// Bytes written to the active file, seeded from its length when opened.
     bytes: Arc<AtomicU64>,
-    day: chrono::NaiveDate,
+    day: jiff::civil::Date,
 }
 
 struct CategorizedMakeWriter {
@@ -273,7 +281,7 @@ impl CategorizedMakeWriter {
             .files
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let today = chrono::Local::now().date_naive();
+        let today = local_date(std::time::SystemTime::now());
         if let Some(state) = files.get(category) {
             let new_day = state.day != today;
             let too_big = state.bytes.load(Ordering::Relaxed) >= self.rotation().max_file_bytes;
@@ -297,7 +305,7 @@ impl CategorizedMakeWriter {
     }
 
     /// Whether the active file already belongs to today and still has room under the size cap.
-    fn continues_today(&self, category: &str, today: chrono::NaiveDate) -> bool {
+    fn continues_today(&self, category: &str, today: jiff::civil::Date) -> bool {
         let Ok(meta) = std::fs::metadata(self.active_path(category)) else {
             return false;
         };
@@ -305,7 +313,7 @@ impl CategorizedMakeWriter {
         day == today && meta.len() < self.rotation().max_file_bytes
     }
 
-    fn append_to(&self, category: &str, day: chrono::NaiveDate) -> CategoryFile {
+    fn append_to(&self, category: &str, day: jiff::civil::Date) -> CategoryFile {
         let path = self.active_path(category);
         let file = OpenOptions::new()
             .create(true)
@@ -322,7 +330,7 @@ impl CategorizedMakeWriter {
 
     /// Moves the active file aside (if it has anything in it) and starts a new one, then drops
     /// whatever this category no longer needs. Called with `self.files` locked.
-    fn roll(&self, category: &str, today: chrono::NaiveDate) -> CategoryFile {
+    fn roll(&self, category: &str, today: jiff::civil::Date) -> CategoryFile {
         let active = self.active_path(category);
         // An empty file (a previous run's first open, or a truncated one) has nothing worth
         // keeping — moving it aside would just litter the directory with empty rotated files.
@@ -343,8 +351,8 @@ impl CategorizedMakeWriter {
     }
 
     /// `<category>-<YYYYMMDD>.log`, plus `-2`, `-3`, … when a single day rolls more than once.
-    fn rotated_path(&self, category: &str, today: chrono::NaiveDate) -> PathBuf {
-        let stem = format!("{category}-{}", today.format("%Y%m%d"));
+    fn rotated_path(&self, category: &str, today: jiff::civil::Date) -> PathBuf {
+        let stem = format!("{category}-{}", today.strftime("%Y%m%d"));
         for n in 1.. {
             let name = if n == 1 {
                 format!("{stem}.log")
@@ -495,7 +503,9 @@ mod tests {
                 keep_files: 5,
             },
         );
-        let yesterday = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+        let yesterday = local_date(std::time::SystemTime::now())
+            .yesterday()
+            .unwrap();
         std::fs::write(dir.path().join("shinobu.log"), b"yesterday\n").unwrap();
         let previous = Arc::new(CategoryFile {
             file: Arc::new(Mutex::new(

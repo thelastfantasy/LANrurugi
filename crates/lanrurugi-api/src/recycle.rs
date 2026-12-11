@@ -188,9 +188,12 @@ async fn build_snapshot(state: &AppState, archive: &Archive) -> RecycleSnapshot 
         thumbhash: archive.thumbhash.clone(),
         toc: archive.toc.clone(),
         has_patch: archive.has_patch,
+        title_locked: archive.title_locked,
         blake3: archive.blake3.clone(),
         primary_source: archive.primary_source.clone(),
         progress_pages: archive.progress_pages,
+        furthest_page: archive.furthest_page,
+        origin: archive.origin.clone(),
         corrupted_pages: archive.corrupted_pages.clone(),
         heal_failed_at: archive.heal_failed_at,
         replaced_at: archive.replaced_at,
@@ -1127,14 +1130,16 @@ async fn restore_record(
         replaced_at: snap.replaced_at,
         corrupted_pages: snap.corrupted_pages.clone(),
         has_patch: entry.patch_file_name.is_some(),
+        title_locked: snap.title_locked,
         blake3: snap.blake3.clone(),
         primary_source: snap.primary_source.clone(),
         progress_pages: snap.progress_pages,
+        furthest_page: snap.furthest_page,
+        origin: snap.origin.clone(),
     };
     state
-        .repos
-        .archives
-        .create_or_replace(&archive)
+        .lifecycle
+        .put_archive(&archive)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1185,49 +1190,6 @@ async fn restore_record(
         let stored: Result<(), _> = conn.hset(FILEMAP_KEY, destination, &computed).await;
         if let Err(e) = stored {
             tracing::warn!(id = %entry.id, error = %e, "failed to restore a recycled archive's filemap entry");
-        }
-    }
-
-    // A restored archive that is not re-indexed is back on disk but unsearchable, so each of these
-    // failures is reported even though none of them fails the restore itself.
-    let search = &state.redis.search;
-    if let Err(e) = lanrurugi_search::indexer::index_new_archive(
-        search,
-        &state.equivalence,
-        entry.id.as_str(),
-        &archive.title,
-    )
-    .await
-    {
-        tracing::warn!(id = %entry.id, error = %e, "failed to re-index a recycled archive");
-    }
-    if let Err(e) = lanrurugi_search::indexer::update_tag_indexes(
-        search,
-        &state.equivalence,
-        entry.id.as_str(),
-        "",
-        &archive.tags.as_string(),
-    )
-    .await
-    {
-        tracing::warn!(id = %entry.id, error = %e, "failed to re-index a recycled archive's tags");
-    }
-    if let Err(e) =
-        lanrurugi_search::indexer::set_isnew_index(search, entry.id.as_str(), archive.isnew).await
-    {
-        tracing::warn!(id = %entry.id, error = %e, "failed to restore the new flag index");
-    }
-    match state.repos.groupings.for_archive(&entry.id).await {
-        Ok(tanks) => {
-            let joined: Vec<String> = tanks.into_iter().map(|g| g.tankid.0).collect();
-            if let Err(e) =
-                lanrurugi_search::indexer::sync_tank_membership(search, &joined, &[]).await
-            {
-                tracing::warn!(id = %entry.id, error = %e, "failed to restore a recycled archive's tankoubon membership index");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(id = %entry.id, error = %e, "failed to read a recycled archive's tankoubons for the index");
         }
     }
 
@@ -1413,29 +1375,10 @@ pub(crate) async fn restore_tankoubon(
         }
     }
 
-    if let Err(e) = state
-        .repos
-        .groupings
-        .create_or_replace(&tank.grouping)
-        .await
-    {
+    if let Err(e) = state.lifecycle.put_tank(&tank.grouping).await {
         rollback_recycled(state, &restored).await;
         return RestoreOutcome::Error(e.to_string());
     }
-    let _ =
-        lanrurugi_search::indexer::add_tank_to_index(&state.redis.search, &tank.grouping.tankid.0)
-            .await;
-    let _ = lanrurugi_search::indexer::update_title_index(
-        &state.redis.search,
-        &state.equivalence,
-        &tank.grouping.tankid.0,
-        "",
-        &tank.grouping.name,
-    )
-    .await;
-    let joined: Vec<String> = tank.grouping.archives.iter().map(|a| a.0.clone()).collect();
-    let _ =
-        lanrurugi_search::indexer::sync_tank_membership(&state.redis.search, &joined, &[]).await;
 
     if let Err(e) = repo.remove_tank(&tank.tank_id).await {
         tracing::warn!(tank = %tank.tank_id, error = %e, "failed to drop a restored tankoubon from the bin inventory");
@@ -1528,6 +1471,9 @@ pub(crate) async fn purge_entry(state: &AppState, entry: &RecycleEntry) -> Resul
     // A recycled archive kept its Tankoubon membership so a restore could put it back; purging the
     // bin entry is the point where that is no longer possible, so the member goes too.
     crate::tank_members::after_permanent_delete_with(state, &entry.id, entry.page_count).await;
+    if let Err(e) = crate::duplicates::forget_archive(state, entry.id.as_str()).await {
+        tracing::warn!(id = %entry.id, error = %e, "failed to drop a purged archive from its duplicate groups");
+    }
     forget_usage(state, entry.id.as_str()).await;
     Ok(())
 }
@@ -1543,10 +1489,10 @@ async fn forget_usage(state: &AppState, id: &str) {
         }
         Err(e) => tracing::warn!(%id, error = %e, "failed to drop a purged archive's read count"),
     }
-    crate::download_sources::forget(state, id).await;
-    if let Err(e) = state.recommend_cache.forget_in_topn(&[id]).await {
-        tracing::warn!(%id, error = %e, "failed to drop a purged archive from cached recommendations");
+    if let Err(e) = crate::read_stats::repo(state).forget(id).await {
+        tracing::warn!(%id, error = %e, "failed to drop a purged archive's reading statistics");
     }
+    crate::download_sources::forget(state, id).await;
 }
 
 /// Reconciles the bin inventory against what is on disk (research §3). Runs once at startup:
@@ -1862,9 +1808,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

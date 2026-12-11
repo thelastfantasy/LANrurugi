@@ -22,7 +22,14 @@ pub async fn test_state() -> Option<(AppState, RedisDbs)> {
         .hset_nx(CONFIG_KEY, "guestmode", "0")
         .await
         .unwrap();
-    let repos = Repositories::new(&redis);
+    let state = state_for(&redis);
+    Some((state, redis))
+}
+
+/// An `AppState` over `redis` with no scanner, plugins or downloads running (the upgrade replay
+/// example uses it too).
+pub fn state_for(redis: &RedisDbs) -> AppState {
+    let repos = Repositories::new(redis);
     let plugin_options = Arc::new(
         lanrurugi_storage::plugin_options::PluginOptionsRepository::new(redis.config.clone()),
     );
@@ -55,12 +62,16 @@ pub async fn test_state() -> Option<(AppState, RedisDbs)> {
     let import_snapshots = Arc::new(
         lanrurugi_backup::import_snapshot::ImportSnapshotRepository::new(redis.config.clone()),
     );
-    let state = AppState {
+    AppState {
         restore_gate: lanrurugi_core::restore_gate::RestoreGate::new(),
         subscriptions: Arc::new(
             lanrurugi_storage::subscriptions::SubscriptionRepository::new(redis.config.clone()),
         ),
         subscriptions_in_flight: Default::default(),
+        lifecycle: std::sync::Arc::new(lanrurugi_library::Library::new(
+            redis,
+            std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
+        )),
         equivalence: std::sync::Arc::new(lanrurugi_search::Equivalence::default()),
         discovery_singleflight: std::sync::Arc::new(
             lanrurugi_core::singleflight::Singleflight::new(8),
@@ -117,9 +128,7 @@ pub async fn test_state() -> Option<(AppState, RedisDbs)> {
         activity,
         activity_dedup,
         import_snapshots,
-    };
-
-    Some((state, redis))
+    }
 }
 
 /// The full router over `state`, with a loopback peer address for `ConnectInfo`.

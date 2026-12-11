@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
+import { FaChartBar, FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
 
-import { fetchJson } from "@/api/client"
+import { ApiError, fetchJson } from "@/api/client"
 import {
   useAddTocEntry,
   useAddTocEntryForId,
@@ -18,6 +18,7 @@ import {
   useExecuteArchiveSplit,
   useRemoveTocEntry,
   useRemoveTocEntryForId,
+  useRevisionDiff,
   useSetArchiveThumbnail,
   useSetTankoubonThumbnail,
   useSettings,
@@ -31,10 +32,13 @@ import type {
   ArchivePage,
   CategoryMetadata,
 } from "@/api/types"
+import { OriginSection } from "@/components/ArchiveStats/OriginSection"
+import { StatsModal } from "@/components/ArchiveStats/StatsModal"
 import { Modal, ProgressBar, Tooltip } from "@/components/common-ui/Display"
 import { Button, IconButton, RatingWidget, Select } from "@/components/common-ui/Form"
-import { RevisionUpdateNotice } from "@/components/Display/ArchiveUpdate"
+import { RevisionUpdateNotice, TankMemberUpdates } from "@/components/Display/ArchiveUpdate"
 import { PagePeekPopover, type Zoom } from "@/components/Display/PagePeekPopover"
+import { TagInput } from "@/components/Form"
 import { confirmDialog, newCategoryDialog, promptDialog } from "@/dialog"
 import { useHoverPeek } from "@/hooks/useHoverPeek"
 import { usePaginatedOverview } from "@/hooks/usePaginatedOverview"
@@ -47,10 +51,12 @@ import { routes } from "@/lib/routes"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
-import { chapterIdentifierFromTitle, displayTocName, isReservedTocIdentifier } from "@/lib/utils/tocValidation"
+import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from "@/lib/utils/tocValidation"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
+import { TitleLockIcon } from "@/pages/Reader/TitleLockIcon"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
+import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
 import { MAX_ROW_ASPECT, PageGridCell } from "./PageGridCell"
@@ -342,6 +348,23 @@ export function ArchiveOverviewOverlay({
   // Tankoubon mode merges stamped pages across members, converted to global page numbers.
   const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
+  const [statsOpen, setStatsOpen] = useState(false)
+  // Pages this revision changed against the one it replaced, by file content (names and order
+  // ignored, so a gallery that renamed everything shows only its real additions).
+  const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
+  const changedPageSet = useMemo(() => new Set(revisionDiff?.changed ?? []), [revisionDiff])
+  const [filterChanged, setFilterChanged] = useState(false)
+  const [highlightChanged, setHighlightChanged] = useState(false)
+  // The update notice above the info box takes that box's width. The box is sized by legacy's
+  // percentage rules against the panel, so CSS alone cannot make a sibling match it.
+  const [tagBoxEl, setTagBoxEl] = useState<HTMLDivElement | null>(null)
+  const [tagBoxWidth, setTagBoxWidth] = useState<number | null>(null)
+  useEffect(() => {
+    if (!tagBoxEl) return
+    const observer = new ResizeObserver(() => setTagBoxWidth(tagBoxEl.getBoundingClientRect().width))
+    observer.observe(tagBoxEl)
+    return () => observer.disconnect()
+  }, [tagBoxEl])
   const [removeTocMenuAt, setRemoveTocMenuAt] = useState<DOMRect | null>(null)
   const [editTocMenuAt, setEditTocMenuAt] = useState<DOMRect | null>(null)
   const [lightboxPage, setLightboxPage] = useState<number | null>(null)
@@ -416,6 +439,80 @@ export function ArchiveOverviewOverlay({
   )
   const [splitStatus, setSplitStatus] = useState<string | null>(null)
   const [splitCreateTankoubon, setSplitCreateTankoubon] = useState(false)
+  /** Follows the archive's running split over its progress stream, until it finishes. Also what
+   *  reopening the panel mid-split does, so a reload never hands back an editable form. */
+  function followSplit() {
+    setSplitRunning(true)
+    const source = new EventSource(`/api/archives/${archive.arcid}/split/stream`)
+    source.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          progress?: number
+          stage?: string
+          done?: number | null
+          total?: number | null
+          volume?: string | null
+          source_deleted?: boolean
+        }
+        setSplitProgress(data.progress ?? 0)
+        setSplitStage(data.stage ?? null)
+        setSplitDone(data.done ?? null)
+        setSplitTotal(data.total ?? null)
+        setSplitVolume(data.volume ?? null)
+        if (data.stage === "finished") {
+          source.close()
+          setSplitRunning(false)
+          setSplitCreated(data.done ?? null)
+          setSplitStatus(null)
+          queryClient.invalidateQueries({ queryKey: ["archives"] })
+          queryClient.invalidateQueries({ queryKey: ["archive"] })
+          queryClient.invalidateQueries({ queryKey: ["archive-split-suggestion"] })
+          // The server only deletes the source when every volume was
+          // created and the user asked for it, and it says so in
+          // this frame: a page whose archive is gone has nothing
+          // left to show, so go back to the library. Anything else
+          // (a partial run, the source kept) stays put.
+          if (data.source_deleted === true) {
+            navigate("/")
+          }
+        }
+      } catch {
+        setSplitStatus(e.data)
+      }
+    }
+    // The server drops the channel when the job ends, which the
+    // browser reports as an error even on a clean finish.
+    source.onerror = () => {
+      source.close()
+      setSplitRunning(false)
+      setSplitStatus((current) => current ?? t("reader.splitFinishedOrNotFound") ?? null)
+    }
+  }
+
+  // A split still running on the server (the page was reloaded, or opened elsewhere) locks the form
+  // and shows its progress, exactly as if this page had started it.
+  const splitInFlight = showSplitPanel && splitSuggestion.data?.running === true
+  // Asked again on every opening: what the overview read earlier predates any split started since.
+  useEffect(() => {
+    if (showSplitPanel) void splitSuggestion.refetch()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSplitPanel])
+  useEffect(() => {
+    if (!splitInFlight || splitRunning) return
+    setSplitProgress(0)
+    setSplitStage("started")
+    followSplit()
+    // Only on the transition into "running on the server".
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [splitInFlight])
+
+  // `null` until edited: the volumes then inherit the source's tags as they are at split time.
+  const [splitVolumeTags, setSplitVolumeTags] = useState<string | null>(null)
+  const defaultVolumeTags = archive.tags
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter((tag) => tag && !tag.startsWith("date_added:") && !tag.startsWith("timestamp:"))
+    .join(", ")
   // Live SSE progress: the panel owns the numbers, the server only sends a stage code.
   const [splitProgress, setSplitProgress] = useState<number | null>(null)
   const [splitStage, setSplitStage] = useState<string | null>(null)
@@ -466,8 +563,18 @@ export function ArchiveOverviewOverlay({
     let value = defaultValue
     for (;;) {
       const input = await promptDialog(message, value, {
+        // Each fills in the title with its number left to type; the result reads back as the same
+        // code the quick-add menu stores (`tocIdentifierFromTitle`).
         presets: [
           { id: "chapter", label: t("reader.tocPresetChapter"), value: t("reader.tocPresetChapter"), select: "..." },
+          { id: "kakioroshi", label: t("reader.tocPresetKakioroshi"), value: t("reader.tocPresetKakioroshi"), select: "..." },
+          { id: "omake", label: t("reader.tocPresetOmake"), value: t("reader.tocPresetOmake"), select: "..." },
+          {
+            id: "characters",
+            label: t("reader.tocPresetCharacters"),
+            value: t("reader.tocPresetCharacters"),
+            select: "...",
+          },
         ],
         rememberKey: "lrr-toc-title-default-preset",
         required: true,
@@ -475,13 +582,16 @@ export function ArchiveOverviewOverlay({
       if (input === null) return null
       const trimmed = input.trim()
       if (trimmed === "") return null
+      // A preset's label in any language, or a numbered one ("第3章", "描き下ろし 12"), is stored as
+      // the code the quick-add menu uses, which every language then displays as its own.
+      const code = tocIdentifierFromTitle(trimmed, t)
+      if (code) return code
       if (isReservedTocIdentifier(trimmed)) {
         message = t("reader.isAReservedIdentifierAnd", { value: trimmed }) ?? ""
         value = trimmed
         continue
       }
-      // "第3章" is stored as the quick-add menu's `c3`, which every language displays as its own.
-      return chapterIdentifierFromTitle(trimmed) ?? trimmed
+      return trimmed
     }
   }
 
@@ -513,7 +623,7 @@ export function ArchiveOverviewOverlay({
   }
 
   /** Legacy's `.edit-toc` handler — re-prompts with the existing name, re-adds at the same page
-   * (upsert-by-page). Refuses to edit a reserved preset identifier (`c1`-`c20`/`toc`). */
+   * (upsert-by-page). Refuses to edit an entry stored as a preset code (`isReservedTocIdentifier`). */
   async function handleEditToc(entry = currentChapter) {
     if (!entry || isReservedTocIdentifier(entry.name)) return
     const title = await promptTocTitle(displayTocName(entry.name, t))
@@ -741,10 +851,25 @@ export function ArchiveOverviewOverlay({
             mode — see `.overview-archive-title` in `index.css`. */}
         <div className={headless ? "overview-archive-title is-shown" : "overview-archive-title"}>
           {archive.title}
+          {archive.title_locked && <TitleLockIcon />}
         </div>
-        {loggedIn && !isTank && <RevisionUpdateNotice archiveId={archive.arcid} />}
+        {loggedIn && !isTank && (
+          <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
+            <RevisionUpdateNotice archiveId={archive.arcid} />
+          </div>
+        )}
+        {loggedIn && isTank && (
+          <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
+            <TankMemberUpdates tankId={archive.arcid} />
+          </div>
+        )}
 
-        <div id="tagContainer" className="caption caption-tags caption-reader" style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}>
+        <div
+          id="tagContainer"
+          ref={setTagBoxEl}
+          className="caption caption-tags caption-reader"
+          style={{ maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" }}
+        >
           <br />
           <div style={{ marginBottom: 16 }}>
             <div className="id3 nocrop reader-thumbnail" style={{ maxWidth: 200 }}>
@@ -979,6 +1104,18 @@ export function ArchiveOverviewOverlay({
                             ))}
                           </tbody>
                         </table>
+                        {/* Every volume gets these; dates stay the source's (per volume, in order). */}
+                        <div style={{ marginTop: 12 }}>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>{t("reader.splitVolumeTags")}</div>
+                          <TagInput
+                            value={splitVolumeTags ?? defaultVolumeTags}
+                            onChange={setSplitVolumeTags}
+                            suggestions={tagSuggestions}
+                            timezone={settings.data?.timezone}
+                            disabled={splitRunning}
+                          />
+                          <div style={{ marginTop: 4, opacity: 0.7 }}>{t("reader.splitVolumeTagsHint")}</div>
+                        </div>
                         {/* One row, both labels starting at the same left edge: stacked and
                             centred, the two checkbox squares sat at different x positions and the
                             pair read as two unrelated switches. */}
@@ -997,6 +1134,7 @@ export function ArchiveOverviewOverlay({
                             <input
                               type="checkbox"
                               checked={splitCreateTankoubon}
+                              disabled={splitRunning}
                               onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
                             />
                             <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
@@ -1005,6 +1143,7 @@ export function ArchiveOverviewOverlay({
                             <input
                               type="checkbox"
                               checked={splitDeleteOriginal}
+                              disabled={splitRunning}
                               onChange={(e) => setSplitDeleteOriginal(e.target.checked)}
                             />
                             <span>{t("reader.splitDeleteOriginalCheckbox")}</span>
@@ -1041,56 +1180,21 @@ export function ArchiveOverviewOverlay({
                                   id: archive.arcid,
                                   deleteOriginal: splitDeleteOriginal,
                                   createTankoubon: splitCreateTankoubon,
+                                  ...(splitVolumeTags !== null && { tags: splitVolumeTags }),
                                 })
                                 .then((r) => {
                                   if (!r) return
                                   setSplitStatus(`${t("reader.splitJobStarted")}: ${r.job_id}`)
-                                  const source = new EventSource(`/api/archives/${archive.arcid}/split/stream`)
-                                  source.onmessage = (e) => {
-                                    try {
-                                      const data = JSON.parse(e.data) as {
-                                        progress?: number
-                                        stage?: string
-                                        done?: number | null
-                                        total?: number | null
-                                        volume?: string | null
-                                        source_deleted?: boolean
-                                      }
-                                      setSplitProgress(data.progress ?? 0)
-                                      setSplitStage(data.stage ?? null)
-                                      setSplitDone(data.done ?? null)
-                                      setSplitTotal(data.total ?? null)
-                                      setSplitVolume(data.volume ?? null)
-                                      if (data.stage === "finished") {
-                                        source.close()
-                                        setSplitRunning(false)
-                                        setSplitCreated(data.done ?? null)
-                                        setSplitStatus(null)
-                                        queryClient.invalidateQueries({ queryKey: ["archives"] })
-                                        queryClient.invalidateQueries({ queryKey: ["archive"] })
-                                        queryClient.invalidateQueries({ queryKey: ["archive-split-suggestion"] })
-                                        // The server only deletes the source when every volume was
-                                        // created and the user asked for it, and it says so in
-                                        // this frame: a page whose archive is gone has nothing
-                                        // left to show, so go back to the library. Anything else
-                                        // (a partial run, the source kept) stays put.
-                                        if (data.source_deleted === true) {
-                                          navigate("/")
-                                        }
-                                      }
-                                    } catch {
-                                      setSplitStatus(e.data)
-                                    }
-                                  }
-                                  // The server drops the channel when the job ends, which the
-                                  // browser reports as an error even on a clean finish.
-                                  source.onerror = () => {
-                                    source.close()
-                                    setSplitRunning(false)
-                                    setSplitStatus((current) => current ?? t("reader.splitFinishedOrNotFound") ?? null)
-                                  }
+                                  followSplit()
                                 })
                                 .catch((error: unknown) => {
+                                  // Another split of this archive is still running (another tab,
+                                  // or before a reload): say so and follow that one instead.
+                                  if (error instanceof ApiError && error.status === 409) {
+                                    toast({ text: t("reader.splitAlreadyRunning") ?? "", icon: "warning" })
+                                    followSplit()
+                                    return
+                                  }
                                   // Nothing started — a 404 (the archive is gone) or a refused
                                   // request must not leave the button disabled forever.
                                   setSplitRunning(false)
@@ -1126,6 +1230,12 @@ export function ArchiveOverviewOverlay({
                         )}
                         {splitStatus && <div style={{ marginTop: 8, textAlign: "center" }}>{splitStatus}</div>}
                       </>
+                    ) : splitSuggestion.isFetching ? (
+                      // Reading a suggestion the archive lacks analyzes it there and then, which
+                      // takes a model call; "no suggestion" here read as the final answer.
+                      <div style={{ textAlign: "center" }}>
+                        <i className="fa fa-cog fa-spin" aria-hidden="true" /> {t("reader.archiveSplitLoading")}
+                      </div>
                     ) : (
                       <>
                         <div style={{ textAlign: "center" }}>{t("reader.noArchiveSplitSuggestion")}</div>
@@ -1258,6 +1368,16 @@ export function ArchiveOverviewOverlay({
                     tags={archive.tags}
                     onChange={isTank ? (nextTags) => updateTankoubon.mutate({ metadata: { tags: nextTags } }) : undefined}
                   />
+                  <Tooltip label={t("readStats.action")}>
+                    <IconButton
+                      variant="favtag-btn"
+                      icon={<FaChartBar />}
+                      size={25}
+                      style={{ margin: 0 }}
+                      onClick={() => setStatsOpen(true)}
+                      aria-label={t("readStats.action")}
+                    />
+                  </Tooltip>
                   {onShare && (
                     <Tooltip label={t("share.action.share")}>
                       <IconButton
@@ -1275,6 +1395,17 @@ export function ArchiveOverviewOverlay({
             )}
           </div>
 
+          {/* The edit page has always shown the summary; the overview skipped it, so checking what
+              a work says about itself meant leaving the reader. Above the tags, where it is read first. */}
+          {archive.summary && (
+            <div style={{ marginTop: 4, marginBottom: 18 }}>
+              <h2 style={{ marginTop: 8 }}>{t("reader.summary")}</h2>
+              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
+                {archive.summary}
+              </div>
+            </div>
+          )}
+
           <TagsTable
             tags={archive.tags}
             canEdit={loggedIn}
@@ -1283,16 +1414,13 @@ export function ArchiveOverviewOverlay({
             onAddTag={addTag}
           />
 
-          {/* The edit page has always shown the summary; the overview skipped it, so checking what
-              a work says about itself meant leaving the reader. */}
-          {archive.summary && (
-            <div style={{ marginTop: 12 }}>
-              <h2>{t("reader.summary")}</h2>
-              <div style={{ textAlign: "left", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>
-                {archive.summary}
-              </div>
+          {loggedIn && (
+            <div style={{ marginTop: 12, textAlign: "left" }}>
+              <h2 style={{ textAlign: "center" }}>{t("origin.title")}</h2>
+              <OriginSection id={archive.arcid} />
             </div>
           )}
+          {statsOpen && <StatsModal id={archive.arcid} onClose={() => setStatsOpen(false)} />}
         </div>
 
         <br />
@@ -1310,6 +1438,32 @@ export function ArchiveOverviewOverlay({
                 onClick={(e) => {
                   e.preventDefault()
                   setFilterStamped((v) => !v)
+                }}
+              />
+            )}
+            {revisionDiff && (
+              <a
+                className={`fas fa-code-compare${filterChanged ? " toggled" : ""}`}
+                id="filter-changed"
+                href="#"
+                style={{ padding: 8, fontSize: 14 }}
+                title={t("reader.filterChangedPages", { count: revisionDiff.changed.length }) ?? undefined}
+                onClick={(e) => {
+                  e.preventDefault()
+                  setFilterChanged((v) => !v)
+                }}
+              />
+            )}
+            {revisionDiff && (
+              <a
+                className={`fas fa-highlighter${highlightChanged ? " toggled" : ""}`}
+                id="highlight-changed"
+                href="#"
+                style={{ padding: 8, fontSize: 14 }}
+                title={t("reader.highlightChangedPages", { count: revisionDiff.changed.length }) ?? undefined}
+                onClick={(e) => {
+                  e.preventDefault()
+                  setHighlightChanged((v) => !v)
                 }}
               />
             )}
@@ -1380,6 +1534,14 @@ export function ArchiveOverviewOverlay({
           </div>
         </div>
 
+        {(filterChanged || highlightChanged) && revisionDiff && (
+          <div style={{ textAlign: "center", fontSize: FONT_SIZE_SM, marginBottom: 8 }}>
+            {/* Sentence spacing lives in each language's own strings: none between CJK sentences. */}
+            {t("reader.revisionDiffSummary", { pages: revisionDiff.pages, changed: revisionDiff.changed.length })}
+            {revisionDiff.removed > 0 && t("reader.revisionDiffRemoved", { removed: revisionDiff.removed })}
+            {t("reader.revisionDiffBasis")}
+          </div>
+        )}
         <div id="pages-section" className="overview-page-grid" ref={setPageGridEl}>
           {loadedTotal > 0 && loadedStart > 0 && (
             <div style={{ width: "100%", height: 3, background: "rgba(128,128,128,0.15)", marginBottom: 4 }}>
@@ -1400,6 +1562,7 @@ export function ArchiveOverviewOverlay({
             if (meta) {
               const isStamped = stampedPageSet.has(String(page))
               if (filterStamped && !isStamped) return null
+              if (filterChanged && !changedPageSet.has(page)) return null
               return (
                 <PageGridCell
                   key={page}
@@ -1416,6 +1579,7 @@ export function ArchiveOverviewOverlay({
                   onOpenLightbox={setLightboxPage}
                   isTank={isTank}
                   isPatch={patchPageSet?.has(page) ?? false}
+                  isChanged={highlightChanged && changedPageSet.has(page)}
                   chapterNames={chapterNameByPage.get(page)}
                   pageLabels={
                     showPageLabels ? { fileName: meta.name ?? undefined, chapters: owningChapterNames(page) } : undefined
@@ -1471,6 +1635,7 @@ export function ArchiveOverviewOverlay({
           url={overviewPages ? (overviewPages[pin.page - 1]?.url ?? null) : undefined}
           total={overviewPages?.length}
           initialZoom={pin.zoom}
+          size="large"
           pinned={{
             left: pin.left,
             top: pin.top,
@@ -1499,6 +1664,7 @@ export function ArchiveOverviewOverlay({
           page={peekPage}
           url={overviewPages ? (overviewPages[peekPage - 1]?.url ?? null) : undefined}
           total={overviewPages?.length}
+          size="large"
         />
       )}
 

@@ -29,6 +29,7 @@ import { TagLineEnvironmentProvider } from "./TagLine";
 
 // Loaded only when someone shares, keeping the share dialog and QR code out of the entry chunk.
 const ShareDialog = lazy(() => import("@/share/ShareDialog").then((m) => ({ default: m.ShareDialog })));
+const StatsModal = lazy(() => import("@/components/ArchiveStats/StatsModal").then((m) => ({ default: m.StatsModal })));
 /** More than a desktop screen of cards; a phone shows far fewer. */
 const FIRST_DRAWN = 24;
 // Multi-select only; the drawer's drag-to-reorder list is a library of its own.
@@ -60,7 +61,9 @@ function LibraryContent() {
   const drawn = useProgressiveList(lib.shown, FIRST_DRAWN);
   const { isAuthenticated } = useSession();
   // The whole page, not the progressively drawn part, so the page asks once.
-  const updateCheckIds = lib.shown.map((a) => a.arcid).filter((id) => !isTankoubonId(id));
+  // Tank ids go too: the server expands them to their members, so a tank card can say how many
+  // volumes have a newer revision.
+  const updateCheckIds = lib.shown.map((a) => a.arcid);
   // A selection outlives the page it was picked on, so the archive being deleted may not be among
   // the cards on screen; its own metadata then supplies the source the dialog checks subscriptions for.
   const shownSource = deleteTarget ? sourceOf(lib.shown, deleteTarget.id) : undefined;
@@ -71,6 +74,7 @@ function LibraryContent() {
   const deleteTargetSource = shownSource ?? sourceTagFrom(deleteTargetMetadata.data?.tags);
   const [aiTankoubonDrawerOpen, setAiTankoubonDrawerOpen] = useState(false);
   const [shareIds, setShareIds] = useState<string[] | null>(null);
+  const [statsId, setStatsId] = useState<string | null>(null);
   // Selection mode starts minimized, so the grid is free for picking.
   const [selectionDrawerOpen, setSelectionDrawerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -309,7 +313,15 @@ function LibraryContent() {
               onContextMenu={lib.handleContextMenu}
             />
           ) : (
-            <div id="thumbs_container" className="library-thumb-grid" style={{ textAlign: "center" }}>
+            <div
+              id="thumbs_container"
+              className="library-thumb-grid"
+              style={{
+                textAlign: "center",
+                opacity: lib.search.isPlaceholderData ? 0.55 : 1,
+                transition: "opacity 120ms",
+              }}
+            >
               {drawn.map((a) => (
                 <ArchiveCard
                   key={a.arcid}
@@ -373,8 +385,15 @@ function LibraryContent() {
               lib.multiSelect && lib.selectedIds.includes(id) ? lib.selectedIds : [id],
             )
           }
-          onSetProgress={lib.handleSetProgress}
+          onSetReadState={lib.handleSetReadState}
+          onShowStats={setStatsId}
         />
+      )}
+
+      {statsId && (
+        <Suspense fallback={null}>
+          <StatsModal id={statsId} onClose={() => setStatsId(null)} />
+        </Suspense>
       )}
 
       {deleteTarget && (

@@ -83,12 +83,14 @@ flowchart LR
 | `lanrurugi-api` | 全部 HTTP 路由与业务逻辑（最大，约 10 万行）；`AppState` 在 `state.rs` |
 | `lanrurugi-core` | 共用类型：实体（`entities.rs`）、ID 新类型、标签、后台任务登记表（`jobs.rs`）、并发工具 |
 | `lanrurugi-storage` | Redis 仓储：档案/分类/单行本/图章（`repository.rs`）、书签、活动记录、诊断、回收站、订阅、分享… |
-| `lanrurugi-search` | 搜索：语法（`grammar.rs`）、执行（`engine.rs`）、索引维护（`indexer.rs`） |
+| `lanrurugi-search` | 搜索：语法（`grammar.rs`）、执行（`engine.rs`）、索引维护（`indexer.rs`）、归组时按单行本现算哪些行（`grouping.rs`） |
+| `lanrurugi-library` | 书库（`state.lifecycle`）：档案与单行本生命周期的唯一入口，写记录时按整条记录重写派生数据（`derived.rs`、`ops.rs`），启动与每日核对（`reconcile.rs`）。规则见 `docs/dev/library-lifecycle.md` |
 | `lanrurugi-scanner` | 读档案（`archive_format.rs`）、入库流水线（`pipeline.rs`）、文件监视、缩略图、补丁、页面指纹（`fingerprints.rs`） |
 | `lanrurugi-plugin` | Deno 插件进程池（`pool.rs`）、权限、插件 SDK 分发器 |
 | `lanrurugi-plugin-converter` | 把 LANraragi 的 Perl 插件转成 TS 插件的工具 |
 | `lanrurugi-book` / `-book-worker` | 电子书（PDF/EPUB/MOBI/DjVu/FB2/TXT）：客户端与渲染子进程 |
 | `lanrurugi-imgcompare` | 页面感知哈希、两档案逐页对齐（重复档案比较） |
+| `lanrurugi-anchoring` | 页面特征定位：书签、图章、目录条目在版本更新后的四级重定位（内容 → 图片 → 名字 → 页数不变时的页码） |
 | `lanrurugi-recommend` / `-embed-ipc` / `-embed-worker` | 阅读推荐：本地向量 + LLM 精排 |
 | `lanrurugi-ocr` / `-inpaint` / `-translate` / `-fontcache` / `-gpu-ipc` / `-gpu-worker` | 漫画翻译（004/012） |
 | `lanrurugi-llm` | 所有模型调用的统一入口（`CallSpec`：超时、重试、用量记录） |
@@ -123,7 +125,7 @@ flowchart LR
 | **db0** archive | 主数据 | 档案记录（键 = 档案 ID）、分类 `SET_*`、单行本 `TANK_*`、图章 `STAMPS_*`、版本链、回收站、删除台账 |
 | db1 minion | 旧版任务队列 | LANrurugi 不用（任务在内存里） |
 | **db2** config | 配置与各功能状态 | `LRR_CONFIG`、`LRR_FILEMAP`，以及几乎所有 `LANRURUGI_*` 键 |
-| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_TANKGROUPED`、`LRR_SUMMARIES_FOLDED`… |
+| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_SUMMARIES_FOLDED`… |
 | db4 metrics | 旧版指标 | LANrurugi 不用 |
 
 **db3 可以整个重建**（`rebuild_folded_indexes` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
@@ -142,20 +144,23 @@ flowchart LR
 | `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>` | 0 | String | 该档案的版本链（E-Hentai 父子修订） | `storage::repository` |
 | `LANRURUGI_RECYCLE_BIN` / `LANRURUGI_DELETION_JOURNAL` | 0 | Hash | 回收站、删除台账（028） | `storage::recycle`、`api::deletions` |
 | `LANRURUGI_PENDING_VISIBILITY` | 0 | Set | 入库中、暂不可见的档案（025） | `api::visibility` |
+| `LANRURUGI_REVISION_DIFFS` | 0 | Hash | 新版档案 ID → 与被它替换的旧版相比内容不同的页（按页文件 SHA-1，不看文件名和顺序） | `api::revision_diff` |
 | `LRR_CONFIG` | 2 | Hash | 设置 | `api::settings` |
 | `LRR_FILEMAP` | 2 | Hash | 文件路径 → 档案 ID | 扫描 / 入库 |
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
 | `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
 | `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
-| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引 | `storage::activity` |
+| `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期：存了 `LANRURUGI_ACTIVITY_RETENTION_SECS` 就按它；只有 `LANRURUGI_ACTIVITY_RETENTION_CONFIGURED` 存在而窗口缺失时表示「永久保留」；两者都没有（从没设置过）按默认 30 天（`DEFAULT_RETENTION_SECS`）。`serve` 启动时清一次、之后每 6 小时检查、由 `LANRURUGI_ACTIVITY_SWEPT_AT` 保证最多每 24 小时真正扫一次；每次先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除（归档可由 `GET /api/activity/archived` 按同样的筛选只读翻阅，活动记录页翻到最后一页时加载）；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
-| `LANRURUGI_RECOMMEND_*` | 2 | String | 推荐向量与 Top-N 缓存 | `api::recommend*` |
+| `LANRURUGI_RECOMMEND_VECTOR_<档案ID>` | 2 | String | 推荐向量：标题的原始 `f32` 小端字节（384 维 = 1536 B）+ 标题字节，供推荐请求全库排序；不再有每档案 Top-N 表（每本 150 条曾占 83 MiB，而请求本来就要重算，见 5.11 例外） | `api::recommend*` |
 | `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
+| `LANRURUGI_READSTAT:<档案ID>` / `…:<YYYY-MM-DD>` | 2 | Hash | 阅读统计（035）：按读者（`s:<登录设备>` / `t:<令牌>` / `g:<访客编号>` / `g:other`）的打开次数 `v:` 与停留毫秒 `a:`，按页的进入次数 `p:` 与停留 `d:`；全部时间一份不过期，按设置时区的日期一份 35 天过期。每档案最多区分 50 个访客；只经 `POST /archives/{id}/read-events` 写，不碰进度 | `storage::read_stats`、`api::read_stats` |
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
 
 **一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_034`、
-`LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`。格式变更的做法见 5.11。
+`LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`、
+`LANRURUGI_RECOMMEND_TOPN_DROPPED`。格式变更的做法见 5.11。
 
 ### 3.3 文件系统布局
 
@@ -219,23 +224,28 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | `tags` | 标签；每个标签带"是否手动添加"标记（`TagList`）。`date_added:`、`timestamp:` 只能有一个值，由 `TagList` 自己保证：新值替换旧值，读到多个只留最新 |
 | `summary`、`toc` | 简介、目录 |
 | `arcsize`、`pagecount` | 文件大小、页数 |
-| `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态 |
+| `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态（`progress` 是接着读的那一页） |
+| `furthest_page` | 读到过的最远一页：只升不降，进度设为 0（标记为未读）时清掉；已读、读完、阅读百分比都按它（缺省时按 `progress`） |
 | `stamps` | 本档案的图章键列表（JSON 数组） |
 | `thumbhash`、`has_patch`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、损坏页、修复失败标记（`is:damaged`） |
 | `blake3`、`primary_source` | 整文件指纹、主来源 |
 | `replaced_at` | 最近一次覆盖旧版本的时间（`is:updated`，031） |
+| `origin` | 来源（035，JSON）：上传 / 插件下载 / 订阅 / 分享导入 / 扫描 / 拆分，及各自的细节（原文件名、链接、插件、订阅名快照、匹配时间等）；入库时写一次，覆盖更新只在 `updates` 里追加。上线前的档案由启动后的一次性回填补上（`backfilled: true`）：依次查下载队列、分享导入记录、活动记录里的入库 / 覆盖更新 / 拆分生成记录，都查不到的留空 |
 
 **改已有记录必须走 `update` / `update_then`**（按记录加锁、重读、只写改了的字段）；`create_or_replace`
 只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
-`progress_pages` / `replaced_at` 不会清掉已有值。详见 `docs/dev/data-writes.md`。
+`progress_pages` / `replaced_at` / `origin` 不会清掉已有值，`progress` / `furthest_page` 等阅读字段只在原来没有值时写入。详见 `docs/dev/data-writes.md`。
 
-### 4.2 书签与图章（031）
+### 4.2 书签、图章与目录（031/035）
 
 - **书签**：`LANRURUGI_BOOKMARKS`（db2）的一个字段，`<档案ID>:<页>` →
   `{"at":<秒>,"name"?:"…","anchor"?:{页身份}}`。只能经 `BookmarksRepository` 里那一个 Lua 脚本读改写，
   跨进程原子。
 - **图章**：`STAMPS_<页>_<毫秒>` Hash（db0），字段 `content` / `position` / `icon` / `rect` /
   `archive_id`，另有可缺的 `anchor`。页号在键名里，档案记录的 `stamps` 列出它拥有的图章。
+- **目录**：档案记录的 `toc` 是一个条目数组（035 起；此前是 `{页: 名字}` 对象，启动时先做快照、
+  再由 `upgrade_toc_array` 一次性转换，运行时只读数组），每条 `{page, name, anchor?}`。锚点在添加/移动章节时后台补上，版本更新时与书签、
+  图章走同一套重定位（`lanrurugi_anchoring::relocate`），跟着内容走的条目会带着新页号和新锚点写回。
 - **页身份**（`lanrurugi_core::entities::PageIdentity`）：`name`（条目名）、`size`（字节数）、
   `sha1`、`phash`（图片特征：静图 `<原哈希>/<裁白边并均衡后的哈希>` 各 16 位十六进制，比较取两者中较近的；
   034 之前记下的只有原哈希，照样可比；动图 `a<帧数>:<4 个抽样帧哈希>`）。
@@ -291,14 +301,21 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 flowchart TB
     a["main：关透明大页、mimalloc 立即归还、安装位置"] --> b["连 Redis（全部分库）、建仓储"]
     b --> u["033 升级（同步，只跑一次）：<br/>需要时先写 pre-upgrade 快照，<br/>再转换 LANraragi 时代的格式"]
-    u --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>活动记录类型"]
+    u --> u2["目录对象转数组、章节代号、<br/>036 退役旧归组名单（同步，各只跑一次，先备份）"]
+    u2 --> c["一次性修正（同步）：<br/>队列补字段、反向索引、has:source 索引、<br/>活动记录类型"]
     c --> d["建 AppState"]
     d --> e["崩溃残留修复（同步）：<br/>卡住的队列项、半途改名、僵尸记录、<br/>隐藏中的入库一律公开"]
     e --> f["后台任务（异步）：<br/>补页身份、补 is:updated、补主来源、<br/>推荐缓存重建、诊断库修复"]
     f --> g["定时器：订阅调度、队列孤儿清理、<br/>内存归还（5 分钟）、心跳"]
     g --> h["文件监视 + 启动扫描"]
     h --> i["开始接 HTTP 请求"]
+    h --> r["启动扫描结束后：书库核对（后台），<br/>之后每天一次"]
 ```
+
+**书库核对**（spec 036，`Library::reconcile`）：把全部派生数据（标题 / 摘要 / 标签索引、无标签、有来源、
+新名单、档案→单行本反查表）与档案和单行本记录对比，逐本在记录锁下按此刻的记录重写；单行本里已不存在的
+成员（不在回收站的）移除。一致时一条 info 日志；不一致时 warn 日志（成为遥测事件）加一条
+`library.reconcile` 活动记录。折叠规则变了时它也就是整库重建。
 
 ### 5.2 下载入库
 
@@ -330,6 +347,7 @@ sequenceDiagram
     D->>C: 是旧版本的新修订？（always_overwrite）
     C->>C: 读旧档案书签/图章/进度的页身份
     C->>C: 新档案原位接替旧档案在各单行本里的位置、章节名、封面来源
+    C->>C: 新旧两版逐页按文件哈希比对，记下新版里内容不同的页
     C->>C: 删除旧档案（进回收站、写台账）
     C->>C: 四级重定位，把书签、图章、进度、分类写到新档案
     C->>C: 记 replaced_at，替换记录带 carryover 报告
@@ -349,6 +367,11 @@ sequenceDiagram
   接替为要检查的那一版。点「下载新版本」只是把它加进下载队列，后面照常走上面的覆盖流程。
 - **自动更新**（`api::auto_update`，`LANRURUGI_AUTO_UPDATES`）：每分钟一轮，到点的档案走上面的检查，
   有新版就入队并开始下载，写活动记录 `auto_update.start`；之后每轮看那一行队列是否结束，结束时写 `auto_update.finish`。
+  手动开启、修改、关闭分别写 `auto_update.set` / `auto_update.off`（前后的检查时间）。
+- **检查版本链**（`api::version_chains`，批量处理抽屉）：后台任务，按来源把档案分给声明了
+  `check_revisions` 的下载插件，带 `with_history` 问站点有没有其他版本和完整版本链；本地没有或不全的
+  版本链补进 `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>`，每批之间停 5 秒。更新检查也用插件报告的
+  `has_other_revisions`：本地版本链和站点都说没有其他版本的档案，阅读页不显示更新组件。
   每条自动更新保留最近 10 条历史（检查结果、开始下载、成功 / 失败及原因 / 取消），连续相同的检查结果合为一条并计数。成功后新版接替旧版，自动更新
   随之转到新版（`carry`）。
 - **回收站里有同一个文件**：入库后若回收站还有同 ID（且整文件哈希一致）的条目，下载直接把旧记录合并进来
@@ -370,7 +393,7 @@ flowchart LR
     f["书库里出现新文件"] --> w["watcher：过滤扩展名，<br/>排除 thumb 与回收站目录"]
     w --> s["等文件写完（wait_until_stable）"]
     s --> l["按内容加锁（content_lock）"]
-    l --> p["pipeline::ingest_file_with_policy<br/>算 ID、写记录、索引、缩略图"]
+    l --> p["pipeline::ingest_file_with_policy<br/>算 ID、经书库写记录与索引、缩略图"]
     p --> m["自动运行的元数据插件"]
 ```
 
@@ -396,6 +419,10 @@ flowchart LR
     c --> v["去掉隐藏中的档案（025）<br/>访客限制到可见分类（007）"]
     v --> o["排序、分页"]
 ```
+
+**合并单行本（`groupby_tanks`）的行按单行本现算**（`grouping::TankView`，一次 `KEYS` 加一个 pipeline）：
+没有单行本列着的档案单独成行，每个单行本自己一行（空的也是）。原来的 `LRR_TANKGROUPED` 名单由十来处代码
+各自增删、从不核对，曾让 64 本档案在默认搜索中永久消失，036 起删除（首次启动时备份并报告）。
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
 `replaced_at`。
@@ -485,6 +512,10 @@ flowchart LR
 - mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
   也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。Deno 与 book/gpu/embed worker
   是别的程序，不受影响；`job-worker` 与主服务是同一个程序，同样如此。
+- 插件的常驻 Deno 进程（每个插件一个）闲置 15 分钟就停掉（`pool::IDLE_WORKER_TIMEOUT`，每分钟检查一次），
+  下次调用再启动；连续调用中的插件不受影响。
+  插件进程以 `--v8-flags=--expose-gc` 启动，调度器在手头的请求全部结束时做一次垃圾回收：V8 不会自己缩回
+  解析页面时长大的堆（实测 1500 次抓取+解析后 95 MiB 不降，每次回收后 24 MiB，每次约 1 毫秒）。
 - Tokio 工作线程数 = 核心数，限在 2～8：请求以 I/O 为主，CPU 重活在各自受限的线程池里；每个工作线程会
   一直占着用过的栈（约 1 MB）。
 - 服务端错误上报（Sentry）只给错误级别的事件附调用栈，警告不附；每个事件处理完就清掉 `backtrace` 的符号
@@ -512,6 +543,10 @@ flowchart LR
 
 例：033 升级（`lanrurugi-server/src/upgrade_033.rs`：逗号标签 → JSON、031 之前的书签、LANraragi 算法的档案 ID、
 只为兼容存在的键；完成后写 `LANRURUGI_UPGRADE_033`）、诊断库修复（`DiagnosticsRepo::repair_once`）。
+
+例外：**纯派生缓存**（全部内容可由配置与库重算）不写快照，转换时无法解析的单个键直接丢弃，由后台补算重建；
+旧版本读到不认识的格式只会当作缓存未命中重算，恢复快照没有意义。例：旧版本的推荐 Top-N 表
+（`recommend_cache::drop_topn_lists` 启动时整体 `UNLINK`，完成后写 `LANRURUGI_RECOMMEND_TOPN_DROPPED`）。
 
 ---
 

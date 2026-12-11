@@ -1,13 +1,15 @@
 import type React from "react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
 import { PEEK_POPOVER_ATTRIBUTE } from "@/hooks/useHoverPeek"
 import { getImageCapabilityHeader } from "@/lib/utils/imageFormatSupport"
 
-/** Short edge a peek asks for: enough to read a page at popover size, far less than the reader's. */
+/** Short edge a peek asks for: enough to read a page at popover size, far less than the reader's.
+ *  The overview's B preview asks for more, because it is meant to be read rather than glanced at. */
 const PEEK_SHORT_EDGE = 720
+const PEEK_SHORT_EDGE_LARGE = 1600
 const GAP = 16
 const MAX_ZOOM = 8
 const ZOOM_STEP = 1.2
@@ -23,9 +25,9 @@ function alreadyLoaded(src: string | null) {
   return probe.complete && probe.naturalWidth > 0
 }
 
-function peekUrl(url: string) {
+function peekUrl(url: string, shortEdge: number) {
   const parsed = new URL(url, window.location.origin)
-  parsed.searchParams.set("max_short_edge", String(PEEK_SHORT_EDGE))
+  parsed.searchParams.set("max_short_edge", String(shortEdge))
   parsed.searchParams.set("format", getImageCapabilityHeader())
   return parsed.toString()
 }
@@ -64,6 +66,7 @@ export function PagePeekPopover({
   error = false,
   pinned,
   initialZoom,
+  size = "compact",
 }: {
   x: number
   y: number
@@ -87,11 +90,18 @@ export function PagePeekPopover({
   }
   /** The zoom to start from — a pin inherits the one its peek had when P was pressed. */
   initialZoom?: Zoom
+  /** `large` is the overview's B preview, which is read rather than glanced at. */
+  size?: "compact" | "large"
 }) {
   const { t } = useTranslation()
-  const initialSrc = url ? peekUrl(url) : null
+  const shortEdge = size === "large" ? PEEK_SHORT_EDGE_LARGE : PEEK_SHORT_EDGE
+  const initialSrc = url ? peekUrl(url, shortEdge) : null
   const [loaded, setLoaded] = useState<string | null>(() => (alreadyLoaded(initialSrc) ? initialSrc : null))
   const [failed, setFailed] = useState<string | null>(null)
+  // Only a landscape page is worth filling the viewport with; a portrait page would then be a
+  // wall of image taller than the window, so it keeps the compact size.
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
+  const enlarged = size === "large" && !!natural && natural.w > natural.h * 1.05
   const [zoom, setZoom] = useState<Zoom>(initialZoom ?? { scale: 1, x: 0, y: 0 })
   // The latest zoom for event handlers that outlive a render, and for P to read off the live peek.
   const zoomRef = useRef(zoom)
@@ -130,7 +140,7 @@ export function PagePeekPopover({
   }, [loaded])
 
   // Beside the cursor, on whichever side has more room; vertically kept inside the viewport.
-  const maxHeight = Math.min(window.innerHeight * 0.6, 560)
+  const maxHeight = enlarged ? Math.min(window.innerHeight * 0.86, 1200) : Math.min(window.innerHeight * 0.6, 560)
   const onLeft = x > window.innerWidth / 2
   const top = Math.max(8, Math.min(y - maxHeight / 3, window.innerHeight - maxHeight - 48))
   const side = onLeft ? { right: window.innerWidth - x + GAP } : { left: x + GAP }
@@ -138,6 +148,19 @@ export function PagePeekPopover({
   const placement = pinned
     ? { top: pinned.top, left: pinned.left, zIndex: 9500 + pinned.layer }
     : { top, ...side }
+  const cardRef = useRef<HTMLDivElement>(null)
+  // A large card is usually wider than the room right of the cursor: pull it back inside the
+  // viewport once its width is known. The live peek does not follow the pointer, so one pass does.
+  useLayoutEffect(() => {
+    const el = cardRef.current
+    if (!el || pinned) return
+    const box = el.getBoundingClientRect()
+    const overflow = box.right + 8 - window.innerWidth
+    if (overflow > 0) {
+      el.style.left = `${Math.max(8, box.left - overflow)}px`
+      el.style.right = "auto"
+    }
+  }, [pinned, loaded, enlarged, x, y])
 
   // Dragging a pinned card: the grab point stays under the pointer, and the card may hang off any
   // edge as long as `PINNED_VISIBLE` of it stays on screen to grab it back by. The
@@ -226,7 +249,7 @@ export function PagePeekPopover({
     pinned?.onMove(d.left, d.top)
   }
 
-  const src = url ? peekUrl(url) : null
+  const src = url ? peekUrl(url, shortEdge) : null
   const shown = !!src && loaded === src
   let caption: string
   if (error || (src && failed === src)) caption = t("pagePeek.failed", { page })
@@ -255,7 +278,8 @@ export function PagePeekPopover({
   // scrollbar.
   return createPortal(
     <div
-      className={`page-peek${pinned ? " is-pinned" : ""}${pinned && shiftHeld ? " is-pan-ready" : ""}`}
+      ref={cardRef}
+      className={`page-peek${enlarged ? " is-large" : ""}${pinned ? " is-pinned" : ""}${pinned && shiftHeld ? " is-pan-ready" : ""}`}
       style={placement}
       aria-hidden={pinned ? undefined : "true"}
       {...(pinned ? {} : { [PEEK_POPOVER_ATTRIBUTE]: "" })}
@@ -282,7 +306,10 @@ export function PagePeekPopover({
             src={src}
             alt=""
             draggable={false}
-            onLoad={() => setLoaded(src)}
+            onLoad={(e) => {
+              setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+              setLoaded(src)
+            }}
             onError={() => setFailed(src)}
             style={{
               maxHeight,
@@ -292,7 +319,7 @@ export function PagePeekPopover({
         </div>
       )}
       {!error && (url === undefined || (src && !shown && failed !== src)) && (
-        <div className="page-peek-loading" style={{ height: maxHeight / 2 }}>
+        <div className="page-peek-loading" style={{ height: Math.min(maxHeight / 2, 240) }}>
           <i className="fa fa-spinner fa-spin" />
         </div>
       )}

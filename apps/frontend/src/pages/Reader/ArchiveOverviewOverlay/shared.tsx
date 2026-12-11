@@ -4,7 +4,15 @@ import { useTranslation } from "react-i18next"
 
 import { PopupMenu, PopupMenuItem, PopupMenuSeparator } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
-import { displayTocName, isReservedTocIdentifier, TOC_CHAPTER_COUNT, TOC_IDENTIFIER_TABLE_OF_CONTENTS, tocChapterIdentifier } from "@/lib/utils/tocValidation"
+import {
+  displayTocName,
+  isReservedTocIdentifier,
+  numberedTocIdentifier,
+  type NumberedTocKind,
+  TOC_CHAPTER_COUNT,
+  TOC_IDENTIFIER_TABLE_OF_CONTENTS,
+  TOC_NUMBERED_COUNT,
+} from "@/lib/utils/tocValidation"
 import { Z_OVERLAY_BACKDROP, Z_OVERLAY_CONTENT } from "@/theme"
 
 // Mounted-`ChapterActionMenu` count — lets `PageLightbox`'s Escape handler skip closing itself
@@ -85,53 +93,102 @@ export function useAnchoredMenuPosition(anchor: DOMRect) {
 }
 
 /** The quick-add chapter presets (封面/封底/目录/彩页…), shared by the popover, the lightbox and the
- * phone sheet; "chapter N" comes after them as `tocChapterIdentifier(n)`, n ≤ `TOC_CHAPTER_COUNT`. */
+ * phone sheet, each stored as its code and translated when shown; the numbered ones (第N章,
+ * 描き下ろしN, おまけN, 人物介绍N) come after them, see [`useNumberedTocPresets`]. */
 export function useQuickTocPresets(): { icon: string; title: string; value: string }[] {
   const { t } = useTranslation()
+  const preset = (icon: string, code: string) => ({ icon, title: displayTocName(code, t), value: code })
   return [
-    { icon: "fa-file-image", title: t("reader.cover") ?? "Cover", value: t("reader.cover") ?? "Cover" },
-    { icon: "fa-file-image", title: t("reader.backCover") ?? "Back Cover", value: t("reader.backCover") ?? "Back Cover" },
-    { icon: "fa-list", title: t("reader.tableOfContents") ?? "Table of Contents", value: TOC_IDENTIFIER_TABLE_OF_CONTENTS },
-    { icon: "fa-palette", title: t("reader.colorPages") ?? "Color Pages", value: t("reader.colorPages") ?? "Color Pages" },
-    { icon: "fa-gift", title: t("reader.omake") ?? "Omake", value: t("reader.omake") ?? "Omake" },
-    { icon: "fa-pen-nib", title: t("reader.afterword") ?? "Afterword", value: t("reader.afterword") ?? "Afterword" },
-    { icon: "fa-image", title: t("reader.illustration") ?? "Illustration", value: t("reader.illustration") ?? "Illustration" },
+    preset("fa-file-image", "cover"),
+    preset("fa-file-image", "backcover"),
+    preset("fa-list", TOC_IDENTIFIER_TABLE_OF_CONTENTS),
+    preset("fa-palette", "color"),
+    preset("fa-image", "illust"),
+    preset("fa-pen-nib", "afterword"),
+    preset("fa-forward", "nextvol"),
+    preset("fa-bullhorn", "ads"),
+    preset("fa-book-open", "catalog"),
+    preset("fa-stamp", "colophon"),
   ]
 }
 
-/** Preset rows (封面/封底/目录/彩页 + 第N章 select), shared by the popover and the lightbox. */
-export function QuickAddTocOptions({ onPick, asMenuItems }: { onPick: (title: string) => void; asMenuItems: boolean }) {
+/** The numbered presets: which, how many the menus list, their icon and the menu's placeholder. */
+export function useNumberedTocPresets(): { kind: NumberedTocKind; count: number; icon: string; label: string }[] {
   const { t } = useTranslation()
-  const presets = useQuickTocPresets()
-  const Row = asMenuItems ? PopupMenuItem : "div"
+  return [
+    { kind: "chapter", count: TOC_CHAPTER_COUNT, icon: "fa-book-medical", label: t("reader.chapter") },
+    { kind: "kakioroshi", count: TOC_NUMBERED_COUNT, icon: "fa-paintbrush", label: t("reader.kakioroshi") },
+    { kind: "omake", count: TOC_NUMBERED_COUNT, icon: "fa-gift", label: t("reader.omakeNumbered") },
+    { kind: "characters", count: TOC_NUMBERED_COUNT, icon: "fa-users", label: t("reader.charactersNumbered") },
+  ]
+}
+
+/** One numbered preset as a dropdown: picking a number adds it at once. */
+function NumberedTocSelect({
+  kind,
+  count,
+  icon,
+  label,
+  onPick,
+}: {
+  kind: NumberedTocKind
+  count: number
+  icon: string
+  label: string
+  onPick: (title: string) => void
+}) {
+  const { t } = useTranslation()
   // Native `<select>` styled with `.favtag-btn` leaves the browser's own arrow sitting above the
   // text's optical centre; the shared Select centres its icon and matches every other dropdown.
-  const [chapterPick, setChapterPick] = useState("")
-  const chapterItems = [
-    { value: "", label: t("reader.chapter") },
-    ...Array.from({ length: TOC_CHAPTER_COUNT }, (_, i) => i + 1).map((n) => ({
+  const [pick, setPick] = useState("")
+  const [open, setOpen] = useState(false)
+  const items = [
+    { value: "", label },
+    ...Array.from({ length: count }, (_, i) => i + 1).map((n) => ({
       value: String(n),
-      label: t("reader.chapterN", { n }),
+      label: displayTocName(numberedTocIdentifier(kind, n), t),
     })),
   ]
-  const chapterSelect = (
-    <div style={{ marginLeft: 4 }} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+  // The icon belongs to the dropdown, not to a row around it: the whole row's background opens
+  // the menu (clicking it used to fall through to the page cell underneath and jump pages), and
+  // the click must never reach that cell even when the menu is already open.
+  return (
+    <div
+      style={{ display: "flex", alignItems: "center", gap: 2, cursor: "pointer" }}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!open) setOpen(true)
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <i className={`fa ${icon}`} style={{ width: 18 }} aria-hidden="true"></i>
       <Select
-        value={chapterPick}
+        open={open}
+        onOpenChange={setOpen}
+        value={pick}
         onValueChange={(value) => {
-          setChapterPick("")
-          if (value) onPick(tocChapterIdentifier(Number(value)))
+          setPick("")
+          if (value) onPick(numberedTocIdentifier(kind, Number(value)))
         }}
-        items={chapterItems}
-        ariaLabel={t("reader.chapter")}
+        items={items}
+        ariaLabel={label}
+        // A row's height, not a form field's: the menu's other rows are one line of text.
+        size="sm"
       />
     </div>
   )
+}
+
+/** Preset rows (封面/封底/目录/彩页… + the numbered dropdowns), shared by the popover and the lightbox. */
+export function QuickAddTocOptions({ onPick, asMenuItems }: { onPick: (title: string) => void; asMenuItems: boolean }) {
+  const presets = useQuickTocPresets()
+  const numberedPresets = useNumberedTocPresets()
+  const Row = asMenuItems ? PopupMenuItem : "div"
   return (
     <>
       {presets.map(({ icon, title, value }) => (
         <Row
-          key={title}
+          key={value}
           onClick={(e: MouseEvent) => {
             e.stopPropagation()
             onPick(value)
@@ -141,10 +198,17 @@ export function QuickAddTocOptions({ onPick, asMenuItems }: { onPick: (title: st
           <i className={`fa ${icon}`} style={{ width: 18 }}></i> {title}
         </Row>
       ))}
-      <Row {...(asMenuItems ? { style: { cursor: "default" } } : { style: { padding: "4px 8px", display: "flex", alignItems: "center" } })}>
-        <i className="fa fa-book-medical" style={{ width: 18 }}></i>
-        {chapterSelect}
-      </Row>
+      {numberedPresets.map(({ kind, count, icon, label }) => (
+        <Row
+          key={kind}
+          // The icon lives in NumberedTocSelect so the whole row opens the dropdown.
+          {...(asMenuItems
+            ? { style: { cursor: "default", display: "flex", alignItems: "center" } }
+            : { style: { padding: "4px 8px", display: "flex", alignItems: "center" } })}
+        >
+          <NumberedTocSelect kind={kind} count={count} icon={icon} label={label} onPick={onPick} />
+        </Row>
+      ))}
     </>
   )
 }

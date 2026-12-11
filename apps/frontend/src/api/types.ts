@@ -9,6 +9,9 @@ export interface TocEntry {
   /** `true` for auto-generated archive-boundary markers in Tankoubon mode — not real ToC
    *  data, not editable or deletable. */
   synthetic?: boolean
+  /** Page identity recorded when the entry was added, used to follow the chapter across a
+   *  revision update. Read-only for the UI. */
+  anchor?: { name: string; size?: number; sha1?: string; phash?: string }
 }
 
 export interface ArchiveMetadata {
@@ -20,6 +23,9 @@ export interface ArchiveMetadata {
   isnew: boolean
   extension: string
   progress: number
+  /** The furthest page ever reached; absent on a Tankoubon row. "Read" and "finished" go by it,
+   *  so re-reading a finished work from page one leaves it finished; `progress` is where to resume. */
+  furthest_page?: number
   pagecount: number
   lastreadtime: number
   size: number
@@ -34,6 +40,9 @@ export interface ArchiveMetadata {
   manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
+  /** LANrurugi-only: automatic sources (plugins, batch scraping, a download's or share's metadata)
+   *  leave a locked title alone; a hand edit still changes it. Absent on a synthetic Tankoubon. */
+  title_locked?: boolean
   /** LANrurugi-only: names the current cover file; `null` while there is none. See `coverUrl`. */
   cover_version?: string | null
   /** LANrurugi-only: whether an Archive split suggestion exists for this archive. */
@@ -202,6 +211,8 @@ export interface Settings {
   archive_split_delete_original_enabled: boolean
   /** 027: read every block copied into the library back past the cache and compare. */
   ingest_strict_verify?: boolean
+  /** 035: record guests' reading statistics. */
+  guest_read_stats?: boolean
   /** #332: hold image work to the low-memory tier whatever the memory budget says. */
   force_low_memory?: boolean
   /** #332, read-only: the memory tier in effect and what decided it. */
@@ -540,6 +551,9 @@ export type SourceChangePolicy = "notify_only" | "refetch_metadata" | "ignore"
  *  deletion is irreversible. */
 export type SourceRemovalPolicy = "mark_only" | "notify" | "ignore"
 
+/** A matching work the source has withdrawn (E-Hentai's "expunged"): download it anyway, or skip it. */
+export type WithdrawnPolicy = "download" | "skip"
+
 export type SubscriptionState =
   | { state: "enabled" }
   | { state: "disabled" }
@@ -582,6 +596,8 @@ export interface Subscription {
   credit_policy: CreditPolicy
   on_source_changed: SourceChangePolicy
   on_source_removed: SourceRemovalPolicy
+  /** Absent on records written before the setting existed, which then download. */
+  on_withdrawn?: WithdrawnPolicy
   state: SubscriptionState
   last_checked_at?: number | null
   created_at: number
@@ -767,6 +783,7 @@ export interface SubscriptionBody {
   credentials?: { cookies?: string; headers?: string }
   on_source_changed: SourceChangePolicy
   on_source_removed: SourceRemovalPolicy
+  on_withdrawn: WithdrawnPolicy
 }
 
 export interface StatTag {
@@ -921,6 +938,8 @@ export interface StatsPreferences {
 export interface JobStatus {
   task: string
   state: "inactive" | "active" | "finished" | "failed"
+  /** 0–1, best effort. */
+  progress?: number
   notes: unknown
   error: string | null
 }
@@ -1182,6 +1201,53 @@ export interface ArchiveUpdate {
   newest?: { source: string; url: string; posted_at?: string | null; title?: string | null }
   /** The library archive already holding `newest`, for `newer_in_library`. */
   newer_archive?: string
+  /** The gallery has earlier or later revisions on record; one that never had any is treated as
+   *  not updatable unless the site reports a newer one. */
+  versioned?: boolean
+  /** A tankoubon card asks about its members in one request: each answer that had a checkable
+   *  source, tagged with the member's id. */
+  members?: (ArchiveUpdate & { id: string })[]
+  /** A tankoubon's count of members with a newer revision, and how many were checkable. */
+  outdated_count?: number
+  member_count?: number
+}
+
+/** One archive's line in a "check version chains" job result (`POST /archives/version-chains`).
+ *  Archives with no other revision are only counted, never listed. */
+export interface VersionChainResult {
+  id: string
+  title?: string
+  status: "filled" | "present" | "unsupported" | "error" | "missing"
+  /** Revisions in the chain now; `null` when the site has others but did not list them. */
+  revisions?: number | null
+  /** Revisions just added to the library's record (`filled`). */
+  added?: number
+  error?: string
+  auto_update: boolean
+}
+
+export interface VersionChainSummary {
+  results: VersionChainResult[]
+  cancelled: boolean
+  filled: number
+  present: number
+  none: number
+  unsupported: number
+  error: number
+}
+
+/** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */
+export interface RevisionDiff {
+  from: string
+  from_title: string
+  from_pages: number
+  pages: number
+  /** 1-based pages with no byte-identical page in the old revision, whatever their name or order. */
+  changed: number[]
+  /** Old pages with no byte-identical page in this revision. */
+  removed: number
+  /** Unix seconds. */
+  at: number
 }
 
 /** An archive's automatic update (`/archives/{id}/auto-update`, `/auto-updates`). */
@@ -1522,6 +1588,8 @@ export interface ActivityPage {
   entries: ActivityEntry[]
   next_cursor: string | null
   total_estimate: number | null
+  /** On the live list's last page: older entries were moved to the on-disk archive. */
+  has_archive?: boolean
 }
 
 export interface ActivityFacetActionType {
@@ -1552,10 +1620,15 @@ export interface ActivityFilter {
   actionTypes?: string[]
   /** `"success"` | `"failure"`, OR'd together. */
   outcomes?: string[]
+  /** Read the on-disk archive (`/activity/archived`) instead of the live list. */
+  archived?: boolean
 }
 
 export interface ActivityRetention {
   retention_secs: number | null
+  /** Whether an admin has saved this setting. `false` means the install-wide default window is
+   *  in effect (30 days) — `retention_secs: null` alone would otherwise look like "keep forever". */
+  configured: boolean
 }
 
 export interface HoverPageOrderResponse {
@@ -1816,6 +1889,8 @@ export interface DuplicateReview {
 
 export interface DuplicateGroupView {
   key: string
+  /** Why its members are alike (absent from a single group's detail). */
+  reason?: DuplicateReason
   /** Every member was explicitly kept: handled, and listed apart from the groups still to decide. */
   resolved?: boolean
   chained: boolean
@@ -1857,13 +1932,32 @@ export interface DuplicateScanStatus {
   interrupted: boolean
   /** Archives the last scan could not compare because they have no cover thumbnail. */
   no_cover: number
+  /** The running (or cut-short) scan's own settings; null when none is. */
+  threshold: number | null
+  mode: "cover" | "deep" | null
 }
 
+/** Why a group's members are alike; each group has one. */
+export type DuplicateReason = "contains" | "language" | "pages" | "quality" | "same"
+
+/** One page of groups (`GET /database/duplicates/groups`), with the counts the filters show. */
 export interface DuplicateGroupsResponse {
   status?: DuplicateScanStatus
   scanned_at: number
   algorithm: string
   chained_groups: number
+  /** Every group with two or more members, before any filter. */
+  all_groups: number
+  /** Groups the filters leave; `groups` is the page from `cursor` (or `offset`). */
+  total: number
+  offset: number
+  /** First member id of the next page's first group; `null` on the last page. */
+  next_cursor?: string | null
+  /** Groups per reason, with the status and text filters applied. */
+  reasons: Record<DuplicateReason, number>
+  /** Groups to decide and groups already decided, with the reason and text filters applied. */
+  pending: number
+  handled: number
   groups: DuplicateGroupView[]
 }
 
@@ -2154,4 +2248,118 @@ export interface RestoreAllDeletionsResponse {
   skipped: number
   missing_files: number
   failed: number
+}
+
+/** How an archive came into the library (035). */
+export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split"
+
+export interface ArchiveOrigin {
+  kind: OriginKind
+  at: number
+  url?: string
+  plugin?: string
+  queued_at?: number
+  subscription_id?: string
+  subscription_name?: string
+  filename?: string
+  share_import_id?: string
+  share_label?: string
+  split_from?: string
+  backfilled?: boolean
+  updates?: { at: number; kind: OriginKind; url?: string }[]
+}
+
+export type StatsWindow = "7d" | "30d" | "all"
+
+export interface StatsIdentity {
+  key: string
+  kind: "session" | "token" | "guest" | "guest_other"
+  label: string | null
+  status: "active" | "revoked" | "gone"
+  views: number
+  dwell_ms: number
+}
+
+export interface StatsPage {
+  page: number
+  views: number
+  dwell_ms: number
+}
+
+/** An archive's file facts (a tankoubon's are its members' summed). Absent values are null. */
+export interface ArchiveInfo {
+  format?: string
+  file_size: number | null
+  file_created?: number | null
+  file_modified: number | null
+  date_added: number | null
+  published?: number | null
+  replaced_at: number | null
+  last_read: number | null
+  entries: number | null
+  image_entries: number | null
+  other_entries: number | null
+  folders: number | null
+  /** The images' uncompressed bytes together; null when the format does not record sizes. */
+  image_bytes: number | null
+  /** By image type, most common first. */
+  image_types: { mime: string; count: number; bytes: number | null }[] | null
+  /** Page sizes over the pages measured (a batch counts only sizes already known). */
+  dimensions?: {
+    measured: number
+    pages: number
+    avg_width?: number
+    avg_height?: number
+    common_width?: number | null
+    common_height?: number | null
+    common_count?: number | null
+  }
+}
+
+export interface ArchiveStats {
+  id: string
+  kind: "archive" | "tankoubon"
+  window: StatsWindow
+  title: string
+  size: number
+  pagecount: number
+  chapters: number
+  /** Every chapter, pages in this subject's own numbering. */
+  toc: { page: number; name: string }[]
+  info: ArchiveInfo
+  views: number
+  dwell_ms: number
+  identities: StatsIdentity[]
+  pages: StatsPage[]
+  members?: { id: string; title: string; size: number; pagecount: number; page_offset: number; chapters: number; info: ArchiveInfo }[]
+}
+
+export interface RelatedGroup {
+  kind: "artist" | "group" | "cosplayer" | "tankoubon"
+  value: string
+  query?: string
+  id?: string
+  total: number
+  archives: { id: string; title: string }[]
+}
+
+export type StatsByKind = Partial<Record<"session" | "token" | "guest", number>>
+
+export interface BatchStatsItem {
+  id: string
+  kind: "archive" | "tankoubon"
+  title: string
+  views: number
+  dwell_ms: number
+  size: number
+  pagecount: number
+  chapters: number
+  by_kind: StatsByKind
+  info: ArchiveInfo
+}
+
+export interface BatchStats {
+  window: StatsWindow
+  total: Omit<BatchStatsItem, "id" | "kind" | "title" | "info"> & { count: number }
+  items: BatchStatsItem[]
 }

@@ -92,16 +92,17 @@ pub fn classify(
 }
 
 /// Parses an ISO 8601 timestamp into epoch seconds. Accepts the offset-bearing and `Z` forms
-/// `chrono` handles natively, plus a bare `YYYY-MM-DDTHH:MM:SS` (read as UTC) — real plugins
+/// RFC 3339 as `jiff` reads it, plus a bare `YYYY-MM-DDTHH:MM:SS` (read as UTC) — real plugins
 /// converting from a unix-seconds field produce one of these.
 pub(crate) fn parse_posted_at(raw: &str) -> Option<i64> {
     let raw = raw.trim();
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Some(dt.timestamp());
+    if let Ok(at) = raw.parse::<jiff::Timestamp>() {
+        return Some(at.as_second());
     }
-    chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
+    jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", raw)
         .ok()
-        .map(|dt| dt.and_utc().timestamp())
+        .and_then(|dt| dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
+        .map(|z| z.timestamp().as_second())
 }
 
 #[cfg(test)]

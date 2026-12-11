@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Datelike, LocalResult, TimeZone, Timelike};
+use jiff::civil::Date;
+use jiff::tz::AmbiguousOffset;
+use jiff::ZonedDateTime;
 
 /// The default expression: every Monday at 03:00:00, local time. One full backup a week is what a
 /// production-sized library wants unless the operator asks for more.
@@ -86,11 +88,18 @@ impl std::error::Error for CronError {}
 impl CronSchedule {
     /// The first matching instant strictly after `after`, or `None` when the expression can never
     /// match again (a year in the past, a single impossible day).
-    pub fn next_after<Z: TimeZone>(&self, after: DateTime<Z>) -> Option<DateTime<Z>> {
-        let mut date = after.date_naive();
-        while date.year() <= LAST_YEAR {
-            if self.months.contains(&date.month())
-                && self.years.contains(&date.year())
+    pub fn next_after(&self, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let tz = after.time_zone().clone();
+        let after_ts = after.timestamp();
+        let mut date = after.date();
+        let now = (
+            after.hour() as u32,
+            after.minute() as u32,
+            after.second() as u32,
+        );
+        while i32::from(date.year()) <= LAST_YEAR {
+            if self.months.contains(&(date.month() as u32))
+                && self.years.contains(&i32::from(date.year()))
                 && self.day_matches(date)
             {
                 for hour in &self.hours {
@@ -99,63 +108,57 @@ impl CronSchedule {
                             // Cheap skip of everything below the cursor on its own day, so a
                             // `* * * * * *` schedule does not build 86,400 instants to find the
                             // next second.
-                            if date == after.date_naive() {
-                                let before = (*hour, *minute, *second)
-                                    <= (after.hour(), after.minute(), after.second());
-                                if before {
-                                    continue;
-                                }
+                            if date == after.date() && (*hour, *minute, *second) <= now {
+                                continue;
                             }
                             // Built from the *wall clock* of the configured zone, so DST is the
                             // zone's own problem: a spring-forward gap has no instant (skipped)
                             // and a fall-back hour has two (the earlier one is taken).
-                            let naive = date
-                                .and_hms_opt(*hour, *minute, *second)
-                                .expect("a walked date and a field value are always valid");
-                            match after.timezone().from_local_datetime(&naive) {
-                                LocalResult::Single(at) => return Some(at),
+                            let wall = date.at(*hour as i8, *minute as i8, *second as i8, 0);
+                            let candidate = tz.to_ambiguous_timestamp(wall);
+                            let at = match candidate.offset() {
+                                AmbiguousOffset::Unambiguous { .. } => candidate.compatible().ok(),
                                 // A doubled hour resolves to the earlier instant, matching the
                                 // rule the pre-cron scheduler used so a restart cannot see the
                                 // same slot twice.
-                                LocalResult::Ambiguous(earlier, _) => {
-                                    if earlier > after {
-                                        return Some(earlier);
-                                    }
-                                }
+                                AmbiguousOffset::Fold { .. } => candidate.earlier().ok(),
                                 // A skipped hour: this candidate does not exist today.
-                                LocalResult::None => {}
+                                AmbiguousOffset::Gap { .. } => None,
+                            };
+                            if let Some(at) = at.filter(|at| *at > after_ts) {
+                                return Some(at.to_zoned_datetime(tz));
                             }
                         }
                     }
                 }
             }
-            date = date.succ_opt()?;
+            date = date.tomorrow().ok()?;
         }
         None
     }
 
     /// The next `count` matching instants, strictly increasing.
-    pub fn next_runs<Z: TimeZone>(&self, from: DateTime<Z>, count: usize) -> Vec<DateTime<Z>> {
-        let mut runs = Vec::with_capacity(count);
-        let mut cursor = from;
+    pub fn next_runs(&self, from: &ZonedDateTime, count: usize) -> Vec<ZonedDateTime> {
+        let mut runs: Vec<ZonedDateTime> = Vec::with_capacity(count);
         while runs.len() < count {
+            let cursor = runs.last().unwrap_or(from);
             let Some(at) = self.next_after(cursor) else {
                 break;
             };
-            runs.push(at.clone());
-            cursor = at;
+            runs.push(at);
         }
         runs
     }
 
-    fn day_matches(&self, date: chrono::NaiveDate) -> bool {
-        let dom_ok = self.days_of_month.contains(&date.day());
+    fn day_matches(&self, date: Date) -> bool {
+        let day = date.day() as u32;
+        let dom_ok = self.days_of_month.contains(&day);
         let mut dow_ok = self
             .days_of_week
-            .contains(&date.weekday().num_days_from_sunday());
+            .contains(&(date.weekday().to_sunday_zero_offset() as u32));
         if let Some(nth) = self.dow_nth {
             // 1st..5th occurrence of that weekday: days 1-7 are the first, 8-14 the second, …
-            dow_ok = dow_ok && (date.day() - 1) / 7 + 1 == nth;
+            dow_ok = dow_ok && (day - 1) / 7 + 1 == nth;
         }
         if self.dom_any || self.dow_any {
             dom_ok && dow_ok
@@ -427,15 +430,11 @@ fn point(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Local;
-
-    fn local(date: &str, hour: u32, minute: u32, second: u32) -> DateTime<Local> {
-        let date =
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").expect("test date is well formed");
-        Local
-            .with_ymd_and_hms(date.year(), date.month(), date.day(), hour, minute, second)
-            .single()
-            .expect("test instant exists in this timezone")
+    fn local(date: &str, hour: i8, minute: i8, second: i8) -> ZonedDateTime {
+        let date: Date = date.parse().expect("test date is well formed");
+        date.at(hour, minute, second, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .expect("test instant exists")
     }
 
     fn schedule(expression: &str) -> CronSchedule {
@@ -447,7 +446,7 @@ mod tests {
         let parsed = schedule(DEFAULT_CRON);
         // 2026-11-17 is a Tuesday, so the next Sunday 03:00:00 is the 22nd.
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 0)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2026-11-22", 3, 0, 0))
         );
     }
@@ -456,16 +455,16 @@ mod tests {
     fn seconds_granularity_matches_every_ten_seconds() {
         let parsed = schedule("*/10 * * * * *");
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 3)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 3)),
             Some(local("2026-11-17", 12, 0, 10))
         );
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 10)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 10)),
             Some(local("2026-11-17", 12, 0, 20)),
             "strictly after, so a served second is never served twice"
         );
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 53)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 53)),
             Some(local("2026-11-17", 12, 1, 0)),
             "it crosses the minute"
         );
@@ -475,11 +474,11 @@ mod tests {
     fn hourly_crosses_the_hour_and_the_day() {
         let parsed = schedule("0 0 * * * *");
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 30, 0)),
+            parsed.next_after(&local("2026-11-17", 12, 30, 0)),
             Some(local("2026-11-17", 13, 0, 0))
         );
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 23, 30, 0)),
+            parsed.next_after(&local("2026-11-17", 23, 30, 0)),
             Some(local("2026-11-18", 0, 0, 0))
         );
     }
@@ -488,12 +487,12 @@ mod tests {
     fn weekly_monday_and_monthly_first_cross_days() {
         let weekly = schedule("0 0 3 * * 1");
         assert_eq!(
-            weekly.next_after(local("2026-11-17", 12, 0, 0)),
+            weekly.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2026-11-23", 3, 0, 0))
         );
         let monthly = schedule("0 0 0 1 * *");
         assert_eq!(
-            monthly.next_after(local("2026-11-17", 12, 0, 0)),
+            monthly.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2026-12-01", 0, 0, 0))
         );
     }
@@ -502,11 +501,11 @@ mod tests {
     fn a_year_field_is_honoured() {
         let parsed = schedule("0 0 0 1 1 * 2030");
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 0)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2030-01-01", 0, 0, 0))
         );
         // Nothing left after its only year.
-        assert_eq!(parsed.next_after(local("2030-06-01", 0, 0, 0)), None);
+        assert_eq!(parsed.next_after(&local("2030-06-01", 0, 0, 0)), None);
     }
 
     #[test]
@@ -515,11 +514,11 @@ mod tests {
         // 2026-11-23 is a Monday, so from the 17th the Monday comes first.
         let parsed = schedule("0 0 0 1 * 1");
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 0)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2026-11-23", 0, 0, 0))
         );
         assert_eq!(
-            parsed.next_after(local("2026-11-23", 0, 0, 0)),
+            parsed.next_after(&local("2026-11-23", 0, 0, 0)),
             Some(local("2026-11-30", 0, 0, 0))
         );
     }
@@ -528,7 +527,7 @@ mod tests {
     fn named_months_and_weekdays_parse() {
         let parsed = schedule("0 0 3 * JAN-MAR MON");
         assert_eq!(
-            parsed.next_after(local("2026-11-17", 12, 0, 0)),
+            parsed.next_after(&local("2026-11-17", 12, 0, 0)),
             Some(local("2027-01-04", 3, 0, 0)),
             "the first Monday of the next January"
         );
@@ -539,8 +538,8 @@ mod tests {
         let zero = schedule("0 0 3 * * 0");
         let seven = schedule("0 0 3 * * 7");
         let from = local("2026-11-17", 12, 0, 0);
-        assert_eq!(zero.next_after(from), Some(local("2026-11-22", 3, 0, 0)));
-        assert_eq!(zero.next_after(from), seven.next_after(from));
+        assert_eq!(zero.next_after(&from), Some(local("2026-11-22", 3, 0, 0)));
+        assert_eq!(zero.next_after(&from), seven.next_after(&from));
     }
 
     /// Quarterly and yearly shapes are just cron month fields; nothing about them is special, but
@@ -549,10 +548,10 @@ mod tests {
     fn a_month_step_combines_with_an_nth_weekday() {
         // Jan/Apr/Jul/Oct, first Sunday, 03:00 — 2027-01-03 is the next one after 2026-11-24.
         let parsed = schedule("0 0 3 * */3 0#1 *");
-        let first = parsed.next_after(local("2026-11-24", 12, 0, 0)).unwrap();
+        let first = parsed.next_after(&local("2026-11-24", 12, 0, 0)).unwrap();
         assert_eq!(first, local("2027-01-03", 3, 0, 0));
         assert_eq!(
-            parsed.next_after(first),
+            parsed.next_after(&first),
             Some(local("2027-04-04", 3, 0, 0)),
             "the next firing is a quarter later, not a month later"
         );
@@ -563,11 +562,11 @@ mod tests {
         // Every year, the first Sunday of March, at midnight — 2027-03-07.
         let parsed = schedule("0 0 0 * 3 0#1 *");
         assert_eq!(
-            parsed.next_after(local("2026-11-24", 12, 0, 0)),
+            parsed.next_after(&local("2026-11-24", 12, 0, 0)),
             Some(local("2027-03-07", 0, 0, 0))
         );
         assert_eq!(
-            parsed.next_after(local("2027-03-07", 0, 0, 0)),
+            parsed.next_after(&local("2027-03-07", 0, 0, 0)),
             Some(local("2028-03-05", 0, 0, 0)),
             "it comes back next year, not next month"
         );
@@ -575,13 +574,15 @@ mod tests {
 
     #[test]
     fn the_nth_weekday_of_the_month_is_supported() {
-        use chrono_tz::Asia::Tokyo;
         let schedule: CronSchedule = "0 0 3 * * 0#1".parse().expect("parses");
-        let from = Tokyo.with_ymd_and_hms(2026, 11, 24, 12, 0, 0).unwrap();
+        let from = jiff::civil::date(2026, 11, 24)
+            .at(12, 0, 0, 0)
+            .in_tz("Asia/Tokyo")
+            .unwrap();
         let runs: Vec<String> = schedule
-            .next_runs(from, 3)
+            .next_runs(&from, 3)
             .into_iter()
-            .map(|at| at.format("%Y-%m-%d").to_string())
+            .map(|at| at.date().to_string())
             .collect();
         // First Sundays: 2026-12-06, 2027-01-03, 2027-02-07.
         assert_eq!(runs, vec!["2026-12-06", "2027-01-03", "2027-02-07"]);
@@ -598,11 +599,11 @@ mod tests {
     fn a_fifth_occurrence_skips_months_without_one() {
         // The fifth Friday only exists in some months.
         let schedule: CronSchedule = "0 0 3 * * 5#5".parse().expect("parses");
-        let from = Local.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap();
+        let from = local("2026-11-01", 0, 0, 0);
         let runs: Vec<String> = schedule
-            .next_runs(from, 3)
+            .next_runs(&from, 3)
             .into_iter()
-            .map(|at| at.format("%Y-%m-%d").to_string())
+            .map(|at| at.date().to_string())
             .collect();
         assert_eq!(runs, vec!["2027-01-29", "2027-04-30", "2027-07-30"]);
     }
@@ -617,7 +618,7 @@ mod tests {
 
     #[test]
     fn next_runs_is_a_strictly_increasing_sequence() {
-        let runs = schedule("0 0 3 * * 1").next_runs(local("2026-11-17", 12, 0, 0), 10);
+        let runs = schedule("0 0 3 * * 1").next_runs(&local("2026-11-17", 12, 0, 0), 10);
         assert_eq!(runs.len(), 10);
         assert_eq!(runs[0], local("2026-11-23", 3, 0, 0));
         for pair in runs.windows(2) {
@@ -665,7 +666,7 @@ mod tests {
         let parsed = schedule("0 0 0 29 2 *");
         // 2026 and 2027 are not leap years; 2028 is.
         assert_eq!(
-            parsed.next_after(local("2026-03-01", 0, 0, 0)),
+            parsed.next_after(&local("2026-03-01", 0, 0, 0)),
             Some(local("2028-02-29", 0, 0, 0))
         );
     }

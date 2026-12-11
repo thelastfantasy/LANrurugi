@@ -3,6 +3,8 @@
 //! which matters because the mess it fixes — duplicate tags — can be reintroduced at any time by
 //! another import or restore.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::collections::HashSet;
 
 use lanrurugi_core::entities::TagList;
@@ -46,17 +48,10 @@ pub struct TidyTagsReport {
 /// rewrite only the display side, which is why the report carries the before/after tags for the
 /// caller to apply where it matters.
 ///
-/// Each rewrite happens under the archive's lock on its tags as they are then, and `reindex(id,
-/// old, new)` runs inside that lock, so an edit made while the pass runs is neither lost nor
-/// indexed out of order.
-pub async fn tidy_tags<R, Fut>(
-    archives: &ArchiveRepository,
-    reindex: R,
-) -> Result<TidyTagsReport, RepositoryError>
-where
-    R: Fn(String, String, String) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
+/// Each rewrite happens under the archive's lock on its tags as they are then, so an edit made
+/// while the pass runs is not lost. The caller rewrites the search index of every changed archive
+/// afterwards, from the record (`report.changes`).
+pub async fn tidy_tags(archives: &ArchiveRepository) -> Result<TidyTagsReport, RepositoryError> {
     let mut report = TidyTagsReport::default();
     let stored = archives.stored_tags().await?;
     for archive in archives.list_all().await? {
@@ -70,7 +65,6 @@ where
         if stored_names.is_some_and(|names| names != archive.tags.as_string())
             && let Some((old, new)) = archives.rewrite_stored_tags(&archive.id).await?
         {
-            reindex(archive.id.to_string(), old.clone(), new.clone()).await;
             rewritten = Some(TidyTagsChange {
                 id: archive.id.to_string(),
                 old_tags: old,
@@ -97,11 +91,7 @@ where
                         old_tags: before.tags.as_string(),
                         new_tags: after.tags.as_string(),
                     });
-                    reindex(
-                        after.id.to_string(),
-                        before.tags.as_string(),
-                        after.tags.as_string(),
-                    )
+                    async {}
                 },
             )
             .await?;
@@ -184,9 +174,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 
@@ -270,7 +263,7 @@ mod tests {
             .await
             .unwrap();
 
-        let report = tidy_tags(&archives, |_, _, _| async {}).await.unwrap();
+        let report = tidy_tags(&archives).await.unwrap();
         assert!(report.scanned >= 2);
         assert!(report.repaired >= 1);
 
@@ -294,7 +287,7 @@ mod tests {
         assert_eq!(clean.tags.as_string(), "artist:a,date_added:1793928516");
 
         // Idempotent: a second run finds nothing left to do.
-        let again = tidy_tags(&archives, |_, _, _| async {}).await.unwrap();
+        let again = tidy_tags(&archives).await.unwrap();
         assert_eq!(again.repaired, 0);
 
         archives.delete(&ArchiveId(dirty_id)).await.unwrap();

@@ -83,31 +83,110 @@ fn content_disposition_filename(response: &reqwest::Response) -> Option<String> 
     // Perl source). Matching that fixed priority, not RFC 6266's own (stricter) recommendation
     // that `filename*=` should win when both appear, since this is reproducing legacy's actual
     // observed behavior, not implementing the RFC from scratch.
-    let parts: Vec<&str> = header.split(';').map(str::trim).collect();
-    for part in &parts {
-        if let Some(name) = part.strip_prefix("filename=") {
-            return Some(name.trim_matches('"').to_string());
-        }
+    if let Some(name) = parameter(&header, "filename=") {
+        return Some(unquote(name));
     }
-    for part in &parts {
-        if let Some(name) = part.strip_prefix("filename*=") {
-            // `UTF-8''actual-name` — strip the charset/lang prefix, then percent-decode the rest
-            // per RFC 6266 §4.2/RFC 5987. `percent_decode_str` returns raw bytes (the encoding
-            // could in principle be non-UTF-8 despite the `UTF-8''` tag lying), so this still goes
-            // through a lossy UTF-8 conversion rather than assuming success — a malformed/non-UTF-8
-            // percent-encoded name degrades to `�` replacement characters instead of failing this
-            // whole function and falling back to `filename_hint`/the URL, matching how the plain
-            // `filename=` branch above already never rejects on invalid content either.
-            let name = name.rsplit("''").next().unwrap_or(name);
-            let name = name.trim_matches('"');
-            return Some(
-                percent_encoding::percent_decode_str(name)
-                    .decode_utf8_lossy()
-                    .into_owned(),
-            );
-        }
+    if let Some(name) = parameter(&header, "filename*=") {
+        // `UTF-8''actual-name` — strip the charset/lang prefix, then percent-decode the rest
+        // per RFC 6266 §4.2/RFC 5987. `percent_decode_str` returns raw bytes (the encoding
+        // could in principle be non-UTF-8 despite the `UTF-8''` tag lying), so this still goes
+        // through a lossy UTF-8 conversion rather than assuming success — a malformed/non-UTF-8
+        // percent-encoded name degrades to `�` replacement characters instead of failing this
+        // whole function and falling back to `filename_hint`/the URL, matching how the plain
+        // `filename=` branch above already never rejects on invalid content either.
+        let name = unquote(name);
+        let name = name.rsplit("''").next().unwrap_or(&name);
+        return Some(
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .into_owned(),
+        );
     }
     None
+}
+
+/// The value of `key` (including its `=`) in a `Content-Disposition` header.
+///
+/// A value is not delimited by the next `;`: a real server sends
+/// `filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip` unquoted, and splitting the header
+/// on `;` cut that name at `Foo` — the download then failed ingestion as
+/// `unsupported archive extension: "5 (foo"`. Only a `;` that starts another `name=` parameter
+/// ends an unquoted value.
+fn parameter<'a>(header: &'a str, key: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(offset) = header[from..].find(key) {
+        let at = from + offset;
+        let starts_a_parameter = header[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c == ';' || c.is_whitespace());
+        if starts_a_parameter {
+            let rest = header[at + key.len()..].trim_start();
+            let end = if rest.starts_with('"') {
+                quoted_end(rest)
+            } else {
+                unquoted_end(rest)
+            };
+            return Some(&rest[..end]);
+        }
+        from = at + key.len();
+    }
+    None
+}
+
+/// Index just past a leading quoted string (including the closing quote).
+fn quoted_end(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Index of the `;` that starts the next `name=value` parameter, or the value's length.
+fn unquoted_end(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let mut from = 0;
+    while let Some(offset) = value[from..].find(';') {
+        let at = from + offset;
+        let mut i = at + 1;
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+        {
+            i += 1;
+        }
+        if i > name_start {
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'=' {
+                return at;
+            }
+        }
+        from = at + 1;
+    }
+    value.len()
+}
+
+/// Strips the quotes around a quoted-string value, leaving anything else alone.
+fn unquote(value: &str) -> String {
+    value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value)
+        .to_string()
 }
 
 /// Same reasoning as `upload.rs::sanitize_filename` — never used as a path, so a
@@ -137,6 +216,27 @@ mod tests {
         assert_eq!(sanitize_filename(""), "download");
     }
 
+    #[test]
+    fn a_semicolon_inside_an_unquoted_filename_stays_in_the_name() {
+        let header = "attachment; filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip";
+        assert_eq!(
+            parameter(header, "filename="),
+            Some("(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip")
+        );
+    }
+
+    #[test]
+    fn an_unquoted_filename_still_ends_at_the_next_parameter() {
+        let header = "attachment; filename=archive.zip; size=1234";
+        assert_eq!(parameter(header, "filename="), Some("archive.zip"));
+    }
+
+    #[test]
+    fn a_quoted_filename_keeps_its_semicolons() {
+        let header = "attachment; filename=\"a;b.zip\"; size=1";
+        assert_eq!(unquote(parameter(header, "filename=").unwrap()), "a;b.zip");
+    }
+
     /// Spins up a real local HTTP server (`axum`, already a workspace dependency — no new mock-
     /// server crate needed) so these tests exercise `resolve_filename` against an actual
     /// `reqwest::Response` end to end — `reqwest::Response` has no public constructor from a bare
@@ -148,6 +248,31 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn resolve_filename_keeps_a_semicolon_inside_an_unquoted_name() {
+        let router = axum::Router::new().route(
+            "/archive",
+            axum::routing::get(|| async {
+                [(
+                    reqwest::header::CONTENT_DISPOSITION.as_str(),
+                    "attachment; filename=(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip",
+                )]
+            }),
+        );
+        let (base_url, server) = spawn_test_server(router).await;
+
+        let url = format!("{base_url}/archive");
+        let response = reqwest::get(&url).await.unwrap();
+        let parsed_url = url::Url::parse(&url).unwrap();
+        let filename = resolve_filename(&response, None, &parsed_url);
+
+        assert_eq!(
+            filename, "(C00) [Circle] Sample 1.5 (Foo;Bar、テスト!).zip",
+            "an unquoted filename must not be cut at its own semicolon"
+        );
+        server.abort();
     }
 
     #[tokio::test]

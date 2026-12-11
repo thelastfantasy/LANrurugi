@@ -257,6 +257,7 @@ mod tests {
                     summary: None,
                     thumbhash: None,
                     filename: format!("a{i:04}.zip"),
+                    title_locked: false,
                 })
                 .collect(),
             categories: vec![],

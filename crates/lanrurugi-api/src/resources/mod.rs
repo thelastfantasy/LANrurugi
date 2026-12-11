@@ -56,9 +56,7 @@ static LIBRARY_CACHE: std::sync::Mutex<Option<(Instant, LibrarySection)>> =
 /// cap reachable without losing the numbers a bug report always needs.
 pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 
-fn now_ms() -> i64 {
-    crate::diagnostics::now_ms()
-}
+use lanrurugi_core::clock::now_ms;
 
 fn monotonic_ms(started: Instant) -> u64 {
     started.elapsed().as_millis() as u64

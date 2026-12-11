@@ -21,6 +21,8 @@
 //! state internally, so a cancelled/timed-out call can't leave the underlying connection in an
 //! ambiguous state the way hand-rolled synchronous request/response framing can.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: subprocess")]
+
 use serde::{Deserialize, Serialize};
 
 /// Default Unix socket path the worker listens on and the client connects to. Overridable via

@@ -254,3 +254,29 @@ mod tests {
         );
     }
 }
+
+#[derive(serde::Deserialize)]
+pub struct ApplyBody {
+    pub tags: String,
+}
+
+/// `POST /tag-rules/apply` — `tags` rewritten by the configured rules. Writes nothing: the caller
+/// saves the result through the usual metadata update, which keeps the activity record, the
+/// search index and the manual-tag marks right.
+async fn apply(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::Json(body): axum::Json<ApplyBody>,
+) -> axum::response::Response {
+    let rules = crate::plugins::configured_tagrules(&state).await;
+    crate::common::ok(
+        "apply_tag_rules",
+        [(
+            "tags",
+            serde_json::json!(apply_tag_rules(&body.tags, &rules)),
+        )],
+    )
+}
+
+pub fn router() -> axum::Router<crate::AppState> {
+    axum::Router::new().route("/tag-rules/apply", axum::routing::post(apply))
+}

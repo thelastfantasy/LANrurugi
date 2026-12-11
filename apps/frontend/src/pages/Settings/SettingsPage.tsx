@@ -100,6 +100,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
   const [archiveSplitSuggestionsEnabled, setArchiveSplitSuggestionsEnabled] = useState(settings.archive_split_suggestions_enabled)
   const [archiveSplitDeleteOriginalEnabled, setArchiveSplitDeleteOriginalEnabled] = useState(settings.archive_split_delete_original_enabled)
   const [ingestStrictVerify, setIngestStrictVerify] = useState(settings.ingest_strict_verify ?? false)
+  const [guestReadStats, setGuestReadStats] = useState(settings.guest_read_stats ?? false)
   const [forceLowMemory, setForceLowMemory] = useState(settings.force_low_memory ?? false)
   const [guestmode, setGuestmode] = useState(settings.guestmode)
   const [idlescan, setIdlescan] = useState(settings.idlescan)
@@ -198,6 +199,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
       archiveSplitSuggestionsEnabled !== settings.archive_split_suggestions_enabled ||
       archiveSplitDeleteOriginalEnabled !== settings.archive_split_delete_original_enabled ||
       ingestStrictVerify !== (settings.ingest_strict_verify ?? false) ||
+      guestReadStats !== (settings.guest_read_stats ?? false) ||
       forceLowMemory !== (settings.force_low_memory ?? false) ||
       guestmode !== settings.guestmode ||
       idlescan !== settings.idlescan ||
@@ -231,7 +233,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
     [
       htmltitle, language, pagesize, enableresize, sizethreshold, readerquality,
       localprogress, authprogress, stampautobookmark, stampautounbookmark, subfoldersToTankoubons,
-      archiveSplitSuggestionsEnabled, archiveSplitDeleteOriginalEnabled, ingestStrictVerify,
+      archiveSplitSuggestionsEnabled, archiveSplitDeleteOriginalEnabled, ingestStrictVerify, guestReadStats,
       forceLowMemory, guestmode, idlescan, accessTokenLifetimeSecs,
       refreshTokenLifetimeSecs, refreshTokenIdleLifetimeSecs, maxLoginDevices,
       trustedOrigins, ssoAutoRedirect, enablecors, tempmaxsize,
@@ -274,6 +276,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
         archive_split_suggestions_enabled: archiveSplitSuggestionsEnabled,
         archive_split_delete_original_enabled: archiveSplitDeleteOriginalEnabled,
         ingest_strict_verify: ingestStrictVerify,
+        guest_read_stats: guestReadStats,
         force_low_memory: forceLowMemory,
         guestmode,
         idlescan,
@@ -483,6 +486,8 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
               setArchiveSplitDeleteOriginalEnabled={setArchiveSplitDeleteOriginalEnabled}
               ingestStrictVerify={ingestStrictVerify}
               setIngestStrictVerify={setIngestStrictVerify}
+              guestReadStats={guestReadStats}
+              setGuestReadStats={setGuestReadStats}
               forceLowMemory={forceLowMemory}
               setForceLowMemory={setForceLowMemory}
               memoryMode={settings.memory_mode ?? null}

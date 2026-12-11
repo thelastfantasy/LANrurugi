@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -26,6 +27,7 @@ import {
   useIsNarrowViewport,
 } from "@/hooks/useIsNarrowViewport";
 import { useMenuPalette } from "@/hooks/useMenuPalette";
+import { useSwipe } from "@/hooks/useSwipe";
 import { copyWithToast } from "@/lib/clipboard";
 import { routes } from "@/lib/routes";
 import { splitTagsByNamespace } from "@/lib/tagFormat";
@@ -34,6 +36,11 @@ import { FONT_SIZE_XS, Z_OVERLAY_BACKDROP, Z_OVERLAY_CONTENT } from "@/theme";
 import { toast } from "@/toast";
 
 import { type ContextMenuState } from "./types";
+
+// The phone sheet's cover, and how far it rises above the sheet's top edge.
+const COVER_WIDTH = 74;
+const COVER_HEIGHT = 104;
+const COVER_RISE = 24;
 
 /** Ports legacy's right-click menu — same action set and login-gating (Edit/Delete/Rating/
  * Category only shown when logged in). Closes on any outside click or right-click. */
@@ -49,8 +56,9 @@ export function ArchiveContextMenu({
   onRatingChange,
   onToggleSelection,
   isSelected,
-  onSetProgress,
+  onSetReadState,
   onShare,
+  onShowStats,
 }: {
   state: ContextMenuState;
   categories:
@@ -77,9 +85,11 @@ export function ArchiveContextMenu({
   isSelected: boolean;
   /** Mutation lives in the parent, not here — `onClose()` unmounts this menu immediately, which
    * would tear down a locally-owned mutation before its callback ever fires. */
-  onSetProgress: (archiveId: string, page: number) => void;
+  onSetReadState: (archiveId: string, read: boolean) => void;
   /** 017: opens the share dialog for this item (the parent widens it to the whole selection). */
   onShare: (archiveId: string) => void;
+  /** 035: opens the reading-statistics modal, which the parent owns for the same reason. */
+  onShowStats: (archiveId: string) => void;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -103,6 +113,31 @@ export function ArchiveContextMenu({
   }
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [categorySheetOpen, setCategorySheetOpen] = useState(false);
+  // The phone sheet's cover leaves a strip of unused space under it: an arrow there unfolds the
+  // archive's summary, disabled (rather than hidden) when there is nothing to unfold.
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  // Controlled so a swipe-down can request the drawer's own exit slide: calling `onClose` here
+  // would unmount the sheet on the spot, with no animation to speak of. Opened one frame after
+  // mount, exactly like `BottomSheet`'s own uncontrolled path, so the entry slide still plays.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setSheetOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const summary = archive.summary?.trim() ?? "";
+  // An upward swipe anywhere on the sheet unfolds the summary too — except while text is being
+  // selected, where the same drag is how the id chip gets copied. Only watched: downward is the
+  // sheet's own swipe, which carries the exit animation.
+  const [sheetBody, setSheetBody] = useState<HTMLDivElement | null>(null);
+  useSwipe(sheetBody, {
+    directions: ["up"],
+    threshold: 30,
+    canStart: () => !window.getSelection()?.toString(),
+    onSwipe: () => {
+      if (window.getSelection()?.toString()) return;
+      if (summary && !summaryOpen) setSummaryOpen(true);
+    },
+  });
   const palette = useMenuPalette();
   // Phone width gets a bottom action sheet instead of the floating menu.
   const narrow = useIsNarrowViewport(PHONE_QUERY);
@@ -229,15 +264,18 @@ export function ArchiveContextMenu({
       run();
     },
   });
+  const everRead = Math.max(archive.furthest_page ?? 0, archive.progress) > 0
   const primaryActions: Action[] = [
     act("read", "fa-book-open", t("common.read"), () => onOpen(archive.arcid)),
     ...(loggedIn && !isTank && archive.pagecount > 0
       ? [
+          // Read means read at some point (the furthest page), so a re-read work still offers
+          // "mark as unread" — which clears that too, along with when it was read.
           act(
             "progress",
-            archive.progress > 0 ? "fa-eye-slash" : "fa-eye",
-            archive.progress > 0 ? t("library.markAsUnread") : t("library.markAsRead"),
-            () => onSetProgress(archive.arcid, archive.progress > 0 ? 0 : archive.pagecount),
+            everRead ? "fa-eye-slash" : "fa-eye",
+            everRead ? t("library.markAsUnread") : t("library.markAsRead"),
+            () => onSetReadState(archive.arcid, !everRead),
           ),
         ]
       : []),
@@ -249,6 +287,7 @@ export function ArchiveContextMenu({
             );
           }),
           act("share", "fa-share-nodes", t("share.action.share"), () => onShare(archive.arcid)),
+          act("stats", "fa-chart-column", t("readStats.action"), () => onShowStats(archive.arcid)),
         ]
       : []),
     act("link", "fa-link", t("library.copyLink"), copyLink),
@@ -297,8 +336,16 @@ export function ArchiveContextMenu({
       ? [...primaryActions, editAction, categoryAction, deleteAction]
       : primaryActions;
     return (
-      <BottomSheet onClose={onClose} cancelLabel={t("common.cancel")}>
-        <div className="flex items-center gap-3" style={{ padding: "8px 0 12px", textAlign: "left" }}>
+      <BottomSheet
+        open={sheetOpen}
+        onClose={() => {
+          setSummaryOpen(false);
+          setSheetOpen(false);
+        }}
+        onExited={onClose}
+        cancelLabel={t("common.cancel")}
+        overhang={
+          // Rises above the sheet's edge, so the cover can be larger than the title block beside it.
           <img
             src={
               isTank
@@ -306,9 +353,48 @@ export function ArchiveContextMenu({
                 : `/api/archives/${archive.arcid}/thumbnail`
             }
             alt=""
-            className="shrink-0 rounded object-cover"
-            style={{ width: 48, height: 68 }}
+            className="rounded object-cover"
+            style={{ width: COVER_WIDTH, height: COVER_HEIGHT, marginTop: -COVER_RISE, boxShadow: "0 2px 8px rgba(0,0,0,0.35)" }}
           />
+        }
+      >
+        <div ref={setSheetBody}>
+        <div className="flex items-start gap-3" style={{ padding: "8px 0 12px", textAlign: "left", minHeight: COVER_HEIGHT - COVER_RISE + 6 }}>
+          <div className="relative shrink-0" style={{ width: COVER_WIDTH, alignSelf: "stretch" }}>
+            {/* Pinned to the column's bottom rather than laid out after a spacer: the strip under
+                the cover is exactly the room the row's other column leaves. */}
+            <button
+              type="button"
+              aria-label={t(summaryOpen ? "library.hideSummary" : "library.showSummary")}
+              aria-expanded={summaryOpen}
+              disabled={!summary}
+              onClick={() => summary && setSummaryOpen((open) => !open)}
+              style={{
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                height: 22,
+                margin: "auto",
+                padding: 0,
+                border: 0,
+                borderRadius: 4,
+                background: "transparent",
+                color: "inherit",
+                opacity: summary ? 0.75 : 0.28,
+                cursor: summary ? "pointer" : "default",
+              }}
+            >
+              <i
+                className={`fa ${summaryOpen ? "fa-caret-down" : "fa-caret-up"}`}
+                style={{ fontSize: 14 }}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
           <div className="min-w-0 flex-1">
             <SheetTitle title={archive.title} />
             {/* The id on one line, small: it is what logs, the API and a bug report name an archive
@@ -335,6 +421,25 @@ export function ArchiveContextMenu({
             {loggedIn && <div style={{ marginTop: 8 }}>{ratingWidget(28)}</div>}
           </div>
         </div>
+        {summaryOpen && summary && (
+          <div
+            data-sheet-scroll
+            className="sheet-summary-scroll"
+            style={{
+              // Three lines; anything longer scrolls inside this box.
+              maxHeight: 59,
+              overflowY: "auto",
+              padding: "0 0 10px",
+              textAlign: "left",
+              fontSize: 13,
+              lineHeight: 1.5,
+              whiteSpace: "pre-wrap",
+              opacity: 0.9,
+            }}
+          >
+            {summary}
+          </div>
+        )}
         <SheetGrid separator={palette.separator}>
           {sheetActions.map((a) => (
             <SheetTile key={a.key} icon={a.icon} onClick={a.run} danger={a.key === "delete"}>
@@ -342,6 +447,7 @@ export function ArchiveContextMenu({
             </SheetTile>
           ))}
         </SheetGrid>
+        </div>
         {loggedIn && (
           <BottomSheet
             open={categorySheetOpen}

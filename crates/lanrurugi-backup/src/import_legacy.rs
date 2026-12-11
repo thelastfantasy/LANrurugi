@@ -18,6 +18,8 @@
 //! was ever designed to do. Field-name similarity is not a reason to force two conceptually
 //! different operations through one code path.
 
+#![allow(clippy::disallowed_methods, reason = "resource-owner: library-write")]
+
 use std::collections::HashMap;
 
 use lanrurugi_core::entities::{Category, Grouping, Stamp};
@@ -731,6 +733,7 @@ async fn import_from_legacy_inner(
                     summary: (!archive.summary.is_empty()).then(|| archive.summary.clone()),
                     thumbhash: archive.thumbhash.clone(),
                     filename: archive.name.clone(),
+                    title_locked: false,
                 });
                 archive.title = title;
                 // Pass 1 strips the legacy `date_added:` from every mode; in overwrite mode that would
@@ -1232,9 +1235,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 

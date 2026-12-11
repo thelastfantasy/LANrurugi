@@ -34,10 +34,11 @@ type Running = Mutex<Option<(String, CancellationToken)>>;
 
 static FINGERPRINTS: Running = Mutex::const_new(None);
 /// Set once every bookmark and stamp has been given an anchor in the current form; stops
-/// [`anchor_marks_once`]. 034 added the normalized picture hash, so its pass reruns once, rewriting
-/// only anchors without it.
-const ANCHORS_DONE_KEY: &str = "LANRURUGI_PAGE_ANCHORS_034";
-/// 031's marker, superseded by [`ANCHORS_DONE_KEY`] and deleted when that is set.
+/// [`anchor_marks_once`]. 034 added the normalized picture hash and 035 gave ToC entries their own
+/// anchors, so this pass runs once more and rewrites only what is missing or stale.
+const ANCHORS_DONE_KEY: &str = "LANRURUGI_PAGE_ANCHORS_035";
+/// Older markers, superseded by [`ANCHORS_DONE_KEY`] and deleted when that is set.
+const ANCHORS_DONE_KEY_034: &str = "LANRURUGI_PAGE_ANCHORS_034";
 const ANCHORS_DONE_KEY_031: &str = "LANRURUGI_PAGE_ANCHORS_031";
 
 /// Archives per batch before progress, cancellation and load are checked again.
@@ -219,6 +220,7 @@ pub(crate) async fn fingerprint_job(
 pub(crate) struct AnchorSummary {
     pub bookmarks: usize,
     pub stamps: usize,
+    pub chapters: usize,
     pub anchored: usize,
     pub skipped: usize,
 }
@@ -248,9 +250,11 @@ pub async fn anchor_marks_once(state: &AppState) {
                 let _: Result<(), _> =
                     deadpool_redis::redis::AsyncCommands::set(&mut conn, ANCHORS_DONE_KEY, "1")
                         .await;
-                let _: Result<(), _> =
-                    deadpool_redis::redis::AsyncCommands::del(&mut conn, ANCHORS_DONE_KEY_031)
-                        .await;
+                let _: Result<(), _> = deadpool_redis::redis::AsyncCommands::del(
+                    &mut conn,
+                    &[ANCHORS_DONE_KEY_034, ANCHORS_DONE_KEY_031],
+                )
+                .await;
             }
             state
                 .jobs
@@ -259,6 +263,7 @@ pub async fn anchor_marks_once(state: &AppState) {
                     json!({
                         "bookmarks": summary.bookmarks,
                         "stamps": summary.stamps,
+                        "chapters": summary.chapters,
                         "anchored": summary.anchored,
                         "skipped": summary.skipped,
                     }),
@@ -273,12 +278,14 @@ pub async fn anchor_marks_once(state: &AppState) {
 enum Mark {
     Bookmark(u32),
     Stamp(StampId, u32),
+    /// A ToC entry, matched by name because a chapter code can move pages.
+    Chapter(String, u32),
 }
 
 impl Mark {
     fn page(&self) -> u32 {
         match self {
-            Mark::Bookmark(page) | Mark::Stamp(_, page) => *page,
+            Mark::Bookmark(page) | Mark::Stamp(_, page) | Mark::Chapter(_, page) => *page,
         }
     }
 }
@@ -318,6 +325,16 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
                 .entry(archive.id.as_str().to_string())
                 .or_default()
                 .push((Mark::Stamp(stamp_id.clone(), page), stamp.anchor));
+        }
+        for entry in &archive.toc {
+            summary.chapters += 1;
+            by_archive
+                .entry(archive.id.as_str().to_string())
+                .or_default()
+                .push((
+                    Mark::Chapter(entry.name.clone(), entry.page),
+                    entry.anchor.clone(),
+                ));
         }
         records.insert(archive.id.as_str().to_string(), archive);
     }
@@ -381,6 +398,21 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
                     .set_anchor(stamp_id, &anchor)
                     .await
                     .map_err(|e| e.to_string()),
+                Mark::Chapter(name, _) => {
+                    let archive_id = ArchiveId::from(archive_id.as_str());
+                    let name = name.clone();
+                    let anchor = anchor.clone();
+                    state
+                        .lifecycle
+                        .update_archive(&archive_id, move |archive| {
+                            if let Some(entry) = archive.toc.iter_mut().find(|t| t.name == name) {
+                                entry.anchor = Some(anchor);
+                            }
+                        })
+                        .await
+                        .map(|found| found.is_some())
+                        .map_err(|e| e.to_string())
+                }
             };
             match written {
                 Ok(true) => summary.anchored += 1,

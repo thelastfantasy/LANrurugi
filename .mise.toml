@@ -94,6 +94,10 @@ for c in "$@"; do args+=(-p "$c"); done
 scripts/cargo-container-run.sh cargo test --no-fail-fast --lib --bins --tests "${args[@]}"
 """
 
+[tasks.bench-library]
+description = "Spec 036's benchmarks (release build): the grouped search's row computation, old set vs. computed from the Tankoubons, on 10k archives / 300 tanks; and Library::reconcile on 100k archives. Uses Redis DBs 10-12 of the test instance and empties them"
+run = "scripts/cargo-container-run.sh cargo test --release -p lanrurugi-library --test bench -- --ignored --nocapture --test-threads=1"
+
 [tasks.test-plugins]
 description = "deno test for the hand-written plugins (tests/plugins/), kept outside plugins/ because every .ts there is loaded as a plugin"
 run = "deno test --config plugins/deno.json --allow-read tests/plugins/"
@@ -120,8 +124,12 @@ description = "Measure one imgcompare synthetic comparison: peak RSS (VmHWM) plu
 run = "scripts/cargo-container-run.sh cargo run -p lanrurugi-imgcompare --example measure_compare"
 
 [tasks.clippy]
-description = "cargo clippy --workspace inside the dev container (see scripts/cargo-container-run.sh for the resource guardrails)"
-run = "scripts/cargo-container-run.sh cargo clippy --workspace --all-targets -- -D warnings"
+description = "cargo clippy --workspace inside the dev container (see scripts/cargo-container-run.sh for the resource guardrails). Every warning fails, as -D warnings did, except the resource-access rules, which scripts/resource-access/ratchet.py counts against their baseline (docs/dev/resource-access.md)"
+run = "bash -o pipefail -c 'scripts/cargo-container-run.sh cargo clippy --workspace --all-targets --message-format=json -- --force-warn clippy::disallowed_methods --force-warn clippy::disallowed_types | python3 scripts/resource-access/ratchet.py check'"
+
+[tasks.resource-baseline]
+description = "Lower scripts/resource-access/baseline.toml to the resource-access violations that remain (never raises it; see docs/dev/resource-access.md)"
+run = "bash -o pipefail -c 'scripts/cargo-container-run.sh cargo clippy --workspace --all-targets --message-format=json -- --force-warn clippy::disallowed_methods --force-warn clippy::disallowed_types | python3 scripts/resource-access/ratchet.py rebaseline'"
 
 [tasks.fmt-check]
 description = "cargo fmt --all --check inside the dev container (pre-commit's rust-check hook; see scripts/cargo-container-run.sh for the resource guardrails)"
@@ -364,6 +372,15 @@ HTMLEOF
 cp apps/docs-site/public/_headers "$out/_headers"
 echo "wrote $out (SDK $latest at the root) and $out/versions.json: $(cat "$out/versions.json")"
 """
+
+[tasks.upgrade-replay]
+description = "Rehearse a release's start-up conversions on a copy of a real deployment's Redis: `mise run upgrade-replay -- <redis url> <scratch library dir>`. The Redis must be a copy (it is written to) whose data directory sits under the workspace at the same path inside the build container — see docs/dev/release.md"
+run = "scripts/cargo-container-run.sh cargo run --release -p lanrurugi-server --example upgrade_replay --"
+
+[tasks.release-precheck]
+description = "Before a release (docs/dev/release.md step 1): environment variables the docs name but no code reads, the homepage's compose text against the docs install page, an SDK change without an SDK_VERSION bump, and every API operation added since the published reference with what each identity may do under route_policy.csv"
+depends = ["docs-api"]
+run = "python3 scripts/release/precheck.py"
 
 [tasks.docs-check-indexing]
 description = "Search-engine indexing gate over the built docs, Swagger UI, SDK and homepage directories (self canonicals, sitemaps, no redirecting or broken links, old versions out of the index). Run after docs-build + assemble-versions, docs-swagger, docs-sdk and `node homepage/build.mjs`; CI runs it before publishing."

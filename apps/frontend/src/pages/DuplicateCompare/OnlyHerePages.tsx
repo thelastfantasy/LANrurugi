@@ -54,8 +54,8 @@ export function OnlyHerePages({
   flashPage: number | null
   registerTile: (page: number, el: HTMLButtonElement | null) => void
   onOpen: (index: number) => void
-  /** Opens the assignment view copying these pages into the other side's patch. */
-  onPatch: () => void
+  /** Opens the assignment view copying these pages into the other side's patch; no button without it. */
+  onPatch?: () => void
 }) {
   const { t } = useTranslation()
   const { names } = useArchivePageNames(archiveId)
@@ -67,10 +67,12 @@ export function OnlyHerePages({
         <span style={{ flex: 1, minWidth: 0 }}>
           {t("duplicates.onlyHereHeading", { side: side.toUpperCase(), count: pages.length, pages: pageRanges(pages) })}
         </span>
-        <button type="button" className="stdbtn" style={{ margin: 0, minHeight: 32, touchAction: "manipulation" }} onClick={onPatch}>
-          <i className="fa fa-puzzle-piece" aria-hidden="true" style={{ marginRight: 4 }} />
-          {t("duplicates.patchInto", { target: side === "a" ? "B" : "A" })}
-        </button>
+        {onPatch && (
+          <button type="button" className="stdbtn" style={{ margin: 0, minHeight: 32, touchAction: "manipulation" }} onClick={onPatch}>
+            <i className="fa fa-puzzle-piece" aria-hidden="true" style={{ marginRight: 4 }} />
+            {t("duplicates.patchInto", { target: side === "a" ? "B" : "A" })}
+          </button>
+        )}
       </h4>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))", gap: 10 }}>
         {pages.map((page, i) => (

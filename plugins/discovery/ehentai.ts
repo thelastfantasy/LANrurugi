@@ -310,8 +310,9 @@ async function addApiMetadata(
     if (meta?.rating === 0) c.rating = undefined;
     else if (meta?.rating !== undefined) c.rating = meta.rating;
     if (meta?.expunged) {
-      // Not filtered here: what to do with a withdrawn gallery is the host's call. Logged so a
-      // download that then fails has an explanation.
+      // Not filtered here: what to do with a withdrawn gallery is the subscription's call. Logged so
+      // a download that then fails has an explanation.
+      c.withdrawn = true;
       logger.warn(`${c.source} is expunged on E-Hentai; a download of it may fail`);
     }
     // The row's handful of tags replaced by the complete list, which is what tag rules need.

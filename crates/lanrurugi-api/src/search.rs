@@ -147,6 +147,10 @@ async fn search_entry_json(
     // follow-on design — the library-grid patch badge) goes here instead, same pattern
     // `archive_count` above already established for a LANrurugi-only addition.
     obj.insert("has_patch".into(), json!(a.has_patch));
+    // Only when set, so an ordinary card carries nothing extra.
+    if a.title_locked {
+        obj.insert("title_locked".into(), json!(true));
+    }
     // #291: only when set, so an ordinary card carries nothing extra.
     if a.heal_failed_at.is_some() {
         obj.insert("damaged".into(), json!(true));

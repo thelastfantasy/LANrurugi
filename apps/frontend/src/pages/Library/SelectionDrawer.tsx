@@ -133,6 +133,8 @@ export function SelectionDrawer({
       open={open}
       onClose={onMinimize}
       onCloseButton={onExit}
+      // In the batch view a swipe right is its back button, not "minimize".
+      onSwipeBack={showBatch ? () => setBatchOpen(false) : undefined}
       width={420}
       title={
         <span className="inline-flex items-center gap-2">

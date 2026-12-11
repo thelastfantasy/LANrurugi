@@ -1,14 +1,14 @@
 import type { MouseEvent, ReactNode } from "react"
-import { useRef, useState } from "react"
+import { Fragment, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { BottomSheet, SheetGrid, SheetTile, Tooltip } from "@/components/common-ui/Display"
+import { BottomSheet, ImagePlaceholder, SheetGrid, SheetTile, Tooltip } from "@/components/common-ui/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
-import { displayTocName, TOC_CHAPTER_COUNT, tocChapterIdentifier } from "@/lib/utils/tocValidation"
+import { displayTocName, numberedTocIdentifier } from "@/lib/utils/tocValidation"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 
-import { QuickAddTocPopover, useQuickTocPresets } from "./shared"
+import { QuickAddTocPopover, useNumberedTocPresets, useQuickTocPresets } from "./shared"
 
 /** The sheet's two longest action labels get a row of their own — half a row is too narrow for them,
  * and the tiles are single-line buttons (`SheetTile` truncates rather than wraps). The icon stays
@@ -35,25 +35,15 @@ function OverviewThumbnail({ src, alt, cropLong }: { src: string; alt: string | 
   const crop = cropLong && long
   return (
     <div style={{ height: "100%", width: "100%", display: "flex", justifyContent: "center" }}>
-      {!loaded && (
-        <span
-          style={{
-            position: "absolute",
-            top: "50%",
-            left: "50%",
-            transform: "translate(-50%, -50%)",
-          }}
-        >
-          <i className="fa fa-4x fa-circle-notch fa-spin" aria-hidden="true"></i>
-        </span>
-      )}
+      {!loaded && <ImagePlaceholder className="rounded-[7px]" />}
       <img
         loading="lazy"
         alt={alt}
         src={src}
         // `objectPosition` overrides legacy's `div.id3:not(.nocrop) img { object-position: left top }`,
-        // which pinned every letterboxed thumbnail to the cell's corner.
-        style={{ display: "block", width: "100%", maxWidth: "none", height: "100%", maxHeight: "none", objectFit: crop ? "cover" : "contain", objectPosition: crop ? "center top" : "center", ...(loaded ? undefined : { visibility: "hidden" }) }}
+        // which pinned every letterboxed thumbnail to the cell's left corner; pages of different
+        // heights in one row line up along their top edge.
+        style={{ display: "block", width: "100%", maxWidth: "none", height: "100%", maxHeight: "none", objectFit: crop ? "cover" : "contain", objectPosition: "center top", ...(loaded ? undefined : { visibility: "hidden" }) }}
         onLoad={(e) => {
           const img = e.currentTarget
           setLong(img.naturalWidth > 0 && img.naturalHeight / img.naturalWidth > MAX_ROW_ASPECT)
@@ -165,6 +155,7 @@ export function PageGridCell({
   onOpenLightbox,
   isTank,
   isPatch = false,
+  isChanged = false,
   chapterNames,
   pageLabels,
   toc = [],
@@ -189,6 +180,8 @@ export function PageGridCell({
   onOpenLightbox: (page: number) => void
   /** True when this page came from a `.patch.zip` — gets a distinct green-tinted background. */
   isPatch?: boolean
+  /** Marked as changed by the revision update (the overview's highlight toggle). */
+  isChanged?: boolean
   /** Set only when this page starts a chapter — painted top-left, always visible (unlike the
    * hover-only page-number label and action icons, a chapter start is worth seeing at a glance). */
   chapterNames?: string[]
@@ -214,6 +207,7 @@ export function PageGridCell({
   // "add to category" works the same way).
   const [presetSheetOpen, setPresetSheetOpen] = useState(false)
   const presets = useQuickTocPresets()
+  const numberedPresets = useNumberedTocPresets()
   const palette = useMenuPalette()
   const afterSheet = useRef<(() => void) | null>(null)
   useLongPress(
@@ -246,7 +240,7 @@ export function PageGridCell({
       onClick={() => onSelectPage(page)}
     >
       <div
-        className={`id3 quick-thumbnail${isPatch ? " patch" : ""}`}
+        className={`id3 quick-thumbnail${isPatch ? " patch" : ""}${isChanged ? " overview-page-changed" : ""}`}
         data-stamped={isStamped || undefined}
         style={{
           position: "relative",
@@ -521,13 +515,18 @@ export function PageGridCell({
                   }
                   return (
                     <>
-                      <SheetGrid>{presets.map((p) => tile(p.title, p.icon, p.title, p.value))}</SheetGrid>
-                      <div style={{ height: 10 }} />
-                      <SheetGrid separator={palette.separator}>
-                        {Array.from({ length: TOC_CHAPTER_COUNT }, (_, i) => i + 1).map((n) =>
-                          tile(n, "fa-book-medical", t("reader.chapterN", { n }), tocChapterIdentifier(n)),
-                        )}
-                      </SheetGrid>
+                      <SheetGrid>{presets.map((p) => tile(p.value, p.icon, p.title, p.value))}</SheetGrid>
+                      {numberedPresets.map(({ kind, count, icon }) => (
+                        <Fragment key={kind}>
+                          <div style={{ height: 10 }} />
+                          <SheetGrid separator={palette.separator}>
+                            {Array.from({ length: count }, (_, i) => i + 1).map((n) => {
+                              const code = numberedTocIdentifier(kind, n)
+                              return tile(code, icon, displayTocName(code, t), code)
+                            })}
+                          </SheetGrid>
+                        </Fragment>
+                      ))}
                     </>
                   )
                 })()}
@@ -537,12 +536,17 @@ export function PageGridCell({
         </div>
       )}
       {quickAddAt && (
-        <QuickAddTocPopover
-          anchor={quickAddAt}
-          onPick={(title) => onQuickAddToc(page, title)}
-          onRemove={tocHere && onRemoveToc ? () => onRemoveToc(tocHere) : undefined}
-          onClose={() => setQuickAddAt(null)}
-        />
+        // Portalled to body, but React still bubbles its clicks through this component tree, so
+        // anything in the menu that isn't a preset row would otherwise land on the cell's own
+        // `onClick` and jump pages. Covers the header, separators and the numbered rows' padding.
+        <div style={{ display: "contents" }} onClick={stopCellClick} onContextMenu={stopCellClick}>
+          <QuickAddTocPopover
+            anchor={quickAddAt}
+            onPick={(title) => onQuickAddToc(page, title)}
+            onRemove={tocHere && onRemoveToc ? () => onRemoveToc(tocHere) : undefined}
+            onClose={() => setQuickAddAt(null)}
+          />
+        </div>
       )}
     </div>
   )

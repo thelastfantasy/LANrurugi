@@ -31,8 +31,9 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::{DateTime, Datelike, Local, Offset, SecondsFormat, TimeZone, Utc};
 use deadpool_redis::redis::AsyncCommands;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -211,7 +212,7 @@ pub struct SnapshotSchedule {
     /// The zone the expression is evaluated in, from the app's `timezone` setting (never the
     /// process's own `TZ`: a container running in UTC would otherwise fire a "03:00" schedule at
     /// local noon for a JST operator).
-    pub tz: chrono_tz::Tz,
+    pub tz: TimeZone,
     /// The expression as stored, so the list response can echo exactly what was configured (even
     /// when it is the fallback, which the server-side warning then explains).
     pub cron_text: String,
@@ -230,7 +231,7 @@ impl SnapshotSchedule {
     /// legacy keys, which is what it was running before this field existed.
     pub async fn load_all(state: &AppState) -> Vec<Self> {
         let tz = read_timezone(state).await;
-        let configured = parse_schedules(&read_snapshot_schedules(state).await, tz);
+        let configured = parse_schedules(&read_snapshot_schedules(state).await, tz.clone());
         if !configured.is_empty() {
             return configured;
         }
@@ -247,15 +248,11 @@ impl SnapshotSchedule {
 
     /// The next firings, or none at all while the schedule is off — a disabled schedule has no next
     /// occurrence, and reporting one would suggest a snapshot is coming.
-    pub fn next_runs(
-        &self,
-        now: DateTime<chrono_tz::Tz>,
-        count: usize,
-    ) -> Vec<DateTime<chrono_tz::Tz>> {
+    pub fn next_runs(&self, now: ZonedDateTime, count: usize) -> Vec<ZonedDateTime> {
         if !self.enabled {
             return Vec::new();
         }
-        self.cron.next_runs(now, count)
+        self.cron.next_runs(&now, count)
     }
 
     /// The reason a snapshot this schedule writes carries: `scheduled-<id>`, so every snapshot
@@ -267,7 +264,7 @@ impl SnapshotSchedule {
 }
 
 /// Parses the stored JSON array. Pure, so "a broken entry is skipped, not fatal" is testable.
-fn parse_schedules(text: &str, tz: chrono_tz::Tz) -> Vec<SnapshotSchedule> {
+fn parse_schedules(text: &str, tz: TimeZone) -> Vec<SnapshotSchedule> {
     if text.trim().is_empty() {
         return Vec::new();
     }
@@ -290,7 +287,7 @@ fn parse_schedules(text: &str, tz: chrono_tz::Tz) -> Vec<SnapshotSchedule> {
                 label: item.label,
                 enabled: item.enabled,
                 cron,
-                tz,
+                tz: tz.clone(),
                 cron_text: item.cron,
                 preset: item.preset,
             })
@@ -357,13 +354,13 @@ pub enum Watermark {
     /// No firing has ever been recorded: one is owed immediately.
     Never,
     /// The instant of the last served firing.
-    At(DateTime<Utc>),
+    At(Timestamp),
     /// Redis refused the read; this tick must not act on a guess.
     Unreadable,
 }
 
 impl Watermark {
-    fn at(self) -> Option<DateTime<Utc>> {
+    fn at(self) -> Option<Timestamp> {
         match self {
             Watermark::At(at) => Some(at),
             Watermark::Never | Watermark::Unreadable => None,
@@ -392,13 +389,13 @@ async fn read_last_fire(state: &AppState, id: &str) -> Watermark {
     };
     // A value that does not parse is treated as "never fired" (today's behaviour), not as an
     // unreadable store: one corrupt field must not freeze the schedule forever.
-    DateTime::parse_from_rfc3339(&raw)
-        .map(|at| Watermark::At(at.with_timezone(&Utc)))
+    raw.parse::<Timestamp>()
+        .map(Watermark::At)
         .unwrap_or(Watermark::Never)
 }
 
-pub async fn read_schedule_state(state: &AppState) -> Option<DateTime<Utc>> {
-    let mut latest: Option<DateTime<Utc>> = None;
+pub async fn read_schedule_state(state: &AppState) -> Option<Timestamp> {
+    let mut latest: Option<Timestamp> = None;
     for schedule in SnapshotSchedule::load_all(state).await {
         if let Some(at) = read_last_fire(state, &schedule.id).await.at() {
             latest = Some(latest.map_or(at, |current| current.max(at)));
@@ -408,11 +405,11 @@ pub async fn read_schedule_state(state: &AppState) -> Option<DateTime<Utc>> {
 }
 
 /// Returns `false` when Redis refused the write, so the caller can stop re-running the same firing.
-async fn record_last_fire(state: &AppState, id: &str, at: DateTime<Utc>) -> bool {
+async fn record_last_fire(state: &AppState, id: &str, at: Timestamp) -> bool {
     let Ok(mut conn) = state.redis.config.get().await else {
         return false;
     };
-    let stored = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let stored = at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let result: Result<i64, _> = conn
         .hset(SNAPSHOT_SCHEDULE_KEY, last_fire_field(id), stored)
         .await;
@@ -439,15 +436,15 @@ async fn record_last_fire(state: &AppState, id: &str, at: DateTime<Utc>) -> bool
 /// the alignment problem and leaves a record for the real cadence to work from.
 pub fn due_firing(
     cron: &CronSchedule,
-    tz: chrono_tz::Tz,
-    now: DateTime<chrono_tz::Tz>,
+    tz: TimeZone,
+    now: ZonedDateTime,
     last_fire: Watermark,
-) -> Option<DateTime<chrono_tz::Tz>> {
+) -> Option<ZonedDateTime> {
     match last_fire {
         // The watermark is stored in UTC; the comparison happens in the configured zone, which is
         // the same instant either way.
         Watermark::At(last) => cron
-            .next_after(last.with_timezone(&tz))
+            .next_after(&last.to_zoned_datetime(tz))
             .filter(|at| *at <= now),
         Watermark::Never => Some(now),
         // Nothing is owed on a guess. The caller also skips before calling this, so the rule is
@@ -463,11 +460,11 @@ pub fn due_firing(
 /// Split out so the scheduling policy (cron hit, restart-no-duplicate, catch-up-once, failed-firing
 /// memory) can be tested without a real Redis RDB — the one environment that can read Redis's RDB
 /// is not the one the test suite runs in.
-pub(crate) async fn tick_with<F>(state: &AppState, now: DateTime<chrono_tz::Tz>, run: F) -> usize
+pub(crate) async fn tick_with<F>(state: &AppState, now: ZonedDateTime, run: F) -> usize
 where
     F: Fn(
         &SnapshotSchedule,
-        DateTime<chrono_tz::Tz>,
+        ZonedDateTime,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SnapshotEntry, String>> + Send>,
     >,
@@ -484,7 +481,8 @@ where
             // tick without logging; the read failure is already reported by the Redis layer.
             continue;
         }
-        let Some(slot) = due_firing(&schedule.cron, schedule.tz, now, last_fire) else {
+        let Some(slot) = due_firing(&schedule.cron, schedule.tz.clone(), now.clone(), last_fire)
+        else {
             tracing::debug!(
                 schedule = %schedule.id,
                 cron = %schedule.cron_text,
@@ -493,7 +491,7 @@ where
             );
             continue;
         };
-        let instant = slot.timestamp();
+        let instant = slot.timestamp().as_second();
         // A firing whose automatic attempt already failed in this process is not retried every
         // tick; the next firing has a different timestamp, which re-arms it.
         if failed_slot(&schedule.id) == instant {
@@ -502,7 +500,7 @@ where
         tracing::info!(
             schedule = %schedule.id,
             cron = %schedule.cron_text,
-            slot = %slot.to_rfc3339(),
+            slot = %slot,
             first = last_fire == Watermark::Never,
             "snapshot schedule tick: firing"
         );
@@ -511,7 +509,7 @@ where
                 // The *serve* time, not the slot: recording the slot would leave every firing
                 // missed during a long downtime still ahead of the record, and the schedule would
                 // fire once per missed firing instead of once in total.
-                if record_last_fire(state, &schedule.id, Utc::now()).await {
+                if record_last_fire(state, &schedule.id, Timestamp::now()).await {
                     set_failed_slot(&schedule.id, 0);
                 } else {
                     set_failed_slot(&schedule.id, instant);
@@ -549,7 +547,7 @@ pub async fn schedule_tick(state: &AppState) {
     let tz = read_timezone(state).await;
     tick_with(
         state,
-        Utc::now().with_timezone(&tz),
+        Timestamp::now().to_zoned_datetime(tz.clone()),
         move |schedule, _slot| {
             let reason = schedule.reason();
             let state_for_task = state_for_task.clone();
@@ -570,17 +568,20 @@ pub async fn schedule_tick(state: &AppState) {
 
 /// One instant as the API reports it: ISO 8601 with the configured zone's UTC offset, so a client
 /// never has to guess which zone a `next_runs` entry is in (the `timezone` field names it too).
-fn iso_local(at: DateTime<chrono_tz::Tz>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, false)
+fn iso_local(at: ZonedDateTime) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 /// The configured zone for display: `Asia/Tokyo (+09:00)`. The offset is the zone's current one,
 /// so a DST-observing zone shows the offset in force right now (`-05:00` vs `-04:00`).
-pub fn timezone_label(tz: chrono_tz::Tz) -> String {
+pub fn timezone_label(tz: TimeZone) -> String {
     // `TzOffset`'s own `Display` is the abbreviation (`JST`); the numeric offset is what the UI
     // and the contract promise.
-    let offset = Utc::now().with_timezone(&tz).offset().fix().to_string();
-    format!("{tz} ({offset})")
+    let offset = Timestamp::now()
+        .to_zoned_datetime(tz.clone())
+        .strftime("%:z")
+        .to_string();
+    format!("{} ({offset})", tz.iana_name().unwrap_or("UTC"))
 }
 
 /// The `schedule` object on `GET /api/backups`: the zone every cron is read in, plus one entry per
@@ -588,9 +589,9 @@ pub fn timezone_label(tz: chrono_tz::Tz) -> String {
 /// have a unit test.
 fn schedule_json(
     schedules: &[SnapshotSchedule],
-    last_fires: &std::collections::BTreeMap<String, Option<DateTime<Utc>>>,
-    now: DateTime<chrono_tz::Tz>,
-    tz: chrono_tz::Tz,
+    last_fires: &std::collections::BTreeMap<String, Option<Timestamp>>,
+    now: ZonedDateTime,
+    tz: TimeZone,
 ) -> serde_json::Value {
     let items: Vec<serde_json::Value> = schedules
         .iter()
@@ -603,9 +604,9 @@ fn schedule_json(
                 "cron": schedule.cron_text,
                 "preset": schedule.preset,
                 "last_fire_at": last_fire
-                    .map(|at| iso_local(at.with_timezone(&schedule.tz))),
+                    .map(|at| iso_local(at.to_zoned_datetime(schedule.tz.clone()))),
                 "next_runs": schedule
-                    .next_runs(now.with_timezone(&schedule.tz), NEXT_RUNS)
+                    .next_runs(now.with_time_zone(schedule.tz.clone()), NEXT_RUNS)
                     .into_iter()
                     .map(iso_local)
                     .collect::<Vec<_>>(),
@@ -613,16 +614,16 @@ fn schedule_json(
         })
         .collect();
     json!({
-        "timezone": timezone_label(tz),
+        "timezone": timezone_label(tz.clone()),
         // `timezone` carries the human label (`Asia/Tokyo (+09:00)`), which is not an id any date
         // library accepts; `Intl.DateTimeFormat` needs this one.
-        "timezone_name": tz.name(),
+        "timezone_name": tz.iana_name().unwrap_or("UTC"),
         "items": items,
     })
 }
 
-fn now_utc() -> DateTime<Utc> {
-    Utc::now()
+fn now_utc() -> Timestamp {
+    Timestamp::now()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -698,7 +699,7 @@ async fn set_note(state: &AppState, name: &str, note: Option<&str>) -> Result<()
 /// One parsed backup-directory file name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedName {
-    pub created: DateTime<Utc>,
+    pub created: Timestamp,
     pub kind: SnapshotKind,
     /// `daily` / `weekly` / `manual` / `pre-*` for an export; `scheduled` / `daily` / `weekly` /
     /// `manual` for a full Redis backup.
@@ -710,8 +711,8 @@ pub struct ParsedName {
 
 /// `snapshot-<stamp>-<reason>.rdb` for a full Redis backup, `export-<stamp>-<reason>.json` for a
 /// JSON export. The prefix, not the extension, is what the rest of the module keys `kind` off.
-fn format_name(at: DateTime<Utc>, kind: SnapshotKind, reason: &str) -> String {
-    let stamp = at.format("%Y%m%dT%H%M%SZ");
+fn format_name(at: Timestamp, kind: SnapshotKind, reason: &str) -> String {
+    let stamp = at.strftime("%Y%m%dT%H%M%SZ");
     match kind {
         SnapshotKind::Backup => format!("snapshot-{stamp}-{reason}.rdb"),
         SnapshotKind::Export => format!("export-{stamp}-{reason}.json"),
@@ -790,9 +791,9 @@ pub fn parse_name(name: &str) -> Option<ParsedName> {
         Some(id) => ("scheduled".to_string(), Some(id.to_string())),
         None => (reason.to_string(), None),
     };
-    let naive = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").ok()?;
+    let wall = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", stamp).ok()?;
     Some(ParsedName {
-        created: Utc.from_utc_datetime(&naive),
+        created: wall.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp(),
         kind,
         reason,
         schedule_id,
@@ -820,7 +821,7 @@ pub fn list_in(dir: &Path) -> std::io::Result<Vec<SnapshotEntry>> {
         entries.push(SnapshotEntry {
             name: name.to_string(),
             kind: parsed.kind,
-            created_at: parsed.created.to_rfc3339_opts(SecondsFormat::Secs, true),
+            created_at: parsed.created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             reason: parsed.reason,
             schedule_id: parsed.schedule_id,
             schedule_label: None,
@@ -919,7 +920,7 @@ pub fn retention_plan(
 
     let mut victims: Vec<String> = Vec::new();
     let mut day_seen: Vec<String> = Vec::new();
-    let mut week_seen: Vec<(i32, u32)> = Vec::new();
+    let mut week_seen: Vec<(i16, i8)> = Vec::new();
     let mut pre_seen = 0usize;
     let mut manual_seen = 0usize;
     let mut backup_seen: std::collections::BTreeMap<Option<String>, usize> =
@@ -935,9 +936,17 @@ pub fn retention_plan(
         }
         // Full Redis backups keep `full_keep` each *per schedule*, so adding a second schedule does
         // not evict the first one's history — and the manual ones (`None`) form one bucket of their
-        // own.
+        // own. The safety copies the server writes itself (`pre-upgrade`, `pre-restore`) get a
+        // bucket per reason: a start that runs two conversions must not push out the operator's
+        // own manual backups. The `reason:` prefix keeps them apart from any schedule id.
         if entry.kind == SnapshotKind::Backup {
-            let count = backup_seen.entry(entry.schedule_id.clone()).or_insert(0);
+            let bucket = entry.schedule_id.clone().or_else(|| {
+                entry
+                    .reason
+                    .starts_with("pre-")
+                    .then(|| format!("reason:{}", entry.reason))
+            });
+            let count = backup_seen.entry(bucket).or_insert(0);
             if *count < full_keep {
                 *count += 1;
             } else {
@@ -947,11 +956,11 @@ pub fn retention_plan(
         }
         match entry.reason.as_str() {
             "daily" => {
-                let day = parsed
-                    .created
-                    .with_timezone(&Local)
-                    .date_naive()
-                    .to_string();
+                // The day as the operator counts it, in the configured zone.
+                let zone = lanrurugi_core::clock::time_zone(
+                    &lanrurugi_core::display_timezone::get().unwrap_or_default(),
+                );
+                let day = parsed.created.to_zoned_datetime(zone).date().to_string();
                 if day_seen.contains(&day) {
                     // A second snapshot for the same local day: the newest one is already kept.
                     victims.push(entry.name.clone());
@@ -962,7 +971,11 @@ pub fn retention_plan(
                 }
             }
             "weekly" => {
-                let iso = parsed.created.iso_week();
+                let iso = parsed
+                    .created
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .date()
+                    .iso_week_date();
                 let key = (iso.year(), iso.week());
                 if week_seen.contains(&key) {
                     victims.push(entry.name.clone());
@@ -1047,7 +1060,7 @@ pub async fn take_export(
     Ok(SnapshotEntry {
         name,
         kind: SnapshotKind::Export,
-        created_at: created.to_rfc3339_opts(SecondsFormat::Secs, true),
+        created_at: created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         reason: reason.to_string(),
         schedule_id: None,
         schedule_label: None,
@@ -1247,7 +1260,7 @@ pub async fn take_full_backup_in(
     Ok(SnapshotEntry {
         name,
         kind: SnapshotKind::Backup,
-        created_at: created.to_rfc3339_opts(SecondsFormat::Secs, true),
+        created_at: created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         reason: reason_label,
         schedule_id,
         schedule_label: None,
@@ -1517,13 +1530,13 @@ async fn preview_schedule(
 ) -> Response {
     // Preview in the same zone the schedule will actually run in.
     let tz = read_timezone(&state).await;
-    let now = Utc::now().with_timezone(&tz);
+    let now = Timestamp::now().to_zoned_datetime(tz.clone());
     match body.cron.parse::<CronSchedule>() {
         Ok(cron) => axum::Json(json!({
             "valid": true,
             "timezone": timezone_label(tz),
             "next_runs": cron
-                .next_runs(now, NEXT_RUNS)
+                .next_runs(&now, NEXT_RUNS)
                 .into_iter()
                 .map(iso_local)
                 .collect::<Vec<_>>(),
@@ -1617,7 +1630,7 @@ async fn list_backups(State(state): State<AppState>) -> Response {
                 "daily_keep": read_snapshot_daily_keep(&state).await,
                 "week_keep": read_snapshot_week_keep(&state).await,
                 "full_keep": read_snapshot_full_keep(&state).await,
-                "schedule": schedule_json(&schedules, &last_fires, Utc::now().with_timezone(&tz), tz),
+                "schedule": schedule_json(&schedules, &last_fires, Timestamp::now().to_zoned_datetime(tz.clone()), tz),
                 "entries": entries.iter().map(entry_json).collect::<Vec<_>>(),
             }))
             .into_response()
@@ -2055,14 +2068,13 @@ async fn update_note(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn entry(name: &str, usable: bool) -> SnapshotEntry {
         let parsed = parse_name(name).expect("test name is well formed");
         SnapshotEntry {
             name: name.to_string(),
             kind: parsed.kind,
-            created_at: parsed.created.to_rfc3339_opts(SecondsFormat::Secs, true),
+            created_at: parsed.created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             reason: parsed.reason,
             schedule_id: parsed.schedule_id,
             schedule_label: None,
@@ -2146,7 +2158,7 @@ mod tests {
         assert_eq!(parsed.reason, "daily");
         assert_eq!(parsed.kind, SnapshotKind::Export);
         assert_eq!(
-            parsed.created.to_rfc3339_opts(SecondsFormat::Secs, true),
+            parsed.created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             "2026-11-23T05:00:00Z"
         );
 
@@ -2221,8 +2233,8 @@ mod tests {
         assert!(!victims.contains(&"export-20261108T050000Z-manual.json".to_string()));
     }
 
-    /// Full backups are their own flat tier: three regardless of reason, and independent of the
-    /// export tiers happening in the same directory.
+    /// Full backups are their own tier: three per bucket (the ones a person or an earlier build wrote
+    /// share one), independent of the export tiers in the same directory.
     #[test]
     fn retention_keeps_only_the_newest_three_full_backups() {
         let mut entries = Vec::new();
@@ -2248,6 +2260,30 @@ mod tests {
         let victims = retention_plan(&entries, 7, 4, FULL_BACKUP_KEEP, &pinned);
         assert_eq!(victims.len(), 2);
         assert!(!victims.contains(&"snapshot-20261101T050000Z-daily.rdb".to_string()));
+    }
+
+    /// Safety copies the server writes before a conversion or a restore keep their own three; they
+    /// never push out the operator's manual backups.
+    #[test]
+    fn pre_upgrade_backups_do_not_evict_manual_ones() {
+        let mut entries = vec![
+            entry("snapshot-20261101T050000Z-manual.rdb", true),
+            entry("snapshot-20261102T050000Z-manual.rdb", true),
+            entry("snapshot-20261103T050000Z-manual.rdb", true),
+        ];
+        for day in 4..=8 {
+            entries.push(entry(
+                &format!("snapshot-202611{day:02}T050000Z-pre-upgrade.rdb"),
+                true,
+            ));
+        }
+        let victims = retention_plan(&entries, 7, 4, FULL_BACKUP_KEEP, &no_pins());
+        assert!(
+            victims.iter().all(|v| v.contains("pre-upgrade")),
+            "{victims:?}"
+        );
+        assert_eq!(victims.len(), 2, "5 pre-upgrade -> 3 kept");
+        assert!(victims.contains(&"snapshot-20261104T050000Z-pre-upgrade.rdb".to_string()));
     }
 
     /// The whole point of a pin: a file the tier caps would otherwise drop is never selected.
@@ -2996,19 +3032,10 @@ mod tests {
 
     /// An instant on the given zone's wall clock. Every schedule test names its zone explicitly —
     /// the whole point of the setting is that the process's own `TZ` does not decide this.
-    fn at(
-        tz: chrono_tz::Tz,
-        date: &str,
-        hour: u32,
-        minute: u32,
-        second: u32,
-    ) -> DateTime<chrono_tz::Tz> {
-        let date =
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").expect("test date is well formed");
-        date.and_hms_opt(hour, minute, second)
-            .expect("test time is valid")
-            .and_local_timezone(tz)
-            .single()
+    fn at(tz: TimeZone, date: &str, hour: i8, minute: i8, second: i8) -> ZonedDateTime {
+        let date: jiff::civil::Date = date.parse().expect("test date is well formed");
+        date.at(hour, minute, second, 0)
+            .to_zoned_datetime(tz)
             .expect("test instant exists in this timezone")
     }
 
@@ -3017,10 +3044,10 @@ mod tests {
     }
 
     fn test_schedule(enabled: bool, expression: &str) -> SnapshotSchedule {
-        test_schedule_in(chrono_tz::UTC, enabled, expression)
+        test_schedule_in(TimeZone::UTC, enabled, expression)
     }
 
-    fn test_schedule_in(tz: chrono_tz::Tz, enabled: bool, expression: &str) -> SnapshotSchedule {
+    fn test_schedule_in(tz: TimeZone, enabled: bool, expression: &str) -> SnapshotSchedule {
         SnapshotSchedule {
             id: LEGACY_SCHEDULE_ID.to_string(),
             label: String::new(),
@@ -3067,7 +3094,7 @@ mod tests {
             {"id":"b","label":"B","enabled":false,"preset":"custom","cron":"not a cron"},
             {"id":"c","label":"C","enabled":true,"preset":"weekly","cron":"0 0 3 * * 1"}
         ]"#;
-        let parsed = parse_schedules(text, chrono_tz::UTC);
+        let parsed = parse_schedules(text, TimeZone::UTC);
         assert_eq!(
             parsed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "c"]
@@ -3081,8 +3108,8 @@ mod tests {
             "scheduled-plan-1"
         );
         // Nothing configured at all parses to no schedules, which makes `load_all` fall back.
-        assert!(parse_schedules("", chrono_tz::UTC).is_empty());
-        assert!(parse_schedules("}{", chrono_tz::UTC).is_empty());
+        assert!(parse_schedules("", TimeZone::UTC).is_empty());
+        assert!(parse_schedules("}{", TimeZone::UTC).is_empty());
     }
 
     /// The expression is wall-clock in the instance's own timezone, so the same text fires at a
@@ -3091,32 +3118,33 @@ mod tests {
     #[test]
     fn the_same_expression_moves_with_the_timezone_setting() {
         let text = r#"[{"id":"plan-1","label":"","enabled":true,"preset":"weekly","cron":"0 0 3 * * 0 *"}]"#;
-        let tokyo = parse_schedules(text, chrono_tz::Asia::Tokyo);
-        let los_angeles = parse_schedules(text, chrono_tz::America::Los_Angeles);
-        let now_utc = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 17, 12, 0, 0)
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let first_in = |tz: chrono_tz::Tz| {
-            tokyo_or(tz, text)
-                .next_runs(now_utc.with_timezone(&tz), 1)
+        let tokyo = parse_schedules(text, lanrurugi_core::clock::time_zone("Asia/Tokyo"));
+        let los_angeles = parse_schedules(
+            text,
+            lanrurugi_core::clock::time_zone("America/Los_Angeles"),
+        );
+        let now_utc: Timestamp = "2026-11-17T12:00:00Z".parse().unwrap();
+        let first_in = |tz: TimeZone| {
+            tokyo_or(tz.clone(), text)
+                .next_runs(now_utc.to_zoned_datetime(tz), 1)
                 .first()
-                .map(|at| at.with_timezone(&chrono::Utc))
+                .map(|at| at.timestamp())
         };
         // 03:00 Sunday in Tokyo is 18:00Z on Saturday; the same wall clock in Los Angeles is
         // 11:00Z on Sunday. Same stored expression, different instants.
         assert_eq!(
-            first_in(chrono_tz::Asia::Tokyo),
-            Some(chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 21, 18, 0, 0).unwrap())
+            first_in(lanrurugi_core::clock::time_zone("Asia/Tokyo")),
+            Some("2026-11-21T18:00:00Z".parse::<Timestamp>().unwrap())
         );
         assert_eq!(
-            first_in(chrono_tz::America::Los_Angeles),
-            Some(chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 22, 11, 0, 0).unwrap())
+            first_in(lanrurugi_core::clock::time_zone("America/Los_Angeles")),
+            Some("2026-11-22T11:00:00Z".parse::<Timestamp>().unwrap())
         );
         // Both parsed one enabled plan, so the assertions above are about the timezone alone.
         assert!(tokyo.len() == 1 && los_angeles.len() == 1);
     }
 
-    fn tokyo_or(tz: chrono_tz::Tz, text: &str) -> SnapshotSchedule {
+    fn tokyo_or(tz: TimeZone, text: &str) -> SnapshotSchedule {
         parse_schedules(text, tz).into_iter().next().unwrap()
     }
 
@@ -3176,8 +3204,8 @@ mod tests {
         let mut last_fires = std::collections::BTreeMap::new();
         last_fires.insert("daily".to_string(), None);
         last_fires.insert("weekly".to_string(), None);
-        let now = at(chrono_tz::UTC, "2026-11-23", 5, 0, 0);
-        let value = schedule_json(&[daily, weekly], &last_fires, now, chrono_tz::UTC);
+        let now = at(TimeZone::UTC, "2026-11-23", 5, 0, 0);
+        let value = schedule_json(&[daily, weekly], &last_fires, now, TimeZone::UTC);
         assert_eq!(value["items"].as_array().unwrap().len(), 2);
         assert_eq!(value["items"][0]["id"], json!("daily"));
         assert_eq!(value["items"][0]["label"], json!("每天"));
@@ -3193,16 +3221,16 @@ mod tests {
     /// A `schedule` block for one schedule and one watermark.
     fn schedule_block(
         schedule: &SnapshotSchedule,
-        last_fire: Option<DateTime<Utc>>,
-        now: DateTime<chrono_tz::Tz>,
+        last_fire: Option<Timestamp>,
+        now: ZonedDateTime,
     ) -> serde_json::Value {
         let mut last_fires = std::collections::BTreeMap::new();
         last_fires.insert(schedule.id.clone(), last_fire);
         schedule_json(
             std::slice::from_ref(schedule),
             &last_fires,
-            now.with_timezone(&schedule.tz),
-            schedule.tz,
+            now.with_time_zone(schedule.tz.clone()),
+            schedule.tz.clone(),
         )
     }
 
@@ -3212,16 +3240,16 @@ mod tests {
         // makes a sub-minute expression reliable — requiring the tick to land exactly on a hit
         // second can miss every hit forever when the periods do not divide each other.
         let every_ten = cron("*/10 * * * * *");
-        let utc = chrono_tz::UTC;
+        let utc = TimeZone::UTC;
         for second in [0, 3, 7, 13, 59] {
             assert_eq!(
                 due_firing(
                     &every_ten,
-                    utc,
-                    at(utc, "2026-11-23", 12, 0, second),
+                    utc.clone(),
+                    at(utc.clone(), "2026-11-23", 12, 0, second),
                     Watermark::Never
                 ),
-                Some(at(utc, "2026-11-23", 12, 0, second)),
+                Some(at(utc.clone(), "2026-11-23", 12, 0, second)),
                 "a fresh install fires on the first tick, whatever second it lands on"
             );
         }
@@ -3236,8 +3264,8 @@ mod tests {
             assert_eq!(
                 due_firing(
                     &cron(expression),
-                    chrono_tz::UTC,
-                    at(chrono_tz::UTC, "2026-11-23", 12, 0, 0),
+                    TimeZone::UTC,
+                    at(TimeZone::UTC, "2026-11-23", 12, 0, 0),
                     Watermark::Unreadable,
                 ),
                 None,
@@ -3249,22 +3277,37 @@ mod tests {
     #[test]
     fn a_served_firing_is_never_served_twice() {
         let every_ten = cron("*/10 * * * * *");
-        let utc = chrono_tz::UTC;
-        let served = Watermark::At(at(utc, "2026-11-23", 12, 0, 10).with_timezone(&Utc));
+        let utc = TimeZone::UTC;
+        let served = Watermark::At(at(utc.clone(), "2026-11-23", 12, 0, 10).timestamp());
         // The very second that was served: not due, even though it is still "now".
         assert_eq!(
-            due_firing(&every_ten, utc, at(utc, "2026-11-23", 12, 0, 10), served),
+            due_firing(
+                &every_ten,
+                utc.clone(),
+                at(utc.clone(), "2026-11-23", 12, 0, 10),
+                served
+            ),
             None
         );
         // Nothing else is due until the next firing actually arrives.
         assert_eq!(
-            due_firing(&every_ten, utc, at(utc, "2026-11-23", 12, 0, 12), served),
+            due_firing(
+                &every_ten,
+                utc.clone(),
+                at(utc.clone(), "2026-11-23", 12, 0, 12),
+                served
+            ),
             None
         );
         // Then the next one is served, not the already-served one.
         assert_eq!(
-            due_firing(&every_ten, utc, at(utc, "2026-11-23", 12, 0, 22), served),
-            Some(at(utc, "2026-11-23", 12, 0, 20))
+            due_firing(
+                &every_ten,
+                utc.clone(),
+                at(utc.clone(), "2026-11-23", 12, 0, 22),
+                served
+            ),
+            Some(at(utc.clone(), "2026-11-23", 12, 0, 20))
         );
     }
 
@@ -3274,30 +3317,40 @@ mod tests {
         // the `*/10` firing at :10 is still picked up by a tick at :12, because the record only
         // says what was served *before* it.
         let every_ten = cron("*/10 * * * * *");
-        let utc = chrono_tz::UTC;
-        let served = Watermark::At(at(utc, "2026-11-23", 12, 0, 0).with_timezone(&Utc));
+        let utc = TimeZone::UTC;
+        let served = Watermark::At(at(utc.clone(), "2026-11-23", 12, 0, 0).timestamp());
         assert_eq!(
-            due_firing(&every_ten, utc, at(utc, "2026-11-23", 12, 0, 12), served),
-            Some(at(utc, "2026-11-23", 12, 0, 10))
+            due_firing(
+                &every_ten,
+                utc.clone(),
+                at(utc.clone(), "2026-11-23", 12, 0, 12),
+                served
+            ),
+            Some(at(utc.clone(), "2026-11-23", 12, 0, 10))
         );
     }
 
     #[test]
     fn downtime_catches_up_exactly_once() {
         let daily = cron("0 0 3 * * *");
-        let utc = chrono_tz::UTC;
-        let last = Watermark::At(at(utc, "2026-11-20", 3, 0, 0).with_timezone(&Utc));
-        let now = at(utc, "2026-11-23", 12, 0, 0);
+        let utc = TimeZone::UTC;
+        let last = Watermark::At(at(utc.clone(), "2026-11-20", 3, 0, 0).timestamp());
+        let now = at(utc.clone(), "2026-11-23", 12, 0, 0);
         // Three days were missed; exactly one firing is owed.
         assert_eq!(
-            due_firing(&daily, utc, now, last),
-            Some(at(utc, "2026-11-21", 3, 0, 0))
+            due_firing(&daily, utc.clone(), now.clone(), last),
+            Some(at(utc.clone(), "2026-11-21", 3, 0, 0))
         );
         // Once that tick records the serve time, nothing else is owed — the *serve* time is what
         // gets recorded, not the missed slot, which is what stops the schedule re-firing for every
         // slot it missed.
         assert_eq!(
-            due_firing(&daily, utc, now, Watermark::At(now.with_timezone(&Utc))),
+            due_firing(
+                &daily,
+                utc.clone(),
+                now.clone(),
+                Watermark::At(now.timestamp())
+            ),
             None
         );
     }
@@ -3305,28 +3358,30 @@ mod tests {
     #[test]
     fn the_default_expression_is_monday_three_am() {
         let schedule = test_schedule(true, "0 0 3 * * 1");
-        let utc = chrono_tz::UTC;
-        let runs = schedule.next_runs(at(utc, "2026-11-17", 12, 0, 0), 3);
+        let utc = TimeZone::UTC;
+        let runs = schedule.next_runs(at(utc.clone(), "2026-11-17", 12, 0, 0), 3);
         assert_eq!(
             runs,
             vec![
-                at(utc, "2026-11-23", 3, 0, 0),
-                at(utc, "2026-11-30", 3, 0, 0),
-                at(utc, "2026-12-07", 3, 0, 0),
+                at(utc.clone(), "2026-11-23", 3, 0, 0),
+                at(utc.clone(), "2026-11-30", 3, 0, 0),
+                at(utc.clone(), "2026-12-07", 3, 0, 0),
             ]
         );
     }
 
     #[test]
     fn a_disabled_schedule_has_no_next_runs() {
-        let utc = chrono_tz::UTC;
+        let utc = TimeZone::UTC;
         let enabled = test_schedule(true, "0 0 3 * * 1");
         assert_eq!(
-            enabled.next_runs(at(utc, "2026-11-17", 12, 0, 0), 5).len(),
+            enabled
+                .next_runs(at(utc.clone(), "2026-11-17", 12, 0, 0), 5)
+                .len(),
             5
         );
         assert!(test_schedule(false, "0 0 3 * * 1")
-            .next_runs(at(utc, "2026-11-17", 12, 0, 0), 5)
+            .next_runs(at(utc.clone(), "2026-11-17", 12, 0, 0), 5)
             .is_empty());
     }
 
@@ -3382,7 +3437,7 @@ mod tests {
             let dir_for_task = dir.clone();
             let entry = tick_with(
                 &state,
-                Utc::now().with_timezone(&chrono_tz::UTC),
+                Timestamp::now().to_zoned_datetime(TimeZone::UTC),
                 move |schedule, _slot| {
                     let reason = schedule.reason();
                     // `Fn`, not `FnOnce`: the same tick is driven several times.
@@ -3399,7 +3454,7 @@ mod tests {
                         Ok(SnapshotEntry {
                             name,
                             kind: SnapshotKind::Backup,
-                            created_at: created.to_rfc3339_opts(SecondsFormat::Secs, true),
+                            created_at: created.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
                             reason: "scheduled".to_string(),
                             schedule_id: None,
                             schedule_label: None,
@@ -3439,7 +3494,7 @@ mod tests {
         // injected writer must not even be called.
         let again = tick_with(
             &state,
-            Utc::now().with_timezone(&chrono_tz::UTC),
+            Timestamp::now().to_zoned_datetime(TimeZone::UTC),
             move |_schedule, _slot| {
                 Box::pin(async move {
                     panic!("a served firing must not be served twice");
@@ -3456,22 +3511,22 @@ mod tests {
     /// `TZ=UTC` must still fire "Monday 03:00" at 03:00 **JST**.
     #[test]
     fn the_schedule_runs_in_the_configured_timezone() {
-        let tokyo: chrono_tz::Tz = "Asia/Tokyo".parse().unwrap();
-        let schedule = test_schedule_in(tokyo, true, "0 0 3 * * 1");
+        let tokyo = lanrurugi_core::clock::time_zone("Asia/Tokyo");
+        let schedule = test_schedule_in(tokyo.clone(), true, "0 0 3 * * 1");
         // 2026-11-17 12:00 JST is a Tuesday; the next Monday 03:00 JST is the 23rd.
-        let runs = schedule.next_runs(at(tokyo, "2026-11-17", 12, 0, 0), 2);
-        assert_eq!(runs[0], at(tokyo, "2026-11-23", 3, 0, 0));
+        let runs = schedule.next_runs(at(tokyo.clone(), "2026-11-17", 12, 0, 0), 2);
+        assert_eq!(runs[0], at(tokyo.clone(), "2026-11-23", 3, 0, 0));
         assert_eq!(
-            runs[0].with_timezone(&Utc),
-            at(chrono_tz::UTC, "2026-11-22", 18, 0, 0).with_timezone(&Utc),
+            runs[0].timestamp(),
+            at(TimeZone::UTC, "2026-11-22", 18, 0, 0).timestamp(),
             "03:00 JST is 18:00 UTC the day before"
         );
 
         // The reported strings carry the zone's offset, and the label names the zone.
         let value = schedule_block(
             &schedule,
-            Some(runs[0].with_timezone(&Utc)),
-            at(tokyo, "2026-11-17", 12, 0, 0),
+            Some(runs[0].timestamp()),
+            at(tokyo.clone(), "2026-11-17", 12, 0, 0),
         );
         assert_eq!(value["timezone"], json!("Asia/Tokyo (+09:00)"));
         assert_eq!(value["timezone_name"], json!("Asia/Tokyo"));
@@ -3487,10 +3542,10 @@ mod tests {
         // The same expression under the default UTC setting is a different instant.
         let utc = test_schedule(true, "0 0 3 * * 1");
         assert_eq!(
-            utc.next_runs(at(chrono_tz::UTC, "2026-11-17", 12, 0, 0), 1)[0],
-            at(chrono_tz::UTC, "2026-11-23", 3, 0, 0)
+            utc.next_runs(at(TimeZone::UTC, "2026-11-17", 12, 0, 0), 1)[0],
+            at(TimeZone::UTC, "2026-11-23", 3, 0, 0)
         );
-        let value = schedule_block(&utc, None, at(chrono_tz::UTC, "2026-11-17", 12, 0, 0));
+        let value = schedule_block(&utc, None, at(TimeZone::UTC, "2026-11-17", 12, 0, 0));
         assert_eq!(value["timezone"], json!("UTC (+00:00)"));
         assert_eq!(
             value["items"][0]["next_runs"][0],
@@ -3503,33 +3558,33 @@ mod tests {
     /// time stays what the expression says.
     #[test]
     fn a_dst_zone_uses_its_own_wall_clock() {
-        let ny: chrono_tz::Tz = "America/New_York".parse().unwrap();
-        let rfc = |at: DateTime<chrono_tz::Tz>| at.to_rfc3339_opts(SecondsFormat::Secs, false);
+        let ny = lanrurugi_core::clock::time_zone("America/New_York");
+        let rfc = |at: &ZonedDateTime| at.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
 
-        let gap = test_schedule_in(ny, true, "0 30 2 * * *");
+        let gap = test_schedule_in(ny.clone(), true, "0 30 2 * * *");
         // 2026-03-08 is the US spring-forward date: 02:30 does not exist that day.
-        let next = gap.next_runs(at(ny, "2026-03-08", 0, 0, 0), 1)[0];
-        assert_eq!(next, at(ny, "2026-03-09", 2, 30, 0));
-        assert!(rfc(next).ends_with("-04:00"), "{}", rfc(next));
+        let next = gap.next_runs(at(ny.clone(), "2026-03-08", 0, 0, 0), 1)[0].clone();
+        assert_eq!(next, at(ny.clone(), "2026-03-09", 2, 30, 0));
+        assert!(rfc(&next).ends_with("-04:00"), "{}", rfc(&next));
 
-        let weekly = test_schedule_in(ny, true, "0 0 3 * * 1");
-        let winter = weekly.next_runs(at(ny, "2026-01-05", 12, 0, 0), 1)[0];
-        assert!(rfc(winter).ends_with("-05:00"), "{}", rfc(winter));
-        let summer = weekly.next_runs(at(ny, "2026-07-06", 12, 0, 0), 1)[0];
-        assert!(rfc(summer).ends_with("-04:00"), "{}", rfc(summer));
-        assert_eq!(&rfc(summer)[11..19], "03:00:00", "still 03:00 wall clock");
+        let weekly = test_schedule_in(ny.clone(), true, "0 0 3 * * 1");
+        let winter = weekly.next_runs(at(ny.clone(), "2026-01-05", 12, 0, 0), 1)[0].clone();
+        assert!(rfc(&winter).ends_with("-05:00"), "{}", rfc(&winter));
+        let summer = weekly.next_runs(at(ny.clone(), "2026-07-06", 12, 0, 0), 1)[0].clone();
+        assert!(rfc(&summer).ends_with("-04:00"), "{}", rfc(&summer));
+        assert_eq!(&rfc(&summer)[11..19], "03:00:00", "still 03:00 wall clock");
     }
 
     #[test]
     fn schedule_json_reports_the_cron_shape() {
         let schedule = test_schedule(true, "0 0 3 * * 1");
         let last_fire = Some(
-            Utc.with_ymd_and_hms(2026, 11, 23, 3, 0, 0)
-                .single()
-                .expect("unambiguous UTC instant"),
+            "2026-11-23T03:00:00Z"
+                .parse::<Timestamp>()
+                .expect("UTC instant"),
         );
-        let now = at(chrono_tz::UTC, "2026-11-23", 5, 0, 0);
-        let value = schedule_block(&schedule, last_fire, now);
+        let now = at(TimeZone::UTC, "2026-11-23", 5, 0, 0);
+        let value = schedule_block(&schedule, last_fire, now.clone());
         assert_eq!(value["items"][0]["enabled"], json!(true));
         assert_eq!(value["items"][0]["cron"], json!("0 0 3 * * 1"));
         assert_eq!(value["items"][0]["preset"], json!("custom"));
@@ -3552,7 +3607,7 @@ mod tests {
         );
 
         // Disabled: no next runs suggested, but what already fired is still reported honestly.
-        let value = schedule_block(&test_schedule(false, "0 0 3 * * 1"), last_fire, now);
+        let value = schedule_block(&test_schedule(false, "0 0 3 * * 1"), last_fire, now.clone());
         assert_eq!(value["items"][0]["next_runs"], json!([]));
         assert!(value["items"][0]["last_fire_at"].is_string());
         assert_eq!(
@@ -3570,6 +3625,7 @@ mod tests {
             summary: None,
             thumbhash: None,
             filename: format!("{id}.zip"),
+            title_locked: false,
         }
     }
 

@@ -88,19 +88,23 @@ pub(super) async fn save(
     }
 
     let staging_dir = state.plugins_dir.join(CUSTOM_PLUGIN_DIR);
-    if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
 
     // Staged under a throwaway UUID name first (mirrors `upload_plugin`'s own staging step) so
     // the probe below can run before we commit to the user's requested final filename — the
     // conflict check that matters (FR-021) happens in `move_into_category` using `req.filename`,
     // not this staging name.
     let staging_file_name = format!("{}.ts", uuid::Uuid::new_v4());
-    let staged_path = staging_dir.join(&staging_file_name);
-    if let Err(e) = tokio::fs::write(&staged_path, &req.code).await {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
+    let staged_path = match lanrurugi_plugin::install::stage(
+        &staging_dir,
+        &staging_file_name,
+        req.code.as_bytes(),
+        false,
+    )
+    .await
+    {
+        Ok(path) => path,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
 
     // Re-validate with a real plugin_info() probe (staged code came straight from a possibly
     // manually-edited draft, not necessarily the same bytes a trial run last verified) before
@@ -112,7 +116,7 @@ pub(super) async fn save(
     let info = match state.plugins.plugin_info(&staged_namespace).await {
         Ok(info) => info,
         Err(e) => {
-            let _ = tokio::fs::remove_file(&staged_path).await;
+            lanrurugi_plugin::install::discard(&staged_path).await;
             let detail = format!(
                 "Could not load this plugin — it might not implement the expected protocol. {e}"
             );
@@ -121,7 +125,7 @@ pub(super) async fn save(
         }
     };
     if info.kind != req.plugin_type {
-        let _ = tokio::fs::remove_file(&staged_path).await;
+        lanrurugi_plugin::install::discard(&staged_path).await;
         let detail = format!(
             "The code's own declared type ({:?}) does not match the requested plugin_type ({:?}).",
             info.kind, req.plugin_type
@@ -142,7 +146,7 @@ pub(super) async fn save(
         match &req.overwrite_namespace {
             Some(ns) if *ns == final_namespace_guessed => {}
             _ => {
-                let _ = tokio::fs::remove_file(&staged_path).await;
+                lanrurugi_plugin::install::discard(&staged_path).await;
                 let detail = format!(
                     "overwrite_namespace must equal the namespace this save resolves to ({final_namespace_guessed:?})."
                 );

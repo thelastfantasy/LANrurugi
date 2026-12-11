@@ -88,17 +88,33 @@ fn key_limit(provider: &str) -> String {
     format!("LRR_TRANSLATION_BUDGET_LIMIT_{provider}")
 }
 
-/// `YYYY-MM-DD` in the server's local timezone.
-fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+/// `YYYY-MM-DD` in `tz`.
+fn today(tz: &jiff::tz::TimeZone) -> String {
+    jiff::Timestamp::now()
+        .to_zoned_datetime(tz.clone())
+        .strftime("%Y-%m-%d")
+        .to_string()
 }
 
-/// ISO year-week (`2026-W36`), so the week rolls over on the same boundary a user would expect.
-fn current_week() -> String {
-    use chrono::Datelike;
-    let now = chrono::Local::now();
-    let iso = now.iso_week();
+/// ISO year-week (`2026-W36`) in `tz`, so the week rolls over on the same boundary a user would
+/// expect.
+fn current_week(tz: &jiff::tz::TimeZone) -> String {
+    let iso = jiff::Timestamp::now()
+        .to_zoned_datetime(tz.clone())
+        .date()
+        .iso_week_date();
     format!("{}-W{:02}", iso.year(), iso.week())
+}
+
+/// The timezone set in Settings: a day and a week end at its midnight, not the server's (a
+/// container's is usually UTC). UTC when unset or unknown.
+async fn configured_timezone(conn: &mut deadpool_redis::Connection) -> jiff::tz::TimeZone {
+    let name: Option<String> = conn
+        .hget(lanrurugi_storage::keys::CONFIG_KEY, "timezone")
+        .await
+        .ok()
+        .flatten();
+    lanrurugi_core::clock::time_zone(name.as_deref().unwrap_or(""))
 }
 
 #[derive(Clone)]
@@ -123,12 +139,13 @@ impl BudgetRepository {
             return Ok(());
         }
         let mut conn = self.pool.get().await?;
+        let tz = configured_timezone(&mut conn).await;
 
         for (key, ttl) in [
             (key_page(provider, archive_id, page), SESSION_TTL_SECS),
             (key_archive(provider, archive_id), SESSION_TTL_SECS),
-            (key_day(provider, &today()), DAY_TTL_SECS),
-            (key_week(provider, &current_week()), WEEK_TTL_SECS),
+            (key_day(provider, &today(&tz)), DAY_TTL_SECS),
+            (key_week(provider, &current_week(&tz)), WEEK_TTL_SECS),
         ] {
             let _: () = conn.incr(&key, tokens).await?;
             // Refreshed on every write: a counter being actively written to shouldn't expire
@@ -146,13 +163,14 @@ impl BudgetRepository {
         page: PageNumber,
     ) -> Result<UsageSnapshot> {
         let mut conn = self.pool.get().await?;
+        let tz = configured_timezone(&mut conn).await;
 
         let values: Vec<Option<u64>> = conn
             .mget(&[
                 key_page(provider, archive_id, page),
                 key_archive(provider, archive_id),
-                key_day(provider, &today()),
-                key_week(provider, &current_week()),
+                key_day(provider, &today(&tz)),
+                key_week(provider, &current_week(&tz)),
                 key_limit(provider),
             ])
             .await?;
@@ -244,12 +262,13 @@ mod tests {
             key_page("deepseek", &archive, page),
             key_archive("deepseek", &archive)
         );
-        assert!(key_day("deepseek", &today()).contains(&today()));
+        let day = today(&lanrurugi_core::clock::time_zone("Asia/Tokyo"));
+        assert!(key_day("deepseek", &day).contains(&day));
     }
 
     #[test]
     fn week_key_uses_iso_week_format() {
-        let week = current_week();
+        let week = current_week(&jiff::tz::TimeZone::UTC);
         assert!(week.contains("-W"), "got {week}");
     }
 }

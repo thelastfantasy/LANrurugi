@@ -12,8 +12,12 @@
 //! - **Permanently deleted**: the member and its chapter name are dropped, later pages move down
 //!   by its page count, and a tank whose only member this was is deleted along with it.
 
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
 use lanrurugi_core::entities::{Archive, Grouping};
 use lanrurugi_core::ids::ArchiveId;
+use lanrurugi_scanner::fingerprints::FingerprintStore;
 
 use crate::AppState;
 
@@ -54,9 +58,8 @@ pub(crate) async fn after_recycle(state: &AppState, archive: &Archive) {
         let tank_id = grouping.tankid.clone();
         // Decided on the tank as it is now: the reader may have moved on since the listing above.
         let result = state
-            .repos
-            .groupings
-            .update(&tank_id, move |g| {
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
                 // The member moved since the listing: the page range above no longer describes it,
                 // so the marker is left where it is rather than moved on a guess.
                 if g.archives.iter().position(|a| *a == member) != Some(index) {
@@ -103,9 +106,8 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
         let removed_id = old_id.clone();
         let removed_str = old_id.to_string();
         let result = state
-            .repos
-            .groupings
-            .update(&tank_id, move |g| {
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
                 // Decided on the tank as it is now. The page numbers come from the listing above,
                 // so a member that moved since is only taken out, its marker left alone.
                 let same_slot = g.archives.iter().position(|a| *a == removed_id) == Some(index);
@@ -122,7 +124,7 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
             // The tank's last member is gone, so the tank goes too. Judged after the removal, not
             // from the listing: a member added in the meantime keeps the tank.
             Ok(Some(g)) if g.archives.is_empty() => {
-                if let Err(e) = state.repos.groupings.delete(&tank_id).await {
+                if let Err(e) = state.lifecycle.delete_tank(&g.tankid).await {
                     tracing::warn!(tank = %tank_id, error = %e, "failed to delete a tank whose only member was deleted");
                 }
             }
@@ -132,6 +134,81 @@ pub(crate) async fn after_permanent_delete_with(state: &AppState, id: &ArchiveId
             }
         }
     }
+}
+
+/// An archive's page count, or `None` when its record is already gone.
+async fn pagecount(state: &AppState, id: &ArchiveId) -> Option<u32> {
+    state
+        .repos
+        .archives
+        .get(id)
+        .await
+        .ok()
+        .flatten()
+        .map(|archive| archive.pagecount)
+}
+
+/// Where `progress` sits inside the member that starts at `start` and has `pages` pages, as a
+/// 1-based page inside that member. `None` when the marker is not inside it.
+fn member_local_page(progress: u32, start: u32, pages: u32) -> Option<u32> {
+    let end = start.checked_add(pages)?;
+    (progress >= start && progress < end).then(|| progress - start + 1)
+}
+
+/// Follows one page of `old` into `new` with the same cascade bookmarks and stamps use: content,
+/// then picture, then name, then page number when the count is unchanged.
+///
+/// A newer revision is not always the same length — a re-encode can add or drop a page anywhere —
+/// so the arithmetic in [`marker_after_resize`] is only the fallback for markers that are not
+/// inside the replaced member.
+async fn page_inside_member(
+    state: &AppState,
+    old: &ArchiveId,
+    new: &ArchiveId,
+    local: u32,
+) -> Option<u32> {
+    let old_archive = state.repos.archives.get(old).await.ok().flatten()?;
+    let new_archive = state.repos.archives.get(new).await.ok().flatten()?;
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let old_id = old.as_str().to_string();
+    let old_file = old_archive.file.clone();
+    let old_blake3 = old_archive.blake3.clone();
+    let (anchor, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
+        let path = Path::new(&old_file);
+        let pages = crate::page_relocate::new_pages(&store, &old_id, path, old_blake3.as_deref());
+        let identity = crate::page_relocate::page_identity(&store, &old_id, path, &pages, local)?;
+        let mut stored = HashMap::new();
+        stored.insert(local, identity);
+        let wanted = BTreeSet::from([local]);
+        let (anchors, names) =
+            crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored);
+        let pictures = crate::page_relocate::neighbour_pictures(&store, &old_id, path, &wanted);
+        Some((anchors.into_iter().next()?, names, pictures))
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    let store = FingerprintStore::new(&state.library.cache_dir);
+    let new_id = new.as_str().to_string();
+    let new_file = new_archive.file.clone();
+    let new_blake3 = new_archive.blake3.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = Path::new(&new_file);
+        let pages = crate::page_relocate::new_pages(&store, &new_id, path, new_blake3.as_deref());
+        let placements = crate::page_relocate::relocate_with(
+            std::slice::from_ref(&anchor),
+            old_names.as_deref(),
+            &old_pictures,
+            &pages,
+            |wanted| crate::page_relocate::hash_new_pages(&store, &new_id, path, &pages, wanted),
+            |wanted| crate::page_relocate::picture_new_pages(&store, &new_id, path, &pages, wanted),
+        );
+        placements.get(&local).map(|placement| placement.page)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
@@ -146,19 +223,40 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             return;
         }
     };
+    // A newer revision can be longer or shorter than the one it replaces; everything after it in
+    // the tank then sits at a different global page, so the tank's own marker has to move too.
+    let old_pages = pagecount(state, old).await;
+    let new_pages = pagecount(state, new).await;
     for grouping in groupings {
         let tank_id = grouping.tankid.clone();
+        let start = match grouping.archives.iter().position(|a| a == old) {
+            Some(index) => start_page(state, &grouping, index).await,
+            None => 0,
+        };
+        // A marker inside this member follows the page it was on; one after it only slides by the
+        // length difference.
+        let anchored = match (
+            old_pages,
+            member_local_page(grouping.progress, start, old_pages.unwrap_or(0)),
+        ) {
+            (Some(_), Some(local)) => page_inside_member(state, old, new, local).await,
+            _ => None,
+        };
         let (from, to) = (old.clone(), new.clone());
+        let read_progress = grouping.progress;
         let result = state
-            .repos
-            .groupings
-            .update_then(
-                &tank_id,
-                move |g| swap_member(g, &from, &to),
-                |before, after| {
-                    crate::tankoubons::reindex_tankoubon(state, &tank_id, before, after)
-                },
-            )
+            .lifecycle
+            .update_tank(&tank_id, move |g| {
+                swap_member(g, &from, &to);
+                // The anchor was worked out from the marker read before the lock; a reader who
+                // turned the page since then keeps their page, adjusted only by the length.
+                if let Some(local) = anchored.filter(|_| g.progress == read_progress) {
+                    // `start` is 1-based, so a 1-based local page maps back by -1.
+                    g.progress = start.saturating_add(local).saturating_sub(1);
+                } else if let (Some(old_pages), Some(new_pages)) = (old_pages, new_pages) {
+                    g.progress = marker_after_resize(g.progress, start, old_pages, new_pages);
+                }
+            })
             .await;
         if let Err(e) = result {
             tracing::warn!(tank = %tank_id, error = %e, "failed to put a newer revision in its predecessor's place");
@@ -196,6 +294,27 @@ pub(crate) fn recycled_marker(start: u32, index: usize) -> u32 {
     }
 }
 
+/// The tank's marker after a member's page count changes in place (a newer revision replaced it):
+/// pages after it shift by the delta. A marker inside it stays on the same page of the same volume,
+/// or on its last page when the newer revision is too short to have that page.
+fn marker_after_resize(progress: u32, start: u32, old_pages: u32, new_pages: u32) -> u32 {
+    if new_pages == old_pages {
+        return progress;
+    }
+    let last = start.saturating_add(old_pages.saturating_sub(1));
+    if progress > last {
+        if new_pages > old_pages {
+            progress.saturating_add(new_pages - old_pages)
+        } else {
+            progress.saturating_sub(old_pages - new_pages)
+        }
+    } else if progress >= start && new_pages > 0 {
+        progress.min(start.saturating_add(new_pages - 1))
+    } else {
+        progress
+    }
+}
+
 /// Where a tank's marker goes when the member at `index` (pages `start..start + pagecount`) is taken
 /// out: later pages move down by its length, a marker inside it lands on the previous member's last
 /// page (or, for the first member, on the page the next member now starts at).
@@ -216,11 +335,26 @@ fn marker_after_removal(progress: u32, start: u32, pagecount: u32, index: usize)
 
 #[cfg(test)]
 mod tests {
-    use super::{marker_after_removal, swap_member};
+    use super::{
+        marker_after_removal, marker_after_resize, member_local_page, replace_member, swap_member,
+    };
 
     use crate::AppState;
     use lanrurugi_core::entities::{Archive, Grouping};
     use lanrurugi_core::ids::{ArchiveId, TankId};
+
+    fn zip_with(dir: &std::path::Path, name: &str, pages: &[(&str, &str)]) -> String {
+        use std::io::Write as _;
+        let path = dir.join(name);
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+        for (entry, content) in pages {
+            writer.start_file(*entry, options).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        path.to_string_lossy().into_owned()
+    }
 
     fn archive(id: &str, pagecount: u32) -> Archive {
         Archive {
@@ -242,9 +376,12 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            title_locked: false,
             blake3: None,
             primary_source: None,
             progress_pages: None,
+            furthest_page: 0,
+            origin: None,
         }
     }
 
@@ -363,6 +500,88 @@ mod tests {
         assert_eq!(marker_after_removal(50, 101, 60, 1), 50);
     }
 
+    /// Membership changes happen on the grouping only: a member's own bookmarks, chapters and
+    /// stamps (and the anchors that let relocation find them again) must survive another member
+    /// being recycled and re-added.
+    #[tokio::test]
+    async fn another_members_marks_and_chapters_survive_a_membership_change() {
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let a = archive(&"3032".repeat(10), 10);
+        let mut b = archive(&"3033".repeat(10), 10);
+        let anchor = lanrurugi_core::entities::PageIdentity {
+            name: "0003.jpg".into(),
+            size: Some(7),
+            sha1: Some("ab".repeat(20)),
+            phash: Some(format!("{}/{}", "cd".repeat(8), "ef".repeat(8))),
+        };
+        b.toc = vec![lanrurugi_core::entities::TocEntry {
+            page: 3,
+            name: "characters1".into(),
+            anchor: Some(anchor.clone()),
+        }];
+        state.repos.archives.create_or_replace(&a).await.unwrap();
+        state.repos.archives.create_or_replace(&b).await.unwrap();
+        state
+            .bookmarks
+            .put(b.id.as_str(), 3, 111, Some("mark"), Some(&anchor))
+            .await
+            .unwrap();
+        let stamp = state
+            .repos
+            .stamps
+            .create(
+                &b.id,
+                3,
+                "data:image/png;base64,x",
+                "0 0",
+                "fa-star",
+                "0 0 10 10",
+                5,
+            )
+            .await
+            .unwrap();
+        let tank_id = TankId("TANK_3020000005".to_string());
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 0, &[&a, &b]))
+            .await
+            .unwrap();
+
+        // First member removed, then put back: B is untouched either way.
+        state.repos.archives.delete(&a.id).await.unwrap();
+        super::after_recycle(&state, &a).await;
+        state.repos.archives.create_or_replace(&a).await.unwrap();
+        let mut g = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        g.archives = vec![a.id.clone(), b.id.clone()];
+        state.repos.groupings.create_or_replace(&g).await.unwrap();
+
+        let now = state.repos.archives.get(&b.id).await.unwrap().unwrap();
+        assert_eq!(now.toc, b.toc);
+        let bookmarks = state
+            .bookmarks
+            .list_for_archive(b.id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].page, 3);
+        assert_eq!(bookmarks[0].anchor.as_ref(), Some(&anchor));
+        assert!(state.repos.stamps.get(&stamp).await.unwrap().is_some());
+
+        state
+            .bookmarks
+            .remove_all_for_archive(b.id.as_str())
+            .await
+            .unwrap();
+        let _ = state.repos.stamps.delete(&stamp).await;
+        let _ = state.repos.groupings.delete(&tank_id).await;
+        for a in [&a, &b] {
+            let _ = state.repos.archives.delete(&a.id).await;
+        }
+    }
+
     #[test]
     fn a_newer_revision_takes_its_predecessor_s_slot_chapter_and_cover() {
         let (a, b, c) = (archive("a", 5), archive("b", 5), archive("c", 5));
@@ -388,5 +607,148 @@ mod tests {
         swap_member(&mut g, &ArchiveId("a".into()), &ArchiveId("b".into()));
         let ids: Vec<&str> = g.archives.iter().map(|a| a.as_str()).collect();
         assert_eq!(ids, ["b"]);
+    }
+    #[test]
+    fn a_longer_revision_pushes_later_pages_down() {
+        assert_eq!(marker_after_resize(200, 101, 60, 70), 210);
+    }
+
+    #[test]
+    fn a_shorter_revision_pulls_later_pages_up() {
+        assert_eq!(marker_after_resize(200, 101, 60, 50), 190);
+    }
+
+    #[test]
+    fn a_marker_inside_the_replaced_member_stays() {
+        assert_eq!(marker_after_resize(130, 101, 60, 70), 130);
+    }
+
+    #[test]
+    fn a_marker_past_the_end_of_a_shorter_revision_stays_in_its_volume() {
+        // Pages 101..=160 shrink to 101..=150: page 158 would belong to the next volume.
+        assert_eq!(marker_after_resize(158, 101, 60, 50), 150);
+        assert_eq!(marker_after_resize(120, 101, 60, 50), 120);
+    }
+
+    /// A page inserted before the held one: the marker has to follow its bytes, not its number.
+    #[tokio::test]
+    async fn a_replaced_members_marker_follows_the_page_it_was_on() {
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let old_file = zip_with(
+            dir.path(),
+            "old.zip",
+            &[
+                ("01.jpg", "a"),
+                ("02.jpg", "b"),
+                ("03.jpg", "c"),
+                ("04.jpg", "d"),
+            ],
+        );
+        // A page inserted before 02 pushes everything after it down by one.
+        let new_file = zip_with(
+            dir.path(),
+            "new.zip",
+            &[
+                ("01.jpg", "a"),
+                ("01b.jpg", "new"),
+                ("02.jpg", "b"),
+                ("03.jpg", "c"),
+                ("04.jpg", "d"),
+            ],
+        );
+        let old_id = ArchiveId(format!("tank-old-{}", uuid::Uuid::new_v4()));
+        let new_id = ArchiveId(format!("tank-new-{}", uuid::Uuid::new_v4()));
+        let mut old = archive(old_id.as_str(), 4);
+        old.file = old_file;
+        let mut new = archive(new_id.as_str(), 5);
+        new.file = new_file;
+        state.repos.archives.create_or_replace(&old).await.unwrap();
+        state.repos.archives.create_or_replace(&new).await.unwrap();
+
+        let tank_id = TankId(format!("TANK_{}", uuid::Uuid::new_v4()));
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 4, &[&old]))
+            .await
+            .unwrap();
+
+        replace_member(&state, &old_id, &new_id).await;
+
+        let after = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        assert_eq!(after.archives, vec![new_id]);
+        assert_eq!(
+            after.progress, 5,
+            "the marker should follow 04.jpg to page 5"
+        );
+    }
+
+    /// The tank's marker inside a member replaced by a re-encoded, renamed revision with the same
+    /// page count but one page inserted and one removed: neither the page number nor the name
+    /// knows where the page went, only its picture does.
+    #[tokio::test]
+    async fn a_replaced_members_marker_follows_its_picture() {
+        use lanrurugi_anchoring::test_pages as tp;
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, seeds: &[u64], scale: f32| {
+            let entries: Vec<(String, Vec<u8>)> = seeds
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let page = tp::scaled(&tp::page(*s), scale);
+                    (format!("{:04}.jpg", i + 1), tp::jpeg(&page, 85))
+                })
+                .collect();
+            let path = dir.path().join(name);
+            std::fs::write(&path, tp::zip(&entries)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let old_file = write("old.zip", &(1..=10).collect::<Vec<u64>>(), 1.0);
+        // 1 2 [X] 3 4 5 6 8 9 10: page 7 gone, so the count is still 10.
+        let new_file = write("new.zip", &[1, 2, 900, 3, 4, 5, 6, 8, 9, 10], 1.4);
+        let old_id = ArchiveId(format!("tank-pic-old-{}", uuid::Uuid::new_v4()));
+        let new_id = ArchiveId(format!("tank-pic-new-{}", uuid::Uuid::new_v4()));
+        let mut old = archive(old_id.as_str(), 10);
+        old.file = old_file;
+        let mut new = archive(new_id.as_str(), 10);
+        new.file = new_file;
+        state.repos.archives.create_or_replace(&old).await.unwrap();
+        state.repos.archives.create_or_replace(&new).await.unwrap();
+
+        let tank_id = TankId(format!("TANK_{}", uuid::Uuid::new_v4()));
+        state
+            .repos
+            .groupings
+            .create_or_replace(&tank(tank_id.as_str(), 5, &[&old]))
+            .await
+            .unwrap();
+
+        replace_member(&state, &old_id, &new_id).await;
+
+        let after = state.repos.groupings.get(&tank_id).await.unwrap().unwrap();
+        assert_eq!(
+            after.progress, 6,
+            "page 5's picture is page 6 of the new revision"
+        );
+        state.repos.groupings.delete(&tank_id).await.unwrap();
+        state.repos.archives.delete(&old_id).await.unwrap();
+        state.repos.archives.delete(&new_id).await.unwrap();
+    }
+
+    #[test]
+    fn a_marker_is_localised_to_the_member_it_falls_in() {
+        // 1-based pages: a 60-page member starting at 101 owns 101..=160.
+        assert_eq!(member_local_page(101, 101, 60), Some(1));
+        assert_eq!(member_local_page(130, 101, 60), Some(30));
+        assert_eq!(member_local_page(160, 101, 60), Some(60));
+        assert_eq!(member_local_page(100, 101, 60), None);
+        assert_eq!(member_local_page(161, 101, 60), None);
+        assert_eq!(member_local_page(5, 1, 0), None);
     }
 }

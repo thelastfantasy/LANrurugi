@@ -99,6 +99,8 @@ pub struct AppState {
     pub auth: AuthConfig,
     /// 搜索通假实例：索引写入和查询匹配共用同一 `FoldConfig`/归一化管线。
     pub equivalence: Arc<Equivalence>,
+    /// Owner of archive and Tankoubon lifecycles and their derived data (spec 036).
+    pub lifecycle: Arc<lanrurugi_library::Library>,
     /// 007-guest-restricted-access: replaces the removed `devmode` Settings-page toggle (which had
     /// zero server-side behavior of its own) — set once at startup from `--disable-update-check` /
     /// `LANRURUGI_DISABLE_UPDATE_CHECK`, following the same CLI-flag-not-Redis-setting pattern

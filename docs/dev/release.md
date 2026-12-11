@@ -20,6 +20,53 @@
 gh run list --branch dev --limit 3
 ```
 
+然后核对线上文档会说的内容。文档站、API 参考、SDK 参考和首页只在推送到 `main` 时重新构建发布，平时改了代码、
+没跟着改文档，要到发版后才会在线上露出来：
+
+```sh
+mise run release-precheck      # 先重新生成 API 参考（docs-api），再运行 scripts/release/precheck.py
+```
+
+它检查四件事，前三件有问题时以失败退出：
+
+1. **环境变量**：文档站、首页、README、`compose*.yaml`、`.env.example` 里写到、但代码已经不再读取的变量
+   （改名或删除后没跟着改的）。
+2. **首页的 compose 文本**（`homepage/src/copy.mjs` 中英日三份）与文档站安装页（`guide/install.mdx` 的 beta 段）
+   的挂载路径和环境变量是否一致。两处是分开手写的，改了一处另一处不会跟着变。
+3. **SDK 版本**：`plugin-sdk.ts` 自上一个 tag 以来改过，`SDK_VERSION` 却没升。
+4. **新增接口的权限**：相对线上 `api.lrrg.dev/openapi.json` 新增的每个接口，列出会话、管理员令牌、访客令牌、
+   访客浏览、未登录各自能不能用（按 `route_policy.csv` 实际匹配）。这一项要人逐行判断：访客令牌默认能 GET
+   一切，新的 GET 接口要不要禁；访客浏览只放行名单里的，新接口要不要放行。
+
+发现的问题按普通改动开 PR 修进 `dev`，再进入第 3 步。
+
+**这次发版改了数据格式**（新增或改动了 `crates/lanrurugi-server/src/upgrade_*.rs`、启动时的一次性回填，
+或者 `git diff v<上一版本>..origin/dev -- crates/lanrurugi-storage` 里有存储格式变化）时，还要在 NAS
+数据的副本上把启动转换演练一遍。只读地从 NAS 复制，绝不连 NAS 上正在运行的 Redis：
+
+```sh
+mkdir -p .upgrade-replay/database          # 已在 .gitignore 里，内容是真实书库的元数据，不要提交
+ssh truenas 'sudo tar -C /mnt/apps/lanrurugi-beta/data/database -cf - appendonlydir' \
+  | tar -C .upgrade-replay/database -xf -
+podman run -d --name lrr-nas-replay --network host \
+  -v "$PWD/.upgrade-replay/database":/workspace/.upgrade-replay/database:Z \
+  docker.io/library/redis:<Dockerfile 里的 REDIS_VERSION>-bookworm redis-server --port 6390 \
+  --dir /workspace/.upgrade-replay/database --dbfilename database.rdb \
+  --appendonly yes --appenddirname appendonlydir
+mise run upgrade-replay -- redis://127.0.0.1:6390 /workspace/.upgrade-replay/library
+podman rm -f lrr-nas-replay
+```
+
+（Redis 的数据目录要在构建容器里以同一路径可见：转换前的完整备份是从 Redis 自己的数据目录复制 RDB。）
+它按 `serve` 的顺序跑完所有启动转换和书库核对，再整套跑第二遍，输出每一步做了什么、花了多久。要确认：
+
+- 第一遍每一步都成功，没有中断启动的错误；
+- 第二遍每一步都是「无事可做」（`None` / 0），说明转换只做一次；
+- 只写了一份 `pre-upgrade` 备份；
+- 结尾没有残留：旧格式计数为 0，被淘汰的键已不存在。
+
+耗时写进安装文档「升级」一节（「实测 1.3 万本档案的书库，这一版的转换约……」），让用户知道升级后第一次启动要等多久。
+
 ### 2. 处理 Dependabot
 
 **每一步开始前都执行这一节**（第 3 步之前、第 4 步之前、第 5 步之前各一次）：
@@ -87,7 +134,7 @@ git push origin v1.2.3
 - GitHub Release：`SHA256SUMS`、`docs-<版本号>.zip`、各平台的 `lanrurugi-<版本号>-*.tar.gz` 都在（`release.yml` 最后一步也会核对；FreeBSD 自 1.0.0-beta.9 起暂停，恢复方法见 `release.yml` 里注释掉的 `freebsd` 任务）；
 - 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`。Docker Hub 的仓库名取自仓库变量 `DOCKERHUB_IMAGE`（当前是 `jade913/lanrurugi`），不要按 GitHub 的组织名去猜；
 - **第一个正式版（1.0）**：`latest` 这时才第一次出现。在 `latest` 能拉取之后，把文档里暂时写成 `:beta` 的示例改回 `:latest`：三份 README 的「快速开始」（并删掉旁边的注释）、文档站中英文 `guide/install.mdx`（取消 stable 那段的注释，放回 beta 前面作为默认页）、`guide/reverse-proxy.md`，以及首页（`homepage/src/index.html` 取消 stable 标签页的注释并设为默认，`homepage/src/copy.mjs` 三种语言 compose 里的 `:beta`）；
-- 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号。
+- 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号；SDK 站（`sdk.lrrg.dev`）右上角的版本是代码里的 `SDK_VERSION`；首页（`lrrg.dev`）的 compose 文本是第 1 步核对过的那份。
 
 ## 出问题时
 

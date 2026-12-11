@@ -12,6 +12,7 @@ import {
   useAddBookmark,
   useArchiveMetadata,
   useArchivePages,
+  useArchiveUpdates,
   useBookmarksForArchive,
   useBookmarksForTankoubon,
   useCategories,
@@ -78,10 +79,11 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
+import { postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
 import { isBookExtension } from "@/lib/utils/bookFormats";
-import { fileInfoText } from "@/lib/utils/fileInfoText";
+import { fileInfoText, pageFileName } from "@/lib/utils/fileInfoText";
 import {
   getImageCapabilityHeader,
   IMAGE_FORMAT_SUPPORT_HEADER,
@@ -122,6 +124,7 @@ import { MarkerLayer } from "./MarkerLayer";
 import { ReaderMagnifier } from "./ReaderMagnifier";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { TankoubonSplitModal } from "./TankoubonSplitModal";
+import { TitleLockIcon } from "./TitleLockIcon";
 import { UnreadableArchivePage } from "./UnreadableArchivePage";
 
 // Loaded only when someone shares, keeping the share dialog out of the reader chunk.
@@ -482,6 +485,12 @@ export function Reader() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
+  // Opening a tank checks its volumes' sites, so the overview (and the library card) can say which
+  // ones have a newer revision. Cached for an hour, and shared with `TankMemberUpdates`.
+  useArchiveUpdates(
+    isTank ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? []) : [],
+    isTank && loggedIn,
+  );
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
@@ -1384,6 +1393,7 @@ export function Reader() {
   /** Sizing for that placeholder, in the fit mode currently selected. */
   // Paged mode only: infinite scroll never loads the paged image, so the row would stay up for
   // good, spanning the margins and swallowing their clicks.
+  const placeholderWidth = `calc(${fitHeightPx !== null ? `${fitHeightPx}px` : "90vh"} * ${placeholderDims.width / placeholderDims.height})`;
   const placeholderStyle: React.CSSProperties | null =
     readerSettings.infiniteScroll || mainReady[spread.left]
     ? null
@@ -1391,7 +1401,8 @@ export function Reader() {
         ? {
             height: fitHeightPx !== null ? `${fitHeightPx}px` : "90vh",
             aspectRatio: `${placeholderDims.width} / ${placeholderDims.height}`,
-            width: "fit-content",
+            // The width spelled out: `fit-content` of an empty box is 0.
+            width: placeholderWidth,
             maxWidth: "100%",
             margin: "0 auto",
           }
@@ -1763,6 +1774,39 @@ export function Reader() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archiveId, currentPage, totalPages, pageOverride === null]);
+
+  // 035: reading statistics, reported apart from progress — every reader counts, guests included
+  // (the server drops a guest's events unless the setting is on), and it never moves progress.
+  const readTracker = useMemo(
+    () =>
+      sessionPending
+        ? null
+        : new ReadTracker(
+            postReadEvents(loggedIn ? undefined : visitorId()),
+            undefined,
+            document.visibilityState === "visible",
+          ),
+    [loggedIn, sessionPending],
+  );
+  useEffect(() => {
+    if (!readTracker) return;
+    const onVisibility = () => readTracker.setVisible(document.visibilityState === "visible");
+    const onPageHide = () => readTracker.flush(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      readTracker.flush(true);
+    };
+  }, [readTracker]);
+  useEffect(() => {
+    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null) return;
+    // A tankoubon's page belongs to one of its members, which is what gets counted.
+    const target = isTank ? tankReading.getArchiveForPage(currentPage) : { arcId: archiveId, localPage: currentPage };
+    if (target) readTracker.show(target.arcId, target.localPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readTracker, archiveId, isTank, currentPage, totalPages, pageOverride === null]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;
@@ -3671,8 +3715,11 @@ export function Reader() {
     // overflowed by a few pixels.
     if (!isMobileToolbarViewport) {
       outerStyle.width = "fit-content";
-      // Headless has no toolbar to make room for.
+      // Headless has no toolbar to make room for, but until the page decodes nothing in the frame
+      // has a width (the placeholder row is absolutely positioned), so it is held at the incoming
+      // page's width; otherwise it collapsed to a sliver while the image loaded.
       if (!headless) outerStyle.minWidth = "min(800px, 100%)";
+      else if (placeholderStyle) outerStyle.minWidth = `min(${placeholderWidth}, 100%)`;
     }
   } else if (readerSettings.fitMode === FIT_MODE.FIT_WIDTH) {
     imageStyle.width = "100%";
@@ -4569,12 +4616,7 @@ export function Reader() {
     : (lastFileInfoRef.current ?? currentFileInfo);
   const leftResizeInfo =
     spread.right === null ? resizedPageInfo[spread.left] : undefined;
-  const pageEntryName = pages.data
-    ? (new URL(
-        pages.data.pages[spread.left - 1].url,
-        window.location.origin,
-      ).searchParams.get("path") ?? "")
-    : "";
+  const pageEntryName = pageFileName(pages.data?.pages[spread.left - 1]?.url, window.location.origin);
   // The served byte count comes from either the Resource Timing entry for the loaded image (exact,
   // but absent when the image came straight from the HTTP cache: a cached response reports
   // `encodedBodySize: 0`) or the server's own `x-lrr-served-size` on the HEAD. Falling back to the
@@ -4655,9 +4697,7 @@ export function Reader() {
    * served format and saved percentage, as the green/red pair. */
   function pageInfoBody(page: number): React.ReactNode {
     const entry = pages.data?.pages[page - 1];
-    const name = entry
-      ? (new URL(entry.url, window.location.origin).searchParams.get("path") ?? "")
-      : "";
+    const name = pageFileName(entry?.url, window.location.origin);
     const resize = resizedPageInfo[page];
     const dims =
       pageDimensions[page] ??
@@ -4738,6 +4778,7 @@ export function Reader() {
   const archiveHeading = (
     <>
       {metadata.data.title}
+      {metadata.data.title_locked && <TitleLockIcon />}
       {primaryArtist && (
         <>
           {" by "}

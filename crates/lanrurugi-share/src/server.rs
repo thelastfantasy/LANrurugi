@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use crate::blobs::encode_range;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -94,10 +94,7 @@ impl ProtocolHandler for ShareProtocol {
 }
 
 fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    lanrurugi_core::clock::now_secs() as u64
 }
 
 fn refusal(reason: ClaimRefusal) -> RefusalReason {

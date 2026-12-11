@@ -31,6 +31,9 @@ p, token_guest, /api/*, GET, allow
 # Listed in `lanrurugi-api-docgen`'s `GUEST_TOKEN_READ_ONLY_POSTS` too, which is what keeps the
 # "a guest token never mutates" gate honest instead of just silent.
 p, token_guest, /api/archives/lookup, POST, allow
+# 035: a reader's own reading statistics. It counts and never changes the archive or its progress,
+# so a read-only token's reader may report too (listed in `GUEST_TOKEN_READ_ONLY_POSTS` as well).
+p, token_guest, /api/archives/:id/read-events, POST, allow
 
 # 007-guest-restricted-access: an unauthenticated caller `require_api_key` has determined is
 # eligible for scoped guest access (site-wide `guestmode` switch on, at least one
@@ -98,6 +101,8 @@ p, guest_visitor, /api/archives/:id/thumbnails, GET, allow
 p, guest_visitor, /api/archives/:id/stamps, GET, allow
 p, guest_visitor, /api/archives/:id/stamps/:index, GET, allow
 p, guest_visitor, /api/archives/:id/bookmarks, GET, allow
+# 035: counted only while `guest_read_stats` is on; the handler drops the event otherwise.
+p, guest_visitor, /api/archives/:id/read-events, POST, allow
 p, guest_visitor, /api/reader/recommendations/:id, GET, allow
 
 # `MatchedPath` (read by `require_api_key`, which is `.layer()`-ed on the router *before* it's
@@ -124,6 +129,9 @@ p, token_guest, /api/resources, *, deny
 # Automatic updates queue downloads on their own and list the library's sources: admins only.
 p, token_guest, /api/auto-updates, *, deny
 p, token_guest, /api/archives/:id/revisions, *, deny
+p, token_guest, /api/archives/:id/revision-diff, *, deny
+p, token_guest, /api/archives/version-chains, *, deny
+p, token_guest, /api/archives/version-chains/stop, *, deny
 p, token_guest, /api/archives/:id/auto-update, *, deny
 p, guest_visitor, /api/auto-updates, *, deny
 p, guest_visitor, /api/archives/:id/auto-update, *, deny
@@ -324,3 +332,13 @@ p, token_guest, /api/share/r/open, POST, deny
 # different, whitelisted route, see the whitelist block's own note) are simply absent from the
 # whitelist, which is exactly what makes them unreachable by construction rather than by
 # remembering to list them here too.
+# 035: origins and reading statistics are the administrator's: who read what, and where a work came
+# from (links, subscription names, file names). Guests never see them.
+p, token_guest, /api/archives/:id/origin, *, deny
+p, token_guest, /api/tankoubons/:id/origins, *, deny
+p, token_guest, /api/archives/:id/stats, *, deny
+p, token_guest, /api/tankoubons/:id/stats, *, deny
+p, token_guest, /api/archives/:id/related, *, deny
+p, token_guest, /api/stats/archives, *, deny
+p, token_guest, /api/stats/export, *, deny
+p, token_guest, /api/stats/guests, *, deny

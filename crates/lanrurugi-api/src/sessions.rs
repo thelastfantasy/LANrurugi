@@ -31,12 +31,7 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is after the Unix epoch")
-        .as_secs() as i64
-}
+use lanrurugi_core::clock::now_secs;
 
 /// Access-token-based identification of the family making this request. The access token is
 /// stateless and carries `fid`; using `family_id_ignoring_expiry` means an expired-but-signed

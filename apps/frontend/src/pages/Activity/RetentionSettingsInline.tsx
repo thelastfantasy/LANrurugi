@@ -28,7 +28,13 @@ export function RetentionSettingsMenu() {
   const { t } = useTranslation()
   const retention = useActivityRetention()
   const updateRetention = useUpdateActivityRetention()
-  const selected = closestOption(retention.data?.retention_secs ?? null)
+  // An untouched install stores nothing, which `closestOption(null)` would show as "forever" —
+  // while the sweep actually applies the 30-day default. Show the option that matches reality
+  // until an admin saves a choice of their own.
+  const selected =
+    retention.data && !retention.data.configured
+      ? "1m"
+      : closestOption(retention.data?.retention_secs ?? null)
 
   const [open, setOpen] = useState(false)
   const [openTowardLeft, setOpenTowardLeft] = useState(false)
@@ -101,6 +107,11 @@ export function RetentionSettingsMenu() {
                 </option>
               ))}
             </select>
+          </PopupMenuItem>
+          {/* width 0 + min-width 100%: the hint wraps inside the width the label and select give
+              the menu instead of widening it. */}
+          <PopupMenuItem disabled style={{ display: "block", whiteSpace: "normal", width: 0, minWidth: "100%", boxSizing: "border-box", opacity: 0.75 }}>
+            {t("activity.retentionArchiveHint")}
           </PopupMenuItem>
         </PopupMenu>
       )}

@@ -1840,3 +1840,36 @@ div.gt.tag-manual a,
 div.gt.tag-manual:hover {
     color: #d83b66;
 }
+
+/* Reader overview: a page the latest revision update changed (LANrurugi addition). Same accent as
+   this theme's `.msm-selected` outline. */
+.overview-page-changed {
+  outline: 3px solid #E9A53A;
+  outline-offset: 2px;
+}
+
+/* 035: the reading-statistics page bars, in this theme's selection accent. */
+.read-stats-bar {
+  background: #E9A53A;
+  opacity: 0.22;
+}
+
+/* Duplicate-review cover placeholder, shown until the real thumbnail's bytes arrive. Theme-aware
+   by design: the shared `ImagePlaceholder` component renders this box wherever a cover, thumbnail
+   or page is still loading, and the sweeping highlight is the theme's own light/dark direction.
+   Appended (not edited into legacy rules) — legacy has no such state. */
+.image-placeholder {
+    background-color: #EFEAEA;
+}
+
+.image-placeholder-sheen {
+    background-image: linear-gradient(100deg, transparent 25%, rgba(0, 0, 0, 0.05) 50%, transparent 75%);
+}
+
+/* LANrurugi: an archive title locked against automatic sources (Edit page). A calm green reads
+   as "protected" rather than as a warning. */
+.stdinput.title-locked {
+  outline: 2px solid #3f9a72;
+  outline-offset: 1px;
+  border-radius: 4px;
+}

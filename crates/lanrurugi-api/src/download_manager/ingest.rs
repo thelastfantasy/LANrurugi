@@ -62,6 +62,39 @@ pub enum IngestDownloadError {
     RestoreInProgress(String),
 }
 
+/// Names a staged download after what its bytes are, when the server left it with no extension
+/// this build can dispatch on. The bytes are trusted, not `Content-Type`: a site can label an
+/// HTML error page `application/zip`.
+fn repair_supported_extension(
+    path: &mut std::path::PathBuf,
+    filename: &mut String,
+) -> Result<(), IngestDownloadError> {
+    use std::io::Read;
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if lanrurugi_scanner::archive_format::is_supported_extension(&extension) {
+        return Ok(());
+    }
+    let mut head = [0u8; 4096];
+    let read = std::fs::File::open(&*path)
+        .map_err(IngestDownloadError::Io)?
+        .read(&mut head)
+        .map_err(IngestDownloadError::Io)?;
+    let Some(sniffed) = lanrurugi_scanner::archive_format::sniff_extension(&head[..read]) else {
+        return Ok(());
+    };
+    let renamed = format!("{}.{sniffed}", filename.trim_end_matches('.'));
+    let target = path.with_file_name(&renamed);
+    std::fs::rename(&*path, &target).map_err(IngestDownloadError::Io)?;
+    tracing::info!(from = %filename, to = %renamed, "named a download after its own bytes");
+    *path = target;
+    *filename = renamed;
+    Ok(())
+}
+
 /// Refuses a staged download that cannot be opened as an archive or has no pages. A library scan
 /// still catalogues such a file (with 0 pages) because it is already on disk; a download is not
 /// the user's file yet, and keeping it would only add a broken record (#300). A momentary I/O
@@ -421,8 +454,19 @@ async fn ingest_downloaded_file_as(
     queue_item_id: Option<&str>,
     publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let ingested =
-        ingest_staged_download(state, downloaded, overwrite, source_url, publication).await?;
+    let staged = ingest_staged_download(state, downloaded, overwrite, source_url, publication);
+    // A row named here is this archive's origin even without a download clock around the call.
+    let row = match queue_item_id {
+        Some(item_id) => state.download_queue.get(item_id).await.ok().flatten(),
+        None => None,
+    };
+    let ingested = match row {
+        Some(item) => {
+            let origin = crate::origin::from_queue_item(state, &item, 0).await;
+            crate::origin::scoped(origin, staged).await?
+        }
+        None => staged.await?,
+    };
     if let Some(item_id) = queue_item_id {
         let archive_id = lanrurugi_core::ids::ArchiveId(ingested.archive_id.clone());
         crate::redownload_restore::apply(state, item_id, &archive_id).await;
@@ -473,10 +517,20 @@ async fn ingest_staged_download(
     source_url: Option<&str>,
     publication: Publication,
 ) -> Result<IngestedDownload, IngestDownloadError> {
-    let staged = downloaded.path.clone();
-    lanrurugi_core::concurrency::run_blocking(move || check_is_archive(&staged))
-        .await
-        .map_err(|e| IngestDownloadError::Io(std::io::Error::other(e.to_string())))??;
+    // A site that sends no usable filename leaves the bytes without the extension the scanner
+    // dispatches on; the bytes themselves still say what they are.
+    let (staged, filename) = lanrurugi_core::concurrency::run_blocking({
+        let path = downloaded.path.clone();
+        let name = downloaded.filename.clone();
+        move || -> Result<(std::path::PathBuf, String), IngestDownloadError> {
+            let (mut path, mut name) = (path, name);
+            repair_supported_extension(&mut path, &mut name)?;
+            check_is_archive(&path)?;
+            Ok((path, name))
+        }
+    })
+    .await
+    .map_err(|e| IngestDownloadError::Io(std::io::Error::other(e.to_string())))??;
     let duplicate_policy = if overwrite {
         DuplicatePolicy::Overwrite
     } else {
@@ -486,8 +540,8 @@ async fn ingest_staged_download(
     // this staging path so the queue row's retry can re-ingest them instead of downloading again.
     catalogue_staged_file(
         state,
-        &downloaded.path,
-        &downloaded.filename,
+        &staged,
+        &filename,
         downloaded.blake3.as_deref(),
         source_url,
         duplicate_policy,
@@ -530,9 +584,8 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
         return;
     }
     let updated = state
-        .repos
-        .archives
-        .update_then(
+        .lifecycle
+        .update_archive(
             &lanrurugi_core::ids::ArchiveId(archive_id.to_string()),
             |archive| {
                 if let Some(tags) = &tags {
@@ -548,11 +601,10 @@ async fn apply_preview_metadata(state: &AppState, archive_id: &str, preview: &se
                         .collect();
                     archive.tags.set_from(&merged.join(","));
                 }
-                if let Some(title) = &title {
+                if let Some(title) = title.as_ref().filter(|_| !archive.title_locked) {
                     archive.title = title.clone();
                 }
             },
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
         )
         .await;
     if let Err(e) = updated {
@@ -685,9 +737,8 @@ pub(crate) async fn catalogue_staged_file(
             return Err(e);
         }
         state
-            .repos
-            .archives
-            .update(&existing.id, |a| {
+            .lifecycle
+            .update_archive(&existing.id, |a| {
                 a.file = dest.to_string_lossy().to_string();
                 if a.blake3.is_none() {
                     a.blake3 = fingerprint.clone();
@@ -724,6 +775,7 @@ pub(crate) async fn catalogue_staged_file(
     // `intended_filename: None` — the on-disk name is the id now, so the legacy "reject a second
     // archive with the same filename" rule has nothing to compare. Titles still come from the real
     // name via `title_filename`.
+    let origin = crate::origin::for_catalogue(state).await;
     let options = IngestOptions {
         duplicate_policy,
         intended_filename: None,
@@ -734,12 +786,11 @@ pub(crate) async fn catalogue_staged_file(
         // re-entrancy.
         locked: true,
         blake3: fingerprint.as_deref(),
+        origin: origin.as_ref(),
     };
     let outcome = match ingest_file_with_policy(
-        &state.repos.archives,
+        &state.lifecycle,
         &state.redis.config,
-        &state.redis.search,
-        &state.equivalence,
         &state.library.thumb_dir,
         &dest,
         options,
@@ -828,34 +879,29 @@ pub(crate) async fn catalogue_staged_file(
         // Re-indexed from the old tags, under the lock: without the diff, the appended `source:`
         // would never get its `INDEX_source:…` set and `source:` search would not find it.
         let updated = state
-            .repos
-            .archives
-            .update_then(
-                &archive_id,
-                |archive| {
-                    archive.file = dest.to_string_lossy().to_string();
-                    // `None` for a local upload (its callers pass the queue item's own filename-as-`url`
-                    // through nothing — see `upload.rs`/`download_queue.rs::resolve_conflict`) — there's no
-                    // real external source for a file the user picked off their own disk, so stamping one
-                    // would be fabricated data, not metadata. Legacy's own `Utils::Minion::download_url` task
-                    // (verified against source) computes `$og_url = trim_url($url)` from the URL the *user
-                    // originally gave* (the gallery page, never whatever internal download link a plugin
-                    // transformed it into) and passes `"source:$og_url"` into `handle_incoming_file` *before*
-                    // cataloguing — this is host-side download-task code, not something a metadata plugin adds
-                    // itself, and has no equivalent at all for an upload. Appended here (not a blind overwrite)
-                    // since a plugin's own `execDownload` could in principle have already supplied tags via
-                    // some other path; deduped the same way `set_tags(..., append=1)` does.
-                    if let Some(source_url) = source_url {
-                        // The URL this download actually came from is the one known to work.
-                        archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                        let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
-                        if !archive.tags.contains(&source_tag) {
-                            archive.tags.merge_from(&source_tag);
-                        }
+            .lifecycle
+            .update_archive(&archive_id, |archive| {
+                archive.file = dest.to_string_lossy().to_string();
+                // `None` for a local upload (its callers pass the queue item's own filename-as-`url`
+                // through nothing — see `upload.rs`/`download_queue.rs::resolve_conflict`) — there's no
+                // real external source for a file the user picked off their own disk, so stamping one
+                // would be fabricated data, not metadata. Legacy's own `Utils::Minion::download_url` task
+                // (verified against source) computes `$og_url = trim_url($url)` from the URL the *user
+                // originally gave* (the gallery page, never whatever internal download link a plugin
+                // transformed it into) and passes `"source:$og_url"` into `handle_incoming_file` *before*
+                // cataloguing — this is host-side download-task code, not something a metadata plugin adds
+                // itself, and has no equivalent at all for an upload. Appended here (not a blind overwrite)
+                // since a plugin's own `execDownload` could in principle have already supplied tags via
+                // some other path; deduped the same way `set_tags(..., append=1)` does.
+                if let Some(source_url) = source_url {
+                    // The URL this download actually came from is the one known to work.
+                    archive.primary_source = Some(crate::plugins::trim_url(source_url));
+                    let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
+                    if !archive.tags.contains(&source_tag) {
+                        archive.tags.merge_from(&source_tag);
                     }
-                },
-                |old, new| crate::archives::reindex_title_and_tags(state, old, new),
-            )
+                }
+            })
             .await;
         match updated {
             Ok(Some(archive)) => {
@@ -1915,19 +1961,14 @@ async fn stamp_source_tag(state: &AppState, archive_id: &str, source_url: Option
     };
     let source_tag = format!("source:{}", crate::plugins::trim_url(source_url));
     let updated = state
-        .repos
-        .archives
-        .update_then(
-            &ArchiveId(archive_id.to_string()),
-            |archive| {
-                archive.primary_source = Some(crate::plugins::trim_url(source_url));
-                if archive.tags.contains(&source_tag) {
-                    return;
-                }
-                archive.tags.merge_from(&source_tag);
-            },
-            |old, new| crate::archives::reindex_title_and_tags(state, old, new),
-        )
+        .lifecycle
+        .update_archive(&ArchiveId(archive_id.to_string()), |archive| {
+            archive.primary_source = Some(crate::plugins::trim_url(source_url));
+            if archive.tags.contains(&source_tag) {
+                return;
+            }
+            archive.tags.merge_from(&source_tag);
+        })
         .await;
     match updated {
         Ok(Some(archive)) => crate::download_sources::sync_sidecar_primary(state, &archive).await,
@@ -1964,5 +2005,33 @@ mod sweep_tests {
         assert!(!stale.exists());
         assert!(fresh.exists());
         assert!(keep.exists());
+    }
+    #[test]
+    fn a_download_without_an_extension_is_named_after_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("some name");
+        std::fs::write(&original, b"PK\x03\x04rest").unwrap();
+        let mut path = original.clone();
+        let mut name = "some name".to_string();
+
+        repair_supported_extension(&mut path, &mut name).unwrap();
+
+        assert_eq!(name, "some name.zip");
+        assert!(path.exists(), "the renamed file is where the caller looks");
+        assert!(!original.exists(), "the old name is gone, not copied");
+    }
+
+    #[test]
+    fn a_download_with_a_supported_extension_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("archive.cbz");
+        std::fs::write(&original, b"PK\x03\x04rest").unwrap();
+        let mut path = original.clone();
+        let mut name = "archive.cbz".to_string();
+
+        repair_supported_extension(&mut path, &mut name).unwrap();
+
+        assert_eq!(path, original);
+        assert_eq!(name, "archive.cbz");
     }
 }

@@ -44,9 +44,12 @@ fn archive(id: &str, file: &std::path::Path) -> Archive {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        title_locked: false,
         blake3: None,
         primary_source: None,
         progress_pages: None,
+        furthest_page: 0,
+        origin: None,
     }
 }
 
