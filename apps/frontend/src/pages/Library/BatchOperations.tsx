@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { IconType } from "react-icons"
-import { FaChartColumn, FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTags } from "react-icons/fa6"
+import { FaChartColumn, FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTableColumns, FaTags } from "react-icons/fa6"
 
 import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
 import {
@@ -31,13 +31,15 @@ import { postDataChange } from "@/lib/crossTabData"
 import { routes } from "@/lib/routes"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
+import { SelectionCompare } from "@/pages/DuplicateCompare/SelectionCompare"
+import { MEMBER_COLORS } from "@/pages/DuplicateCompare/sideColors"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "stats"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "stats" | "compare"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -348,6 +350,16 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const [pluginNamespace, setPluginNamespace] = useState("")
   const [scrapeMode, setScrapeMode] = useState<"auto" | "plugin">("auto")
   const [pluginInterval, setPluginInterval] = useState(0)
+  const [comparing, setComparing] = useState(false)
+  // Archives only (a Tankoubon has no pages of its own to line up), and no more than the view has
+  // colors and digit keys for.
+  const compareBlocked = actions.ids.some(isTankoubonId)
+    ? t("batch.compareNoTankoubon")
+    : actions.ids.length < 2
+      ? t("batch.compareNeedsTwo")
+      : actions.ids.length > MEMBER_COLORS.length
+        ? t("batch.compareTooMany", { n: MEMBER_COLORS.length })
+        : null
 
   const ready =
     archiveCount > 0 &&
@@ -387,6 +399,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     { value: "addcat", label: opLabel(FaFolderPlus, t("batch.addToCategory")) },
     { value: "chains", label: opLabel(FaLink, t("batch.checkVersionChains")) },
     { value: "stats", label: opLabel(FaChartColumn, t("readStats.action")) },
+    { value: "compare", label: opLabel(FaTableColumns, t("batch.compare")) },
   ]
 
   return (
@@ -478,6 +491,19 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
       {/* Statistics only read, so they show straight away with no task to start. */}
       {operation === "stats" ? (
         <BatchStats ids={actions.ids} />
+      ) : operation === "compare" ? (
+        <>
+          <p className="batch-ops-hint">{compareBlocked ?? t("batch.compareHelp")}</p>
+          <button
+            type="button"
+            className="stdbtn batch-ops-start"
+            disabled={compareBlocked !== null}
+            onClick={() => setComparing(true)}
+          >
+            {t("batch.startCompare")}
+          </button>
+          {comparing && <SelectionCompare ids={actions.ids} onClose={() => setComparing(false)} />}
+        </>
       ) : (
         <button type="button" className="stdbtn batch-ops-start" disabled={busy || !ready} onClick={() => void run()}>
           {busy && <i className="fa fa-cog fa-spin" aria-hidden="true" />}
