@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom"
+
 import { useArchivesMetadata } from "@/api/hooks"
 import type { DuplicateGroupView } from "@/api/types"
 
@@ -28,5 +30,7 @@ export function SelectionCompare({ ids, onClose }: { ids: string[]; onClose: () 
       }
     }),
   }
-  return <SmartCompareModal group={group} pair={[ids[0], ids[1]]} onClose={onClose} />
+  // Into <body>: opened from the selection drawer, whose transform would otherwise make the
+  // drawer, not the viewport, the box its fixed full-screen layout fills.
+  return createPortal(<SmartCompareModal group={group} pair={[ids[0], ids[1]]} onClose={onClose} />, document.body)
 }

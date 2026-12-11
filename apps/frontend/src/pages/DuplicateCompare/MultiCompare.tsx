@@ -351,6 +351,7 @@ export function MultiCompare({
                 }
               })}
               shown={held ?? 0}
+              holding={held !== null}
               lens={lens?.row === row ? lens : null}
               narrow={narrow}
               onLens={(fx, fy) => setLens(fx === null || fy === null ? null : { row, fx, fy })}
@@ -524,12 +525,15 @@ interface Layer {
 function StackedCell({
   layers,
   shown,
+  holding,
   lens,
   narrow,
   onLens,
 }: {
   layers: Layer[]
   shown: number
+  /** A member's button or digit key is held — A's included: the frame shows whichever is up. */
+  holding: boolean
   lens: { fx: number; fy: number } | null
   narrow: boolean
   onLens: (fx: number | null, fy: number | null) => void
@@ -604,7 +608,7 @@ function StackedCell({
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: FONT_SIZE_XS, alignSelf: "stretch" }}>
-        <LetterBadge letter={layer.letter} color={layer.color} size={18} active={shown > 0} />
+        <LetterBadge letter={layer.letter} color={layer.color} size={18} active={holding} />
         {layer.page !== undefined
           ? t("duplicates.pageN", { page: layer.page + 1 })
           : layer.pending
@@ -626,7 +630,7 @@ function StackedCell({
           cursor: "zoom-in",
           WebkitTouchCallout: "none",
           userSelect: "none",
-          outline: shown > 0 ? `2px solid ${layer.color}` : undefined,
+          outline: holding ? `2px solid ${layer.color}` : undefined,
           outlineOffset: 2,
           borderRadius: 4,
         }}
