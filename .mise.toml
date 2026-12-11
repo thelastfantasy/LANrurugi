@@ -90,8 +90,14 @@ run = """
 #!/usr/bin/env bash
 set -euo pipefail
 args=()
-for c in "$@"; do args+=(-p "$c"); done
-scripts/cargo-container-run.sh cargo test --no-fail-fast --lib --bins --tests "${args[@]}"
+lib=()
+for c in "$@"; do
+  args+=(-p "$c")
+  # `--lib` errors on a binary-only crate (lanrurugi-book-worker), so it is asked for only when some
+  # named crate has one.
+  [ -f "crates/$c/src/lib.rs" ] && lib=(--lib)
+done
+scripts/cargo-container-run.sh cargo test --no-fail-fast "${lib[@]}" --bins --tests "${args[@]}"
 """
 
 [tasks.bench-library]
