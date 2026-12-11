@@ -61,12 +61,6 @@ updates:
       - dependency-name: iroh-relay
       - dependency-name: netwatch
       - dependency-name: n0-dns-resolver
-      # pdfium-render 0.9.7 kills the book worker on every PDF (the release smoke test's
-      # "failed to fill whole buffer", x86_64 and aarch64 alike), while 0.9.6 against the same PDFium
-      # is fine. Skipped until a later release is checked against `scripts/smoke-native.sh`.
-      - dependency-name: pdfium-render
-        versions:
-          - "0.9.7"
 
   # Whole pnpm workspace — one entry, not one per package.
   #
