@@ -373,6 +373,11 @@ cp apps/docs-site/public/_headers "$out/_headers"
 echo "wrote $out (SDK $latest at the root) and $out/versions.json: $(cat "$out/versions.json")"
 """
 
+[tasks.release-precheck]
+description = "Before a release (docs/dev/release.md step 1): environment variables the docs name but no code reads, the homepage's compose text against the docs install page, an SDK change without an SDK_VERSION bump, and every API operation added since the published reference with what each identity may do under route_policy.csv"
+depends = ["docs-api"]
+run = "python3 scripts/release/precheck.py"
+
 [tasks.docs-check-indexing]
 description = "Search-engine indexing gate over the built docs, Swagger UI, SDK and homepage directories (self canonicals, sitemaps, no redirecting or broken links, old versions out of the index). Run after docs-build + assemble-versions, docs-swagger, docs-sdk and `node homepage/build.mjs`; CI runs it before publishing."
 run = "node apps/docs-site/scripts/check-indexing.mjs"

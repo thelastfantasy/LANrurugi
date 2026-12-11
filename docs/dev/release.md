@@ -20,6 +20,26 @@
 gh run list --branch dev --limit 3
 ```
 
+然后核对线上文档会说的内容。文档站、API 参考、SDK 参考和首页只在推送到 `main` 时重新构建发布，平时改了代码、
+没跟着改文档，要到发版后才会在线上露出来：
+
+```sh
+mise run release-precheck      # 先重新生成 API 参考（docs-api），再运行 scripts/release/precheck.py
+```
+
+它检查四件事，前三件有问题时以失败退出：
+
+1. **环境变量**：文档站、首页、README、`compose*.yaml`、`.env.example` 里写到、但代码已经不再读取的变量
+   （改名或删除后没跟着改的）。
+2. **首页的 compose 文本**（`homepage/src/copy.mjs` 中英日三份）与文档站安装页（`guide/install.mdx` 的 beta 段）
+   的挂载路径和环境变量是否一致。两处是分开手写的，改了一处另一处不会跟着变。
+3. **SDK 版本**：`plugin-sdk.ts` 自上一个 tag 以来改过，`SDK_VERSION` 却没升。
+4. **新增接口的权限**：相对线上 `api.lrrg.dev/openapi.json` 新增的每个接口，列出会话、管理员令牌、访客令牌、
+   访客浏览、未登录各自能不能用（按 `route_policy.csv` 实际匹配）。这一项要人逐行判断：访客令牌默认能 GET
+   一切，新的 GET 接口要不要禁；访客浏览只放行名单里的，新接口要不要放行。
+
+发现的问题按普通改动开 PR 修进 `dev`，再进入第 3 步。
+
 ### 2. 处理 Dependabot
 
 **每一步开始前都执行这一节**（第 3 步之前、第 4 步之前、第 5 步之前各一次）：
@@ -87,7 +107,7 @@ git push origin v1.2.3
 - GitHub Release：`SHA256SUMS`、`docs-<版本号>.zip`、各平台的 `lanrurugi-<版本号>-*.tar.gz` 都在（`release.yml` 最后一步也会核对；FreeBSD 自 1.0.0-beta.9 起暂停，恢复方法见 `release.yml` 里注释掉的 `freebsd` 任务）；
 - 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`。Docker Hub 的仓库名取自仓库变量 `DOCKERHUB_IMAGE`（当前是 `jade913/lanrurugi`），不要按 GitHub 的组织名去猜；
 - **第一个正式版（1.0）**：`latest` 这时才第一次出现。在 `latest` 能拉取之后，把文档里暂时写成 `:beta` 的示例改回 `:latest`：三份 README 的「快速开始」（并删掉旁边的注释）、文档站中英文 `guide/install.mdx`（取消 stable 那段的注释，放回 beta 前面作为默认页）、`guide/reverse-proxy.md`，以及首页（`homepage/src/index.html` 取消 stable 标签页的注释并设为默认，`homepage/src/copy.mjs` 三种语言 compose 里的 `:beta`）；
-- 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号。
+- 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号；SDK 站（`sdk.lrrg.dev`）右上角的版本是代码里的 `SDK_VERSION`；首页（`lrrg.dev`）的 compose 文本是第 1 步核对过的那份。
 
 ## 出问题时
 
