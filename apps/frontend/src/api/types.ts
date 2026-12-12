@@ -1236,6 +1236,49 @@ export interface VersionChainSummary {
   error: number
 }
 
+/** One archive in a missing-volume report (`/archives/missing-volumes`). `unclassified`: the model
+ *  left it out, so the server put it with the non-series works. */
+export interface MissingVolumeArchive {
+  id: string
+  title: string
+  unclassified?: boolean
+}
+
+export interface MissingVolumeRange {
+  from: number
+  to: number
+  /** `gap`: between owned volumes (or before the first); `tail`: after the highest owned one. */
+  kind: "gap" | "tail"
+  /** A tail is certain only when the hint, a page or the titles say how far the series goes. */
+  certain: boolean
+}
+
+export interface MissingVolumeSeries {
+  name: string
+  volumes: { volume: number; label?: string; archives: MissingVolumeArchive[] }[]
+  extras: MissingVolumeArchive[]
+  missing: MissingVolumeRange[]
+  latest: { volume: number; source: "hint" | "page" | "title" | "guess"; url?: string } | null
+  confidence: "high" | "medium" | "low"
+  reason: string
+}
+
+export interface MissingVolumePage {
+  url: string
+  status: "ok" | "truncated" | "failed" | "refused"
+  detail?: string
+  chars: number
+}
+
+/** The missing-volume analysis's result, carried on its job (`GET /jobs/{id}`). */
+export interface MissingVolumeReport {
+  series: MissingVolumeSeries[]
+  standalone: MissingVolumeArchive[]
+  pages: MissingVolumePage[]
+  skipped: string[]
+  total: number
+}
+
 /** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */
 export interface RevisionDiff {
   from: string

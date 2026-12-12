@@ -3,7 +3,17 @@ import type { TFunction } from "i18next"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { IconType } from "react-icons"
-import { FaChartColumn, FaEraser, FaFolderPlus, FaLink, FaPuzzlePiece, FaRuler, FaTableColumns, FaTags } from "react-icons/fa6"
+import {
+  FaChartColumn,
+  FaEraser,
+  FaFolderPlus,
+  FaLayerGroup,
+  FaLink,
+  FaPuzzlePiece,
+  FaRuler,
+  FaTableColumns,
+  FaTags,
+} from "react-icons/fa6"
 
 import { ApiError, fetchJson, pollJob, sendJson, sleep } from "@/api/client"
 import {
@@ -17,12 +27,13 @@ import {
 } from "@/api/hooks"
 import type {
   ArchiveMetadata,
+  MissingVolumeReport,
   TankoubonMetadata,
   VersionChainResult,
   VersionChainSummary,
 } from "@/api/types"
 import { BatchStats } from "@/components/ArchiveStats/BatchStats"
-import { CheckboxField, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
+import { CheckboxField, Input, NumberInput, RadioGroup, RadioItem, Select } from "@/components/common-ui/Form"
 import { Link } from "@/components/common-ui/Link"
 import { TagInput } from "@/components/Form"
 import { invalidateLibraryData } from "@/CrossTabSync"
@@ -33,13 +44,14 @@ import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
 import { SelectionCompare } from "@/pages/DuplicateCompare/SelectionCompare"
 import { MEMBER_COLORS } from "@/pages/DuplicateCompare/sideColors"
+import { MissingVolumeResults } from "@/pages/Library/MissingVolumeResults"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
-type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "stats" | "compare"
+type Operation = "plugin" | "clearnew" | "tagrules" | "addtags" | "addcat" | "chains" | "missing" | "stats" | "compare"
 
 /** Legacy's own progress line uses a DOM-id template, not `{{}}` interpolation — substituted the
  * same way rather than adding a second, differently-shaped key across all 14 locales. */
@@ -76,7 +88,7 @@ export function useBatchActions(
   /** Ids the server really deleted, so the selection can drop them. */
   onRemoved: (ids: string[]) => void,
 ) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const plugins = usePlugins("metadata")
   const settings = useSettings()
   const queryClient = useQueryClient()
@@ -86,6 +98,7 @@ export function useBatchActions(
 
   const archiveIds = ids.filter((id) => !isTankoubonId(id))
   const [chains, setChains] = useState<VersionChainSummary | null>(null)
+  const [missing, setMissing] = useState<MissingVolumeReport | null>(null)
 
   function finish(changed: string[]) {
     invalidateLibraryData(queryClient)
@@ -318,12 +331,59 @@ export function useBatchActions(
     }
   }
 
+  /** A server-side job too: the model reads titles in chunks, and a long request would be cut by a
+   *  reverse proxy. Tankoubons go along as they are; the server expands them to their members. */
+  async function analyzeMissingVolumes(hint: string) {
+    setBusy(true)
+    setMissing(null)
+    setStatus(t("batch.missingRunning"))
+    try {
+      const { job } = await sendJson<{ job: string }>("POST", "/archives/missing-volumes", {
+        ids,
+        hint,
+        lang: i18n.language,
+      })
+      let record = await pollJob(job)
+      while (record.state === "inactive" || record.state === "active") {
+        setStatus(`${t("batch.missingRunning")} ${Math.round((record.progress ?? 0) * 100)}%`)
+        await sleep(1000)
+        record = await pollJob(job)
+      }
+      if (record.state === "failed" || !record.notes) {
+        if (record.error === "stopped") {
+          setStatus(t("batch.missingStopped"))
+          return
+        }
+        throw new Error(record.error ?? "failed")
+      }
+      const report = record.notes as MissingVolumeReport
+      setMissing(report)
+      setStatus(t("batch.missingSummary", { series: report.series.length, standalone: report.standalone.length }))
+    } catch (err) {
+      setStatus(null)
+      const message = err instanceof ApiError ? err.message : String(err)
+      toast({
+        text: message.includes("llm_not_configured") ? t("batch.missingNotConfigured") : message,
+        icon: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function stopMissingVolumes() {
+    void sendJson("POST", "/archives/missing-volumes/stop").catch(() => undefined)
+  }
+
   return {
     busy,
     status,
     chains,
     setChains,
     checkVersionChains,
+    missing,
+    analyzeMissingVolumes,
+    stopMissingVolumes,
     ids,
     archiveCount: archiveIds.length,
     plugins: plugins.data,
@@ -353,6 +413,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const [scrapeMode, setScrapeMode] = useState<"auto" | "plugin">("auto")
   const [pluginInterval, setPluginInterval] = useState(0)
   const [comparing, setComparing] = useState(false)
+  const [missingHint, setMissingHint] = useState("")
   // Archives only (a Tankoubon has no pages of its own to line up), and no more than the view has
   // colors and digit keys for.
   const compareBlocked = actions.ids.some(isTankoubonId)
@@ -364,7 +425,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         : null
 
   const ready =
-    archiveCount > 0 &&
+    (operation === "missing" ? actions.ids.length > 0 : archiveCount > 0) &&
     (operation === "plugin"
       ? scrapeMode === "auto" || Boolean(pluginNamespace)
       : operation === "addtags"
@@ -379,6 +440,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "addcat") return actions.addToCategory(categoryTarget)
     if (operation === "chains") return actions.checkVersionChains()
     if (operation === "tagrules") return actions.applyTagRules()
+    if (operation === "missing") return actions.analyzeMissingVolumes(missingHint.trim())
     await actions.addTags(tagToAdd)
     setTagToAdd("")
   }
@@ -400,6 +462,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     { value: "tagrules", label: opLabel(FaRuler, t("batch.applyTagRules")) },
     { value: "addcat", label: opLabel(FaFolderPlus, t("batch.addToCategory")) },
     { value: "chains", label: opLabel(FaLink, t("batch.checkVersionChains")) },
+    { value: "missing", label: opLabel(FaLayerGroup, t("batch.missingVolumes")) },
     { value: "stats", label: opLabel(FaChartColumn, t("readStats.action")) },
     { value: "compare", label: opLabel(FaTableColumns, t("batch.compare")) },
   ]
@@ -458,6 +521,19 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
       )}
       {operation === "clearnew" && <p className="batch-ops-note">{t("batch.thisRemovesTheNewFlag")}</p>}
       {operation === "chains" && <p className="batch-ops-hint">{t("batch.checkVersionChainsHelp")}</p>}
+      {operation === "missing" && (
+        <>
+          <p className="batch-ops-hint">{t("batch.missingHelp")}</p>
+          <Input
+            rows={3}
+            value={missingHint}
+            onValueChange={setMissingHint}
+            maxLength={4000}
+            placeholder={t("batch.missingHintPlaceholder") ?? undefined}
+            className="batch-missing-hint"
+          />
+        </>
+      )}
       {operation === "addtags" && (
         <>
           <TagInput value={tagToAdd} onChange={setTagToAdd} suggestions={tagSuggestions} timezone={settings.data?.timezone} />
@@ -512,7 +588,14 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
           {t("batch.startTask")}
         </button>
       )}
+      {operation === "missing" && busy && (
+        <button type="button" className="stdbtn batch-ops-start" onClick={actions.stopMissingVolumes}>
+          <i className="fa fa-stop" aria-hidden="true" />
+          {t("batch.missingStop")}
+        </button>
+      )}
       {status && <p className="batch-ops-note">{status}</p>}
+      {operation === "missing" && actions.missing && <MissingVolumeResults report={actions.missing} />}
       {operation === "chains" && actions.chains && (
         <VersionChainResults
           summary={actions.chains}

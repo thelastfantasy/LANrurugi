@@ -4882,6 +4882,89 @@ div.gt.gt-single > span {
   justify-content: center;
   gap: 6px;
 }
+/* Missing-volume report: borders and dividers are derived from the theme's own text colour, so the
+   cards follow every theme without a colour of their own. */
+.batch-missing-hint {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+}
+.missing-volumes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+.missing-volume-card {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 4px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.missing-volume-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.missing-volume-card-name {
+  font-weight: bold;
+  word-break: break-word;
+}
+.missing-volume-confidence,
+.missing-volume-aside {
+  font-size: 12px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+.missing-volume-line {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.missing-volume-label {
+  opacity: 0.75;
+  flex: 0 0 auto;
+}
+.missing-volume-reason {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.missing-volume-url {
+  word-break: break-all;
+}
+.missing-volume-list,
+.missing-volume-pages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.missing-volume-list > li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.missing-volume-number {
+  flex: 0 0 5.5em;
+  opacity: 0.85;
+}
+.missing-volume-archives {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.missing-volume-archive {
+  word-break: break-word;
+}
+.missing-volume-pages > li {
+  font-size: 12px;
+  word-break: break-all;
+}
 /* The AI-grouping filter row: `.stdinput` and `.stdbtn` are two different legacy controls, with
    different heights (21px + 2+2px padding vs 28px) and different margins (4px 1px 0 vs 1px), so the
    clear button stood a few pixels taller than the field beside it. One height, no margins, both

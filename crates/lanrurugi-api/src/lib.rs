@@ -42,6 +42,7 @@ pub mod login;
 pub mod logs;
 pub mod memory_mode;
 pub mod misc;
+pub mod missing_volumes;
 pub mod mojibake;
 pub mod opds;
 pub mod opensearch;
@@ -152,6 +153,7 @@ pub fn router() -> Router<AppState> {
         .merge(revision_history::router())
         .merge(revision_diff::router())
         .merge(version_chains::router())
+        .merge(missing_volumes::router())
         .merge(tag_rules::router())
         .merge(stats::router())
         .merge(opds::router())
