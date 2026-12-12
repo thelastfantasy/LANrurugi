@@ -58,11 +58,19 @@ struct SearchSite {
     url: String,
 }
 
+/// The sites an account starts with, until it saves its own list (an empty one included).
+fn default_search_sites() -> Vec<SearchSite> {
+    vec![SearchSite {
+        name: "Google".to_string(),
+        url: "https://www.google.com/search?q={q}".to_string(),
+    }]
+}
+
 fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Value {
-    let search_sites: Vec<SearchSite> = fields
-        .get(SEARCH_SITES_FIELD)
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default();
+    let search_sites: Vec<SearchSite> = match fields.get(SEARCH_SITES_FIELD) {
+        Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
+        None => default_search_sites(),
+    };
     json!({
         "library_sortby": fields
             .get("library_sortby")
@@ -241,6 +249,20 @@ mod tests {
             "Web"
         );
         fields.insert(SEARCH_SITES_FIELD.to_string(), "not json".to_string());
+        assert_eq!(
+            preferences_from_fields(&fields)[SEARCH_SITES_FIELD],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn google_is_offered_until_the_account_saves_its_own_list() {
+        let mut fields = HashMap::new();
+        assert_eq!(
+            preferences_from_fields(&fields)[SEARCH_SITES_FIELD][0]["name"],
+            "Google"
+        );
+        fields.insert(SEARCH_SITES_FIELD.to_string(), "[]".to_string());
         assert_eq!(
             preferences_from_fields(&fields)[SEARCH_SITES_FIELD],
             json!([])

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import type {
   MissingVolumeArchive,
   MissingVolumeRange,
+  MissingVolumeRelated,
   MissingVolumeReport,
   MissingVolumeSeries,
   SearchSite,
@@ -12,7 +13,7 @@ import { Link } from "@/components/common-ui/Link"
 import { routes } from "@/lib/routes"
 import { volumeQuery, volumesIn } from "@/lib/utils/volumeSearch"
 
-import { SearchSitesEditor, useSearchSites, VolumeSearchMenu } from "./MissingVolumeSearch"
+import { useSearchSites, VolumeSearchMenu } from "./MissingVolumeSearch"
 
 function formatVolume(v: number): string {
   return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100)
@@ -208,6 +209,61 @@ function SeriesCard({ series, sites }: { series: MissingVolumeSeries; sites: Sea
   )
 }
 
+/** Other series of the same works that the selection has nothing of, each with a search button. */
+function RelatedCard({ related, sites }: { related: MissingVolumeRelated[]; sites: SearchSite[] }) {
+  const { t } = useTranslation()
+  return (
+    <section className="missing-volume-card">
+      <header className="missing-volume-card-head">
+        <span className="missing-volume-card-name">{t("batch.missingRelated")}</span>
+        <span className="missing-volume-confidence">{related.length}</span>
+      </header>
+      <ul className="missing-volume-list missing-volume-related">
+        {related.map((work) => (
+          <li key={work.name}>
+            <span className="missing-volume-card-name">
+              {work.name}{" "}
+              <VolumeSearchMenu
+                query={work.name}
+                sites={sites}
+                trigger={
+                  <button
+                    type="button"
+                    className="stdbtn missing-volume-chip"
+                    aria-label={t("batch.missingSearchSeries") ?? undefined}
+                    title={t("batch.missingSearchSeries") ?? undefined}
+                  >
+                    <i className="fa fa-magnifying-glass" aria-hidden="true" />
+                  </button>
+                }
+              />
+            </span>
+            <span className="missing-volume-aside">
+              {work.volumes !== null && t("batch.missingRelatedVolumes", { n: work.volumes })}
+              {work.volumes !== null && " · "}
+              {t(`batch.missingConfidence.${work.confidence}`)}
+              {work.source === "guess" && ` ${t("batch.missingGuessed")}`}
+            </span>
+            {(work.reason || work.url) && (
+              <span className="missing-volume-reason">
+                {work.reason}
+                {work.url && (
+                  <>
+                    {" "}
+                    <a href={work.url} target="_blank" rel="noopener noreferrer" className="missing-volume-url">
+                      {readableUrl(work.url)}
+                    </a>
+                  </>
+                )}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 /** The missing-volume report: a card per series, one for works outside any series, and what came
  *  of the pages named in the hint. Read-only. */
 export function MissingVolumeResults({ report }: { report: MissingVolumeReport }) {
@@ -215,10 +271,10 @@ export function MissingVolumeResults({ report }: { report: MissingVolumeReport }
   const sites = useSearchSites()
   return (
     <div className="missing-volumes">
-      <SearchSitesEditor />
       {report.series.map((series) => (
         <SeriesCard key={series.name} series={series} sites={sites} />
       ))}
+      {(report.related ?? []).length > 0 && <RelatedCard related={report.related ?? []} sites={sites} />}
       {report.standalone.length > 0 && (
         <section className="missing-volume-card">
           <header className="missing-volume-card-head">

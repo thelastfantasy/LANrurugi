@@ -24,7 +24,7 @@
                   description: Sort direction.
                 missing_volume_search_sites:
                   type: array
-                  description: External search pages the batch drawer's missing-volume analysis offers next to each missing volume; `{q}` in `url` is replaced by the search words.
+                  description: External search pages the batch drawer's missing-volume analysis offers next to each missing volume; `{q}` in `url` is replaced by the search words. An account that has never saved its own list gets Google; a saved empty list stays empty.
                   items:
                     type: object
                     properties:

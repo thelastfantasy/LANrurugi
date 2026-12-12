@@ -947,6 +947,8 @@ export interface JobStatus {
   state: "inactive" | "active" | "finished" | "failed"
   /** 0–1, best effort. */
   progress?: number
+  /** The step it is on, for a job that reports phases. */
+  phase?: string | null
   notes: unknown
   error: string | null
 }
@@ -1284,8 +1286,21 @@ export interface MissingVolumePage {
 }
 
 /** The missing-volume analysis's result, carried on its job (`GET /jobs/{id}`). */
+/** Another series of the same work that none of the selection belongs to (a sequel, side story…). */
+export interface MissingVolumeRelated {
+  name: string
+  /** Volumes it has in all, when known. */
+  volumes: number | null
+  source: "hint" | "page" | "title" | "guess" | null
+  url?: string
+  confidence: "high" | "medium" | "low"
+  reason: string
+}
+
 export interface MissingVolumeReport {
   series: MissingVolumeSeries[]
+  /** Absent in reports from before it existed. */
+  related?: MissingVolumeRelated[]
   standalone: MissingVolumeArchive[]
   pages: MissingVolumePage[]
   /** Web searches the model ran (only with search allowed). */

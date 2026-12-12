@@ -4996,7 +4996,7 @@ div.gt.gt-single > span {
 }
 .missing-volume-site-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr) auto;
   gap: 6px;
   align-items: center;
 }
@@ -5004,13 +5004,34 @@ div.gt.gt-single > span {
   width: 100%;
   max-width: none;
   margin: 0;
+  box-sizing: border-box;
+}
+.missing-volume-site-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  text-align: center;
+  vertical-align: -3px;
 }
 .missing-volume-site-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   justify-content: flex-end;
 }
-.missing-volumes .missing-volume-sites-toggle {
+/* The themes give every `.stdbtn` a 150px minimum width: three of those overflow a phone, and the
+   row's delete button is an icon. Size these to their content instead. */
+.missing-volume-sites .stdbtn {
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+}
+.missing-volume-site-row .missing-volume-site-delete {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.batch-ops-panel .missing-volume-sites-toggle {
   align-self: flex-start;
   margin: 0;
 }
@@ -6612,4 +6633,25 @@ div.gt.gt-single > span {
   min-width: 0;
   font-weight: bold;
   word-break: break-word;
+}
+.batch-missing-search {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.missing-volume-trusted-icon {
+  margin-top: 3px;
+  cursor: help;
+  opacity: 0.75;
+}
+.missing-volume-trusted ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  columns: 2;
+  column-gap: 16px;
+}
+.missing-volume-related > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
