@@ -2489,7 +2489,6 @@
   "upload.skippedUnsupported": "非対応のファイル {{count}} 件をスキップしました",
   "upload.duplicateHeading": "ライブラリに既にあります",
   "upload.duplicateSeeQueue": "{{name}}：同じファイル（または同名のファイル）が既にライブラリにあります。詳細と対処は右のキューを確認してください。",
-  "upload.leaveWhileUploading": "{{count}} 件のファイルがアップロード中または待機中です。このページを離れてもバックグラウンドでアップロードは続きますが、進捗は表示されなくなります。移動しますか？",
   "stats.bucketArchivesEmpty": "この期間に該当するアーカイブはありません。",
   "library.searchPanelAddFilter": "クエリに {{token}} を追加",
   "library.searchPanelRemoveFilter": "クエリから {{token}} を削除",
@@ -4343,5 +4342,17 @@
   "activity.libraryUpgradeSummary": "既定の検索で隠れていたアーカイブ {{hidden}} 件を再表示しました。旧リストのバックアップ：{{file}}",
   "autoUpdate.weekdayFormat": "ddd",
   "autoUpdate.weeklySchedule": "毎週{{weekday}}曜日 {{at}}",
-  "autoUpdate.scheduleWithNext": "{{schedule}}（次回 {{date}}）"
+  "autoUpdate.scheduleWithNext": "{{schedule}}（次回 {{date}}）",
+  "upload.folderProgress": "{{done}}/{{total}} ファイル",
+  "upload.folderMakeTankoubon": "すべてアップロードしたら単行本を作成（フォルダ名で、自動で並べ替え）",
+  "upload.folderCreating": "単行本を作成中…",
+  "upload.folderCreated": "単行本を作成しました：",
+  "upload.folderTooFew": "アップロードできたアーカイブが 2 件未満のため、単行本は作成しませんでした",
+  "upload.folderTankoubonFailed": "フォルダ「{{name}}」の単行本を作成できませんでした",
+  "upload.dockUploading": "アップロード中 · 残り {{count}} ファイル · {{percent}}%",
+  "upload.dockCreating": "単行本 {{count}} 件を作成中",
+  "upload.dockFolderCreating": "「{{name}}」の単行本を作成中",
+  "upload.dockWaiting": "ほかに {{count}} ファイルが待機中",
+  "upload.dockOpenPage": "アップロードページを開く",
+  "upload.dockAllDone": "すべてのアップロードが完了しました"
 }

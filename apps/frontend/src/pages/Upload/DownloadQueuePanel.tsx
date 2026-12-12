@@ -20,7 +20,9 @@ import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
+import type { FolderUpload } from "@/upload/uploadManager"
 
+import { FolderUploadRow } from "./FolderUploadRow"
 import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
 import { completedBefore, groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
@@ -60,11 +62,14 @@ export function DownloadQueuePanel({
   downloadPlugins,
   metadataPlugins,
   pendingUploads = [],
+  folderUploads = [],
 }: {
   downloadPlugins: PluginInfo[] | undefined
   metadataPlugins: PluginInfo[] | undefined
   /** Files still uploading or waiting to, shown at the top of the "from your computer" group. */
   pendingUploads?: PendingUpload[]
+  /** Dropped folders, each offering to become a tankoubon (`uploadManager`). */
+  folderUploads?: FolderUpload[]
 }) {
   const { t } = useTranslation()
   const queue = useDownloadQueue()
@@ -109,9 +114,11 @@ export function DownloadQueuePanel({
       map.set(item.plugin_namespace, list)
     }
     // The group exists while files upload even before the first of them has a queue row.
-    if (pendingUploads.length > 0 && !map.has(LOCAL_UPLOAD_NAMESPACE)) map.set(LOCAL_UPLOAD_NAMESPACE, [])
+    if ((pendingUploads.length > 0 || folderUploads.length > 0) && !map.has(LOCAL_UPLOAD_NAMESPACE)) {
+      map.set(LOCAL_UPLOAD_NAMESPACE, [])
+    }
     return map
-  }, [items, pendingUploads.length])
+  }, [items, pendingUploads.length, folderUploads.length])
 
   /** Which tab each group is showing. Absent = the default, `manual` — a person's own paste is what
    * they came to this page to watch, and a subscription's bulk arriving must not switch the view
@@ -568,6 +575,8 @@ export function DownloadQueuePanel({
                   className="queue-items-scroll"
                   style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
                 >
+                  {isLocalUpload &&
+                    folderUploads.map((folder) => <FolderUploadRow key={folder.key} folder={folder} />)}
                   {isLocalUpload &&
                     pendingUploads.map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
                   {shown.map((item) =>

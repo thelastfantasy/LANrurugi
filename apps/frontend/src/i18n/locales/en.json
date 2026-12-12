@@ -2557,7 +2557,6 @@
   "upload.skippedUnsupported": "Skipped {{count}} unsupported files",
   "upload.duplicateHeading": "Already in the library",
   "upload.duplicateSeeQueue": "{{name}}: the library already has this file (or one with the same name). See the queue on the right for details and options.",
-  "upload.leaveWhileUploading": "{{count}} files are still uploading or waiting to. They keep uploading in the background if you leave, but their progress will no longer be shown. Leave this page?",
   "stats.bucketArchivesEmpty": "No archives in this range.",
   "stats.storageTreemap": "Storage usage",
   "stats.storageTreemapHint": "Each box is an archive or a group, sized by its file size. Click a group to zoom into it; archives too small to read are folded into “Other”, which opens the same way.",
@@ -4332,5 +4331,17 @@
   "activity.libraryUpgradeSummary": "{{hidden}} archives the default search had been hiding are shown again; the old list was backed up to {{file}}",
   "autoUpdate.weekdayFormat": "dddd",
   "autoUpdate.weeklySchedule": "Every {{weekday}} {{at}}",
-  "autoUpdate.scheduleWithNext": "{{schedule}} (next {{date}})"
+  "autoUpdate.scheduleWithNext": "{{schedule}} (next {{date}})",
+  "upload.folderProgress": "{{done}}/{{total}} files",
+  "upload.folderMakeTankoubon": "Make a tankoubon once every file is up (named after the folder, auto-ordered)",
+  "upload.folderCreating": "Creating the tankoubon…",
+  "upload.folderCreated": "Tankoubon created:",
+  "upload.folderTooFew": "Fewer than 2 archives uploaded, so no tankoubon was made",
+  "upload.folderTankoubonFailed": "Couldn't create the tankoubon for \"{{name}}\"",
+  "upload.dockUploading": "Uploading · {{count}} files left · {{percent}}%",
+  "upload.dockCreating": "Creating {{count}} tankoubons",
+  "upload.dockFolderCreating": "Creating the tankoubon for \"{{name}}\"",
+  "upload.dockWaiting": "{{count}} more waiting",
+  "upload.dockOpenPage": "Open the upload page",
+  "upload.dockAllDone": "All uploads finished"
 }

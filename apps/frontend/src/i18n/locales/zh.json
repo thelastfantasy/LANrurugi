@@ -2557,7 +2557,6 @@
   "upload.skippedUnsupported": "跳过了 {{count}} 个不支持的文件",
   "upload.duplicateHeading": "书库里已有这个文件",
   "upload.duplicateSeeQueue": "{{name}}：书库里已经有相同的文件（或同名文件），详情和处理方式见右侧队列。",
-  "upload.leaveWhileUploading": "还有 {{count}} 个文件正在上传或等待上传。离开本页后会在后台继续上传，但这里的进度就看不到了。确定离开吗？",
   "stats.bucketArchivesEmpty": "该区间内没有档案。",
   "stats.storageTreemap": "存储占用",
   "stats.storageTreemapHint": "每个方块是一个档案或一个分组，面积就是它占用的空间。点击分组可以放大查看；太小的档案会收进“其他”，点进去同样能展开。",
@@ -4343,5 +4342,17 @@
   "activity.libraryUpgradeSummary": "{{hidden}} 本此前在默认搜索中被藏起来的档案已恢复显示，旧名单备份为 {{file}}",
   "autoUpdate.weekdayFormat": "ddd",
   "autoUpdate.weeklySchedule": "每{{weekday}} {{at}}",
-  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）"
+  "autoUpdate.scheduleWithNext": "{{schedule}}（下次 {{date}}）",
+  "upload.folderProgress": "{{done}}/{{total}} 个文件",
+  "upload.folderMakeTankoubon": "全部上传完后自动创建单行本（以文件夹名命名，自动排序）",
+  "upload.folderCreating": "正在创建单行本…",
+  "upload.folderCreated": "已创建单行本：",
+  "upload.folderTooFew": "成功上传的档案不到 2 个，没有创建单行本",
+  "upload.folderTankoubonFailed": "文件夹「{{name}}」的单行本创建失败",
+  "upload.dockUploading": "上传中 · 剩 {{count}} 个文件 · {{percent}}%",
+  "upload.dockCreating": "正在创建 {{count}} 个单行本",
+  "upload.dockFolderCreating": "正在为「{{name}}」创建单行本",
+  "upload.dockWaiting": "另有 {{count}} 个文件在排队",
+  "upload.dockOpenPage": "打开上传页",
+  "upload.dockAllDone": "全部上传完成"
 }

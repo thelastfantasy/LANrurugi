@@ -9,9 +9,7 @@ import {
   type GroupReview,
   type PairEvidence,
   useAiGroupSuggestions,
-  useAiRenameTankoubon,
   useArchives,
-  useCreateTankoubon,
   useGroupSuggestionReview,
   useIgnoredGroupSuggestions,
   useIgnoreGroupSuggestion,
@@ -25,6 +23,7 @@ import { IconButton, NumberInput } from "@/components/common-ui/Form"
 import { AiSkeleton, ArchiveChecklistItem, MemberTitleFilter } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { useSwipePager } from "@/hooks/useSwipePager"
+import { createTankoubonFrom } from "@/lib/createTankoubon"
 import { routes } from "@/lib/routes"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
 import { toast } from "@/toast"
@@ -264,9 +263,7 @@ function SuggestionCard({
 }) {
   const { t } = useTranslation()
   const narrow = useIsNarrowViewport()
-  const createTankoubon = useCreateTankoubon()
   const ignoreGroupSuggestion = useIgnoreGroupSuggestion()
-  const aiRenameTankoubon = useAiRenameTankoubon()
   const llmKeyStatus = useLlmKeyStatus()
   const queryClient = useQueryClient()
   const recordGroupLabels = useRecordGroupLabels()
@@ -314,46 +311,20 @@ function SuggestionCard({
         const name = selectedIds
           .map((id) => titleById.get(id))
           .find((title) => !!title) ?? t("library.newTankoubon") ?? "New Tankoubon"
-        const { tankoubon_id } = await createTankoubon.mutateAsync(name)
-        await sendJson("PUT", `/tankoubons/${tankoubon_id}`, { archives: selectedIds })
+        const created = await createTankoubonFrom(
+          selectedIds,
+          name,
+          autoRename && llmKeyStatus.data?.configured ? { rename: true } : null,
+        )
         recordLabels()
-
-        let finalName = name
-        if (autoRename && llmKeyStatus.data?.configured) {
-          try {
-            const renameResult = await aiRenameTankoubon.mutateAsync(tankoubon_id)
-            const sug = renameResult.suggestions[0]
-            if (sug) {
-              const chapterNames: { id: string; name: string }[] = []
-              const sorted = [...sug.chapters].sort((a, b) => a.sorted_index - b.sorted_index)
-              const reordered: string[] = []
-              for (const ch of sorted) {
-                const mem = renameResult.original_member_names.find((m) => m.index === ch.original_index)
-                if (mem) {
-                  if (ch.name) chapterNames.push({ id: mem.id, name: ch.name })
-                  reordered.push(mem.id)
-                }
-              }
-              finalName = sug.tank_name || name
-              // `name`/`chapter_names` must nest under `metadata` — a top-level field is
-              // silently dropped by serde (unknown field, not an error).
-              await sendJson("PUT", `/tankoubons/${tankoubon_id}`, {
-                metadata: { name: finalName, chapter_names: chapterNames },
-                archives: reordered.length === selectedIds.length ? reordered : selectedIds,
-              })
-            }
-          } catch (renameErr) {
-            toast({
-              heading: t("library.aiRenameFailedTankoubon") ?? undefined,
-              text: String(renameErr),
-              icon: "warning",
-            })
-          }
+        const finalName = created.name
+        if (created.aiError) {
+          toast({
+            heading: t("library.aiRenameFailedTankoubon") ?? undefined,
+            text: String(created.aiError),
+            icon: "warning",
+          })
         }
-
-        void queryClient.invalidateQueries({ queryKey: ["tankoubons"] })
-        void queryClient.invalidateQueries({ queryKey: ["archives"] })
-        void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "search" })
         toast({ heading: `${t("library.tankoubonCreated")}: ${finalName}`, icon: "success" })
       }
       onDismissed()

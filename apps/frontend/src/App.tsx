@@ -11,6 +11,7 @@ import {
 import { ToastContainer } from "react-toastify"
 
 import { AndroidToastTransition } from "@/toast"
+import { UploadDock } from "@/upload/UploadDock"
 
 import { AuthBridgeGate } from "./AuthBridgeGate"
 import { NotFoundPage } from "./components/Display/NotFoundPage"
@@ -73,8 +74,7 @@ function ReaderWithKey() {
 
 /** Everything every page shares: the gates, toasts and dialogs that used to sit inside
  *  `<BrowserRouter>`, with the matched page below. A data router (`createBrowserRouter`) rather than
- *  `<BrowserRouter>` so a page can hold navigation back with `useBlocker` (the upload page does
- *  while files are still going up). */
+ *  `<BrowserRouter>`, so a page can hold navigation back with `useBlocker` when it must. */
 function AppShell() {
   return (
     <>
@@ -95,6 +95,8 @@ function AppShell() {
       />
       <DialogHost />
       <ServerUpgradeNotice />
+      {/* Uploads run outside any page, so their progress is shown outside any page too. */}
+      <UploadDock />
       <Suspense fallback={<RouteFallback />}>
         <Outlet />
       </Suspense>

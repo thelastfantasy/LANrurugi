@@ -1,9 +1,20 @@
 import { ARCHIVE_EXTENSIONS, BOOK_EXTENSIONS } from "@/lib/utils/bookFormats"
 
-/** What a drop yielded: the files to upload, in path order, and the paths left out. */
+/** What a drop yielded: the files to upload, in path order, and the paths left out. `folders[i]` is
+ *  the dropped top-level folder `files[i]` came from (however deep inside it), `null` for a file
+ *  dropped on its own or one alone in its folder — a folder of one is just that file. */
 export interface DroppedFiles {
   files: File[]
+  folders: (string | null)[]
   skipped: string[]
+}
+
+/** Each path's top-level folder, kept only for folders holding at least two of the paths. */
+export function topLevelFolders(paths: readonly string[]): (string | null)[] {
+  const top = paths.map((path) => (path.includes("/") ? path.slice(0, path.indexOf("/")) : null))
+  const counts = new Map<string, number>()
+  for (const folder of top) if (folder !== null) counts.set(folder, (counts.get(folder) ?? 0) + 1)
+  return top.map((folder) => (folder !== null && (counts.get(folder) ?? 0) >= 2 ? folder : null))
 }
 
 const UPLOADABLE = new Set([...ARCHIVE_EXTENSIONS, ...BOOK_EXTENSIONS])
@@ -59,5 +70,5 @@ export async function filesFromEntries(entries: FileSystemEntry[]): Promise<Drop
   for (const entry of entries) await walk(entry, false)
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
   found.sort((a, b) => collator.compare(a.path, b.path))
-  return { files: found.map((f) => f.file), skipped }
+  return { files: found.map((f) => f.file), folders: topLevelFolders(found.map((f) => f.path)), skipped }
 }

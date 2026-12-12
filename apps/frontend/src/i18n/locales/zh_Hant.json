@@ -1835,7 +1835,6 @@
   "upload.skippedUnsupported": "略過了 {{count}} 個不支援的檔案",
   "upload.duplicateHeading": "書庫裡已有這個檔案",
   "upload.duplicateSeeQueue": "{{name}}：書庫裡已經有相同的檔案（或同名檔案），詳情和處理方式見右側佇列。",
-  "upload.leaveWhileUploading": "還有 {{count}} 個檔案正在上傳或等待上傳。離開本頁後會在背景繼續上傳，但這裡的進度就看不到了。確定離開嗎？",
   "share.importRow.copyCode": "複製分享碼",
   "revision.newerAvailable": "網站上有新版本：{{title}}",
   "revision.tankMembersOutdated": "{{count}} 卷有新版本",
@@ -2110,5 +2109,17 @@
   "activity.loadArchived": "載入更早的記錄（已封存）",
   "activity.archivedNotice": "以下是超過保留期限、已封存到硬碟的記錄，只能檢視，不能刪除。",
   "activity.noArchivedEntries": "封存裡沒有符合條件的記錄。",
-  "activity.retentionArchiveHint": "超過期限的記錄會按月封存到硬碟，不會遺失；翻到列表最後一頁可以載入檢視。"
+  "activity.retentionArchiveHint": "超過期限的記錄會按月封存到硬碟，不會遺失；翻到列表最後一頁可以載入檢視。",
+  "upload.folderProgress": "{{done}}/{{total}} 個檔案",
+  "upload.folderMakeTankoubon": "全部上傳完後自動建立單行本（以資料夾名稱命名，自動排序）",
+  "upload.folderCreating": "正在建立單行本…",
+  "upload.folderCreated": "已建立單行本：",
+  "upload.folderTooFew": "成功上傳的檔案不到 2 個，沒有建立單行本",
+  "upload.folderTankoubonFailed": "資料夾「{{name}}」的單行本建立失敗",
+  "upload.dockUploading": "上傳中 · 剩 {{count}} 個檔案 · {{percent}}%",
+  "upload.dockCreating": "正在建立 {{count}} 個單行本",
+  "upload.dockFolderCreating": "正在為「{{name}}」建立單行本",
+  "upload.dockWaiting": "另有 {{count}} 個檔案在排隊",
+  "upload.dockOpenPage": "開啟上傳頁",
+  "upload.dockAllDone": "全部上傳完成"
 }

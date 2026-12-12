@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { filesFromEntries, isUploadable } from "@/pages/Upload/dropEntries"
+import { filesFromEntries, isUploadable, topLevelFolders } from "@/pages/Upload/dropEntries"
 
 // Just enough of the File and Directory Entries API for the walk.
 function file(fullPath: string): FileSystemEntry {
@@ -57,5 +57,16 @@ describe("dropped files", () => {
     ])
     expect(dropped.files.map((f) => f.name)).toEqual(["notes.txt", "Omake.cbz", "Vol 2.zip", "Vol 10.zip"])
     expect(dropped.skipped.sort()).toEqual(["Series/Extras/art.png", "Series/readme.txt"])
+    // A subfolder's file belongs to the top-level folder; a loose file to none.
+    expect(dropped.folders).toEqual([null, "Series", "Series", "Series"])
+  })
+
+  it("does not group a folder holding a single uploadable file", () => {
+    expect(topLevelFolders(["Solo/Only.zip", "Pair/a.zip", "Pair/sub/b.zip", "loose.zip"])).toEqual([
+      null,
+      "Pair",
+      "Pair",
+      null,
+    ])
   })
 })
