@@ -19,7 +19,10 @@ export function UploadDock() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const pending = useUploads((s) => s.pending)
-  const creating = useUploads((s) => s.folders.filter((f) => f.state === "creating"))
+  // Select the stored array itself and filter here: a selector returning a fresh array every call
+  // reads as a change on every render, and zustand re-renders forever.
+  const folders = useUploads((s) => s.folders)
+  const creating = folders.filter((f) => f.state === "creating")
   const [expanded, setExpanded] = useState(false)
   // The theme's own floating-surface colours, like a menu's: the dock floats over any page.
   const palette = useMenuPalette()
