@@ -29,9 +29,10 @@ impl FeatureId {
     pub const TRANSLATION: Self = Self("translation");
     pub const TANKOUBON_GROUPING_REVIEW: Self = Self("tankoubon_grouping_review");
     pub const DUPLICATE_REVIEW: Self = Self("duplicate_review");
+    pub const MISSING_VOLUMES: Self = Self("missing_volumes");
 
     /// Every feature, in the order the usage endpoint reports them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::PLUGIN_GENERATION,
         Self::PLUGIN_LOGIN_ANALYSIS,
         Self::PLUGIN_TRIAL_ATTRIBUTION,
@@ -45,6 +46,7 @@ impl FeatureId {
         Self::TRANSLATION,
         Self::TANKOUBON_GROUPING_REVIEW,
         Self::DUPLICATE_REVIEW,
+        Self::MISSING_VOLUMES,
     ];
 
     pub fn as_str(self) -> &'static str {

@@ -22,6 +22,14 @@
                 library_sortdir:
                   type: string
                   description: Sort direction.
+                missing_volume_search_sites:
+                  type: array
+                  description: External search pages the batch drawer's missing-volume analysis offers next to each missing volume; `{q}` in `url` is replaced by the search words.
+                  items:
+                    type: object
+                    properties:
+                      name: { type: string }
+                      url: { type: string }
   put:
     summary: Update the caller's preferences
     description: |
@@ -38,6 +46,16 @@
             properties:
               library_sortby: { type: string }
               library_sortdir: { type: string }
+              missing_volume_search_sites:
+                type: array
+                description: |
+                  Replaces the whole list. At most 20; each needs a 1–40 character `name` and an
+                  http(s) `url` containing `{q}`, or the request is refused with 400.
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    url: { type: string }
     responses:
       "200":
         description: Stored; the body echoes the resulting values.

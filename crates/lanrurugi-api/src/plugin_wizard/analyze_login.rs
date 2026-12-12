@@ -134,14 +134,14 @@ async fn run_analysis(
         // `response_format: json_object` and `tools` as mutually exclusive on the same request —
         // the hard JSON guarantee only kicks in once the model has stopped requesting fetch_page
         // (see the reformat fallback below).
-        let response = state
+        let turn = state
             .redis
             .config
             .tool_chat(&round_spec, &messages, &tools, 0.2, 1000, false)
             .await
             .map_err(AnalyzeError::Llm)?;
 
-        match response {
+        match turn.response {
             ToolChatResponse::Content(content) => {
                 if let Some(parameters) = parse_parameters(&content) {
                     return Ok(parameters);
@@ -164,7 +164,7 @@ async fn run_analysis(
                     .tool_chat(&spec, &messages, &[], 0.0, 1000, true)
                     .await
                     .map_err(AnalyzeError::Llm)?;
-                return match reformatted {
+                return match reformatted.response {
                     ToolChatResponse::Content(json_content) => parse_parameters(&json_content)
                         .ok_or(AnalyzeError::AiOutputNotParameters(json_content)),
                     ToolChatResponse::ToolCalls(_) => {

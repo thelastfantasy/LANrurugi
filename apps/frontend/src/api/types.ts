@@ -255,6 +255,13 @@ export type SettingsUpdate = Partial<Settings> & {
 export interface UserPreferences {
   library_sortby: string
   library_sortdir: "asc" | "desc"
+  /** External search pages offered next to each missing volume; `url` holds `{q}`. */
+  missing_volume_search_sites?: SearchSite[]
+}
+
+export interface SearchSite {
+  name: string
+  url: string
 }
 
 export interface PublicThemeSettings {
@@ -1237,6 +1244,52 @@ export interface VersionChainSummary {
   none: number
   unsupported: number
   error: number
+}
+
+/** One archive in a missing-volume report (`/archives/missing-volumes`). `unclassified`: the model
+ *  left it out, so the server put it with the non-series works. */
+export interface MissingVolumeArchive {
+  id: string
+  title: string
+  unclassified?: boolean
+}
+
+export interface MissingVolumeRange {
+  from: number
+  to: number
+  /** `gap`: between owned volumes (or before the first); `tail`: after the highest owned one. */
+  kind: "gap" | "tail"
+  /** A tail is certain only when the hint, a page or the titles say how far the series goes. */
+  certain: boolean
+}
+
+export interface MissingVolumeSeries {
+  name: string
+  /** `volume_to`: the last volume of an archive that holds several (an omnibus). */
+  volumes: { volume: number; volume_to?: number; label?: string; archives: MissingVolumeArchive[] }[]
+  extras: MissingVolumeArchive[]
+  missing: MissingVolumeRange[]
+  latest: { volume: number; source: "hint" | "page" | "title" | "guess"; url?: string } | null
+  confidence: "high" | "medium" | "low"
+  reason: string
+}
+
+export interface MissingVolumePage {
+  url: string
+  status: "ok" | "truncated" | "failed" | "refused"
+  detail?: string
+  chars: number
+}
+
+/** The missing-volume analysis's result, carried on its job (`GET /jobs/{id}`). */
+export interface MissingVolumeReport {
+  series: MissingVolumeSeries[]
+  standalone: MissingVolumeArchive[]
+  pages: MissingVolumePage[]
+  /** Web searches the model ran (only with search allowed). */
+  searches?: { query: string; results: number; error?: string }[]
+  skipped: string[]
+  total: number
 }
 
 /** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */

@@ -177,6 +177,10 @@ pub mod action_types {
     pub const LIBRARY_UPGRADE_036: &str = "library.upgrade_036";
     /// 036: the start-up check found derived data out of step with the records and rewrote it.
     pub const LIBRARY_RECONCILE: &str = "library.reconcile";
+    /// Manual: one batch-drawer missing-volume analysis (`specs/037-missing-volumes`), written once
+    /// when it ends — finished, failed or stopped — with its searches, pages and per-series gaps in
+    /// `after`, rather than a record per search or page.
+    pub const LIBRARY_MISSING_VOLUMES: &str = "library.missing_volumes";
     /// specs/028: restoring/purging deletion-journal entries and managing automatic snapshots.
     /// Distinct from `DATABASE_RESTORE`/`ARCHIVE_RESTORE` because "one record came back from the
     /// journal" and "the whole library was rewritten from a snapshot" are very different events.

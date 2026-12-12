@@ -36,6 +36,11 @@ pub const PENDING_VISIBILITY_SET: &str = "LANRURUGI_PENDING_VISIBILITY";
 /// nothing read them). Only the startup sweep still uses it, to delete leftovers.
 pub const LEGACY_PENDING_VISIBILITY_PREFIX: &str = "LANRURUGI_PENDING_VISIBILITY:";
 
+/// One account's display preferences hash, in the config DB (`owner` is `admin` today).
+pub fn user_preferences_key(owner: &str) -> String {
+    format!("LANRURUGI_USER_PREFS_{owner}")
+}
+
 /// A plugin's own settings hash (`customargs`, `enabled`, `priority`), in the config DB.
 pub fn plugin_settings_key(namespace: &str) -> String {
     format!("LRR_PLUGIN_{}", namespace.to_uppercase())
