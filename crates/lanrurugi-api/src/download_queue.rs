@@ -42,11 +42,11 @@ pub fn router() -> Router<AppState> {
         .route("/download_queue/{id}/start", post(start_queue_item))
         .route("/download_queue/{id}/stop", post(stop_queue_item))
         .route("/download_queue/{id}/pause", post(pause_queue_item))
-        .route("/download_queue/{id}/defer", post(defer_queue_item))
         .route(
             "/download_queue/{id}/confirm-older",
             post(confirm_older_revision),
         )
+        .route("/download_queue/reorder", post(reorder_queue))
         .route("/download_queue/start_all", post(start_all))
         .route("/download_queue/start_selected", post(start_selected))
         .route("/download_queue/delete_selected", post(delete_selected))
@@ -925,9 +925,8 @@ async fn start_selected(
     start_many(&state, auth.as_ref().map(|e| &e.0), body.ids.clone()).await
 }
 
-/// `ids` in the queue's own order (oldest first), whatever order the caller listed them in: each
-/// start takes its place in the plugin's line (`DownloadManager::take_job_turn`) as it runs, so the
-/// order of this loop is the order the downloads begin. Unknown ids keep their relative order, last.
+/// `ids` in the queue's own order, whatever order the caller listed them in, so a batch starts top
+/// to bottom. Unknown ids keep their relative order, last.
 fn in_queue_order(
     ids: Vec<String>,
     queue: &[lanrurugi_storage::download_queue::DownloadQueueItem],
@@ -943,7 +942,7 @@ fn in_queue_order(
 }
 
 async fn start_many(state: &AppState, auth: Option<&AuthContext>, ids: Vec<String>) -> Response {
-    // `list_all` is sorted by `created_at`.
+    // `list_all` is in queue order (`queue_order`).
     let ids = match state.download_queue.list_all().await {
         Ok(queue) => in_queue_order(ids, &queue),
         Err(_) => ids,
@@ -1580,24 +1579,142 @@ async fn stop_one(state: &AppState, id: &str) -> Result<(), StopError> {
     }
 }
 
-/// `POST /download_queue/{id}/defer` — sends a download that is still waiting for its plugin's job
-/// slot to the back of that line. Nothing about the row changes (its place in the list is its
-/// `created_at`), and nothing the job already did is redone; it just lets every job behind it go
-/// first. `409` once the job holds its slot — from then on Pause/Stop are the actions that apply.
-async fn defer_queue_item(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let signal = state.download_deferrals.lock().await.get(&id).cloned();
-    match signal {
-        Some(defer) => {
-            defer.notify_one();
-            axum::Json(json!({ "operation": "defer_download_queue_item", "success": 1 }))
-                .into_response()
-        }
-        None => error(
-            StatusCode::CONFLICT,
-            "defer_download_queue_item",
-            format!("Item {id} is not waiting for a download slot."),
-        ),
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MoveTo {
+    Top,
+    Bottom,
+    Before,
+    After,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReorderBody {
+    ids: Vec<String>,
+    to: MoveTo,
+    /// The row to move next to, for `before` / `after`.
+    #[serde(default)]
+    anchor: Option<String>,
+}
+
+/// Smallest gap kept between two positions; below it the group is renumbered. Positions sit near
+/// a millisecond timestamp (~1.7e12), where `f64` still resolves well under this.
+const MIN_POSITION_GAP: f64 = 0.01;
+
+/// New positions for `moving` (ids of rows in `group`, which is in queue order) placed at `to`,
+/// keeping their own relative order. Only moved rows change, unless the gap between the two
+/// neighbours is used up — then the whole group is spread evenly over its current range.
+fn plan_move(
+    group: &[(String, f64)],
+    moving: &std::collections::HashSet<&str>,
+    to: MoveTo,
+    anchor: Option<&str>,
+) -> Vec<(String, f64)> {
+    let (moved, rest): (Vec<_>, Vec<_>) = group
+        .iter()
+        .partition(|(id, _)| moving.contains(id.as_str()));
+    let anchor_at = || {
+        rest.iter()
+            .position(|(id, _)| Some(id.as_str()) == anchor)
+            .unwrap_or(rest.len())
+    };
+    let at = match to {
+        MoveTo::Top => 0,
+        MoveTo::Bottom => rest.len(),
+        MoveTo::Before => anchor_at(),
+        MoveTo::After => (anchor_at() + 1).min(rest.len()),
+    };
+    let k = moved.len() as f64;
+    let prev = at.checked_sub(1).map(|i| rest[i].1);
+    let next = rest.get(at).map(|(_, p)| *p);
+    let (lo, hi) = match (prev, next) {
+        (None, None) => return Vec::new(),
+        (None, Some(n)) => (n - k - 1.0, n),
+        (Some(p), None) => (p, p + k + 1.0),
+        (Some(p), Some(n)) => (p, n),
+    };
+    let step = (hi - lo) / (k + 1.0);
+    if step >= MIN_POSITION_GAP {
+        return moved
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.clone(), lo + step * (i as f64 + 1.0)))
+            .collect();
     }
+    let order: Vec<&String> = rest[..at]
+        .iter()
+        .chain(moved.iter())
+        .chain(rest[at..].iter())
+        .map(|(id, _)| id)
+        .collect();
+    let first = group.iter().map(|(_, p)| *p).fold(f64::INFINITY, f64::min);
+    let last = group
+        .iter()
+        .map(|(_, p)| *p)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let n = order.len().max(2) as f64 - 1.0;
+    let spread = ((last - first) / n).max(1.0);
+    order
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), first + spread * i as f64))
+        .collect()
+}
+
+/// `POST /download_queue/reorder` — moves rows to the top or bottom of their plugin's group, or
+/// next to another row of it. Only the order changes: a waiting download keeps waiting (at its new
+/// place in the plugin's line, see `DownloadManager::reposition`), a queued one is not started, a
+/// running one is not interrupted. The moved rows keep their own relative order.
+async fn reorder_queue(State(state): State<AppState>, body: axum::Json<ReorderBody>) -> Response {
+    const OP: &str = "reorder_download_queue";
+    let queue = match state.download_queue.list_all().await {
+        Ok(queue) => queue,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
+    };
+    let moving: std::collections::HashSet<&str> = body.ids.iter().map(String::as_str).collect();
+    let Some(namespace) = queue
+        .iter()
+        .find(|i| moving.contains(i.id.as_str()))
+        .map(|i| i.plugin_namespace.clone())
+    else {
+        return not_found(OP, "None of the given items exist.");
+    };
+    let group: Vec<(String, f64)> = queue
+        .iter()
+        .filter(|i| i.plugin_namespace == namespace)
+        .map(|i| (i.id.clone(), i.position))
+        .collect();
+    if moving.iter().any(|id| !group.iter().any(|(g, _)| g == id)) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            OP,
+            "Every item must exist and belong to the same plugin.",
+        );
+    }
+    let anchor = body.anchor.as_deref();
+    if matches!(body.to, MoveTo::Before | MoveTo::After)
+        && !anchor.is_some_and(|a| !moving.contains(a) && group.iter().any(|(g, _)| g == a))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            OP,
+            "`anchor` must be another item of the same plugin.",
+        );
+    }
+
+    let positions = plan_move(&group, &moving, body.to, anchor);
+    if let Err(e) = state.download_queue.set_positions(&positions).await {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string());
+    }
+    let manager = crate::plugins::download_manager_for(&state, &namespace).await;
+    for (id, position) in &positions {
+        manager.reposition(id, *position);
+        if let Some(tx) = &state.download_queue_tx {
+            let _ = tx.send(json!({ "kind": "update", "id": id, "position": position }));
+        }
+    }
+    axum::Json(json!({ "operation": OP, "success": 1, "positions": positions.into_iter().collect::<HashMap<_, _>>() }))
+        .into_response()
 }
 
 /// `POST /download_queue/{id}/pause` — cancels an in-flight item's transfer like `stop`, but labels
@@ -1995,6 +2112,94 @@ mod tests {
 
     use super::*;
 
+    /// Applies `plan_move` and returns the group's resulting order.
+    fn moved(ids: &[&str], to: MoveTo, anchor: Option<&str>, group: &[(&str, f64)]) -> Vec<String> {
+        let group: Vec<(String, f64)> = group.iter().map(|(id, p)| (id.to_string(), *p)).collect();
+        let moving = ids.iter().copied().collect();
+        let mut positions: HashMap<String, f64> = group.iter().cloned().collect();
+        positions.extend(plan_move(&group, &moving, to, anchor));
+        let mut order: Vec<(String, f64)> = positions.into_iter().collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        order.into_iter().map(|(id, _)| id).collect()
+    }
+
+    const GROUP: [(&str, f64); 4] = [("a", 10.0), ("b", 20.0), ("c", 30.0), ("d", 40.0)];
+
+    #[test]
+    fn rows_move_to_either_end_or_next_to_another_row() {
+        assert_eq!(
+            moved(&["c"], MoveTo::Top, None, &GROUP),
+            ["c", "a", "b", "d"]
+        );
+        assert_eq!(
+            moved(&["b"], MoveTo::Bottom, None, &GROUP),
+            ["a", "c", "d", "b"]
+        );
+        assert_eq!(
+            moved(&["d"], MoveTo::Before, Some("b"), &GROUP),
+            ["a", "d", "b", "c"]
+        );
+        assert_eq!(
+            moved(&["a"], MoveTo::After, Some("b"), &GROUP),
+            ["b", "a", "c", "d"]
+        );
+        assert_eq!(
+            moved(&["a"], MoveTo::After, Some("d"), &GROUP),
+            ["b", "c", "d", "a"]
+        );
+    }
+
+    /// Several rows keep their own relative order wherever they land, whatever order they were
+    /// listed in.
+    #[test]
+    fn moved_rows_keep_their_relative_order() {
+        assert_eq!(
+            moved(&["d", "b"], MoveTo::Top, None, &GROUP),
+            ["b", "d", "a", "c"]
+        );
+        assert_eq!(
+            moved(&["c", "a"], MoveTo::Bottom, None, &GROUP),
+            ["b", "d", "a", "c"]
+        );
+    }
+
+    /// Only moved rows get new positions while there is room between the neighbours.
+    #[test]
+    fn only_moved_rows_are_rewritten() {
+        let group: Vec<(String, f64)> = GROUP.iter().map(|(id, p)| (id.to_string(), *p)).collect();
+        let moving = ["d"].into_iter().collect();
+        let plan = plan_move(&group, &moving, MoveTo::Before, Some("b"));
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].1 > 10.0 && plan[0].1 < 20.0);
+    }
+
+    /// Moving between two rows over and over eventually uses up the gap; the group is then spread
+    /// out again and the order still comes out right.
+    #[test]
+    fn an_exhausted_gap_renumbers_the_group() {
+        let mut group: Vec<(String, f64)> = vec![
+            ("a".into(), 1.7e12),
+            ("b".into(), 1.7e12 + 1.0),
+            ("x".into(), 1.7e12 + 2.0),
+            ("y".into(), 1.7e12 + 3.0),
+        ];
+        for round in 0..60 {
+            let mover = if round % 2 == 0 { "x" } else { "y" };
+            let moving = [mover].into_iter().collect();
+            let plan = plan_move(&group, &moving, MoveTo::After, Some("a"));
+            for (id, p) in plan {
+                group.iter_mut().find(|(g, _)| *g == id).unwrap().1 = p;
+            }
+            group.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let order: Vec<&str> = group.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(order[0], "a");
+            assert_eq!(order[1], mover, "round {round}");
+            let mut distinct: Vec<f64> = group.iter().map(|(_, p)| *p).collect();
+            distinct.dedup();
+            assert_eq!(distinct.len(), 4, "positions stay distinct");
+        }
+    }
+
     /// A batch starts in the queue's order however the caller listed it: the start order is the
     /// order the downloads take their turns in.
     #[test]
@@ -2097,6 +2302,7 @@ mod tests {
             staged: None,
             recycle_match: None,
             created_at: 0,
+            position: 0.0,
         }
     }
 

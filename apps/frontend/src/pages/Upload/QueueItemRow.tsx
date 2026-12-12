@@ -36,7 +36,7 @@ import { routes } from "@/lib/routes";
 import { FONT_SIZE_SM, FONT_SIZE_XS, Z_OVERLAY_TOOLTIP } from "@/theme";
 
 import { foldPhases, ingestingNow } from "./queuePhases";
-import { SELECTABLE_STATES, useQueueRowActions } from "./queueRowActions";
+import { type QueueNeighbours, SELECTABLE_STATES, useQueueRowActions } from "./queueRowActions";
 import { RowActionButtons, RowContextMenu } from "./RowActions";
 import {
   LOCAL_UPLOAD_NAMESPACE,
@@ -452,7 +452,7 @@ function RowTitle({ item, block = false }: { item: DownloadQueueItem; block?: bo
 }
 
 /** `starting`, `waiting` and `downloading`: the title and where the transfer is. */
-function ActiveBody({ item, job, ingesting }: BodyProps & { ingesting: boolean }) {
+function ActiveBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boolean; rank?: number }) {
   const { t } = useTranslation();
   return (
     <>
@@ -471,7 +471,12 @@ function ActiveBody({ item, job, ingesting }: BodyProps & { ingesting: boolean }
         <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.85 }}>{t("upload.ingestingHint")}</div>
       ) : null}
       {item.state === "waiting" ? (
-        <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>{t("upload.waiting")}</div>
+        <div
+          style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}
+          title={rank ? (t("upload.waitingRankHint") ?? undefined) : undefined}
+        >
+          {rank ? t("upload.waitingRank", { rank }) : t("upload.waiting")}
+        </div>
       ) : job && job.state === "active" && job.downloaded_bytes == null ? (
         // Nothing has arrived yet — either the plugin is still resolving the download URL or the
         // server has not sent its first byte (an E-Hentai archive can take minutes to be built).
@@ -700,12 +705,12 @@ function RecycleMatchNote({ item, note }: { item: DownloadQueueItem; note: Recyc
   );
 }
 
-function RowBody({ item, job, ingesting }: BodyProps & { ingesting: boolean }) {
+function RowBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boolean; rank?: number }) {
   switch (item.state) {
     case "downloading":
     case "starting":
     case "waiting":
-      return <ActiveBody item={item} job={job} ingesting={ingesting} />;
+      return <ActiveBody item={item} job={job} ingesting={ingesting} rank={rank} />;
     case "done":
       return <DoneBody item={item} job={job} />;
     case "paused":
@@ -726,12 +731,17 @@ export function QueueItemRow({
   selected,
   onToggleSelect,
   metadataPlugin,
+  neighbours,
+  rank,
 }: {
   item: DownloadQueueItem;
   job: JobRecord | undefined;
   selected: boolean;
   onToggleSelect: () => void;
   metadataPlugin: PluginInfo | null;
+  neighbours: QueueNeighbours;
+  /** Place among the group's waiting downloads, 1 = next to get a free slot. */
+  rank?: number;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -741,7 +751,13 @@ export function QueueItemRow({
     item.state === "downloading" &&
     ingestingNow(job?.phases?.length ? job.phases : item.phases, item.transferring);
   const update = useUpdateQueueItem();
-  const { actions, primary } = useQueueRowActions({ item, metadataPlugin, selected, onToggleSelect });
+  const { actions, primary } = useQueueRowActions({
+    item,
+    metadataPlugin,
+    selected,
+    onToggleSelect,
+    neighbours,
+  });
   // Shared with the subscriptions page's own list (same query key), so a queue of a dozen rows
   // still costs one request.
   const subscriptions = useSubscriptions();
@@ -789,7 +805,7 @@ export function QueueItemRow({
             padding: "2px 6px",
           }}
         >
-          <RowBody item={item} job={job} ingesting={ingesting} />
+          <RowBody item={item} job={job} ingesting={ingesting} rank={rank} />
           {/* One line of numbers where the subscription used to be written out: what the row is
               doing (started at, how long, how fast, how big) is what a queue row is read for, and
               the rule behind it is one hover away on the icon. */}

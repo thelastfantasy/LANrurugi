@@ -1,13 +1,14 @@
 import { useTranslation } from "react-i18next"
 
+import type { QueueMove } from "@/api/hooks"
 import {
   useConfirmOlderRevision,
-  useDeferQueueItem,
   useDeleteQueueItem,
   useFetchQueueItemMetadata,
   useForceDownloadQueueItem,
   usePauseQueueItem,
   useReingestQueueItem,
+  useReorderQueueItems,
   useStartQueueItem,
   useStopQueueItem,
   useUpdateQueueItem,
@@ -26,6 +27,20 @@ export const SELECTABLE_STATES: ReadonlySet<DownloadQueueItem["state"]> = new Se
   "paused",
 ])
 
+/** Whether a row can be moved: a running or finished row has no place in line left to change. */
+export function isMovable(item: DownloadQueueItem): boolean {
+  return item.plugin_namespace !== LOCAL_UPLOAD_NAMESPACE && item.state !== "downloading" && item.state !== "done"
+}
+
+/** The nearest movable rows shown above and below this one in its group, for the move actions —
+ *  stepping past a finished row would change nothing about the download order. */
+export interface QueueNeighbours {
+  prev?: string
+  next?: string
+  /** The ticked rows of this row's group, in queue order — the bulk moves act on these. */
+  selectedInGroup: string[]
+}
+
 /** Every action a download-queue row offers in its current state, and which two of them are its
  *  buttons. */
 export function useQueueRowActions({
@@ -33,11 +48,13 @@ export function useQueueRowActions({
   metadataPlugin,
   selected,
   onToggleSelect,
+  neighbours,
 }: {
   item: DownloadQueueItem
   metadataPlugin: PluginInfo | null
   selected: boolean
   onToggleSelect: () => void
+  neighbours: QueueNeighbours
 }): { actions: RowAction[]; primary: string[] } {
   const { t } = useTranslation()
   const update = useUpdateQueueItem()
@@ -47,7 +64,7 @@ export function useQueueRowActions({
   const reingest = useReingestQueueItem()
   const stop = useStopQueueItem()
   const pause = usePauseQueueItem()
-  const defer = useDeferQueueItem()
+  const reorder = useReorderQueueItems()
   const confirmOlder = useConfirmOlderRevision()
   const del = useDeleteQueueItem()
 
@@ -88,18 +105,6 @@ export function useQueueRowActions({
     // it go first, or to drop it (kept on the list as cancelled, restartable).
     actions.push(
       {
-        key: "defer",
-        group: "state",
-        label: t("upload.defer"),
-        icon: "fa-angles-down",
-        disabled: state !== "waiting" || defer.isPending,
-        run: () =>
-          void defer
-            .mutateAsync(item.id)
-            .then(() => toast({ text: t("upload.deferred") ?? undefined, icon: "info" }))
-            .catch(() => toast({ text: t("upload.deferTooLate") ?? undefined, icon: "warning" })),
-      },
-      {
         key: "cancel",
         group: "state",
         label: t("upload.cancelDownload"),
@@ -108,7 +113,8 @@ export function useQueueRowActions({
         run: () => void stop.mutateAsync(item.id),
       },
     )
-    primary = ["defer", "cancel"]
+    // "Move to bottom" keeps the button the old "defer" had: for a waiting row it is the same thing.
+    primary = state === "waiting" ? ["move-bottom", "cancel"] : ["cancel"]
   } else if (state === "downloading") {
     actions.push(
       {
@@ -165,6 +171,78 @@ export function useQueueRowActions({
         : sourceBlocked && state === "error"
           ? ["force", "start"]
           : ["start", "delete"]
+  }
+
+  if (isMovable(item)) {
+    const move = (m: QueueMove) =>
+      reorder
+        .mutateAsync({ ids: [item.id], move: m })
+        .catch(() => toast({ text: t("upload.moveFailed") ?? undefined, icon: "warning" }))
+    const { prev, next, selectedInGroup } = neighbours
+    actions.push(
+      {
+        key: "move-top",
+        group: "order",
+        label: t("upload.moveToTop"),
+        icon: "fa-angles-up",
+        disabled: !prev || reorder.isPending,
+        contextOnly: true,
+        run: () => void move({ to: "top" }),
+      },
+      {
+        key: "move-up",
+        group: "order",
+        label: t("upload.moveUp"),
+        icon: "fa-angle-up",
+        disabled: !prev || reorder.isPending,
+        contextOnly: true,
+        run: () => void (prev && move({ to: "before", anchor: prev })),
+      },
+      {
+        key: "move-down",
+        group: "order",
+        label: t("upload.moveDown"),
+        icon: "fa-angle-down",
+        disabled: !next || reorder.isPending,
+        contextOnly: true,
+        run: () => void (next && move({ to: "after", anchor: next })),
+      },
+      {
+        key: "move-bottom",
+        group: "order",
+        label: t("upload.moveToBottom"),
+        icon: "fa-angles-down",
+        disabled: !next || reorder.isPending,
+        contextOnly: true,
+        run: () => void move({ to: "bottom" }),
+      },
+    )
+    if (selected && selectedInGroup.length > 1) {
+      const moveSelection = (to: "top" | "bottom") =>
+        void reorder
+          .mutateAsync({ ids: selectedInGroup, move: { to } })
+          .catch(() => toast({ text: t("upload.moveFailed") ?? undefined, icon: "warning" }))
+      actions.push(
+        {
+          key: "move-selection-top",
+          group: "order",
+          label: t("upload.moveSelectionToTop", { n: selectedInGroup.length }),
+          icon: "fa-angles-up",
+          disabled: reorder.isPending,
+          contextOnly: true,
+          run: () => moveSelection("top"),
+        },
+        {
+          key: "move-selection-bottom",
+          group: "order",
+          label: t("upload.moveSelectionToBottom", { n: selectedInGroup.length }),
+          icon: "fa-angles-down",
+          disabled: reorder.isPending,
+          contextOnly: true,
+          run: () => moveSelection("bottom"),
+        },
+      )
+    }
   }
 
   if (!isLocalUpload) {
