@@ -33,12 +33,12 @@ export interface RowAction {
   disabled?: boolean
   danger?: boolean
   /** Actions of one group sit together; menus put a separator between groups. */
-  group: "state" | "view" | "metadata" | "selection" | "remove"
+  group: "state" | "order" | "view" | "metadata" | "selection" | "remove"
   /** Only in the right-click / long-press menu, never behind the "more" button. */
   contextOnly?: boolean
 }
 
-const GROUP_ORDER: RowAction["group"][] = ["state", "view", "metadata", "selection", "remove"]
+const GROUP_ORDER: RowAction["group"][] = ["state", "order", "view", "metadata", "selection", "remove"]
 
 function grouped(actions: RowAction[]): RowAction[][] {
   return GROUP_ORDER.map((group) => actions.filter((a) => a.group === group)).filter((g) => g.length > 0)

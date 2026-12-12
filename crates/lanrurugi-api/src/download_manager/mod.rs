@@ -52,31 +52,79 @@ pub struct DownloadManager {
     /// the transfer) needs one. Per-`DownloadManager` rather than per-key: there is already one
     /// manager per plugin, which is the granularity the capacity is derived at.
     job_semaphore: Mutex<Option<SizedSemaphore>>,
-    /// Tail of the [`JobTurn`] chain: resolves once the most recently started job has its permit.
-    last_job_turn: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Jobs waiting for one of those permits, in queue order.
+    job_line: Arc<JobLine>,
 }
 
-/// A job's place in line for [`DownloadManager::acquire_job`], taken synchronously when the job is
-/// started. Each job's pre-permit work (plugin options, customargs) takes a variable amount of
-/// time, so without this the semaphore is reached — and the queue served — in random order.
+/// `f64` positions as a sortable key (`total_cmp`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LinePosition(f64);
+
+impl Eq for LinePosition {}
+
+impl PartialOrd for LinePosition {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LinePosition {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// A plugin's line for its job permits. Only the head may take a free permit, so the queue's own
+/// order decides who goes next — not whichever job's pre-permit work happens to finish first — and
+/// moving a row in the queue moves its waiting job with it.
+#[derive(Default)]
+struct JobLine {
+    entries: std::sync::Mutex<LineEntries>,
+    /// Woken on every join, leave and move, so each waiter re-checks whether it is the head.
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct LineEntries {
+    order: std::collections::BTreeSet<(LinePosition, u64)>,
+    /// key → (position, join number); the join number breaks ties and tells two joins apart.
+    by_key: HashMap<String, (LinePosition, u64)>,
+    joined: u64,
+}
+
+impl JobLine {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LineEntries> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_head(&self, turn: &JobTurn) -> bool {
+        self.lock()
+            .order
+            .first()
+            .is_some_and(|&(_, seq)| seq == turn.seq)
+    }
+}
+
+/// A job's place in its plugin's line for [`DownloadManager::acquire_job`], taken when the job is
+/// started so it holds its place while its pre-permit work runs. Dropping it leaves the line.
 pub struct JobTurn {
-    prev: Option<tokio::sync::oneshot::Receiver<()>>,
-    done: Option<tokio::sync::oneshot::Sender<()>>,
+    line: Arc<JobLine>,
+    key: String,
+    seq: u64,
 }
 
 impl Drop for JobTurn {
-    /// A job that ends before its own turn came (cancelled, or an early return) still passes the
-    /// turn on only after its predecessor's, so it cannot let a later job jump ahead.
     fn drop(&mut self) {
-        let (Some(prev), Some(done)) = (self.prev.take(), self.done.take()) else {
-            return;
-        };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = prev.await;
-                drop(done);
-            });
+        {
+            let mut entries = self.line.lock();
+            if let Some(&(position, seq)) = entries.by_key.get(&self.key)
+                && seq == self.seq
+            {
+                entries.by_key.remove(&self.key);
+                entries.order.remove(&(position, seq));
+            }
         }
+        self.line.changed.notify_waiters();
     }
 }
 
@@ -99,18 +147,46 @@ impl DownloadManager {
         Self::default()
     }
 
-    /// Takes the next place in line for [`Self::acquire_job`]; call it in start order.
-    pub fn take_job_turn(&self) -> JobTurn {
-        let (done, next) = tokio::sync::oneshot::channel();
-        let prev = self
-            .last_job_turn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(next);
-        JobTurn {
-            prev,
-            done: Some(done),
+    /// Joins this plugin's line at `position` (the queue row's [`DownloadQueueItem::position`],
+    /// lower first). `key` is the queue item id, so [`Self::reposition`] can find the job later;
+    /// `None` for a download no queue row tracks.
+    ///
+    /// [`DownloadQueueItem::position`]: lanrurugi_storage::download_queue::DownloadQueueItem::position
+    pub fn take_job_turn(&self, key: Option<&str>, position: f64) -> JobTurn {
+        let turn = {
+            let mut entries = self.job_line.lock();
+            entries.joined += 1;
+            let seq = entries.joined;
+            let key = key.map_or_else(|| format!("#{seq}"), str::to_string);
+            let entry = (LinePosition(position), seq);
+            if let Some(old) = entries.by_key.insert(key.clone(), entry) {
+                entries.order.remove(&old);
+            }
+            entries.order.insert(entry);
+            JobTurn {
+                line: self.job_line.clone(),
+                key,
+                seq,
+            }
+        };
+        self.job_line.changed.notify_waiters();
+        turn
+    }
+
+    /// Moves a job still waiting in line to `position`. `false` when no such job is waiting.
+    pub fn reposition(&self, key: &str, position: f64) -> bool {
+        {
+            let mut entries = self.job_line.lock();
+            let Some(&(old, seq)) = entries.by_key.get(key) else {
+                return false;
+            };
+            entries.order.remove(&(old, seq));
+            let entry = (LinePosition(position), seq);
+            entries.order.insert(entry);
+            entries.by_key.insert(key.to_string(), entry);
         }
+        self.job_line.changed.notify_waiters();
+        true
     }
 
     /// Resolves `hostname` against `rules`, acquires a concurrency permit for however many
@@ -166,71 +242,38 @@ impl DownloadManager {
     /// lives — a download's whole network phase. `None` capacity means the plugin declares no
     /// concurrency limit at all, and the returned permit then holds nothing.
     ///
-    /// Jobs are served in the order their `turn`s were taken. Cancel-safe in the same way
-    /// [`Self::acquire`] is: a Stop while queued takes effect immediately rather than after some
-    /// other job finishes.
+    /// Jobs are served in line order (see [`JobLine`]); a job moved while waiting is served at its
+    /// new place. Cancel-safe in the same way [`Self::acquire`] is: a Stop while queued takes
+    /// effect immediately rather than after some other job finishes.
     pub async fn acquire_job(
         &self,
         capacity: Option<u32>,
         turn: JobTurn,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<DownloadPermit, crate::download_manager::stream::DownloadError> {
-        self.acquire_job_deferrable(capacity, turn, cancel, None)
-            .await
-    }
-
-    /// [`Self::acquire_job`], plus "defer": each notification of `defer` while the job is still
-    /// waiting gives up its place and takes a fresh turn at the back of the line. The jobs behind
-    /// it move up in their original order (a dropped [`JobTurn`] still hands on only after its own
-    /// predecessor), and the deferred job itself stays alive — nothing it already did is redone.
-    pub async fn acquire_job_deferrable(
-        &self,
-        capacity: Option<u32>,
-        mut turn: JobTurn,
-        cancel: &tokio_util::sync::CancellationToken,
-        defer: Option<&tokio::sync::Notify>,
-    ) -> Result<DownloadPermit, crate::download_manager::stream::DownloadError> {
-        enum Step {
-            Ready,
-            Deferred,
-        }
-        let deferred = || async {
-            match defer {
-                Some(notify) => notify.notified().await,
-                None => std::future::pending().await,
-            }
-        };
         loop {
-            if let Some(prev) = turn.prev.as_mut() {
-                let step = tokio::select! {
+            let changed = self.job_line.changed.notified();
+            tokio::pin!(changed);
+            // Registered before the check, so a change between the check and the wait still wakes us.
+            changed.as_mut().enable();
+            if !self.job_line.is_head(&turn) {
+                tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
                         return Err(crate::download_manager::stream::DownloadError::Cancelled);
                     }
-                    _ = deferred() => Step::Deferred,
-                    _ = prev => Step::Ready,
-                };
-                if let Step::Deferred = step {
-                    drop(turn);
-                    turn = self.take_job_turn();
-                    continue;
+                    _ = &mut changed => continue,
                 }
-                turn.prev = None;
             }
-            let permit = tokio::select! {
+            // The head waits for a permit, but gives the wait up when the line changes: a job moved
+            // in front of it must get the next permit instead.
+            tokio::select! {
                 biased;
-                permit = self.acquire_job_permit(capacity, cancel) => Some(permit),
-                _ = deferred() => None,
-            };
-            match permit {
-                Some(permit) => {
+                permit = self.acquire_job_permit(capacity, cancel) => {
                     drop(turn);
                     return permit;
                 }
-                None => {
-                    drop(turn);
-                    turn = self.take_job_turn();
-                }
+                _ = &mut changed => {}
             }
         }
     }
@@ -441,7 +484,7 @@ mod tests {
         assert!(!mgr.is_job_saturated(Some(1)).await);
 
         let held = mgr
-            .acquire_job(Some(1), mgr.take_job_turn(), &no_cancel())
+            .acquire_job(Some(1), mgr.take_job_turn(None, 0.0), &no_cancel())
             .await
             .unwrap();
         assert!(mgr.is_job_saturated(Some(1)).await);
@@ -459,7 +502,7 @@ mod tests {
         let mut permits = Vec::new();
         for _ in 0..4 {
             permits.push(
-                mgr.acquire_job(None, mgr.take_job_turn(), &no_cancel())
+                mgr.acquire_job(None, mgr.take_job_turn(None, 0.0), &no_cancel())
                     .await
                     .unwrap(),
             );
@@ -467,29 +510,23 @@ mod tests {
         assert_eq!(permits.len(), 4);
     }
 
-    /// Jobs get the slot in the order they were started, however late each one reaches the gate;
-    /// one cancelled while waiting does not let a later job past an earlier one.
-    #[tokio::test]
-    async fn jobs_are_served_in_the_order_they_were_started() {
-        let mgr = Arc::new(DownloadManager::new());
+    /// Runs `turns` against one permit, held until every job is in line; returns who was served, in order.
+    async fn serve_in_turn(
+        mgr: Arc<DownloadManager>,
+        turns: Vec<(usize, JobTurn, tokio_util::sync::CancellationToken)>,
+        before_release: impl FnOnce(),
+    ) -> Vec<usize> {
         let held = mgr
-            .acquire_job(Some(1), mgr.take_job_turn(), &no_cancel())
+            .acquire_job(Some(1), mgr.take_job_turn(None, f64::MIN), &no_cancel())
             .await
             .unwrap();
-        let turns: Vec<_> = (0..4).map(|_| mgr.take_job_turn()).collect();
         let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let cancelled = tokio_util::sync::CancellationToken::new();
         let mut tasks = Vec::new();
-        // Reverse spawn order with staggered starts: the last-started job reaches the gate first.
-        for (i, turn) in turns.into_iter().enumerate().rev() {
+        for (i, turn, cancel) in turns {
             let (mgr, order) = (mgr.clone(), order.clone());
-            let cancel = if i == 1 {
-                cancelled.clone()
-            } else {
-                no_cancel()
-            };
             tasks.push(tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(10 * (4 - i as u64))).await;
+                // Later rows reach the gate first, so arrival order is the reverse of line order.
+                tokio::time::sleep(std::time::Duration::from_millis(40 - 10 * i as u64)).await;
                 if let Ok(permit) = mgr.acquire_job(Some(1), turn, &cancel).await {
                     order.lock().unwrap().push(i);
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -498,48 +535,71 @@ mod tests {
             }));
         }
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-        cancelled.cancel();
+        before_release();
         drop(held);
         for task in tasks {
             task.await.unwrap();
         }
-        assert_eq!(*order.lock().unwrap(), vec![0, 2, 3]);
+        order.lock().unwrap().clone()
     }
 
-    /// Deferring a waiting job sends it to the back: the jobs behind it are served first, in their
-    /// own order, and the deferred job still gets its slot afterwards.
+    /// Jobs get the slot in line order however late each one reaches the gate, and one cancelled
+    /// while waiting holds nobody up.
     #[tokio::test]
-    async fn a_deferred_job_goes_to_the_back_of_the_line() {
+    async fn jobs_are_served_in_line_order() {
         let mgr = Arc::new(DownloadManager::new());
-        let held = mgr
-            .acquire_job(Some(1), mgr.take_job_turn(), &no_cancel())
-            .await
-            .unwrap();
-        let turns: Vec<_> = (0..3).map(|_| mgr.take_job_turn()).collect();
-        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let defer_first = Arc::new(tokio::sync::Notify::new());
-        let mut tasks = Vec::new();
-        for (i, turn) in turns.into_iter().enumerate() {
-            let (mgr, order, defer) = (mgr.clone(), order.clone(), defer_first.clone());
-            tasks.push(tokio::spawn(async move {
-                let defer = (i == 0).then_some(defer.as_ref());
-                let permit = mgr
-                    .acquire_job_deferrable(Some(1), turn, &no_cancel(), defer)
-                    .await
-                    .unwrap();
-                order.lock().unwrap().push(i);
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                drop(permit);
-            }));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        defer_first.notify_one();
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        drop(held);
-        for task in tasks {
-            task.await.unwrap();
-        }
-        assert_eq!(*order.lock().unwrap(), vec![1, 2, 0]);
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        let turns = (0..4)
+            .map(|i| {
+                let cancel = if i == 1 {
+                    cancelled.clone()
+                } else {
+                    no_cancel()
+                };
+                (
+                    i,
+                    mgr.take_job_turn(Some(&format!("item-{i}")), i as f64),
+                    cancel,
+                )
+            })
+            .collect();
+        let order = serve_in_turn(mgr, turns, || cancelled.cancel()).await;
+        assert_eq!(order, vec![0, 2, 3]);
+    }
+
+    /// A job moved while waiting is served at its new place; moving a job that is not waiting is
+    /// reported as such.
+    #[tokio::test]
+    async fn a_moved_job_is_served_at_its_new_place() {
+        let mgr = Arc::new(DownloadManager::new());
+        let turns = (0..3)
+            .map(|i| {
+                (
+                    i,
+                    mgr.take_job_turn(Some(&format!("item-{i}")), i as f64),
+                    no_cancel(),
+                )
+            })
+            .collect();
+        let order = serve_in_turn(mgr.clone(), turns, || {
+            assert!(mgr.reposition("item-0", 10.0), "to the back");
+            assert!(mgr.reposition("item-2", -1.0), "to the front");
+            assert!(!mgr.reposition("not-waiting", 0.0));
+        })
+        .await;
+        assert_eq!(order, vec![2, 1, 0]);
+    }
+
+    /// A job joining with an earlier position goes ahead of jobs already waiting.
+    #[tokio::test]
+    async fn a_job_joining_ahead_is_served_first() {
+        let mgr = Arc::new(DownloadManager::new());
+        let turns = vec![
+            (0, mgr.take_job_turn(Some("late-row"), 5.0), no_cancel()),
+            (1, mgr.take_job_turn(Some("early-row"), 1.0), no_cancel()),
+        ];
+        let order = serve_in_turn(mgr, turns, || {}).await;
+        assert_eq!(order, vec![1, 0]);
     }
 
     #[tokio::test]

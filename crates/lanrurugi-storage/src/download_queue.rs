@@ -11,6 +11,8 @@
 //! `plugin_options`, which enumerates via the plugin directory itself) nothing else provides an
 //! external list of queue-item IDs.
 
+use std::collections::HashMap;
+
 use deadpool_redis::redis::AsyncCommands;
 use deadpool_redis::Pool;
 use serde::{Deserialize, Serialize};
@@ -319,6 +321,12 @@ pub struct DownloadQueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recycle_match: Option<RecycleMatch>,
     pub created_at: i64,
+    /// Place in its plugin's line, lowest first: the list shows rows in this order and waiting
+    /// downloads take a free slot in it. Kept in a sorted set of its own rather than on the record, so moving
+    /// a row never rewrites (and can never clobber) the record a running download is updating;
+    /// `created_at` until the row is first moved.
+    #[serde(default, skip_deserializing)]
+    pub position: f64,
 }
 
 /// Why a queue item is parked in [`DownloadQueueState::AwaitingRevisionConfirmation`] — see that
@@ -370,6 +378,15 @@ fn item_key(id: &str) -> String {
 
 const IDS_KEY: &str = "LANRURUGI_DOWNLOAD_QUEUE_IDS";
 
+/// Sorted set: item id → position, only for rows that were moved (see
+/// [`DownloadQueueItem::position`]).
+const ORDER_KEY: &str = "LANRURUGI_DOWNLOAD_QUEUE_ORDER";
+
+fn with_position(mut item: DownloadQueueItem, score: Option<f64>) -> DownloadQueueItem {
+    item.position = score.unwrap_or(item.created_at as f64);
+    item
+}
+
 #[derive(Clone)]
 pub struct DownloadQueueRepository {
     pool: Pool,
@@ -419,6 +436,10 @@ impl DownloadQueueRepository {
     }
 
     fn new_item(new_item: NewQueueItem) -> DownloadQueueItem {
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
         DownloadQueueItem {
             id: uuid::Uuid::new_v4().to_string(),
             origin: new_item.origin,
@@ -452,10 +473,8 @@ impl DownloadQueueRepository {
             finished_at: None,
             transferring: false,
             recycle_match: None,
-            created_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0),
+            created_at,
+            position: created_at as f64,
         }
     }
 
@@ -490,12 +509,11 @@ impl DownloadQueueRepository {
         let mut conn = self.pool.get().await?;
         let key = item_key(id);
         let raw: Option<String> = conn.get(&key).await?;
-        match raw {
-            None => Ok(None),
-            Some(raw) => serde_json::from_str(&raw)
-                .map(Some)
-                .map_err(|e| DownloadQueueStorageError::Json(key, e)),
-        }
+        let Some(raw) = raw else { return Ok(None) };
+        let item: DownloadQueueItem =
+            serde_json::from_str(&raw).map_err(|e| DownloadQueueStorageError::Json(key, e))?;
+        let score: Option<f64> = conn.zscore(ORDER_KEY, id).await?;
+        Ok(Some(with_position(item, score)))
     }
 
     pub async fn list_all(&self) -> Result<Vec<DownloadQueueItem>> {
@@ -506,17 +524,19 @@ impl DownloadQueueRepository {
         // running duplicate, so approving a batch of subscription works used to cost
         // (batch × queue length) round trips and fed the list back to the user one row at a time.
         let keys: Vec<String> = ids.iter().map(|id| item_key(id)).collect();
+        let moved: Vec<(String, f64)> = conn.zrange_withscores(ORDER_KEY, 0, -1).await?;
+        let moved: HashMap<String, f64> = moved.into_iter().collect();
         for chunk in keys.chunks(500) {
             let values: Vec<Option<String>> = conn.mget(chunk).await?;
             for (key, raw) in chunk.iter().zip(values) {
                 let Some(raw) = raw else { continue };
-                items.push(
-                    serde_json::from_str(&raw)
-                        .map_err(|e| DownloadQueueStorageError::Json(key.clone(), e))?,
-                );
+                let item: DownloadQueueItem = serde_json::from_str(&raw)
+                    .map_err(|e| DownloadQueueStorageError::Json(key.clone(), e))?;
+                let score = moved.get(&item.id).copied();
+                items.push(with_position(item, score));
             }
         }
-        items.sort_by_key(|i| i.created_at);
+        items.sort_by(queue_order);
         Ok(items)
     }
 
@@ -559,6 +579,18 @@ impl DownloadQueueRepository {
         let mut conn = self.pool.get().await?;
         let _: () = conn.del(item_key(id)).await?;
         let _: () = conn.srem(IDS_KEY, id).await?;
+        let _: () = conn.zrem(ORDER_KEY, id).await?;
+        Ok(())
+    }
+
+    /// Writes new positions for moved rows (see [`DownloadQueueItem::position`]).
+    pub async fn set_positions(&self, positions: &[(String, f64)]) -> Result<()> {
+        if positions.is_empty() {
+            return Ok(());
+        }
+        let members: Vec<(f64, &str)> = positions.iter().map(|(id, p)| (*p, id.as_str())).collect();
+        let mut conn = self.pool.get().await?;
+        let _: () = conn.zadd_multiple(ORDER_KEY, &members).await?;
         Ok(())
     }
 
@@ -568,6 +600,14 @@ impl DownloadQueueRepository {
         }
         Ok(())
     }
+}
+
+/// The queue's display and service order: position, then age, then id so ties stay stable.
+pub fn queue_order(a: &DownloadQueueItem, b: &DownloadQueueItem) -> std::cmp::Ordering {
+    a.position
+        .total_cmp(&b.position)
+        .then(a.created_at.cmp(&b.created_at))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// The IDs [`DownloadQueueRepository::prune_finished_before`] should drop: finished rows that ended
@@ -631,6 +671,7 @@ mod tests {
             finished_at: Some(created_at),
             transferring: false,
             recycle_match: None,
+            position: created_at as f64,
         };
 
         let finished = |id: &str, at: i64| item(id, at);
