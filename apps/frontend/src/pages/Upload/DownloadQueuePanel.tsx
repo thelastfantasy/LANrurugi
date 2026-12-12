@@ -24,6 +24,7 @@ import { FONT_SIZE_XS } from "@/theme"
 import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
 import { completedBefore, groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
+import { isMovable } from "./queueRowActions"
 import { ShareImportRow } from "./ShareImportRow"
 
 /** 017: every share import is one row under its own group. */
@@ -469,6 +470,16 @@ export function DownloadQueuePanel({
             // is the number the concurrency limit applies to.
             const transferringCount = groupItems.filter((it) => it.transferring === true).length
             const shown = tabs ? (tab === "manual" ? manual : fromSubscriptions) : groupItems
+            const movable = shown.filter(isMovable)
+            const neighboursOf = (id: string) => {
+              const at = movable.findIndex((it) => it.id === id)
+              return at < 0 ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
+            }
+            const selectedInGroup = groupItems.filter((it) => effectiveSelected.has(it.id)).map((it) => it.id)
+            // 1 = the next waiting download to get a free slot; the line runs in queue order.
+            const waitingRank = new Map(
+              groupItems.filter((it) => it.state === "waiting").map((it, index) => [it.id, index + 1]),
+            )
             // Splitting a list must not bury the rows that need an answer, so whichever tab holds
             // them says how many rather than leaving them one click away and unannounced.
             const undecided: Record<QueueTab, number> = {
@@ -595,6 +606,8 @@ export function DownloadQueuePanel({
                       })
                     }}
                     metadataPlugin={findPluginByDomain(metadataPlugins, item.url)}
+                    neighbours={{ ...neighboursOf(item.id), selectedInGroup }}
+                    rank={waitingRank.get(item.id)}
                   />
                   ),
                 )}

@@ -2426,6 +2426,15 @@ export function useJobProgressOverride(jobId: string | undefined) {
   )
 }
 
+/** The server's queue order (`queue_order` in `download_queue.rs`). */
+function byQueuePosition(a: DownloadQueueItem, b: DownloadQueueItem): number {
+  return (
+    (a.position ?? a.created_at) - (b.position ?? b.created_at) ||
+    a.created_at - b.created_at ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )
+}
+
 export function useDownloadQueue() {
   const queryClient = useQueryClient()
 
@@ -2433,7 +2442,8 @@ export function useDownloadQueue() {
   const query = useQuery({
     queryKey: ["download-queue"],
     queryFn: () => fetchJson<DownloadQueueListResponse>("/download_queue"),
-    select: (data) => data.items,
+    // Sorted here rather than kept in order by each delta: a move arrives as a `position` update.
+    select: (data) => [...data.items].sort(byQueuePosition),
   })
 
   useEffect(() => {
@@ -2739,10 +2749,25 @@ export function useStopQueueItem() {
  *  the row from looking stale until the server confirms; the partial file is kept for a resume. */
 /** Sends a download still waiting for its plugin's slot to the back of that line. The row keeps
  *  its place in the list (that is its creation order); only the order jobs start in changes. */
-export function useDeferQueueItem() {
+/** Where `useReorderQueueItems` puts the rows: either end of their group, or next to `anchor`. */
+export type QueueMove =
+  | { to: "top" | "bottom" }
+  | { to: "before" | "after"; anchor: string }
+
+/** Moves rows within their plugin's group without changing their state. The new order arrives over
+ *  the queue's stream; this only applies it early. */
+export function useReorderQueueItems() {
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) =>
-      sendJson("POST", `/download_queue/${encodeURIComponent(id)}/defer`),
+    mutationFn: ({ ids, move }: { ids: string[]; move: QueueMove }) =>
+      sendJson<{ positions: Record<string, number> }>("POST", "/download_queue/reorder", { ids, ...move }),
+    onSuccess: ({ positions }) => {
+      queryClient.setQueryData<DownloadQueueListResponse>(["download-queue"], (data) =>
+        data
+          ? { ...data, items: data.items.map((it) => (it.id in positions ? { ...it, position: positions[it.id] } : it)) }
+          : data,
+      )
+    },
   })
 }
 

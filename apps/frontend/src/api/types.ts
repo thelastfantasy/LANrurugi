@@ -1157,6 +1157,9 @@ export interface DownloadQueueItem {
    *  it in by itself (`restored`), an upload offers it on the row (`offered`). */
   recycle_match?: RecycleMatch | null
   created_at: number
+  /** Place in its plugin's group, lowest first: the list's order, and the order waiting downloads
+   *  take a free slot in. `created_at` until the row is moved. */
+  position: number
 }
 
 export interface RecycleMatch {
