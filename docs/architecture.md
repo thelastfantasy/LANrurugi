@@ -149,6 +149,7 @@ flowchart LR
 | `LRR_FILEMAP` | 2 | Hash | 文件路径 → 档案 ID | 扫描 / 入库 |
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
 | `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
+| `LANRURUGI_UPLOAD_FOLDER:<id>` | 2 | Hash | 拖入上传的文件夹：文件数、是否建单行本、各文件对应的档案、单行本结果；最后一个文件完成时由服务器建单行本，7 天后过期 | `storage::upload_folders`、`api::upload_folders` |
 | `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
 | `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期：存了 `LANRURUGI_ACTIVITY_RETENTION_SECS` 就按它；只有 `LANRURUGI_ACTIVITY_RETENTION_CONFIGURED` 存在而窗口缺失时表示「永久保留」；两者都没有（从没设置过）按默认 30 天（`DEFAULT_RETENTION_SECS`）。`serve` 启动时清一次、之后每 6 小时检查、由 `LANRURUGI_ACTIVITY_SWEPT_AT` 保证最多每 24 小时真正扫一次；每次先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除（归档可由 `GET /api/activity/archived` 按同样的筛选只读翻阅，活动记录页翻到最后一页时加载）；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |

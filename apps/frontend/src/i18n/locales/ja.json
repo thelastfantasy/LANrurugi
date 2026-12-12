@@ -4357,10 +4357,7 @@
   "upload.folderTankoubonFailed": "フォルダ「{{name}}」の単行本を作成できませんでした",
   "upload.dockUploading": "アップロード中 · 残り {{count}} ファイル · {{percent}}%",
   "upload.dockCreating": "単行本 {{count}} 件を作成中",
-  "upload.dockFolderCreating": "「{{name}}」の単行本を作成中",
-  "upload.dockWaiting": "ほかに {{count}} ファイルが待機中",
   "upload.dockOpenPage": "アップロードページを開く",
-  "upload.dockAllDone": "すべてのアップロードが完了しました",
   "batch.missingVolumes": "欠巻チェック",
   "batch.missingHelp": "選択をシリーズごとにまとめ、各シリーズの欠けている巻を挙げます。シリーズに属さない作品は別にまとめます。タイトルを読むだけで、何も変更しません。AI サービスの設定が必要です。",
   "batch.missingHintPlaceholder": "任意のヒント。例：「〇〇 は 12 巻まで出ている」、または URL。ウェブ検索がオンなら AI が自分で検索し、リンクをたどって巻の一覧を探します",
@@ -4439,5 +4436,12 @@
   "batch.missingPageProblem.unknown": "読み込めませんでした",
   "batch.missingPageProblem.notLinked": "開けない範囲",
   "batch.missingPageProblem.refused": "アクセス不可",
-  "batch.missingPageProblem.status": "読み込めませんでした（{{status}}）"
+  "batch.missingPageProblem.status": "読み込めませんでした（{{status}}）",
+  "upload.dockDone": "アップロード完了 · 成功 {{ok}} · 失敗 {{failed}}",
+  "upload.dockQueued": "待機中",
+  "upload.dockClear": "完了分を消去",
+  "upload.dockFolderCreated": "単行本を作成済み",
+  "upload.dockFolderFailed": "単行本の作成に失敗",
+  "upload.dockFolderNoTankoubon": "単行本なし",
+  "upload.folderRecordFailed": "フォルダ「{{name}}」をサーバーに登録できなかったため、通常のファイルとしてアップロードします"
 }

@@ -36,6 +36,11 @@ pub const PENDING_VISIBILITY_SET: &str = "LANRURUGI_PENDING_VISIBILITY";
 /// nothing read them). Only the startup sweep still uses it, to delete leftovers.
 pub const LEGACY_PENDING_VISIBILITY_PREFIX: &str = "LANRURUGI_PENDING_VISIBILITY:";
 
+/// One dropped folder of local uploads (`upload_folders`), a hash that expires on its own.
+pub fn upload_folder_key(id: &str) -> String {
+    format!("LANRURUGI_UPLOAD_FOLDER:{id}")
+}
+
 /// One account's display preferences hash, in the config DB (`owner` is `admin` today).
 pub fn user_preferences_key(owner: &str) -> String {
     format!("LANRURUGI_USER_PREFS_{owner}")

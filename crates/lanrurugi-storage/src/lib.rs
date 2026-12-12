@@ -34,4 +34,5 @@ pub mod subscriptions;
 pub mod test_support;
 pub mod thumbnail_failures;
 pub mod tidy_tags;
+pub mod upload_folders;
 pub mod user_preferences;

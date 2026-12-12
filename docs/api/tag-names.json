@@ -155,6 +155,13 @@
     "en": "Download Queue"
   },
   {
+    "key": "upload_folders",
+    "zh": "上传文件夹 API",
+    "en": "Upload Folder API",
+    "description_zh": "拖入上传的文件夹：登记、是否自动建单行本、最后一个文件完成时由服务器建单行本。",
+    "description_en": "Folders dropped onto the upload page: recorded before their files go up, optionally made into a tankoubon by the server once the last file is done."
+  },
+  {
     "key": "direct_download",
     "zh": "直连下载",
     "en": "Direct Download",

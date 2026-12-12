@@ -6527,7 +6527,7 @@ div.gt.gt-single > span {
   padding: 6px 10px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .upload-dock-list {
   list-style: none;
@@ -6535,12 +6535,28 @@ div.gt.gt-single > span {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
 }
 .upload-dock-list > li {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   font-size: 12px;
+}
+.upload-dock-list > li.upload-dock-folder {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-list .upload-dock-bar {
+  height: 2px;
 }
 .upload-dock-name {
   flex: 1;
@@ -6549,18 +6565,35 @@ div.gt.gt-single > span {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.upload-dock-size,
-.upload-dock-more {
+.upload-dock-state {
   font-size: 11px;
   opacity: 0.75;
   white-space: nowrap;
-  margin: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.upload-dock .upload-dock-open {
-  align-self: flex-end;
+.upload-dock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.upload-dock-actions .stdbtn {
   margin: 0;
 }
 /* A dropped folder in the upload queue's "from your computer" group. */
+.folder-upload-group {
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+.folder-upload-group > .folder-upload-row {
+  border-top: none;
+}
+/* The folder's own files, set in under it. */
+.folder-upload-members {
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+}
 .folder-upload-row {
   display: flex;
   flex-direction: column;
@@ -6579,10 +6612,4 @@ div.gt.gt-single > span {
   min-width: 0;
   font-weight: bold;
   word-break: break-word;
-}
-.folder-upload-row .folder-upload-dismiss {
-  margin: 0;
-  min-width: 0;
-  height: auto;
-  padding: 0 6px;
 }

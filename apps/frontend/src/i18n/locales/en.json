@@ -4346,10 +4346,7 @@
   "upload.folderTankoubonFailed": "Couldn't create the tankoubon for \"{{name}}\"",
   "upload.dockUploading": "Uploading · {{count}} files left · {{percent}}%",
   "upload.dockCreating": "Creating {{count}} tankoubons",
-  "upload.dockFolderCreating": "Creating the tankoubon for \"{{name}}\"",
-  "upload.dockWaiting": "{{count}} more waiting",
   "upload.dockOpenPage": "Open the upload page",
-  "upload.dockAllDone": "All uploads finished",
   "batch.missingVolumes": "Find missing volumes",
   "batch.missingHelp": "Groups the selection by series and lists each series' missing volumes; works outside any series are listed apart. Reads titles only and changes nothing. Needs an AI provider.",
   "batch.missingHintPlaceholder": "Optional hint, e.g. \"<series> is up to volume 12\", or URLs. With web search on, the AI searches and follows links to find the volume list",
@@ -4428,5 +4425,12 @@
   "batch.missingPageProblem.unknown": "could not be read",
   "batch.missingPageProblem.notLinked": "not allowed to open",
   "batch.missingPageProblem.refused": "access refused",
-  "batch.missingPageProblem.status": "could not be read ({{status}})"
+  "batch.missingPageProblem.status": "could not be read ({{status}})",
+  "upload.dockDone": "Uploads finished · {{ok}} done · {{failed}} failed",
+  "upload.dockQueued": "Waiting",
+  "upload.dockClear": "Clear finished",
+  "upload.dockFolderCreated": "Tankoubon created",
+  "upload.dockFolderFailed": "Tankoubon failed",
+  "upload.dockFolderNoTankoubon": "No tankoubon",
+  "upload.folderRecordFailed": "Couldn't register the folder \"{{name}}\" on the server; its files go up as plain files"
 }

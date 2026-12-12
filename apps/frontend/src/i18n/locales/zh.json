@@ -4357,10 +4357,7 @@
   "upload.folderTankoubonFailed": "文件夹「{{name}}」的单行本创建失败",
   "upload.dockUploading": "上传中 · 剩 {{count}} 个文件 · {{percent}}%",
   "upload.dockCreating": "正在创建 {{count}} 个单行本",
-  "upload.dockFolderCreating": "正在为「{{name}}」创建单行本",
-  "upload.dockWaiting": "另有 {{count}} 个文件在排队",
   "upload.dockOpenPage": "打开上传页",
-  "upload.dockAllDone": "全部上传完成",
   "batch.missingVolumes": "查缺卷",
   "batch.missingHelp": "按系列分组，找出每个系列缺少的卷；不属于任何系列的作品单独列出。只读取标题，不修改任何档案。需要已配置 AI 服务。",
   "batch.missingHintPlaceholder": "可选提示，例如：某作 最新卷出到了 12 卷；也可以贴网址。开启联网搜索时 AI 会自己搜索并顺着链接找卷目录",
@@ -4439,5 +4436,12 @@
   "batch.missingPageProblem.unknown": "未能读取",
   "batch.missingPageProblem.notLinked": "不在可打开的范围",
   "batch.missingPageProblem.refused": "不允许访问",
-  "batch.missingPageProblem.status": "无法读取（{{status}}）"
+  "batch.missingPageProblem.status": "无法读取（{{status}}）",
+  "upload.dockDone": "上传完成 · 成功 {{ok}} · 失败 {{failed}}",
+  "upload.dockQueued": "排队中",
+  "upload.dockClear": "清除已完成",
+  "upload.dockFolderCreated": "已建单行本",
+  "upload.dockFolderFailed": "单行本创建失败",
+  "upload.dockFolderNoTankoubon": "未建单行本",
+  "upload.folderRecordFailed": "文件夹「{{name}}」无法在服务器上登记，将作为普通文件上传"
 }

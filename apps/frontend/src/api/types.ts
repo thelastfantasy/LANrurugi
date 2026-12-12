@@ -1167,6 +1167,8 @@ export interface DownloadQueueItem {
   /** Place in its plugin's group, lowest first: the list's order, and the order waiting downloads
    *  take a free slot in. `created_at` until the row is moved. */
   position: number
+  /** The dropped folder a local upload came from and its place in it (`/upload-folders`). */
+  upload_folder?: { id: string; index: number } | null
 }
 
 export interface RecycleMatch {
