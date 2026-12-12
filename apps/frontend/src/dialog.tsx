@@ -1085,6 +1085,7 @@ function TagSearchField({
   placeholder?: string
   inputStyle?: React.CSSProperties
 }) {
+  const { t } = useTranslation()
   const stats = useStats()
   const palette = useMenuPalette()
   const [open, setOpen] = useState(false)
@@ -1175,6 +1176,7 @@ function TagSearchField({
               }}
             >
               {s.label}
+              {s.hint && <span style={{ opacity: 0.7, marginLeft: 8 }}>{t(s.hint)}</span>}
             </li>
           ))}
         </PopupMenu>

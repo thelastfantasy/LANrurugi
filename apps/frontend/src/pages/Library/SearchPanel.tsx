@@ -56,7 +56,9 @@ function SuggestionRow({
       ? t("library.suggestionKindTag")
       : suggestion.kind === "title"
         ? t("library.suggestionKindTitle")
-        : t("library.suggestionKindPhrase")
+        : suggestion.kind === "value"
+          ? t("library.suggestionKindValue")
+          : t("library.suggestionKindPhrase")
   // Icon per row, like the favicon an address bar shows: the group heading already names the kind
   // for sighted users, so the icon carries it visually and `title`/`aria-label` carry it for
   // assistive tech rather than a redundant text column.
@@ -65,7 +67,9 @@ function SuggestionRow({
       ? "fa fa-tag"
       : suggestion.kind === "title"
         ? "fa fa-book"
-        : "fa fa-quote-left"
+        : suggestion.kind === "value"
+          ? "fa fa-filter"
+          : "fa fa-quote-left"
   return (
     <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, width: "100%" }}>
       <span
@@ -84,11 +88,14 @@ function SuggestionRow({
           whiteSpace: "nowrap",
           // Phrase rows are literal filter text; monospace makes the quotes and `ns:"…"` spelling
           // readable at a glance. Titles stay in the UI font — they are content, not syntax.
-          fontFamily: suggestion.kind === "phrase" ? "monospace" : undefined,
+          fontFamily: suggestion.kind === "phrase" || suggestion.kind === "value" ? "monospace" : undefined,
         }}
       >
         {suggestion.label}
       </span>
+      {suggestion.kind === "value" && suggestion.hint && (
+        <span style={{ opacity: 0.7, fontSize: 12, flexShrink: 0 }}>{t(suggestion.hint)}</span>
+      )}
       {count !== undefined && (
         <span style={{ opacity: 0.55, fontSize: 11, flexShrink: 0 }}>
           {suggestion.kind === "tag"
@@ -184,6 +191,7 @@ export function SearchPanel({
       <Autocomplete.List>
         {(
           [
+            ["value", "library.suggestionGroupValue"],
             ["phrase", "library.suggestionGroupPhrase"],
             ["title", "library.suggestionGroupTitle"],
             ["tag", "library.suggestionGroupTag"],

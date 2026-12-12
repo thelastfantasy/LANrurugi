@@ -360,6 +360,25 @@ describe("appendToken", () => {
   })
 })
 
+describe("origin: values", () => {
+  it("offers the six kinds once origin: is typed, narrowed by what follows", () => {
+    expect(tagSuggestions("origin:", [], 15).map((s) => s.label)).toEqual([
+      "origin:upload",
+      "origin:download",
+      "origin:subscription",
+      "origin:share",
+      "origin:scan",
+      "origin:split",
+    ])
+    const rows = tagSuggestions("is:new -origin:s", [], 15)
+    expect(rows.map((s) => s.insertValue)).toEqual(["-origin:subscription", "-origin:share", "-origin:scan", "-origin:split"])
+    expect(rows.every((s) => s.kind === "value" && s.hint?.startsWith("origin.kind."))).toBe(true)
+    expect(rows[0].replaceRange).toEqual({ start: 7, end: 16 })
+    // A complete value has nothing left to offer.
+    expect(tagSuggestions("origin:scan", [], 15)).toEqual([])
+  })
+})
+
 describe("QUICK_FILTER_TOKENS", () => {
   it("only offers operators the engine actually implements", () => {
     // Guards against a chip being added here for a namespace nothing answers. Five families
@@ -383,6 +402,8 @@ describe("QUICK_FILTER_TOKENS", () => {
       // The `title:`/`work:` field prefixes (`grammar.rs::split_field_prefix`), bare for the reader
       // to type after.
       /^(title|work):$/,
+      // `origin:` (`origin_filter`), bare: its values come from the suggestion list.
+      /^origin:$/,
     ]
     for (const token of QUICK_FILTER_TOKENS) {
       expect(

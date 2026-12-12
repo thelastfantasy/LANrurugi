@@ -960,6 +960,7 @@ async fn attribute_filter(
         )),
         "in" => Ok(Some(in_filter(archive_conn, &value, scope).await?)),
         "size" => Ok(Some(size_filter(archive_conn, &value, scope).await?)),
+        "origin" => Ok(Some(origin_filter(archive_conn, &value, scope).await?)),
         "bookmark" => Ok(Some(bookmark_name_filter(ctx, &value, scope).await?)),
         "stamp" => Ok(Some(stamp_text_filter(ctx, &value, scope).await?)),
         "filename" => Ok(Some(filename_filter(ctx, &value, scope).await?)),
@@ -1273,6 +1274,41 @@ async fn size_filter(
         }
         let arcsize: u64 = archive_conn.hget(id, "arcsize").await.unwrap_or(0);
         if compare_ord(op, arcsize, size) {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// `origin:<kind>` — archives by how they came into the library (035): `upload`, `download`,
+/// `subscription`, `share` (or `share_import`), `scan`, `split`. Several kinds are an `|` of
+/// several terms (a comma separates terms). An unknown kind matches nothing, like every other
+/// reserved operator.
+async fn origin_filter(
+    archive_conn: &mut deadpool_redis::Connection,
+    value: &str,
+    scope: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    use lanrurugi_core::origin::{ArchiveOrigin, OriginKind};
+    let want = match value.trim().to_ascii_lowercase().as_str() {
+        "upload" => OriginKind::Upload,
+        "download" => OriginKind::Download,
+        "subscription" => OriginKind::Subscription,
+        "share" | "share_import" => OriginKind::ShareImport,
+        "scan" => OriginKind::Scan,
+        "split" => OriginKind::Split,
+        _ => return Ok(HashSet::new()),
+    };
+    let mut ids = HashSet::new();
+    for id in scope {
+        if id.starts_with("TANK") {
+            continue;
+        }
+        let raw: Option<String> = archive_conn.hget(id, "origin").await.unwrap_or(None);
+        let kind = raw
+            .and_then(|raw| serde_json::from_str::<ArchiveOrigin>(&raw).ok())
+            .map(|origin| origin.kind);
+        if kind == Some(want) {
             ids.insert(id.clone());
         }
     }
@@ -5081,6 +5117,45 @@ mod tests {
                 deadpool_redis::redis::AsyncCommands::hdel(&mut conn, &id_b, "heal_failed_at")
                     .await
                     .unwrap();
+        }
+
+        // `origin:` reads the archive's `origin` record; several kinds are an `|`.
+        {
+            let mut conn = archive_pool.get().await.unwrap();
+            for (id, kind) in [(&id_a, "download"), (&id_b, "subscription")] {
+                let _: () = deadpool_redis::redis::AsyncCommands::hset(
+                    &mut conn,
+                    id,
+                    "origin",
+                    format!(r#"{{"kind":"{kind}","at":1}}"#),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) origin:download").await,
+            vec![id_a.clone()]
+        );
+        let mut both = vec![id_a.clone(), id_b.clone()];
+        both.sort();
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) (origin:download | origin:subscription)")
+                .await,
+            both
+        );
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) -origin:download").await,
+            vec![id_b.clone()]
+        );
+        assert!(search_ids("artist:alpha origin:nonsense").await.is_empty());
+        {
+            let mut conn = archive_pool.get().await.unwrap();
+            for id in [&id_a, &id_b] {
+                let _: () = deadpool_redis::redis::AsyncCommands::hdel(&mut conn, id, "origin")
+                    .await
+                    .unwrap();
+            }
         }
 
         // `has:patch`.

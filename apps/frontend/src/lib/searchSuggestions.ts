@@ -17,11 +17,14 @@ import { expandNamespace } from "./namespaceAliases"
  * a row the user has to pick.
  */
 
-export type SearchSuggestionKind = "tag" | "title" | "phrase"
+export type SearchSuggestionKind = "tag" | "title" | "phrase" | "value"
 
-/** A row that rewrites part of the filter — tag completion, or a quoted phrase. */
+/** A row that rewrites part of the filter — tag completion, a quoted phrase, or one of the values
+ *  an enumerated operator takes. */
 export interface FilterSuggestion {
-  kind: "tag" | "phrase"
+  kind: "tag" | "phrase" | "value"
+  /** i18n key of what the row means, for a `value` row (`origin:scan` needs saying). */
+  hint?: string
   /** Text shown in the dropdown. */
   label: string
   /** What replaces `replaceRange` when this row is picked. */
@@ -92,7 +95,21 @@ const OPERATOR_NAMESPACES = new Set([
   "is",
   "has",
   "in",
+  "origin",
 ])
+
+/** The values of an operator that takes a fixed set of them, offered as rows once its `ns:` is
+ *  typed: the engine answers any other value with nothing, so there is nothing to guess. */
+const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]> = {
+  origin: [
+    { value: "upload", hint: "origin.kind.upload" },
+    { value: "download", hint: "origin.kind.download" },
+    { value: "subscription", hint: "origin.kind.subscription" },
+    { value: "share", hint: "origin.kind.share_import" },
+    { value: "scan", hint: "origin.kind.scan" },
+    { value: "split", hint: "origin.kind.split" },
+  ],
+}
 
 /** Splits a filter into its terms, tracking each one's offsets. */
 export function parseSearchTerms(input: string): SearchTerm[] {
@@ -255,6 +272,19 @@ export function tagSuggestions(
   // A shorthand (`f:big`) completes within the namespace it stands for, and inserts that namespace.
   const typedNamespace = NAMESPACE_PREFIX.exec(trailing.text)?.[1] ?? null
   const namespace = typedNamespace !== null ? expandNamespace(typedNamespace) : null
+  const values = namespace !== null ? OPERATOR_VALUES[namespace.toLowerCase()] : undefined
+  if (values) {
+    const typed = (NAMESPACE_PREFIX.exec(trailing.text)?.[2] ?? "").toLowerCase()
+    return values
+      .filter((v) => v.value.startsWith(typed) && v.value !== typed)
+      .map((v) => ({
+        kind: "value" as const,
+        label: `${namespace}:${v.value}`,
+        insertValue: `${trailing.negated ? "-" : ""}${namespace}:${v.value}`,
+        hint: v.hint,
+        replaceRange: { start: trailing.start, end: trailing.end },
+      }))
+  }
   const needle = (
     namespace !== null
       ? (NAMESPACE_PREFIX.exec(trailing.text)?.[2] ?? "")
@@ -400,6 +430,15 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   // nothing else answers, and typing the leading minus by hand is exactly the kind of thing a chip
   // exists to avoid. Negation is a whole-term operator, so it toggles independently of `has:source`.
   { token: "-has:source", hint: "library.quickFilterHintNotHasSource" },
+  // How it came into the library: one chip for all six kinds — it types `origin:` and the
+  // suggestion list offers them (`OPERATOR_VALUES`).
+  {
+    token: "origin:",
+    label: "origin:…",
+    namespace: "origin",
+    caret: 7,
+    hint: "library.quickFilterHintOrigin",
+  },
   // Size and length.
   { token: "size:>=500M", hint: "library.quickFilterHintSizeOver500M" },
   { token: "pages:>200", hint: "library.quickFilterHintPagesOver200" },

@@ -426,7 +426,8 @@ flowchart LR
 各自增删、从不核对，曾让 64 本档案在默认搜索中永久消失，036 起删除（首次启动时备份并报告）。
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
-`replaced_at`。
+`replaced_at`。`origin:upload|download|subscription|share|scan|split` 在 `origin_filter`，读 `origin` 的
+`kind`；来源留空的旧档案哪个值都不匹配。
 
 **打开书库页时的第一次搜索嵌在页面里**（`lanrurugi-server/src/initial_search.rs`）。服务器返回 `/` 的
 `index.html` 时，先把页面主体发出去，同时在内部把 `/api/search` 跑一遍：带着原请求的 cookie 和客户端
