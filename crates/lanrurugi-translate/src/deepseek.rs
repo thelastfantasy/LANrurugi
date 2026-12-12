@@ -31,7 +31,7 @@ const DEFAULT_MAX_TOKENS: u32 = 4096;
 /// Matches the model `lanrurugi-llm` already standardised on for this project's other LLM call
 /// sites. The older `deepseek-chat`/`deepseek-reasoner` names are discontinued and deliberately
 /// not used.
-pub const DEFAULT_MODEL: &str = "deepseek-v4-flash";
+pub const DEFAULT_MODEL: &str = "deepseek-flash";
 
 pub struct DeepSeekAdapter {
     client: reqwest::Client,
@@ -285,6 +285,6 @@ mod tests {
 
     #[test]
     fn default_model_is_the_current_non_discontinued_name() {
-        assert_eq!(DEFAULT_MODEL, "deepseek-v4-flash");
+        assert_eq!(DEFAULT_MODEL, "deepseek-flash");
     }
 }

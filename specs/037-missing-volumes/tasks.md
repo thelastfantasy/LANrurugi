@@ -93,3 +93,29 @@ Not verified (left to the user, per the project's no-heavy-runs rule and UI sign
 - `npx tsc -b` (the pre-commit hook runs it).
 - No live run against a model: quickstart scenarios 1–7 need a rebuilt dev container with an AI key.
 - The drawer's look on desktop and phone width.
+
+### Follow-up (same day, after the first live runs)
+
+- Hint pages failed with HTTP 429 from Wikipedia: pages are now requested with an honest
+  `LANrurugi/<version>` User-Agent and retried once after 3 s on 429/503; a refused page's own words
+  are kept in `detail`.
+- `decode_entities_into` sliced a `&str` 12 bytes after `&`, panicking on Japanese text; the job was
+  then left `active` forever. Fixed (byte-wise search), and the analysis now runs in its own task so a
+  panic fails the job (`internal_error`).
+- Long pages keep bibliography lines (ISBN / 発売 / 刊行, then 巻 / Vol) instead of the first 20,000
+  characters only.
+- Omnibus archives (第01-05巻) carry `volume_to` and count every volume they hold.
+- Step B became a tool conversation (`analyze::Research`): the model may open pages linked from the
+  hint's pages, never a URL it composed; 8 pages per analysis.
+- Verified live against the dev container (11 archives of one franchise): with the article URL, and
+  with only the author's article URL — the model followed the link to the article and placed all four
+  series correctly (18 / 5 / 5 / 1 volumes, gaps 2–5, 7–9, 12–18).
+- Web search (drawer switch, on by default): the model gets `web_search` / `fetch_page` function
+  tools backed by DeepSeek's Search and Fetch APIs (`lanrurugi_llm::web`); fetch_page still only opens
+  hint / search-result / linked URLs; 5 searches and 8 pages per analysis. Off, pages are read by this
+  server as before. Verified live with an empty hint: 4 searches, 1 page, all four series correct.
+- `lanrurugi-llm`: tool calls return `ToolChatTurn { response, reasoning }`; only this feature passes
+  the reasoning back (other callers unchanged). `CallSpec.effort` (default `DEFAULT_EFFORT` = High,
+  DeepSeek's documented default) is sent as top-level `reasoning_effort`; the old
+  `thinking.reasoning_effort: low` was not read by the API. Classification runs at Low. Model name is
+  now `deepseek-flash` (`deepseek-v4-flash` is DeepSeek's retired alias for the same model).

@@ -21,9 +21,12 @@ use tokio_util::sync::CancellationToken;
 use lanrurugi_core::ids::{ArchiveId, TankId};
 use lanrurugi_llm::LlmErrorClass;
 
+use crate::activity::record_manual;
+use crate::auth_context::AuthContext;
 use crate::common::error;
 use crate::AppState;
 use analyze::{Candidate, MissingVolumeReport};
+use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
 
 /// Archives per analysis, after Tankoubons are expanded.
 pub const MAX_ARCHIVES: usize = 300;
@@ -48,12 +51,20 @@ pub struct StartRequest {
     pub hint: String,
     #[serde(default)]
     pub lang: Option<String>,
+    /// Lets the model search the web and read pages through DeepSeek's Search / Fetch APIs; off,
+    /// pages named in the hint are read by this server and only their links can be followed.
+    #[serde(default)]
+    pub search: bool,
 }
 
 /// Starts an analysis of `ids` (archives, or Tankoubons standing for their members), stopping one
 /// that is still running. `400` for an empty or oversized selection or hint, `503` when no AI
 /// provider is configured.
-async fn start(State(state): State<AppState>, Json(body): Json<StartRequest>) -> Response {
+async fn start(
+    State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    Json(body): Json<StartRequest>,
+) -> Response {
     const OP: &str = "missing_volumes";
     if body.hint.chars().count() > MAX_HINT_CHARS {
         return error(StatusCode::BAD_REQUEST, OP, "hint_too_long");
@@ -84,16 +95,36 @@ async fn start(State(state): State<AppState>, Json(body): Json<StartRequest>) ->
     };
     let task_state = state.clone();
     let task_job = job_id.clone();
-    let lang = body.lang.unwrap_or_else(|| "zh".to_string());
+    let auth = auth.map(|e| e.0);
+    let total = candidates.len();
+    let search = body.search;
+    let hint = body.hint.clone();
     tokio::spawn(async move {
-        run(
+        // Its own task, so a panic ends the job as failed instead of leaving it active forever.
+        let worker_state = task_state.clone();
+        let worker_job = task_job.clone();
+        let worker = tokio::spawn(async move {
+            run(
+                &worker_state,
+                &worker_job,
+                candidates,
+                skipped,
+                body,
+                &cancel,
+            )
+            .await
+        });
+        let outcome = worker
+            .await
+            .unwrap_or_else(|_| Err("internal_error".to_string()));
+        conclude(
             &task_state,
             &task_job,
-            candidates,
-            skipped,
-            body.hint,
-            lang,
-            &cancel,
+            auth.as_ref(),
+            total,
+            search,
+            &hint,
+            outcome,
         )
         .await;
         let mut running = RUNNING.lock().await;
@@ -185,27 +216,33 @@ async fn run(
     job_id: &str,
     candidates: Vec<Candidate>,
     skipped: Vec<String>,
-    hint: String,
-    lang: String,
+    request: StartRequest,
     cancel: &CancellationToken,
-) {
+) -> Result<MissingVolumeReport, String> {
+    let StartRequest {
+        hint, lang, search, ..
+    } = request;
+    let lang = lang.unwrap_or_else(|| "zh".to_string());
     let jobs = &state.jobs;
     jobs.mark_active(job_id).await;
     let pool = &state.redis.config;
 
     jobs.begin_phase(job_id, "pages").await;
     let urls = page_text::extract_urls(&hint);
+    let fetcher = if search {
+        page_text::Fetcher::DeepSeek(pool.clone())
+    } else {
+        page_text::Fetcher::Server
+    };
     let pages = if urls.is_empty() {
         Vec::new()
     } else {
         tokio::select! {
-            pages = page_text::fetch_pages(&urls) => pages,
-            _ = cancel.cancelled() => {
-                jobs.fail(job_id, "stopped").await;
-                return;
-            }
+            pages = fetcher.fetch_all(&urls) => pages,
+            _ = cancel.cancelled() => return Err(STOPPED.to_string()),
         }
     };
+    let mut research = analyze::Research::new(&urls, pages, fetcher, search.then(|| pool.clone()));
     jobs.set_progress(job_id, 0.1).await;
 
     jobs.begin_phase(job_id, "classify").await;
@@ -216,43 +253,123 @@ async fn run(
         tokio::spawn(async move { jobs.set_progress(&job_id, progress).await });
     })
     .await;
-    let placed = match placed {
-        Ok(placed) => placed,
-        Err(e) => return fail(state, job_id, &e).await,
-    };
+    let placed = placed.map_err(|e| failure(&e))?;
     let (mut series, standalone) = analyze::build_groups(&candidates, &placed);
 
     jobs.begin_phase(job_id, "review").await;
     if !series.is_empty()
-        && let Err(e) = analyze::review(pool, cancel, &mut series, &hint, &pages, &lang).await
+        && let Err(e) =
+            analyze::review(pool, cancel, &mut series, &hint, &mut research, &lang).await
     {
-        return fail(state, job_id, &e).await;
+        return Err(failure(&e));
     }
     series.sort_by(|a, b| a.name.cmp(&b.name));
     jobs.end_phase(job_id).await;
     if cancel.is_cancelled() {
-        jobs.fail(job_id, "stopped").await;
-        return;
+        return Err(STOPPED.to_string());
     }
 
-    let report = MissingVolumeReport {
+    Ok(MissingVolumeReport {
         total: candidates.len(),
         series,
         standalone,
-        pages,
+        pages: research.pages,
+        searches: research.searches,
         skipped,
-    };
-    match serde_json::to_value(&report) {
-        Ok(value) => jobs.finish(job_id, value).await,
-        Err(e) => jobs.fail(job_id, e.to_string()).await,
+    })
+}
+
+/// A stopped analysis's job error, which the drawer tells apart from a failure.
+const STOPPED: &str = "stopped";
+
+fn failure(e: &lanrurugi_llm::LlmError) -> String {
+    if e.class() == LlmErrorClass::Cancelled {
+        STOPPED.to_string()
+    } else {
+        format!("{}: {}", e.class().as_str(), e.message())
     }
 }
 
-async fn fail(state: &AppState, job_id: &str, e: &lanrurugi_llm::LlmError) {
-    let message = if e.class() == LlmErrorClass::Cancelled {
-        "stopped".to_string()
-    } else {
-        format!("{}: {}", e.class().as_str(), e.message())
+/// Ends the job and writes the analysis's one activity record — whatever way it ended — carrying
+/// every search and page it took rather than a record per step.
+async fn conclude(
+    state: &AppState,
+    job_id: &str,
+    auth: Option<&AuthContext>,
+    total: usize,
+    search: bool,
+    hint: &str,
+    outcome: Result<MissingVolumeReport, String>,
+) {
+    let (activity_outcome, details) = match &outcome {
+        Ok(report) => (Outcome::Success, activity_details(report)),
+        Err(reason) => (
+            Outcome::Failure {
+                reason: reason.clone(),
+            },
+            json!({ "total": total }),
+        ),
     };
-    state.jobs.fail(job_id, message).await;
+    match outcome.map(|report| serde_json::to_value(&report)) {
+        Ok(Ok(value)) => state.jobs.finish(job_id, value).await,
+        Ok(Err(e)) => state.jobs.fail(job_id, e.to_string()).await,
+        Err(reason) => state.jobs.fail(job_id, reason).await,
+    }
+    let mut details = details;
+    details["job"] = json!(job_id);
+    details["search"] = json!(search);
+    if !hint.is_empty() {
+        details["hint"] = json!(hint.chars().take(300).collect::<String>());
+    }
+    let label = details["series"]
+        .as_array()
+        .map(|series| {
+            series
+                .iter()
+                .filter_map(|s| s["name"].as_str())
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .filter(|label| !label.is_empty());
+    record_manual(
+        state,
+        auth,
+        action_types::LIBRARY_MISSING_VOLUMES,
+        ActivityTarget {
+            id: None,
+            label,
+            kind: Some("missing_volumes".to_string()),
+        },
+        activity_outcome,
+        None,
+        Some(details),
+    )
+    .await;
+}
+
+/// The record's `after`: counts, each series' gaps as ranges, and what was searched and read.
+fn activity_details(report: &MissingVolumeReport) -> serde_json::Value {
+    let missing_total: u32 = report
+        .series
+        .iter()
+        .flat_map(|s| s.missing.iter())
+        .map(|r| r.to - r.from + 1)
+        .sum();
+    json!({
+        "total": report.total,
+        "standalone": report.standalone.len(),
+        "missing_total": missing_total,
+        "series": report.series.iter().map(|s| json!({
+            "name": s.name,
+            "owned": s.volumes.len(),
+            "missing": s.missing.iter().map(|r| json!({
+                "from": r.from, "to": r.to, "kind": r.kind, "certain": r.certain,
+            })).collect::<Vec<_>>(),
+            "latest": s.latest.as_ref().map(|l| json!({ "volume": l.volume, "source": l.source })),
+            "confidence": s.confidence,
+        })).collect::<Vec<_>>(),
+        "searches": report.searches,
+        "pages": report.pages.iter().map(|p| json!({ "url": p.url, "status": p.status })).collect::<Vec<_>>(),
+    })
 }

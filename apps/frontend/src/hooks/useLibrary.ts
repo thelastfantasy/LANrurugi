@@ -67,6 +67,7 @@ import {
   splitTagsByNamespace,
 } from "@/lib/tagFormat";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
+import { invertPage, selectRange } from "@/lib/utils/selectionRange";
 import { sortCategories } from "@/lib/utils/sortCategories";
 import {
   type ContextMenuState,
@@ -281,6 +282,18 @@ const { t } = useTranslation();
   const page = pageFrom(urlParams);
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // A new search or category is a different set of results: picks left over from the old one would
+  // be acted on unseen, so they are dropped (selection mode stays on, as with Ctrl+-). Paging and
+  // re-sorting keep them. Reset while rendering, React's pattern for state that follows a value.
+  const resultsKey = `${appliedFilter}\u0000${selectedCategory}`;
+  const [selectionResultsKey, setSelectionResultsKey] = useState(resultsKey);
+  if (selectionResultsKey !== resultsKey) {
+    setSelectionResultsKey(resultsKey);
+    if (multiSelect) setSelectedIds([]);
+  }
+  // The archive last toggled, where a Shift-click range starts — only within the results it was
+  // toggled in.
+  const selectionAnchor = useRef<{ id: string; results: string } | null>(null);
   // The "select everything the filter matches" walk can take several requests on a big library.
   const [selectingAllResults, setSelectingAllResults] = useState(false);
   const [sortingSelection, setSortingSelection] = useState(false);
@@ -512,10 +525,18 @@ const { t } = useTranslation();
     });
   }
 
-  function toggleSelected(id: string) {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+  /** `range`: Shift was held — everything between the last toggled archive on this page and `id`
+   *  follows `id`'s new state. */
+  function toggleSelected(id: string, range = false) {
+    const order = shown.map((a) => a.arcid);
+    const last = selectionAnchor.current;
+    const anchor = range && last?.results === resultsKey ? last.id : null;
+    setSelectedIds((prev) => selectRange(prev, order, anchor, id));
+    selectionAnchor.current = { id, results: resultsKey };
+  }
+
+  function invertSelectionOnPage() {
+    setSelectedIds((prev) => invertPage(prev, shown.map((a) => a.arcid)));
   }
 
   function selectAllOnPage() {
@@ -542,6 +563,7 @@ const { t } = useTranslation();
 
   function clearSelection() {
     setSelectedIds([]);
+    selectionAnchor.current = null;
   }
 
   async function handleToggleMultiSelect() {
@@ -853,6 +875,7 @@ const { t } = useTranslation();
     selectedIds,
     setSelectedIds,
     toggleSelected,
+    invertSelectionOnPage,
     selectAllOnPage,
     selectAllResults,
     selectingAllResults,

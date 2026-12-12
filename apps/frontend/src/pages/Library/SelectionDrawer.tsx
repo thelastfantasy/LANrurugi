@@ -554,19 +554,18 @@ function SelectedTile({
 const TILE_CHIP = { width: 30, height: 30, fontSize: 14, margin: 0 } as const
 
 /** Selection mode's always-there way back to `SelectionDrawer` while it is minimized. */
-export function SelectionFab({ count, onOpen }: { count: number; onOpen: () => void }) {
+/** The minimized drawer: its count, and under it (keyboard devices only) the way to the selection
+ *  shortcuts. */
+export function SelectionFab({ count, onOpen, onHelp }: { count: number; onOpen: () => void; onHelp: () => void }) {
   const { t } = useTranslation()
   return (
-    <button
+    <div className="selection-fab-wrap">
+      <button
       type="button"
       className="stdbtn"
       aria-label={t("library.openSelection") ?? undefined}
       onClick={onOpen}
       style={{
-        position: "fixed",
-        right: 16,
-        bottom: "calc(16px + env(safe-area-inset-bottom))",
-        zIndex: 900,
         margin: 0,
         minWidth: 0,
         height: 48,
@@ -582,6 +581,10 @@ export function SelectionFab({ count, onOpen }: { count: number; onOpen: () => v
     >
       <FaSquareCheck size={18} aria-hidden="true" />
       <span style={{ fontVariantNumeric: "tabular-nums" }}>{count}</span>
-    </button>
+      </button>
+      <button type="button" className="stdbtn selection-fab-hint" onClick={onHelp}>
+        {t("library.selectionShortcutsHint")}
+      </button>
+    </div>
   )
 }

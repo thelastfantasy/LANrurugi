@@ -4882,10 +4882,40 @@ div.gt.gt-single > span {
   justify-content: center;
   gap: 6px;
 }
+/* The minimized selection drawer: the count button, and under it the shortcuts hint. */
+.selection-fab-wrap {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.selection-fab-wrap .selection-fab-hint {
+  margin: 0;
+  min-width: 0;
+  height: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 10px;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+/* No keyboard to press `?` on a touch-only device. */
+@media (hover: none) {
+  .selection-fab-wrap .selection-fab-hint {
+    display: none;
+  }
+}
 /* Missing-volume report: borders and dividers are derived from the theme's own text colour, so the
    cards follow every theme without a colour of their own. */
-.batch-missing-hint {
+/* Scoped under the panel to outrank the themes' own `.stdinput { width: 80%; max-width: 450px }`,
+   which load after this file. */
+.batch-ops-panel .batch-missing-hint {
   width: 100%;
+  max-width: none;
   box-sizing: border-box;
   margin: 0;
 }
@@ -4919,15 +4949,70 @@ div.gt.gt-single > span {
   opacity: 0.75;
   white-space: nowrap;
 }
+/* Label left, value wrapping beside it: a long URL never pushes the value under its label. */
 .missing-volume-line {
   margin: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 6px;
-  flex-wrap: wrap;
 }
 .missing-volume-label {
   opacity: 0.75;
   flex: 0 0 auto;
+}
+.missing-volume-sources {
+  font-size: 12px;
+}
+.missing-volume-sources > summary {
+  cursor: pointer;
+  opacity: 0.8;
+}
+.missing-volume-sources .missing-volume-pages {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.missing-volume-failed {
+  opacity: 0.7;
+}
+.missing-volume-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.missing-volume-card .missing-volume-chip {
+  margin: 0;
+  min-width: 1.8em;
+  height: auto;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.missing-volume-sites {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.missing-volume-site-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.missing-volume-site-row .stdinput {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+.missing-volume-site-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.missing-volumes .missing-volume-sites-toggle {
+  align-self: flex-start;
+  margin: 0;
 }
 .missing-volume-reason {
   margin: 0;
@@ -4950,7 +5035,9 @@ div.gt.gt-single > span {
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
 }
 .missing-volume-number {
-  flex: 0 0 5.5em;
+  flex: 0 0 auto;
+  min-width: 4.5em;
+  white-space: nowrap;
   opacity: 0.85;
 }
 .missing-volume-archives {

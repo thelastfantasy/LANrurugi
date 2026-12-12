@@ -255,6 +255,13 @@ export type SettingsUpdate = Partial<Settings> & {
 export interface UserPreferences {
   library_sortby: string
   library_sortdir: "asc" | "desc"
+  /** External search pages offered next to each missing volume; `url` holds `{q}`. */
+  missing_volume_search_sites?: SearchSite[]
+}
+
+export interface SearchSite {
+  name: string
+  url: string
 }
 
 export interface PublicThemeSettings {
@@ -1255,7 +1262,8 @@ export interface MissingVolumeRange {
 
 export interface MissingVolumeSeries {
   name: string
-  volumes: { volume: number; label?: string; archives: MissingVolumeArchive[] }[]
+  /** `volume_to`: the last volume of an archive that holds several (an omnibus). */
+  volumes: { volume: number; volume_to?: number; label?: string; archives: MissingVolumeArchive[] }[]
   extras: MissingVolumeArchive[]
   missing: MissingVolumeRange[]
   latest: { volume: number; source: "hint" | "page" | "title" | "guess"; url?: string } | null
@@ -1275,6 +1283,8 @@ export interface MissingVolumeReport {
   series: MissingVolumeSeries[]
   standalone: MissingVolumeArchive[]
   pages: MissingVolumePage[]
+  /** Web searches the model ran (only with search allowed). */
+  searches?: { query: string; results: number; error?: string }[]
   skipped: string[]
   total: number
 }

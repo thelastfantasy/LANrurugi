@@ -191,10 +191,6 @@ plugin-pool = 1
 fs-write = 3
 plugin-pool = 9
 
-["crates/lanrurugi-api/src/preferences.rs"]
-key-literal = 1
-redis-conn = 2
-
 ["crates/lanrurugi-api/src/read_stats.rs"]
 key-literal = 2
 

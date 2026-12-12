@@ -383,6 +383,25 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
     if (summary) return <>{summary}</>
   }
 
+  if (entry.action_type === "library.missing_volumes" && isRecord(entry.after)) {
+    const after = entry.after
+    const count = (v: unknown) => (Array.isArray(v) ? v.length : 0)
+    if (typeof after.missing_total === "number") {
+      return (
+        <>
+          {t("activity.missingVolumesSummary", {
+            total: after.total,
+            series: count(after.series),
+            missing: after.missing_total,
+            searches: count(after.searches),
+            pages: count(after.pages),
+          })}
+        </>
+      )
+    }
+    return <>{t("activity.missingVolumesFailedSummary", { total: after.total })}</>
+  }
+
   if (entry.action_type === "library.upgrade_036" && isRecord(entry.after)) {
     const hidden = typeof entry.after.previously_hidden === "number" ? entry.after.previously_hidden : 0
     const file = typeof entry.after.backup_file === "string" ? entry.after.backup_file : ""

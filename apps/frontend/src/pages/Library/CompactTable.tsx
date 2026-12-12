@@ -26,7 +26,7 @@ export function CompactTable({
   order: "asc" | "desc"
   onSort: (key: string) => void
   onSearchTag: (namespacedTag: string) => void
-  onToggleSelected: (id: string) => void
+  onToggleSelected: (id: string, range?: boolean) => void
   onOpen: (id: string) => void
   onContextMenu: (e: ContextMenuTrigger, archive: ArchiveMetadata) => void
 }) {

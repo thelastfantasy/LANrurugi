@@ -47,7 +47,6 @@ export function LibraryShortcutsOverlay({ onClose }: { onClose: () => void }) {
               </li>
               <li>
                 <span className="reader-help-keys">
-                  <Key>Ctrl</Key>
                   <Key>Delete</Key>
                 </span>
                 <span>{t("library.shortcutsForgetRecent")}</span>

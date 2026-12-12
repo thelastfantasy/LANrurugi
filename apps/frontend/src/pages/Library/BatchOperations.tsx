@@ -333,7 +333,7 @@ export function useBatchActions(
 
   /** A server-side job too: the model reads titles in chunks, and a long request would be cut by a
    *  reverse proxy. Tankoubons go along as they are; the server expands them to their members. */
-  async function analyzeMissingVolumes(hint: string) {
+  async function analyzeMissingVolumes(hint: string, search: boolean) {
     setBusy(true)
     setMissing(null)
     setStatus(t("batch.missingRunning"))
@@ -342,6 +342,7 @@ export function useBatchActions(
         ids,
         hint,
         lang: i18n.language,
+        search,
       })
       let record = await pollJob(job)
       while (record.state === "inactive" || record.state === "active") {
@@ -414,6 +415,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const [pluginInterval, setPluginInterval] = useState(0)
   const [comparing, setComparing] = useState(false)
   const [missingHint, setMissingHint] = useState("")
+  const [missingSearch, setMissingSearch] = useState(true)
   // Archives only (a Tankoubon has no pages of its own to line up), and no more than the view has
   // colors and digit keys for.
   const compareBlocked = actions.ids.some(isTankoubonId)
@@ -440,7 +442,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "addcat") return actions.addToCategory(categoryTarget)
     if (operation === "chains") return actions.checkVersionChains()
     if (operation === "tagrules") return actions.applyTagRules()
-    if (operation === "missing") return actions.analyzeMissingVolumes(missingHint.trim())
+    if (operation === "missing") return actions.analyzeMissingVolumes(missingHint.trim(), missingSearch)
     await actions.addTags(tagToAdd)
     setTagToAdd("")
   }
@@ -532,6 +534,9 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
             placeholder={t("batch.missingHintPlaceholder") ?? undefined}
             className="batch-missing-hint"
           />
+          <CheckboxField checked={missingSearch} onCheckedChange={setMissingSearch} disabled={busy}>
+            {t("batch.missingAllowSearch")}
+          </CheckboxField>
         </>
       )}
       {operation === "addtags" && (

@@ -17,9 +17,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use deadpool_redis::redis::AsyncCommands;
 use lanrurugi_storage::api_tokens::TokenRole;
-use serde::Deserialize;
+use lanrurugi_storage::user_preferences::UserPreferencesRepository;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth_context::{AuthContext, AuthMethod};
@@ -47,11 +47,22 @@ pub(crate) fn account_owner(auth: Option<&AuthContext>) -> Option<&'static str> 
     }
 }
 
-fn preferences_key(owner: &str) -> String {
-    format!("LANRURUGI_USER_PREFS_{owner}")
+/// Search sites offered next to each missing volume (`specs/037-missing-volumes`).
+const SEARCH_SITES_FIELD: &str = "missing_volume_search_sites";
+const MAX_SEARCH_SITES: usize = 20;
+
+/// One external search page: `url` holds `{q}`, replaced by the search words.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SearchSite {
+    name: String,
+    url: String,
 }
 
 fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Value {
+    let search_sites: Vec<SearchSite> = fields
+        .get(SEARCH_SITES_FIELD)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
     json!({
         "library_sortby": fields
             .get("library_sortby")
@@ -61,7 +72,38 @@ fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Valu
             .get("library_sortdir")
             .cloned()
             .unwrap_or_else(|| DEFAULT_SORTDIR.to_string()),
+        SEARCH_SITES_FIELD: search_sites,
     })
+}
+
+/// Why a submitted site list is refused, or `None` when every entry is usable.
+fn search_sites_problem(sites: &[SearchSite]) -> Option<String> {
+    if sites.len() > MAX_SEARCH_SITES {
+        return Some(format!("at most {MAX_SEARCH_SITES} search sites"));
+    }
+    for site in sites {
+        let name = site.name.trim();
+        if name.is_empty() || name.chars().count() > 40 {
+            return Some("a search site's name must be 1..40 characters".to_string());
+        }
+        let url = site.url.trim();
+        if url.len() > 500 || !url.contains("{q}") {
+            return Some(
+                "a search site's address must contain {q} and stay under 500 characters"
+                    .to_string(),
+            );
+        }
+        let scheme_ok = url::Url::parse(&url.replace("{q}", "q"))
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !scheme_ok {
+            return Some("a search site's address must be an http(s) URL".to_string());
+        }
+    }
+    None
+}
+
+fn repository(state: &AppState) -> UserPreferencesRepository {
+    UserPreferencesRepository::new(state.redis.config.clone())
 }
 
 async fn get_preferences(
@@ -69,40 +111,23 @@ async fn get_preferences(
     auth: Option<axum::extract::Extension<AuthContext>>,
 ) -> Response {
     let Some(owner) = account_owner(auth.as_deref()) else {
-        return axum::Json(json!({
-            "library_sortby": DEFAULT_SORTBY,
-            "library_sortdir": DEFAULT_SORTDIR,
-        }))
-        .into_response();
+        return axum::Json(preferences_from_fields(&HashMap::new())).into_response();
     };
-
-    let mut conn = match state.redis.config.get().await {
-        Ok(conn) => conn,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "get_preferences",
-                e.to_string(),
-            )
-        }
-    };
-    let fields: HashMap<String, String> = match conn.hgetall(preferences_key(owner)).await {
-        Ok(fields) => fields,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "get_preferences",
-                e.to_string(),
-            )
-        }
-    };
-    axum::Json(preferences_from_fields(&fields)).into_response()
+    match repository(&state).all(owner).await {
+        Ok(fields) => axum::Json(preferences_from_fields(&fields)).into_response(),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "get_preferences",
+            e.to_string(),
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct UpdatePreferencesBody {
     library_sortby: Option<String>,
     library_sortdir: Option<String>,
+    missing_volume_search_sites: Option<Vec<SearchSite>>,
 }
 
 async fn put_preferences(
@@ -138,42 +163,37 @@ async fn put_preferences(
             "library_sortdir must be \"asc\" or \"desc\"".to_string(),
         );
     }
+    let sites = body.missing_volume_search_sites.map(|sites| {
+        sites
+            .into_iter()
+            .map(|s| SearchSite {
+                name: s.name.trim().to_string(),
+                url: s.url.trim().to_string(),
+            })
+            .collect::<Vec<_>>()
+    });
+    if let Some(problem) = sites.as_deref().and_then(search_sites_problem) {
+        return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
+    }
 
-    let mut conn = match state.redis.config.get().await {
-        Ok(conn) => conn,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "put_preferences",
-                e.to_string(),
-            )
-        }
-    };
-    let key = preferences_key(owner);
-    if let Some(sortby) = &sortby
-        && let Err(e) = conn
-            .hset::<_, _, _, ()>(&key, "library_sortby", sortby)
-            .await
-    {
-        return error(
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    if let Some(sortby) = sortby {
+        fields.push(("library_sortby", sortby));
+    }
+    if let Some(sortdir) = body.library_sortdir {
+        fields.push(("library_sortdir", sortdir));
+    }
+    if let Some(sites) = &sites {
+        fields.push((SEARCH_SITES_FIELD, json!(sites).to_string()));
+    }
+    match repository(&state).set(owner, &fields).await {
+        Ok(()) => ok("put_preferences", []).into_response(),
+        Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "put_preferences",
             e.to_string(),
-        );
+        ),
     }
-    if let Some(sortdir) = &body.library_sortdir
-        && let Err(e) = conn
-            .hset::<_, _, _, ()>(&key, "library_sortdir", sortdir)
-            .await
-    {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "put_preferences",
-            e.to_string(),
-        );
-    }
-
-    ok("put_preferences", []).into_response()
 }
 
 #[cfg(test)]
@@ -188,6 +208,43 @@ mod tests {
             client_reported: None,
             session_family_id: None,
         }
+    }
+
+    fn site(name: &str, url: &str) -> SearchSite {
+        SearchSite {
+            name: name.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    #[test]
+    fn search_sites_need_a_name_an_http_address_and_a_query_slot() {
+        assert!(search_sites_problem(&[site("Web", "https://example.org/search?q={q}")]).is_none());
+        assert!(search_sites_problem(&[site("", "https://example.org/?q={q}")]).is_some());
+        assert!(search_sites_problem(&[site("x", "https://example.org/")]).is_some());
+        assert!(search_sites_problem(&[site("x", "javascript:alert({q})")]).is_some());
+        let many: Vec<_> = (0..21)
+            .map(|i| site(&i.to_string(), "https://e.org/?q={q}"))
+            .collect();
+        assert!(search_sites_problem(&many).is_some());
+    }
+
+    #[test]
+    fn stored_sites_are_read_back_and_bad_json_reads_as_none() {
+        let mut fields = HashMap::new();
+        fields.insert(
+            SEARCH_SITES_FIELD.to_string(),
+            r#"[{"name":"Web","url":"https://e.org/?q={q}"}]"#.to_string(),
+        );
+        assert_eq!(
+            preferences_from_fields(&fields)[SEARCH_SITES_FIELD][0]["name"],
+            "Web"
+        );
+        fields.insert(SEARCH_SITES_FIELD.to_string(), "not json".to_string());
+        assert_eq!(
+            preferences_from_fields(&fields)[SEARCH_SITES_FIELD],
+            json!([])
+        );
     }
 
     #[test]

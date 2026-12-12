@@ -10,7 +10,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::page_text::PageSource;
+use super::page_text::{self, PageSource};
 
 /// Titles per classification call.
 pub const CHUNK: usize = 80;
@@ -39,6 +39,9 @@ pub struct ArchiveRef {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct VolumeEntry {
     pub volume: f64,
+    /// Last volume of an archive that holds several (a 第01-05巻 omnibus).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_to: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub archives: Vec<ArchiveRef>,
@@ -108,6 +111,7 @@ pub struct MissingVolumeReport {
     pub series: Vec<SeriesGroup>,
     pub standalone: Vec<ArchiveRef>,
     pub pages: Vec<PageSource>,
+    pub searches: Vec<SearchRecord>,
     pub skipped: Vec<String>,
     pub total: usize,
 }
@@ -149,6 +153,24 @@ pub fn missing_ranges(owned: &[f64], latest: Option<&Latest>) -> Vec<MissingRang
     out
 }
 
+/// Every volume the entries cover, ranges expanded.
+pub fn owned_volumes(volumes: &[VolumeEntry]) -> Vec<f64> {
+    let mut out = Vec::new();
+    for v in volumes {
+        match v.volume_to {
+            Some(to) => {
+                let mut n = v.volume;
+                while n <= to {
+                    out.push(n);
+                    n += 1.0;
+                }
+            }
+            None => out.push(v.volume),
+        }
+    }
+    out
+}
+
 /// Lowercased letters and digits only: series names the model spells slightly differently across
 /// chunks still meet.
 pub fn series_key(name: &str) -> String {
@@ -172,6 +194,8 @@ pub struct ClassifiedItem {
     pub series: Option<String>,
     #[serde(default)]
     pub volume: Option<f64>,
+    #[serde(default)]
+    pub volume_to: Option<f64>,
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
@@ -213,6 +237,7 @@ pub enum Placement {
     Series {
         name: String,
         volume: Option<f64>,
+        volume_to: Option<f64>,
         label: Option<String>,
         extra: bool,
     },
@@ -231,12 +256,24 @@ pub fn placements(answer: Option<&ClassifyAnswer>, ids: &[String]) -> Vec<Placem
         .map(|id| match by_id.get(id.as_str()) {
             None => Placement::Unclassified,
             Some(item) => match item.series.as_deref().map(str::trim) {
-                Some(name) if !name.is_empty() => Placement::Series {
-                    name: name.to_string(),
-                    volume: item.volume.filter(|v| v.is_finite() && *v > 0.0),
-                    label: item.label.clone().filter(|l| !l.trim().is_empty()),
-                    extra: item.extra,
-                },
+                Some(name) if !name.is_empty() => {
+                    let volume = item.volume.filter(|v| v.is_finite() && *v > 0.0);
+                    Placement::Series {
+                        name: name.to_string(),
+                        volume,
+                        // Only a real range: whole volumes, ending after it starts, at most 200 long.
+                        volume_to: item.volume_to.filter(|to| {
+                            volume.is_some_and(|from| {
+                                from.fract() == 0.0
+                                    && to.fract() == 0.0
+                                    && *to > from
+                                    && *to - from <= 200.0
+                            })
+                        }),
+                        label: item.label.clone().filter(|l| !l.trim().is_empty()),
+                        extra: item.extra,
+                    }
+                }
                 _ => Placement::Standalone,
             },
         })
@@ -251,7 +288,7 @@ pub fn build_groups(
 ) -> (Vec<SeriesGroup>, Vec<ArchiveRef>) {
     struct Building {
         name: String,
-        volumes: BTreeMap<u64, VolumeEntry>,
+        volumes: BTreeMap<(u64, u64), VolumeEntry>,
         extras: Vec<ArchiveRef>,
     }
     let mut series: BTreeMap<String, Building> = BTreeMap::new();
@@ -266,6 +303,7 @@ pub fn build_groups(
             Placement::Series {
                 name,
                 volume,
+                volume_to,
                 label,
                 extra,
             } => {
@@ -278,9 +316,13 @@ pub fn build_groups(
                     Some(v) if !extra => {
                         let entry = group
                             .volumes
-                            .entry((v * 1000.0).round() as u64)
+                            .entry((
+                                (v * 1000.0).round() as u64,
+                                (volume_to.unwrap_or(*v) * 1000.0).round() as u64,
+                            ))
                             .or_insert_with(|| VolumeEntry {
                                 volume: *v,
+                                volume_to: *volume_to,
                                 label: label.clone(),
                                 archives: Vec::new(),
                             });
@@ -300,7 +342,7 @@ pub fn build_groups(
             continue;
         }
         let volumes: Vec<VolumeEntry> = b.volumes.into_values().collect();
-        let owned: Vec<f64> = volumes.iter().map(|v| v.volume).collect();
+        let owned = owned_volumes(&volumes);
         groups.push(SeriesGroup {
             name: b.name,
             missing: missing_ranges(&owned, None),
@@ -399,8 +441,13 @@ async fn classify_chunk(
         })
         .collect();
     let user = json!({ "items": items }).to_string();
-    let spec = CallSpec::new(FeatureId::MISSING_VOLUMES).with_cancel(cancel.clone());
-    let max_tokens = (45 * chunk.len() + 200) as u32;
+    // Recognising volume numbers in titles needs little reasoning; low effort keeps chunks fast.
+    let spec = CallSpec::new(FeatureId::MISSING_VOLUMES)
+        .with_cancel(cancel.clone())
+        .with_effort(lanrurugi_llm::ReasoningEffort::Low);
+    // Generous: a reasoning model spends part of the budget before it answers, and a cut-off answer
+    // costs a whole retry.
+    let max_tokens = (90 * chunk.len() + 800).min(8000) as u32;
     let answer = ask_checked::<ClassifyAnswer>(pool, &spec, system, &user, max_tokens, |a| {
         validate_classify(a, &ids)
     })
@@ -476,27 +523,274 @@ pub fn apply_review(group: &mut SeriesGroup, reviewed: &ReviewedSeries, pages: &
         }),
         _ => None,
     };
-    let owned: Vec<f64> = group.volumes.iter().map(|v| v.volume).collect();
+    let owned = owned_volumes(&group.volumes);
     group.missing = missing_ranges(&owned, group.latest.as_ref());
 }
 
-/// Step B: per series, how far it goes and why. A failed call leaves those groups at low
-/// confidence with no reason rather than failing the analysis, unless the provider itself is down.
+/// Pages one analysis may read in all, the hint's own included.
+pub const MAX_PAGES: usize = 8;
+/// Web searches one analysis may run.
+pub const MAX_SEARCHES: usize = 5;
+/// Results per search.
+const SEARCH_RESULTS: u8 = 8;
+/// Reference sites any page of which the model may open by address, linked from a read page or
+/// not: encyclopedias and the book catalogues and shops Japanese Wikipedia's ISBN page
+/// (`特別:文献資料`) lists. `(host, path prefix)`; a host also covers its subdomains.
+pub const TRUSTED_SITES: &[(&str, &str)] = &[
+    ("wikipedia.org", ""),
+    ("ndlsearch.ndl.go.jp", ""),
+    ("calil.jp", ""),
+    ("amazon.co.jp", ""),
+    ("kinokuniya.co.jp", ""),
+    ("www.google.com", "/books"),
+    ("books.google.com", ""),
+    ("books.google.co.jp", ""),
+    ("honto.jp", ""),
+    ("shopping.bookoff.co.jp", ""),
+    ("honyaclub.com", ""),
+    ("books.rakuten.co.jp", ""),
+    ("hanmoto.com", ""),
+    ("e-hon.ne.jp", ""),
+    ("yodobashi.com", ""),
+    ("worldcat.org", ""),
+    ("anobii.com", ""),
+    ("goodreads.com", ""),
+    ("librarything.com", ""),
+    ("openlibrary.org", ""),
+    ("addall.com", ""),
+    ("amazon.com", ""),
+];
+
+/// Whether `url` is on one of [`TRUSTED_SITES`].
+pub fn is_trusted(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    TRUSTED_SITES.iter().any(|(site, prefix)| {
+        (host == *site || host.ends_with(&format!(".{site}"))) && parsed.path().starts_with(prefix)
+    })
+}
+
+/// Model turns per review batch: searches, fetches, the answer, and its one repair.
+const MAX_TURNS: usize = 18;
+
+/// One search the model ran, for the report.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchRecord {
+    pub query: String,
+    pub results: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The pages the review has read and the searches it ran, and which pages it may still open:
+/// those named in the hint, found by a search, or linked from a page it read. The model chooses
+/// among them but cannot make up an address, so a page's text cannot talk it into sending library
+/// titles somewhere. Search queries go only to DeepSeek, which receives the titles anyway.
+pub struct Research {
+    pub pages: Vec<PageSource>,
+    pub searches: Vec<SearchRecord>,
+    offered: HashSet<String>,
+    fetcher: page_text::Fetcher,
+    /// Set when web search is allowed for this analysis.
+    search: Option<Pool>,
+}
+
+impl Research {
+    pub fn new(
+        hint_urls: &[String],
+        pages: Vec<PageSource>,
+        fetcher: page_text::Fetcher,
+        search: Option<Pool>,
+    ) -> Self {
+        let mut research = Self {
+            pages: Vec::new(),
+            searches: Vec::new(),
+            offered: hint_urls.iter().map(|u| page_text::url_key(u)).collect(),
+            fetcher,
+            search,
+        };
+        for page in pages {
+            research.add(page);
+        }
+        research
+    }
+
+    fn add(&mut self, page: PageSource) {
+        for link in &page.links {
+            self.offered.insert(page_text::url_key(&link.url));
+        }
+        self.pages.push(page);
+    }
+
+    fn budget_left(&self) -> usize {
+        MAX_PAGES.saturating_sub(self.pages.len())
+    }
+
+    fn searches_left(&self) -> usize {
+        if self.search.is_some() {
+            MAX_SEARCHES.saturating_sub(self.searches.len())
+        } else {
+            0
+        }
+    }
+
+    /// The tools still worth offering: a search while searches remain, a fetch while pages remain
+    /// and there is (or may be found) something to open.
+    fn tools(&self) -> Vec<lanrurugi_llm::Tool> {
+        let mut tools = Vec::new();
+        if self.searches_left() > 0 {
+            tools.push(web_search_tool());
+        }
+        if self.budget_left() > 0 && (!self.offered.is_empty() || self.searches_left() > 0) {
+            tools.push(fetch_page_tool());
+        }
+        tools
+    }
+
+    /// Runs one search for the model. The text it returns is the tool result.
+    async fn search(&mut self, query: &str) -> String {
+        let Some(pool) = self.search.clone() else {
+            return "这次分析没有开启联网搜索。".to_string();
+        };
+        if self.searches_left() == 0 {
+            return format!("已经搜索了 {MAX_SEARCHES} 次，达到上限，请根据已有信息作答。");
+        }
+        match lanrurugi_llm::web::search(&pool, query, SEARCH_RESULTS).await {
+            Ok(results) => {
+                self.searches.push(SearchRecord {
+                    query: query.to_string(),
+                    results: results.len(),
+                    error: None,
+                });
+                if results.is_empty() {
+                    return "没有搜索结果，可以换个说法再搜。".to_string();
+                }
+                let mut out =
+                    format!("搜索「{query}」的结果（可以用 fetch_page 打开其中的网址）：\n");
+                out.push_str(crate::llm_prompts::UNTRUSTED_FRAME_OPEN);
+                out.push('\n');
+                for (i, r) in results.iter().enumerate() {
+                    self.offered.insert(page_text::url_key(&r.url));
+                    let date = r
+                        .date
+                        .as_deref()
+                        .map(|d| format!("（{d}）"))
+                        .unwrap_or_default();
+                    out.push_str(&format!(
+                        "{}. {} → {}{date}\n{}\n",
+                        i + 1,
+                        r.title,
+                        r.url,
+                        r.summary
+                    ));
+                }
+                out.push_str(crate::llm_prompts::UNTRUSTED_FRAME_CLOSE);
+                out
+            }
+            Err(e) => {
+                self.searches.push(SearchRecord {
+                    query: query.to_string(),
+                    results: 0,
+                    error: Some(e.message().to_string()),
+                });
+                format!("搜索失败：{}", e.message())
+            }
+        }
+    }
+
+    /// Opens `url` for the model, or says why not. The text it returns is the tool result.
+    async fn open(&mut self, url: &str) -> String {
+        let key = page_text::url_key(url);
+        if let Some(n) = self
+            .pages
+            .iter()
+            .position(|p| page_text::url_key(&p.url) == key)
+        {
+            return format!("这个页面已经读过了，是第 {} 页，请直接使用。", n + 1);
+        }
+        if !self.offered.contains(&key) && !is_trusted(url) {
+            self.pages.push(page_text::not_linked(url));
+            return "不能打开：只能打开用户提示里给的网址、搜索结果里的网址、已读网页链接列表里的网址，或维基百科与常见书目网站上的网页。"
+                .to_string();
+        }
+        if self.budget_left() == 0 {
+            return format!("已经读了 {MAX_PAGES} 个网页，达到上限，请根据已有信息作答。");
+        }
+        let page = self.fetcher.fetch(url).await;
+        let n = self.pages.len() + 1;
+        let described = describe_page(n, &page);
+        self.add(page);
+        described
+    }
+}
+
+/// One page as the model sees it: number, outcome, text and links, framed as untrusted content.
+fn describe_page(n: usize, page: &PageSource) -> String {
+    use crate::llm_prompts::{UNTRUSTED_FRAME_CLOSE, UNTRUSTED_FRAME_OPEN};
+    let mut out = format!("第 {n} 页：{}\n", page.url);
+    if page.text.is_empty() {
+        out.push_str(&format!(
+            "读取失败：{}\n",
+            page.detail.as_deref().unwrap_or("unknown")
+        ));
+        return out;
+    }
+    out.push_str(UNTRUSTED_FRAME_OPEN);
+    out.push('\n');
+    out.push_str(&page.text);
+    if !page.links.is_empty() {
+        out.push_str("\n\n[页面上的链接]\n");
+        for link in &page.links {
+            out.push_str(&format!("- {} → {}\n", link.text, link.url));
+        }
+    }
+    out.push('\n');
+    out.push_str(UNTRUSTED_FRAME_CLOSE);
+    out
+}
+
+fn web_search_tool() -> lanrurugi_llm::Tool {
+    lanrurugi_llm::Tool::function(
+        "web_search",
+        "联网搜索，返回若干结果的标题、网址和摘要。支持 site:ja.wikipedia.org、\"精确短语\"、-排除词 等语法。",
+        json!({
+            "type": "object",
+            "properties": { "query": { "type": "string", "description": "搜索词，最多 128 个字符" } },
+            "required": ["query"],
+        }),
+    )
+}
+
+fn fetch_page_tool() -> lanrurugi_llm::Tool {
+    lanrurugi_llm::Tool::function(
+        "fetch_page",
+        "打开一个网页，返回它的正文文字和页面上的链接。只能打开用户提示里给的网址、搜索结果里的网址、已读网页链接列表里的网址，或维基百科与常见书目网站上的网页。",
+        json!({
+            "type": "object",
+            "properties": { "url": { "type": "string", "description": "要打开的完整网址" } },
+            "required": ["url"],
+        }),
+    )
+}
+
+/// Step B: per series, how far it goes and why. The model may open pages (see [`Research`])
+/// before answering. A failed answer leaves those groups at low confidence with no reason rather
+/// than failing the analysis, unless the provider itself is down.
 pub async fn review(
     pool: &Pool,
     cancel: &CancellationToken,
     groups: &mut [SeriesGroup],
     hint: &str,
-    pages: &[PageSource],
+    research: &mut Research,
     lang: &str,
 ) -> Result<(), LlmError> {
-    let system = crate::llm_prompts::missing_volumes_review_system(lang);
-    let page_texts: Vec<_> = pages
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !p.text.is_empty())
-        .map(|(i, p)| json!({ "page": i + 1, "url": p.url, "text": p.text }))
-        .collect();
     for batch in groups.chunks_mut(REVIEW_CHUNK) {
         let ids: Vec<String> = (1..=batch.len()).map(|i| format!("s{i}")).collect();
         let series: Vec<_> = batch
@@ -506,9 +800,15 @@ pub async fn review(
                 json!({
                     "id": id,
                     "name": g.name,
-                    "owned": g.volumes.iter().map(|v| match &v.label {
-                        Some(label) => json!({ "volume": v.volume, "label": label }),
-                        None => json!({ "volume": v.volume }),
+                    "owned": g.volumes.iter().map(|v| {
+                        let mut owned = json!({ "volume": v.volume });
+                        if let Some(to) = v.volume_to {
+                            owned["volume_to"] = json!(to);
+                        }
+                        if let Some(label) = &v.label {
+                            owned["label"] = json!(label);
+                        }
+                        owned
                     }).collect::<Vec<_>>(),
                     "titles": g.volumes.iter().flat_map(|v| v.archives.iter()).chain(g.extras.iter())
                         .take(6).map(|a| a.title.as_str()).collect::<Vec<_>>(),
@@ -516,23 +816,35 @@ pub async fn review(
                 })
             })
             .collect();
-        let user = json!({ "hint": hint, "pages": page_texts, "series": series }).to_string();
-        let spec = CallSpec::new(FeatureId::MISSING_VOLUMES).with_cancel(cancel.clone());
-        let max_tokens = (220 * batch.len() + 200).min(8000) as u32;
-        let answer = ask_checked::<ReviewAnswer>(pool, &spec, &system, &user, max_tokens, |a| {
-            validate_review(a, &ids, pages.len())
-        })
-        .await;
-        match answer {
-            Ok((answer, _)) => {
+        let pages: Vec<String> = research
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| describe_page(i + 1, p))
+            .collect();
+        let user = format!(
+            "{}\n\n已读网页（{} 个，最多还能再打开 {} 个；还能搜索 {} 次）：\n{}",
+            json!({ "hint": hint, "series": series }),
+            pages.len(),
+            research.budget_left(),
+            research.searches_left(),
+            if pages.is_empty() {
+                "（无）".to_string()
+            } else {
+                pages.join("\n\n")
+            },
+        );
+        match review_batch(pool, cancel, &ids, &user, research, lang, batch.len()).await {
+            Ok(Some(answer)) => {
                 let by_id: HashMap<&str, &ReviewedSeries> =
                     answer.series.iter().map(|s| (s.id.as_str(), s)).collect();
                 for (group, id) in batch.iter_mut().zip(&ids) {
                     if let Some(reviewed) = by_id.get(id.as_str()) {
-                        apply_review(group, reviewed, pages);
+                        apply_review(group, reviewed, &research.pages);
                     }
                 }
             }
+            Ok(None) => tracing::info!("missing volumes: series review gave no usable answer"),
             Err(e) if !is_fatal(&e) => {
                 tracing::info!(
                     class = e.class().as_str(),
@@ -543,6 +855,71 @@ pub async fn review(
         }
     }
     Ok(())
+}
+
+/// One review conversation: page fetches as the model asks, then its JSON answer, checked, with one
+/// repair. `None` when no usable answer came back within [`MAX_TURNS`]; a repaired answer that is
+/// still imperfect is used for the series it does cover.
+async fn review_batch(
+    pool: &Pool,
+    cancel: &CancellationToken,
+    ids: &[String],
+    user: &str,
+    research: &mut Research,
+    lang: &str,
+    series_count: usize,
+) -> Result<Option<ReviewAnswer>, LlmError> {
+    use lanrurugi_llm::{Message, ToolChatResponse};
+    let tools = research.tools();
+    let system = crate::llm_prompts::missing_volumes_review_system(
+        lang,
+        tools.iter().any(|t| t.function.name == "fetch_page"),
+        tools.iter().any(|t| t.function.name == "web_search"),
+    );
+    let spec = CallSpec::new(FeatureId::MISSING_VOLUMES).with_cancel(cancel.clone());
+    let max_tokens = (400 * series_count + 1500).min(8000) as u32;
+    let mut messages = vec![Message::system(system), Message::user(user)];
+    let mut repaired = false;
+    for _ in 0..MAX_TURNS {
+        let turn =
+            lanrurugi_llm::tool_chat(pool, &spec, &messages, &tools, 0.0, max_tokens, true).await?;
+        // Passed back with the assistant turn: a request carrying tools must include it.
+        let reasoning = turn.reasoning;
+        match turn.response {
+            ToolChatResponse::ToolCalls(calls) => {
+                messages
+                    .push(Message::assistant_tool_calls(calls.clone()).with_reasoning(reasoning));
+                for call in calls {
+                    let args = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+                        .unwrap_or_default();
+                    let arg = |name: &str| args[name].as_str().map(str::to_string);
+                    let result = match (call.function.name.as_str(), arg("url"), arg("query")) {
+                        ("fetch_page", Some(url), _) => research.open(&url).await,
+                        ("web_search", _, Some(query)) => research.search(&query).await,
+                        _ => "未知的工具或缺少参数。".to_string(),
+                    };
+                    messages.push(Message::tool_result(call.id, result));
+                }
+            }
+            ToolChatResponse::Content(text) => {
+                let defect = match crate::repair::parse_json::<ReviewAnswer>(&text) {
+                    Ok(answer) => match validate_review(&answer, ids, research.pages.len()) {
+                        Ok(()) => return Ok(Some(answer)),
+                        Err(_) if repaired => return Ok(Some(answer)),
+                        Err(defect) => defect,
+                    },
+                    Err(_) if repaired => return Ok(None),
+                    Err(e) => crate::llm_prompts::unparseable_defect(&e),
+                };
+                repaired = true;
+                messages.push(Message::assistant(text).with_reasoning(reasoning));
+                messages.push(Message::user(format!(
+                    "上面的回答有问题：{defect}。请改正后只输出完整的 JSON。"
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -616,6 +993,7 @@ mod tests {
             id: id.into(),
             series: series.map(Into::into),
             volume,
+            volume_to: None,
             label: None,
             extra: false,
         }
@@ -668,6 +1046,7 @@ mod tests {
                 Placement::Series {
                     name: "X".into(),
                     volume: Some(1.0),
+                    volume_to: None,
                     label: None,
                     extra: false
                 },
@@ -693,6 +1072,7 @@ mod tests {
         let series = |name: &str, v: f64| Placement::Series {
             name: name.into(),
             volume: Some(v),
+            volume_to: None,
             label: None,
             extra: false,
         };
@@ -715,11 +1095,40 @@ mod tests {
     }
 
     #[test]
+    fn an_omnibus_counts_every_volume_it_holds() {
+        let ids: Vec<String> = vec!["a1".into(), "a2".into()];
+        let mut omnibus = item("a1", Some("Foo"), Some(1.0));
+        omnibus.volume_to = Some(5.0);
+        let answer = ClassifyAnswer {
+            items: vec![omnibus, item("a2", Some("Foo"), Some(8.0))],
+        };
+        let placed = placements(Some(&answer), &ids);
+        let candidates = vec![
+            candidate("a1", "Foo 第01-05巻"),
+            candidate("a2", "Foo 第08巻"),
+        ];
+        let (groups, _) = build_groups(&candidates, &placed);
+        assert_eq!(groups[0].volumes[0].volume_to, Some(5.0));
+        assert_eq!(groups[0].missing, vec![range(6, 7, GapKind::Gap, true)]);
+    }
+
+    #[test]
+    fn trusted_sites_cover_subdomains_and_their_path_only() {
+        assert!(is_trusted("https://ja.wikipedia.org/wiki/Foo"));
+        assert!(is_trusted("https://www.amazon.co.jp/dp/123"));
+        assert!(is_trusted("https://www.google.com/books/edition/x"));
+        assert!(!is_trusted("https://www.google.com/search?q=x"));
+        assert!(!is_trusted("https://evilwikipedia.org/x"));
+        assert!(!is_trusted("ftp://ja.wikipedia.org/x"));
+    }
+
+    #[test]
     fn a_review_sets_the_latest_volume_and_recomputes_the_tail() {
         let candidates = vec![candidate("1", "Foo 1"), candidate("2", "Foo 2")];
         let series = |v: f64| Placement::Series {
             name: "Foo".into(),
             volume: Some(v),
+            volume_to: None,
             label: None,
             extra: false,
         };
@@ -730,6 +1139,7 @@ mod tests {
             detail: None,
             chars: 10,
             text: "全4巻".into(),
+            links: Vec::new(),
         }];
         let reviewed = ReviewedSeries {
             id: "s1".into(),

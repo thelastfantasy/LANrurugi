@@ -28,6 +28,7 @@ import {
 import { DownloadActivityDetails } from "./DownloadActivityDetails"
 import { LlmCallActivityDetails } from "./LlmCallActivityDetails"
 import { MetadataDiff, type MetadataUpdateAfter, type MetadataUpdateBefore } from "./MetadataDiff"
+import { MissingVolumesActivityDetails } from "./MissingVolumesActivityDetails"
 import { OperationDescription } from "./OperationDescription"
 import { RevisionHistory } from "./RevisionHistory"
 import { ShareTransferDetails } from "./ShareTransferDetails"
@@ -273,6 +274,8 @@ export function ActivityDetailPanel({
         <ShareTransferDetails entry={entry} />
       ) : showLlmCallDetails ? (
         <LlmCallActivityDetails entry={entry} />
+      ) : entry.action_type === "library.missing_volumes" && entry.after != null ? (
+        <MissingVolumesActivityDetails entry={entry} />
       ) : showMetadataDiff ? (
         <div style={{ marginTop: 16 }}>
           <h3 style={{ fontSize: FONT_SIZE_SM, opacity: 0.65 }}>{t("activity.changes")}</h3>

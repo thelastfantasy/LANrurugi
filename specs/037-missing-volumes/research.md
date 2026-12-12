@@ -45,6 +45,16 @@
 - **Changed from spec assumption**: 50,000 → 20,000 characters per page, to keep three pages within a
   reasonable prompt; recorded in spec Assumptions.
 
+## 4b. Following links (added after the first live run)
+
+- **Decision**: step B is a tool conversation. Every page read is shown with its number, text and up
+  to 80 links (volume-list-looking links first); the model may call `fetch_page` on a URL from the
+  hint or from any page's link list, at most 8 pages per analysis. Any other URL is refused without
+  traffic and listed in the report as `not_linked`.
+- **Rationale**: volume lists often live on a sub-page (「〇〇の単行本一覧」, a publisher page). Letting the
+  model only choose among links already seen — never compose an address — keeps a page's text from
+  steering it into sending library titles anywhere.
+
 ## 5. Running it
 
 - **Decision**: a background job like `version_chains.rs` — `POST /archives/missing-volumes` returns
