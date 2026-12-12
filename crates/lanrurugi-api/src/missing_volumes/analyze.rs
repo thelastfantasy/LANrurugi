@@ -106,9 +106,24 @@ pub struct SeriesGroup {
     pub reason: String,
 }
 
+/// Another series of the same work that none of the selection belongs to — a sequel, side story or
+/// spin-off the review came across.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RelatedWork {
+    pub name: String,
+    /// Volumes it has in all, when known.
+    pub volumes: Option<u32>,
+    pub source: Option<LatestSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub confidence: Confidence,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MissingVolumeReport {
     pub series: Vec<SeriesGroup>,
+    pub related: Vec<RelatedWork>,
     pub standalone: Vec<ArchiveRef>,
     pub pages: Vec<PageSource>,
     pub searches: Vec<SearchRecord>,
@@ -464,7 +479,26 @@ async fn classify_chunk(
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReviewAnswer {
     pub series: Vec<ReviewedSeries>,
+    #[serde(default)]
+    pub related: Vec<ReviewedRelated>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReviewedRelated {
+    pub name: String,
+    #[serde(default)]
+    pub volumes: Option<f64>,
+    #[serde(default)]
+    pub source: Option<LatestSource>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    pub confidence: Confidence,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Related works one review conversation may name.
+const MAX_RELATED: usize = 12;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReviewedSeries {
@@ -501,7 +535,75 @@ pub fn validate_review(answer: &ReviewAnswer, ids: &[String], pages: usize) -> R
     if seen.len() != ids.len() {
         return Err("每个系列都必须出现一次".to_string());
     }
+    if answer.related.len() > MAX_RELATED {
+        return Err(format!("related 最多 {MAX_RELATED} 项"));
+    }
+    for r in &answer.related {
+        if r.name.trim().is_empty() {
+            return Err("related 里有一项没有 name".to_string());
+        }
+        if r.source == Some(LatestSource::Page) && !r.page.is_some_and(|p| (1..=pages).contains(&p))
+        {
+            return Err(format!(
+                "related「{}」的 source 为 page，但 page 不是 1..={pages}",
+                r.name
+            ));
+        }
+    }
     Ok(())
+}
+
+/// A series name with case, spaces and ASCII punctuation ignored, for telling two spellings apart.
+fn name_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Drops a related work whose name appears in the title of one of the selection's standalone works:
+/// the user has it, it just did not form a series of its own.
+pub fn drop_owned_related(related: &mut Vec<RelatedWork>, standalone: &[ArchiveRef]) {
+    related.retain(|r| {
+        let name = name_key(&r.name);
+        !standalone
+            .iter()
+            .any(|a| name_key(&a.title).contains(&name))
+    });
+}
+
+/// Adds the review's related works to `out`, leaving out any that is one of the selection's own
+/// series or already listed: the model is told to, but a near-identical name is easy to miss.
+pub fn add_related(
+    out: &mut Vec<RelatedWork>,
+    reviewed: &[ReviewedRelated],
+    groups: &[SeriesGroup],
+    pages: &[PageSource],
+) {
+    let key = name_key;
+    for r in reviewed.iter().take(MAX_RELATED) {
+        let name: String = r.name.trim().chars().take(200).collect();
+        let k = key(&name);
+        if k.is_empty()
+            || groups.iter().any(|g| key(&g.name) == k)
+            || out.iter().any(|o| key(&o.name) == k)
+        {
+            continue;
+        }
+        out.push(RelatedWork {
+            name,
+            volumes: r
+                .volumes
+                .filter(|v| (1.0..=10_000.0).contains(v))
+                .map(|v| v.floor() as u32),
+            source: r.source,
+            url: (r.source == Some(LatestSource::Page))
+                .then(|| r.page.and_then(|p| pages.get(p - 1)).map(|p| p.url.clone()))
+                .flatten(),
+            confidence: r.confidence,
+            reason: r.reason.chars().take(600).collect(),
+        });
+    }
 }
 
 /// Applies one reviewed series to its group and recomputes the gaps with the latest volume.
@@ -783,15 +885,19 @@ fn fetch_page_tool() -> lanrurugi_llm::Tool {
 /// Step B: per series, how far it goes and why. The model may open pages (see [`Research`])
 /// before answering. A failed answer leaves those groups at low confidence with no reason rather
 /// than failing the analysis, unless the provider itself is down.
-pub async fn review(
-    pool: &Pool,
-    cancel: &CancellationToken,
+pub async fn review<P: ReviewProgress>(
+    run: &ReviewRun<'_, P>,
     groups: &mut [SeriesGroup],
     hint: &str,
     research: &mut Research,
-    lang: &str,
+    related: &mut Vec<RelatedWork>,
 ) -> Result<(), LlmError> {
-    for batch in groups.chunks_mut(REVIEW_CHUNK) {
+    let batches = groups.len().div_ceil(REVIEW_CHUNK).max(1);
+    for (index, batch) in groups.chunks_mut(REVIEW_CHUNK).enumerate() {
+        let share = Share {
+            start: index as f32 / batches as f32,
+            width: 1.0 / batches as f32,
+        };
         let ids: Vec<String> = (1..=batch.len()).map(|i| format!("s{i}")).collect();
         let series: Vec<_> = batch
             .iter()
@@ -834,7 +940,7 @@ pub async fn review(
                 pages.join("\n\n")
             },
         );
-        match review_batch(pool, cancel, &ids, &user, research, lang, batch.len()).await {
+        match review_batch(run, &ids, &user, research, batch.len(), share).await {
             Ok(Some(answer)) => {
                 let by_id: HashMap<&str, &ReviewedSeries> =
                     answer.series.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -843,6 +949,7 @@ pub async fn review(
                         apply_review(group, reviewed, &research.pages);
                     }
                 }
+                add_related(related, &answer.related, batch, &research.pages);
             }
             Ok(None) => tracing::info!("missing volumes: series review gave no usable answer"),
             Err(e) if !is_fatal(&e) => {
@@ -854,22 +961,67 @@ pub async fn review(
             Err(e) => return Err(e),
         }
     }
+    // A later batch's series may have been named as related by an earlier one.
+    related.retain(|r| {
+        !groups
+            .iter()
+            .any(|g| name_key(&g.name) == name_key(&r.name))
+    });
     Ok(())
+}
+
+/// What every review conversation of one analysis shares.
+pub struct ReviewRun<'a, P> {
+    pub pool: &'a Pool,
+    pub cancel: &'a CancellationToken,
+    /// The language the model writes its reasons in.
+    pub lang: &'a str,
+    pub progress: &'a P,
+}
+
+/// What the review is doing, for the job's progress: the step (`review` while the model thinks,
+/// `search`, `fetch`) and how far through the review it is, 0..1.
+pub trait ReviewProgress {
+    fn step(
+        &self,
+        step: &'static str,
+        fraction: f32,
+    ) -> impl std::future::Future<Output = ()> + Send;
+}
+
+/// One review conversation's slice of the whole review's progress.
+#[derive(Clone, Copy)]
+struct Share {
+    start: f32,
+    width: f32,
+}
+
+impl Share {
+    /// Progress after `turns` model replies. How many a conversation takes is not known in advance,
+    /// so each reply covers 30 % of what is left: it always moves, never reaches the end early.
+    fn after(self, turns: usize) -> f32 {
+        self.start + self.width * (1.0 - 0.7_f32.powi(turns as i32))
+    }
 }
 
 /// One review conversation: page fetches as the model asks, then its JSON answer, checked, with one
 /// repair. `None` when no usable answer came back within [`MAX_TURNS`]; a repaired answer that is
 /// still imperfect is used for the series it does cover.
-async fn review_batch(
-    pool: &Pool,
-    cancel: &CancellationToken,
+async fn review_batch<P: ReviewProgress>(
+    run: &ReviewRun<'_, P>,
     ids: &[String],
     user: &str,
     research: &mut Research,
-    lang: &str,
     series_count: usize,
+    share: Share,
 ) -> Result<Option<ReviewAnswer>, LlmError> {
     use lanrurugi_llm::{Message, ToolChatResponse};
+    let ReviewRun {
+        pool,
+        cancel,
+        lang,
+        progress,
+    } = *run;
     let tools = research.tools();
     let system = crate::llm_prompts::missing_volumes_review_system(
         lang,
@@ -880,7 +1032,8 @@ async fn review_batch(
     let max_tokens = (400 * series_count + 1500).min(8000) as u32;
     let mut messages = vec![Message::system(system), Message::user(user)];
     let mut repaired = false;
-    for _ in 0..MAX_TURNS {
+    for turns in 0..MAX_TURNS {
+        progress.step("review", share.after(turns)).await;
         let turn =
             lanrurugi_llm::tool_chat(pool, &spec, &messages, &tools, 0.0, max_tokens, true).await?;
         // Passed back with the assistant turn: a request carrying tools must include it.
@@ -894,8 +1047,14 @@ async fn review_batch(
                         .unwrap_or_default();
                     let arg = |name: &str| args[name].as_str().map(str::to_string);
                     let result = match (call.function.name.as_str(), arg("url"), arg("query")) {
-                        ("fetch_page", Some(url), _) => research.open(&url).await,
-                        ("web_search", _, Some(query)) => research.search(&query).await,
+                        ("fetch_page", Some(url), _) => {
+                            progress.step("fetch", share.after(turns + 1)).await;
+                            research.open(&url).await
+                        }
+                        ("web_search", _, Some(query)) => {
+                            progress.step("search", share.after(turns + 1)).await;
+                            research.search(&query).await
+                        }
                         _ => "未知的工具或缺少参数。".to_string(),
                     };
                     messages.push(Message::tool_result(call.id, result));
@@ -925,6 +1084,56 @@ async fn review_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reviewed_related(name: &str) -> ReviewedRelated {
+        ReviewedRelated {
+            name: name.to_string(),
+            volumes: Some(1.0),
+            source: Some(LatestSource::Guess),
+            page: None,
+            confidence: Confidence::Medium,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn related_works_skip_the_selections_own_series_repeats_and_owned_standalones() {
+        let group = SeriesGroup {
+            name: "Series A".to_string(),
+            volumes: Vec::new(),
+            extras: Vec::new(),
+            missing: Vec::new(),
+            latest: None,
+            confidence: Confidence::High,
+            reason: String::new(),
+        };
+        let mut out = Vec::new();
+        add_related(
+            &mut out,
+            &[
+                reviewed_related("series a"),
+                reviewed_related("Side Story"),
+                reviewed_related("Side  story"),
+                reviewed_related("Owned Extra"),
+            ],
+            &[group],
+            &[],
+        );
+        let names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Side Story", "Owned Extra"]);
+
+        drop_owned_related(
+            &mut out,
+            &[ArchiveRef {
+                id: "x".to_string(),
+                title: "[Author] Owned Extra (complete)".to_string(),
+                unclassified: false,
+            }],
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "Side Story");
+        assert_eq!(out[0].volumes, Some(1));
+    }
 
     fn latest(volume: u32, source: LatestSource) -> Latest {
         Latest {
@@ -1151,6 +1360,7 @@ mod tests {
         };
         let answer = ReviewAnswer {
             series: vec![reviewed.clone()],
+            related: Vec::new(),
         };
         assert!(validate_review(&answer, &["s1".to_string()], 1).is_ok());
         assert!(validate_review(&answer, &["s1".to_string()], 0).is_err());

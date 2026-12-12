@@ -103,6 +103,7 @@ pub mod translation;
 pub mod translation_pipeline;
 pub mod translation_settings;
 pub mod upload;
+pub mod upload_folders;
 pub mod version;
 pub mod visibility;
 
@@ -146,6 +147,7 @@ pub fn router() -> Router<AppState> {
         .merge(misc::router())
         .merge(shinobu::router())
         .merge(upload::router())
+        .merge(upload_folders::router())
         .merge(search::router())
         .merge(source_lookup::router())
         .merge(revision_check::router())

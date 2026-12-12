@@ -20,7 +20,10 @@ import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
+import type { LocalFolder } from "@/upload/uploadManager"
+import { useUploadFolders } from "@/upload/useUploadFolders"
 
+import { FolderUploadRow } from "./FolderUploadRow"
 import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
 import { completedBefore, groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
@@ -61,11 +64,14 @@ export function DownloadQueuePanel({
   downloadPlugins,
   metadataPlugins,
   pendingUploads = [],
+  folderUploads = [],
 }: {
   downloadPlugins: PluginInfo[] | undefined
   metadataPlugins: PluginInfo[] | undefined
   /** Files still uploading or waiting to, shown at the top of the "from your computer" group. */
   pendingUploads?: PendingUpload[]
+  /** This tab's dropped folders (`uploadManager`); their records come from the server. */
+  folderUploads?: LocalFolder[]
 }) {
   const { t } = useTranslation()
   const queue = useDownloadQueue()
@@ -102,6 +108,23 @@ export function DownloadQueuePanel({
     return map
   }, [jobs.data])
 
+  // Every dropped folder the local-upload rows (or this tab's own uploads) belong to, as the server
+  // keeps it — so the grouping and each folder's tankoubon outcome survive a reload.
+  const folderIds = useMemo(
+    () => [
+      ...new Set([
+        ...items.map((item) => item.upload_folder?.id).filter((id): id is string => !!id),
+        ...folderUploads.map((f) => f.id).filter((id): id is string => id !== null),
+      ]),
+    ],
+    [items, folderUploads],
+  )
+  const uploadFolders = useUploadFolders(folderIds)
+  const folderById = useMemo(
+    () => new Map((uploadFolders.data ?? []).map((f) => [f.id, f])),
+    [uploadFolders.data],
+  )
+
   const grouped = useMemo(() => {
     const map = new Map<string, DownloadQueueItem[]>()
     for (const item of items) {
@@ -110,9 +133,11 @@ export function DownloadQueuePanel({
       map.set(item.plugin_namespace, list)
     }
     // The group exists while files upload even before the first of them has a queue row.
-    if (pendingUploads.length > 0 && !map.has(LOCAL_UPLOAD_NAMESPACE)) map.set(LOCAL_UPLOAD_NAMESPACE, [])
+    if ((pendingUploads.length > 0 || folderUploads.length > 0) && !map.has(LOCAL_UPLOAD_NAMESPACE)) {
+      map.set(LOCAL_UPLOAD_NAMESPACE, [])
+    }
     return map
-  }, [items, pendingUploads.length])
+  }, [items, pendingUploads.length, folderUploads.length])
 
   /** Which tab each group is showing. Absent = the default, `manual` — a person's own paste is what
    * they came to this page to watch, and a subscription's bulk arriving must not switch the view
@@ -480,6 +505,41 @@ export function DownloadQueuePanel({
             const waitingRank = new Map(
               groupItems.filter((it) => it.state === "waiting").map((it, index) => [it.id, index + 1]),
             )
+            // Rows the server knows to belong to a folder it still has a record of.
+            const inFolders = new Set(
+              isLocalUpload
+                ? shown.filter((item) => item.upload_folder && folderById.has(item.upload_folder.id)).map((item) => item.id)
+                : [],
+            )
+            const renderRow = (item: DownloadQueueItem) =>
+              item.origin === "share_import" ? (
+                <ShareImportRow key={item.id} item={item} job={item.job_id ? jobById.get(item.job_id) : undefined} />
+              ) : (
+                <QueueItemRow
+                  key={item.id}
+                  item={item}
+                  job={item.job_id ? jobById.get(item.job_id) : undefined}
+                  selected={effectiveSelected.has(item.id)}
+                  onToggleSelect={() => {
+                    if (
+                      item.state !== "queued" &&
+                      item.state !== "error" &&
+                      item.state !== "cancelled" &&
+                      item.state !== "paused"
+                    )
+                      return
+                    setSelected((prev) => {
+                      const next = new Set(prev)
+                      if (next.has(item.id)) next.delete(item.id)
+                      else next.add(item.id)
+                      return next
+                    })
+                  }}
+                  metadataPlugin={findPluginByDomain(metadataPlugins, item.url)}
+                  neighbours={{ ...neighboursOf(item.id), selectedInGroup }}
+                  rank={waitingRank.get(item.id)}
+                />
+              )
             // Splitting a list must not bury the rows that need an answer, so whichever tab holds
             // them says how many rather than leaving them one click away and unannounced.
             const undecided: Record<QueueTab, number> = {
@@ -580,37 +640,31 @@ export function DownloadQueuePanel({
                   style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
                 >
                   {isLocalUpload &&
-                    pendingUploads.map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
-                  {shown.map((item) =>
-                  item.origin === "share_import" ? (
-                    <ShareImportRow key={item.id} item={item} job={item.job_id ? jobById.get(item.job_id) : undefined} />
-                  ) : (
-                  <QueueItemRow
-                    key={item.id}
-                    item={item}
-                    job={item.job_id ? jobById.get(item.job_id) : undefined}
-                    selected={effectiveSelected.has(item.id)}
-                    onToggleSelect={() => {
-                      if (
-                        item.state !== "queued" &&
-                        item.state !== "error" &&
-                        item.state !== "cancelled" &&
-                        item.state !== "paused"
+                    folderIds.map((id) => {
+                      const folder = folderById.get(id)
+                      // A dropped folder's rows sit under it, in the folder's own (path) order.
+                      const members = shown
+                        .filter((item) => item.upload_folder?.id === id)
+                        .sort((a, b) => (a.upload_folder?.index ?? 0) - (b.upload_folder?.index ?? 0))
+                      return (
+                        <div key={id} className="folder-upload-group">
+                          {folder && <FolderUploadRow folder={folder} />}
+                          <div className="folder-upload-members">
+                            {pendingUploads
+                              .filter((upload) => upload.folder === id)
+                              .map((upload) => (
+                                <PendingUploadRow key={upload.key} upload={upload} />
+                              ))}
+                            {members.map(renderRow)}
+                          </div>
+                        </div>
                       )
-                        return
-                      setSelected((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(item.id)) next.delete(item.id)
-                        else next.add(item.id)
-                        return next
-                      })
-                    }}
-                    metadataPlugin={findPluginByDomain(metadataPlugins, item.url)}
-                    neighbours={{ ...neighboursOf(item.id), selectedInGroup }}
-                    rank={waitingRank.get(item.id)}
-                  />
-                  ),
-                )}
+                    })}
+                  {isLocalUpload &&
+                    pendingUploads
+                      .filter((upload) => upload.folder === null || !folderById.has(upload.folder))
+                      .map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
+                  {shown.filter((item) => !inFolders.has(item.id)).map(renderRow)}
                 </div>
               </CollapsibleSection>
             )

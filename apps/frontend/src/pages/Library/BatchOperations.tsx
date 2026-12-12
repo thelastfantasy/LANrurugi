@@ -45,9 +45,13 @@ import { sortCategories } from "@/lib/utils/sortCategories"
 import { SelectionCompare } from "@/pages/DuplicateCompare/SelectionCompare"
 import { MEMBER_COLORS } from "@/pages/DuplicateCompare/sideColors"
 import { MissingVolumeResults } from "@/pages/Library/MissingVolumeResults"
+import { SearchSitesEditor, TrustedSitesHint } from "@/pages/Library/MissingVolumeSearch"
 import { findSourcePlugin } from "@/pages/Upload/shared"
 import { Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
+
+/** The analysis job's phases (`missing_volumes::run`), each with its own status line. */
+const MISSING_STEPS = ["pages", "classify", "review", "search", "fetch"]
 
 type ScrapeOutcome = "ok" | "failed" | "none"
 
@@ -346,7 +350,9 @@ export function useBatchActions(
       })
       let record = await pollJob(job)
       while (record.state === "inactive" || record.state === "active") {
-        setStatus(`${t("batch.missingRunning")} ${Math.round((record.progress ?? 0) * 100)}%`)
+        const step = record.phase
+        const label = step && MISSING_STEPS.includes(step) ? t(`batch.missingStep.${step}`) : t("batch.missingRunning")
+        setStatus(`${label} ${Math.round((record.progress ?? 0) * 100)}%`)
         await sleep(1000)
         record = await pollJob(job)
       }
@@ -534,9 +540,15 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
             placeholder={t("batch.missingHintPlaceholder") ?? undefined}
             className="batch-missing-hint"
           />
-          <CheckboxField checked={missingSearch} onCheckedChange={setMissingSearch} disabled={busy}>
-            {t("batch.missingAllowSearch")}
-          </CheckboxField>
+          <div className="batch-missing-search">
+            <CheckboxField checked={missingSearch} onCheckedChange={setMissingSearch} disabled={busy}>
+              {t("batch.missingAllowSearch")}
+            </CheckboxField>
+            <TrustedSitesHint />
+          </div>
+          {/* Set up before an analysis as well as after: the sites are offered next to each
+              missing volume in the result. */}
+          <SearchSitesEditor />
         </>
       )}
       {operation === "addtags" && (

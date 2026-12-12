@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -42,6 +42,18 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/archives/missing-volumes", post(start))
         .route("/archives/missing-volumes/stop", post(stop))
+        .route("/archives/missing-volumes/sites", get(trusted_sites))
+}
+
+/// `GET /archives/missing-volumes/sites` — the reference sites the model may open without the hint
+/// or a read page linking them (`analyze::TRUSTED_SITES`), as `host` + path prefix, for the drawer
+/// to list.
+async fn trusted_sites() -> axum::Json<serde_json::Value> {
+    let sites: Vec<String> = analyze::TRUSTED_SITES
+        .iter()
+        .map(|(host, prefix)| format!("{host}{prefix}"))
+        .collect();
+    axum::Json(json!({ "sites": sites }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,7 +261,7 @@ async fn run(
     let placed = analyze::classify(pool, cancel, &candidates, |done, total| {
         let jobs = jobs.clone();
         let job_id = job_id.to_string();
-        let progress = 0.1 + 0.6 * done as f32 / total.max(1) as f32;
+        let progress = 0.1 + 0.3 * done as f32 / total.max(1) as f32;
         tokio::spawn(async move { jobs.set_progress(&job_id, progress).await });
     })
     .await;
@@ -257,13 +269,26 @@ async fn run(
     let (mut series, standalone) = analyze::build_groups(&candidates, &placed);
 
     jobs.begin_phase(job_id, "review").await;
+    let mut related = Vec::new();
     if !series.is_empty()
-        && let Err(e) =
-            analyze::review(pool, cancel, &mut series, &hint, &mut research, &lang).await
+        && let Err(e) = analyze::review(
+            &analyze::ReviewRun {
+                pool,
+                cancel,
+                lang: &lang,
+                progress: &JobProgress { jobs, job_id },
+            },
+            &mut series,
+            &hint,
+            &mut research,
+            &mut related,
+        )
+        .await
     {
         return Err(failure(&e));
     }
     series.sort_by(|a, b| a.name.cmp(&b.name));
+    analyze::drop_owned_related(&mut related, &standalone);
     jobs.end_phase(job_id).await;
     if cancel.is_cancelled() {
         return Err(STOPPED.to_string());
@@ -272,11 +297,27 @@ async fn run(
     Ok(MissingVolumeReport {
         total: candidates.len(),
         series,
+        related,
         standalone,
         pages: research.pages,
         searches: research.searches,
         skipped,
     })
+}
+
+/// The review's steps as the job's phases, its progress as the last 60 % of the job's.
+struct JobProgress<'a> {
+    jobs: &'a lanrurugi_core::jobs::JobRegistry,
+    job_id: &'a str,
+}
+
+impl analyze::ReviewProgress for JobProgress<'_> {
+    async fn step(&self, step: &'static str, fraction: f32) {
+        self.jobs.begin_phase(self.job_id, step).await;
+        self.jobs
+            .set_progress(self.job_id, 0.4 + 0.6 * fraction)
+            .await;
+    }
 }
 
 /// A stopped analysis's job error, which the drawer tells apart from a failure.

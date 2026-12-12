@@ -327,6 +327,17 @@ pub struct DownloadQueueItem {
     /// `created_at` until the row is first moved.
     #[serde(default, skip_deserializing)]
     pub position: f64,
+    /// The dropped folder a local upload came from, and its place in it (path order) — what keeps
+    /// a folder's rows together and lets the server make its tankoubon (`upload_folders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_folder: Option<UploadFolderRef>,
+}
+
+/// A local upload's place in a dropped folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadFolderRef {
+    pub id: String,
+    pub index: u32,
 }
 
 /// Why a queue item is parked in [`DownloadQueueState::AwaitingRevisionConfirmation`] — see that
@@ -475,6 +486,7 @@ impl DownloadQueueRepository {
             recycle_match: None,
             created_at,
             position: created_at as f64,
+            upload_folder: None,
         }
     }
 
@@ -672,6 +684,7 @@ mod tests {
             transferring: false,
             recycle_match: None,
             position: created_at as f64,
+            upload_folder: None,
         };
 
         let finished = |id: &str, at: i64| item(id, at);

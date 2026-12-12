@@ -345,6 +345,9 @@ pub(crate) struct UploadMetadata {
     /// The tags as a list, one string per tag, so a tag may hold a comma; wins over `tags`.
     #[serde(default)]
     pub tag_list: Option<Vec<String>>,
+    /// The dropped folder this file belongs to (`upload_folders`); the session path only.
+    #[serde(default)]
+    pub upload_folder: Option<lanrurugi_storage::download_queue::UploadFolderRef>,
 }
 
 /// Streams a whole file through SHA-1 without holding it in memory. Only used by the session path's
@@ -809,6 +812,7 @@ async fn finalize_staged_upload(
         summary,
         tags,
         tag_list,
+        upload_folder,
     } = metadata;
     let category = category_id.or(catid);
     // One tag per entry: from `tag_list` as given (a comma inside a tag stays), else split `tags`.
@@ -871,7 +875,12 @@ async fn finalize_staged_upload(
         })
         .await
     {
-        Ok(item) => {
+        Ok(mut item) => {
+            // A new row nobody else knows of yet, so writing it once more cannot race anything.
+            if let Some(folder) = &upload_folder {
+                item.upload_folder = Some(folder.clone());
+                let _ = state.download_queue.update(&item).await;
+            }
             if let Some(tx) = state.download_queue_tx.as_ref() {
                 let _ = tx.send(serde_json::json!({ "kind": "add", "item": item }));
             }
@@ -1051,10 +1060,22 @@ async fn finalize_staged_upload(
             )
             .await;
 
+            if let Some(folder) = &upload_folder {
+                crate::upload_folders::file_finished(
+                    state,
+                    auth,
+                    folder,
+                    Some(&ingested.archive_id),
+                )
+                .await;
+            }
             axum::Json(json!({
                 "operation": "upload",
                 "success": 1,
                 "id": ingested.archive_id,
+                // Which queue row this upload became, so the page can keep it with the rest of
+                // its dropped folder.
+                "queue_item": queue_item.id,
             }))
             .into_response()
         }
@@ -1091,6 +1112,15 @@ async fn finalize_staged_upload(
             .await;
 
             use lanrurugi_core::queue_error::QueueError;
+            // The same file already in the library stands in for this one in its folder's
+            // tankoubon; a name clash with a different file does not.
+            if let Some(folder) = &upload_folder {
+                let same_file = match &queue_error {
+                    QueueError::DuplicateArchive { existing_id, .. } => Some(existing_id.as_str()),
+                    _ => None,
+                };
+                crate::upload_folders::file_finished(state, auth, folder, same_file).await;
+            }
             let (status, message, existing_id) = match &queue_error {
                 QueueError::DuplicateArchive { existing_id, .. } => (
                     StatusCode::CONFLICT,
@@ -1115,6 +1145,7 @@ async fn finalize_staged_upload(
                     "error": message,
                     "success": 0,
                     "id": existing_id,
+                    "queue_item": queue_item.id,
                 })),
             )
                 .into_response()

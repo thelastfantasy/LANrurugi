@@ -310,7 +310,7 @@ fs-write = 4
 
 ["crates/lanrurugi-api/src/tankoubons.rs"]
 fs-write = 2
-key-literal = 5
+key-literal = 4
 redis-conn = 3
 
 ["crates/lanrurugi-api/src/thumbnail_failures.rs"]

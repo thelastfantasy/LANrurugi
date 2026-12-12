@@ -67,8 +67,10 @@ export function useFileDrop(onFiles: (dropped: DroppedFiles) => void): boolean {
       }
       // No entry API: plain files only, filtered the same way.
       const all = Array.from(transfer.files)
+      const files = all.filter((file) => isUploadable(file.name, false))
       latest.current({
-        files: all.filter((file) => isUploadable(file.name, false)),
+        files,
+        folders: files.map(() => null),
         skipped: all.filter((file) => !isUploadable(file.name, false)).map((file) => file.name),
       })
     }

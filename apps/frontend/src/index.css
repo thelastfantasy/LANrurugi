@@ -4996,7 +4996,7 @@ div.gt.gt-single > span {
 }
 .missing-volume-site-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr) auto;
   gap: 6px;
   align-items: center;
 }
@@ -5004,13 +5004,34 @@ div.gt.gt-single > span {
   width: 100%;
   max-width: none;
   margin: 0;
+  box-sizing: border-box;
+}
+.missing-volume-site-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  text-align: center;
+  vertical-align: -3px;
 }
 .missing-volume-site-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   justify-content: flex-end;
 }
-.missing-volumes .missing-volume-sites-toggle {
+/* The themes give every `.stdbtn` a 150px minimum width: three of those overflow a phone, and the
+   row's delete button is an icon. Size these to their content instead. */
+.missing-volume-sites .stdbtn {
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+}
+.missing-volume-site-row .missing-volume-site-delete {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.batch-ops-panel .missing-volume-sites-toggle {
   align-self: flex-start;
   margin: 0;
 }
@@ -6484,4 +6505,153 @@ div.gt.gt-single > span {
     animation: none;
     opacity: 0;
   }
+}
+/* Upload progress shown on every page but the upload page (colours come from the theme's menu
+   palette, set inline). Bottom left: the bottom right belongs to the selection button. */
+.upload-dock {
+  position: fixed;
+  left: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 880;
+  width: min(320px, calc(100vw - 32px));
+  border: 1px solid;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 13px;
+  text-align: left;
+}
+.upload-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.upload-dock-title {
+  flex: 1;
+  min-width: 0;
+}
+.upload-dock-bar {
+  height: 3px;
+}
+.upload-dock-bar-fill {
+  height: 100%;
+  transition: width 300ms;
+}
+.upload-dock-body {
+  padding: 6px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.upload-dock-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
+}
+.upload-dock-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.upload-dock-list > li.upload-dock-folder {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-list .upload-dock-bar {
+  height: 2px;
+}
+.upload-dock-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-dock-state {
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upload-dock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.upload-dock-actions .stdbtn {
+  margin: 0;
+}
+/* A dropped folder in the upload queue's "from your computer" group. */
+.folder-upload-group {
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+.folder-upload-group > .folder-upload-row {
+  border-top: none;
+}
+/* The folder's own files, set in under it. */
+.folder-upload-members {
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+.folder-upload-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  text-align: left;
+}
+.folder-upload-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.folder-upload-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: bold;
+  word-break: break-word;
+}
+.batch-missing-search {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.missing-volume-trusted-icon {
+  margin-top: 3px;
+  cursor: help;
+  opacity: 0.75;
+}
+.missing-volume-trusted ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  columns: 2;
+  column-gap: 16px;
+}
+.missing-volume-related > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }

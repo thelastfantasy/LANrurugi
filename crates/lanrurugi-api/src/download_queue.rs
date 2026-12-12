@@ -2303,6 +2303,7 @@ mod tests {
             recycle_match: None,
             created_at: 0,
             position: 0.0,
+            upload_folder: None,
         }
     }
 
