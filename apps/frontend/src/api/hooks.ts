@@ -228,6 +228,8 @@ export function useUpdatePreferences() {
       queryClient.setQueryData<UserPreferences>(["preferences"], (previous) => ({
         library_sortby: variables.library_sortby ?? previous?.library_sortby ?? "title",
         library_sortdir: variables.library_sortdir ?? previous?.library_sortdir ?? "asc",
+        missing_volume_search_sites:
+          variables.missing_volume_search_sites ?? previous?.missing_volume_search_sites ?? [],
       }))
     },
   })

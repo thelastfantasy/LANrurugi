@@ -2,6 +2,8 @@ import { type ReactElement, type ReactNode,useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { ResponsiveContainer } from "recharts"
 
+import { MOD_KEY } from "@/components/common-ui/Display/ModKey"
+
 import { useStatsPanel } from "./Charts"
 import { daysBetween, panWindow, type TimelineUnit } from "./timeline"
 import type { TimelineView } from "./useTimelineView"
@@ -109,7 +111,7 @@ export function TimelineControls({ view }: { view: TimelineView }) {
         <i className="fa fa-undo" style={{ marginRight: 4 }} />
         {t("stats.resetRange")}
       </Chip>
-      <span style={{ ...muted, fontSize: "0.72rem" }}>{t("stats.zoomHint")}</span>
+      <span style={{ ...muted, fontSize: "0.72rem" }}>{t("stats.zoomHint", { key: MOD_KEY })}</span>
       {view.truncated ? (
         <span style={{ ...muted, fontSize: "0.72rem" }}>{t("stats.rangeTruncated")}</span>
       ) : null}

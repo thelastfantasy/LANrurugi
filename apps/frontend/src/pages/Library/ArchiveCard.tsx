@@ -123,7 +123,8 @@ export function ArchiveCard({
   multiSelect: boolean
   selected: boolean
   cropThumbs: boolean
-  onToggleSelect: (id: string) => void
+  /** `range`: Shift was held (select or deselect everything since the last toggled card). */
+  onToggleSelect: (id: string, range?: boolean) => void
   onContextMenu: (e: ContextMenuTrigger, archive: ArchiveMetadata) => void
   onOpen: (id: string) => void
   onSearchTag: (namespacedTag: string) => void
@@ -146,6 +147,12 @@ export function ArchiveCard({
   const { titleRef, overlay: fullTitle, handlers: fullTitleHandlers } = useFullTitle<HTMLAnchorElement>(".id4")
 
   function handleOpen(e: MouseEvent) {
+    // In selection mode Shift-click selects a range rather than opening a new window.
+    if (multiSelect && e.shiftKey && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      onToggleSelect(id, true)
+      return
+    }
     // Let the browser keep its own link gestures — Ctrl/Cmd/Shift for a new tab/window, Alt for
     // Firefox's save-link — and ignore a click that only ended a text selection, which is what
     // Alt-dragging part of the title produces.
@@ -163,6 +170,8 @@ export function ArchiveCard({
     <div
       ref={setCardEl}
       className={`id1${selected ? " msm-selected" : ""}`}
+      // Shift-click is a range pick here; without this the browser also selects the text between.
+      onMouseDown={multiSelect ? (e) => e.shiftKey && e.preventDefault() : undefined}
       id={id}
       data-page-peek={id}
       onContextMenu={(e) => onContextMenu(e, archive)}
@@ -225,7 +234,8 @@ export function ArchiveCard({
           <input
             type="checkbox"
             checked={selected}
-            onChange={() => onToggleSelect(id)}
+            readOnly
+            onClick={(e) => onToggleSelect(id, e.shiftKey)}
             style={{ position: "absolute", top: 6, left: 6, zIndex: 1, width: 20, height: 20 }}
           />
         )}

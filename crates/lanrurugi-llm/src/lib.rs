@@ -13,6 +13,7 @@ pub mod error;
 pub mod prefix;
 pub mod retry;
 pub mod usage;
+pub mod web;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,20 +26,37 @@ use tracing::{debug, warn};
 
 pub use error::{LlmError, LlmErrorClass};
 pub use prefix::{Conversation, PrefixBreak};
-pub use retry::{CallSpec, DEFAULT_DEADLINE};
+pub use retry::{CallSpec, ReasoningEffort, DEFAULT_DEADLINE, DEFAULT_EFFORT};
 pub use usage::{FeatureId, TokenUsage};
 
 pub mod telemetry;
 
 /// The one model name every `lanrurugi-llm` call site uses. `-pro`'s reasoning could exhaust the
 /// whole `max_tokens` budget on `reasoning_content` and never emit `content` — switched to
-/// `-flash` for all callers 2026-08-25 per explicit user direction.
-pub const DEEPSEEK_MODEL: &str = "deepseek-v4-flash";
+/// `-flash` for all callers 2026-08-25 per explicit user direction. `deepseek-flash` is the current
+/// name; `deepseek-v4-flash` is a retired alias DeepSeek still routes to the same model.
+pub const DEEPSEEK_MODEL: &str = "deepseek-flash";
 
-/// Steers `reasoning_effort` down without disabling it — a soft mitigation for the truncation
-/// issue above; a truncated stream's retry runs with thinking disabled as the real fallback.
-fn thinking_low_effort() -> serde_json::Value {
-    json!({ "type": "enabled", "reasoning_effort": "low" })
+/// Thinking on at `effort` (DeepSeek reads `reasoning_effort` at the top level), or off — the
+/// real fallback for a truncated reply's retry (the issue above).
+fn set_thinking(body: &mut serde_json::Value, enabled: bool, effort: ReasoningEffort) {
+    if enabled {
+        body["thinking"] = json!({ "type": "enabled" });
+        body["reasoning_effort"] = json!(effort.as_str());
+    } else {
+        body["thinking"] = json!({ "type": "disabled" });
+        if let Some(map) = body.as_object_mut() {
+            map.remove("reasoning_effort");
+        }
+    }
+}
+
+/// The model's reasoning in a reply, when it gave any.
+fn reasoning_of(parsed: &serde_json::Value) -> Option<String> {
+    parsed["choices"][0]["message"]["reasoning_content"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Resolves the LLM API key: Redis `LRR_CONFIG.llm_api_key` first, env var
@@ -184,7 +202,7 @@ pub trait LlmClient: Send + Sync {
         temperature: f32,
         max_tokens: u32,
         force_json_content: bool,
-    ) -> Result<ToolChatResponse, LlmError>;
+    ) -> Result<ToolChatTurn, LlmError>;
     #[allow(clippy::too_many_arguments)]
     async fn tool_chat_streaming<F>(
         &self,
@@ -195,7 +213,7 @@ pub trait LlmClient: Send + Sync {
         max_tokens: u32,
         force_json_content: bool,
         on_event: F,
-    ) -> Result<ToolChatResponse, LlmError>
+    ) -> Result<ToolChatTurn, LlmError>
     where
         F: FnMut(StreamEvent<'_>) + Send;
 }
@@ -237,7 +255,7 @@ impl LlmClient for Pool {
         temperature: f32,
         max_tokens: u32,
         force_json_content: bool,
-    ) -> Result<ToolChatResponse, LlmError> {
+    ) -> Result<ToolChatTurn, LlmError> {
         tool_chat(
             self,
             spec,
@@ -259,7 +277,7 @@ impl LlmClient for Pool {
         max_tokens: u32,
         force_json_content: bool,
         on_event: F,
-    ) -> Result<ToolChatResponse, LlmError>
+    ) -> Result<ToolChatTurn, LlmError>
     where
         F: FnMut(StreamEvent<'_>) + Send,
     {
@@ -348,7 +366,11 @@ async fn run_parsed<T>(
         // streaming path does; the first attempt's body is untouched.
         let mut body = body.clone();
         if previous.as_ref().is_some_and(LlmError::is_truncation) {
-            body["thinking"] = json!({ "type": "disabled" });
+            set_thinking(&mut body, false, spec.effort);
+        } else {
+            // `chat`/`json_chat` bodies carry no `thinking` object (thinking is on by default), so
+            // this only names the effort.
+            body["reasoning_effort"] = json!(spec.effort.as_str());
         }
         async move {
             match post_chat_completion(redis_config, &body).await {
@@ -474,15 +496,25 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// An assistant turn's reasoning, passed back as DeepSeek's thinking mode requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl Message {
+    /// Attaches the reasoning of the reply this assistant message records.
+    pub fn with_reasoning(mut self, reasoning: Option<String>) -> Self {
+        self.reasoning_content = reasoning;
+        self
+    }
+
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: "system".to_string(),
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -492,6 +524,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -504,6 +537,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
+            reasoning_content: None,
         }
     }
 
@@ -516,6 +550,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -528,6 +563,7 @@ impl Message {
             content: None,
             tool_calls: Some(tool_calls),
             tool_call_id: None,
+            reasoning_content: None,
         }
     }
 }
@@ -591,6 +627,16 @@ pub enum ToolChatResponse {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// One reply of a tool conversation and the reasoning behind it. DeepSeek requires a request that
+/// carries `tools` to pass back every earlier assistant turn's `reasoning_content` (a 400
+/// otherwise), so the caller attaches it to the assistant message it appends
+/// ([`Message::with_reasoning`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolChatTurn {
+    pub response: ToolChatResponse,
+    pub reasoning: Option<String>,
+}
+
 /// Calls the DeepSeek chat API with a full multi-turn `messages` history and an optional set of
 /// tools the model may invoke, returning either its final content or the tool calls it wants
 /// executed next. Model is [`DEEPSEEK_MODEL`] — see that constant's own docs.
@@ -609,21 +655,27 @@ pub async fn tool_chat(
     temperature: f32,
     max_tokens: u32,
     force_json_content: bool,
-) -> Result<ToolChatResponse, LlmError> {
+) -> Result<ToolChatTurn, LlmError> {
     check_conversation(redis_config, spec, messages, tools).await;
     let mut body = json!({
         "model": DEEPSEEK_MODEL,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "thinking": thinking_low_effort(),
     });
+    set_thinking(&mut body, true, spec.effort);
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     } else if force_json_content {
         body["response_format"] = json!({ "type": "json_object" });
     }
-    run_parsed(redis_config, spec, body, parse_tool_chat_response).await
+    run_parsed(redis_config, spec, body, |parsed| {
+        Ok(ToolChatTurn {
+            response: parse_tool_chat_response(parsed)?,
+            reasoning: reasoning_of(parsed),
+        })
+    })
+    .await
 }
 
 /// Checks a conversation round extends the previous one (`prefix`), once per logical call — a
@@ -703,7 +755,7 @@ pub async fn tool_chat_streaming(
     spec: &CallSpec,
     req: &StreamingRequest<'_>,
     on_event: impl FnMut(StreamEvent<'_>) + Send,
-) -> Result<ToolChatResponse, LlmError> {
+) -> Result<ToolChatTurn, LlmError> {
     // Shared by reference into each attempt's future (an `FnMut` closure cannot lend its own
     // captured `&mut` to the future it returns).
     check_conversation(redis_config, spec, req.messages, req.tools).await;
@@ -720,7 +772,7 @@ pub async fn tool_chat_streaming(
             }
             None => true,
         };
-        tool_chat_streaming_once(redis_config, req, thinking_enabled, |text| {
+        tool_chat_streaming_once(redis_config, req, thinking_enabled, spec.effort, |text| {
             (on_event.lock().unwrap_or_else(|e| e.into_inner()))(StreamEvent::ContentDelta(text))
         })
         .await
@@ -732,8 +784,9 @@ async fn tool_chat_streaming_once(
     redis_config: &Pool,
     req: &StreamingRequest<'_>,
     thinking_enabled: bool,
+    effort: ReasoningEffort,
     mut on_content_delta: impl FnMut(&str),
-) -> (Result<ToolChatResponse, LlmError>, TokenUsage) {
+) -> (Result<ToolChatTurn, LlmError>, TokenUsage) {
     use futures_util::StreamExt;
 
     if let Err(e) = ensure_available(redis_config).await {
@@ -743,19 +796,14 @@ async fn tool_chat_streaming_once(
         return (Err(LlmError::not_configured()), TokenUsage::default());
     };
 
-    let thinking = if thinking_enabled {
-        thinking_low_effort()
-    } else {
-        json!({ "type": "disabled" })
-    };
     let mut body = json!({
         "model": DEEPSEEK_MODEL,
         "messages": req.messages,
         "temperature": req.temperature,
         "max_tokens": req.max_tokens,
         "stream": true,
-        "thinking": thinking,
     });
+    set_thinking(&mut body, thinking_enabled, effort);
     if !req.tools.is_empty() {
         body["tools"] = json!(req.tools);
     } else if req.force_json_content {
@@ -779,6 +827,7 @@ async fn tool_chat_streaming_once(
     let mut last_raw_lines: std::collections::VecDeque<String> =
         std::collections::VecDeque::with_capacity(6);
     let mut saw_reasoning_content = false;
+    let mut reasoning = String::new();
     let mut last_finish_reason: Option<String> = None;
 
     while let Some(chunk) = byte_stream.next().await {
@@ -824,11 +873,11 @@ async fn tool_chat_streaming_once(
                 last_finish_reason = Some(reason.to_string());
             }
 
-            if delta["reasoning_content"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
+            if let Some(text) = delta["reasoning_content"].as_str()
+                && !text.is_empty()
             {
                 saw_reasoning_content = true;
+                reasoning.push_str(text);
             }
 
             if let Some(text) = delta["content"].as_str()
@@ -878,7 +927,11 @@ async fn tool_chat_streaming_once(
                 },
             })
             .collect();
-        return (Ok(ToolChatResponse::ToolCalls(calls)), usage);
+        let turn = ToolChatTurn {
+            response: ToolChatResponse::ToolCalls(calls),
+            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+        };
+        return (Ok(turn), usage);
     }
 
     if content.is_empty() {
@@ -909,10 +962,11 @@ async fn tool_chat_streaming_once(
         return (Err(LlmError::truncated()), usage);
     }
 
-    (
-        Ok(ToolChatResponse::Content(strip_markdown_fence(&content))),
-        usage,
-    )
+    let turn = ToolChatTurn {
+        response: ToolChatResponse::Content(strip_markdown_fence(&content)),
+        reasoning: (!reasoning.is_empty()).then_some(reasoning),
+    };
+    (Ok(turn), usage)
 }
 
 #[derive(Default, Clone)]
@@ -931,6 +985,35 @@ mod tool_chat_tests {
     // T045 — unit coverage for `parse_tool_chat_response`'s message-loop plumbing: given a parsed
     // API response body (the same shape `post_chat_completion` returns), decide whether the model
     // produced final content or requested tool calls.
+
+    /// The effort sits at the top level, as DeepSeek reads it, and goes away with thinking.
+    #[test]
+    fn thinking_effort_is_top_level_and_dropped_when_thinking_is_off() {
+        let mut body = json!({ "model": "m" });
+        set_thinking(&mut body, true, ReasoningEffort::Low);
+        assert_eq!(body["thinking"], json!({ "type": "enabled" }));
+        assert_eq!(body["reasoning_effort"], "low");
+        set_thinking(&mut body, false, ReasoningEffort::Low);
+        assert_eq!(body["thinking"], json!({ "type": "disabled" }));
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(CallSpec::new(FeatureId::TRANSLATION).effort, DEFAULT_EFFORT);
+    }
+
+    /// A tool conversation must pass each assistant turn's reasoning back; a message without any
+    /// sends no field at all.
+    #[test]
+    fn reasoning_is_read_from_a_reply_and_sent_back_with_its_message() {
+        let body = json!({
+            "choices": [{ "message": { "role": "assistant", "content": "x", "reasoning_content": "because" } }]
+        });
+        let reasoning = reasoning_of(&body);
+        assert_eq!(reasoning.as_deref(), Some("because"));
+        let sent = serde_json::to_value(Message::assistant("x").with_reasoning(reasoning)).unwrap();
+        assert_eq!(sent["reasoning_content"], "because");
+        let plain = serde_json::to_value(Message::assistant("x")).unwrap();
+        assert!(plain.get("reasoning_content").is_none());
+        assert!(reasoning_of(&json!({ "choices": [{ "message": { "content": "x" } }] })).is_none());
+    }
 
     #[test]
     fn plain_content_response_yields_content_variant() {

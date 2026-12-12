@@ -733,7 +733,10 @@ impl Generation<'_> {
             "params": {
                 "temperature": GENERATE_TEMPERATURE,
                 "max_tokens": GENERATE_MAX_TOKENS,
-                "thinking": "enabled, reasoning_effort low (disabled on a truncation retry)",
+                "thinking": format!(
+                    "enabled, reasoning_effort {} (disabled on a truncation retry)",
+                    self.round_spec().effort.as_str()
+                ),
             },
             "system_prompt": system,
         }))
@@ -812,8 +815,8 @@ impl Generation<'_> {
                 .await;
             }
 
-            let response = match response {
-                Ok(response) => response,
+            let turn = match response {
+                Ok(turn) => turn,
                 Err(err) if err.class() == LlmErrorClass::Cancelled => {
                     return self.cancelled(round).await
                 }
@@ -828,7 +831,7 @@ impl Generation<'_> {
                 }
             };
 
-            match response {
+            match turn.response {
                 ToolChatResponse::Content(content) => {
                     let (code, explanation) = split_code_and_explanation(&content);
                     let defect = plugin_code_defect(&code, &req.plugin_type);

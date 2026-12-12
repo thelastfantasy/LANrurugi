@@ -163,6 +163,17 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   retired at start-up by `upgrade_036` (backup + report of previously hidden archives); `Library::reconcile`
   checks every derived set after the start-up scan and daily. See its `tasks.md` Implementation Record.
 
+- **Code implemented, user verification outstanding**: `037-missing-volumes` (22/22). The batch drawer's
+  「查缺卷」 (`crates/lanrurugi-api/src/missing_volumes/`, `POST /archives/missing-volumes` + `/stop`, a
+  job like `version_chains`): the model only recognises series / volume / extras in chunks of 80
+  (`FeatureId::MISSING_VOLUMES`), the server computes the gaps (`analyze::missing_ranges`), and a second
+  call per series reads the user's hint and its URLs — fetched through `plugin_wizard::fetch`'s outbound
+  policy, reduced to text and links by `page_text` — and may `fetch_page` further pages, but only URLs
+  from the hint, a search result or a read page's link list (`analyze::Research`, 8 pages max), for
+  how far each series goes; with web search on, `web_search`/`fetch_page` run on DeepSeek's Search /
+  Fetch APIs (`lanrurugi_llm::web`). `CallSpec.effort` (default `DEFAULT_EFFORT`) sets DeepSeek's
+  top-level `reasoning_effort` per call. Read-only. Unit tests compiled, not run; no live model run yet.
+
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
 ingestion, third-party API compatibility, plugin metadata enrichment, backup/export, duplicate

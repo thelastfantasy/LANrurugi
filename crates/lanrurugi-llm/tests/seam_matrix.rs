@@ -308,7 +308,7 @@ async fn s2_a_truncated_stream_is_announced_and_retried_without_thinking() {
         .await
         .unwrap();
     assert_eq!(
-        out,
+        out.response,
         lanrurugi_llm::ToolChatResponse::Content("part done".into())
     );
     assert_eq!(stub.hits("truncated"), 2);
@@ -386,6 +386,7 @@ async fn s7_request_bodies_are_unchanged() {
             "temperature": 0.2f32,
             "max_tokens": 200,
             "response_format": { "type": "json_object" },
+            "reasoning_effort": "high",
         })
     );
 
@@ -410,7 +411,8 @@ async fn s7_request_bodies_are_unchanged() {
             ],
             "temperature": 0.0,
             "max_tokens": 1000,
-            "thinking": { "type": "enabled", "reasoning_effort": "low" },
+            "thinking": { "type": "enabled" },
+            "reasoning_effort": "high",
             "response_format": { "type": "json_object" },
         })
     );

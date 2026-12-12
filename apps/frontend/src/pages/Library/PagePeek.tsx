@@ -6,8 +6,10 @@ import { PagePeekPopover } from "@/components/Display/PagePeekPopover";
 import { useHoverPeek } from "@/hooks/useHoverPeek";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
 
-/** The physical key, so the number row and the numpad both work, NumLock on or off. */
+/** The physical key, so the number row and the numpad both work, NumLock on or off. With a modifier
+ *  held it is another key's shortcut (Shift+8 is `*`, selection mode's invert), not a page. */
 function digitOf(e: KeyboardEvent): string | null {
+  if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return null;
   return /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1] ?? /^[1-9]$/.exec(e.key)?.[0] ?? null;
 }
 

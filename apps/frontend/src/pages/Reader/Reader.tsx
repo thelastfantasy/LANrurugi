@@ -39,6 +39,7 @@ import {
 } from "@/components/common-ui/Display";
 import { Badge } from "@/components/common-ui/Display"
 import { Keycap as Key } from "@/components/common-ui/Display/Keycap";
+import { ModKey } from "@/components/common-ui/Display/ModKey";
 import {
   IconButton,
   Slider,
@@ -3904,7 +3905,7 @@ export function Reader() {
             </li>
             <li>
               <span className="reader-help-keys">
-                <Key>Ctrl</Key>
+                <Key><ModKey /></Key>
                 <Key>P</Key>
               </span>
               <span>{t("reader.ctrlPReaderOptions")}</span>
