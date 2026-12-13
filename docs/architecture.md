@@ -149,6 +149,9 @@ flowchart LR
 | `LRR_FILEMAP` | 2 | Hash | 文件路径 → 档案 ID | 扫描 / 入库 |
 | `LANRURUGI_BOOKMARKS` | 2 | Hash | `<档案ID>:<页>` → `{at,name?,anchor?}`（031） | `storage::bookmarks` |
 | `LANRURUGI_DOWNLOAD_QUEUE_*` | 2 | Hash / Zset | 下载队列 | `storage::download_queue` |
+| `LANRURUGI_UPLOAD_FOLDER:<id>` | 2 | Hash | 拖入上传的文件夹：文件数、是否建单行本、各文件对应的档案、单行本结果；最后一个文件完成时由服务器建单行本，7 天后过期 | `storage::upload_folders`、`api::upload_folders` |
+| `LANRURUGI_SEARCH_HISTORY_<owner>` | 2 | List | 账号最近的搜索，新的在前，最多 100 条 | `storage::search_history` |
+| `LANRURUGI_SEARCH_COMMAS_V1` | 2 | String | 已存搜索的逗号分隔符已改成空格的完成时间 | `server::upgrade_search_commas` |
 | `LANRURUGI_SUBSCRIPTION*` | 2 | 多种 | 订阅、检查记录、快照 | `storage::subscriptions` |
 | `LANRURUGI_ACTIVITY_*` | 2 | String + Zset 索引 | 活动记录与按动作/操作者/结果的索引。保留期：存了 `LANRURUGI_ACTIVITY_RETENTION_SECS` 就按它；只有 `LANRURUGI_ACTIVITY_RETENTION_CONFIGURED` 存在而窗口缺失时表示「永久保留」；两者都没有（从没设置过）按默认 30 天（`DEFAULT_RETENTION_SECS`）。`serve` 启动时清一次、之后每 6 小时检查、由 `LANRURUGI_ACTIVITY_SWEPT_AT` 保证最多每 24 小时真正扫一次；每次先以 gzip JSONL 追加到 `LANRURUGI_ACTIVITY_DIR`，默认 `<thumb 目录>/activity`（thumb 是每个部署都已挂载的持久目录，父目录不是）、按 UTC 月份分文件，再删除（归档可由 `GET /api/activity/archived` 按同样的筛选只读翻阅，活动记录页翻到最后一页时加载）；批量扫描不再为每个文件写 `archive.ingest`（上传/下载各自记录，旧噪声由 `LANRURUGI_ACTIVITY_SCANNER_CLEANED` 一次性删除） | `storage::activity` |
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
@@ -425,7 +428,11 @@ flowchart LR
 各自增删、从不核对，曾让 64 本档案在默认搜索中永久消失，036 起删除（首次启动时备份并报告）。
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
-`replaced_at`。
+`replaced_at`。`origin:upload|download|subscription|share|scan|split` 在 `origin_filter`，读 `origin` 的
+`kind`；来源留空的旧档案哪个值都不匹配。只有空格分隔条件，逗号是普通字符，只有 `origin:` 在自己的值里把它读成
+列表（`origin:download,upload` 表示任一种）。逗号原来也是分隔符，已存的动态分类条件和搜索历史在启动时由
+`upgrade_search_commas` 一次性改成空格（先整库快照，引号内和 `origin:` 列表不动，完成标记
+`LANRURUGI_SEARCH_COMMAS_V1`）。
 
 **打开书库页时的第一次搜索嵌在页面里**（`lanrurugi-server/src/initial_search.rs`）。服务器返回 `/` 的
 `index.html` 时，先把页面主体发出去，同时在内部把 `/api/search` 跑一遍：带着原请求的 cookie 和客户端

@@ -39,6 +39,7 @@ import {
 } from "@/components/common-ui/Display";
 import { Badge } from "@/components/common-ui/Display"
 import { Keycap as Key } from "@/components/common-ui/Display/Keycap";
+import { ModKey } from "@/components/common-ui/Display/ModKey";
 import {
   IconButton,
   Slider,
@@ -79,7 +80,7 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
-import { postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
+import { coalesceSends, postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
 import { isBookExtension } from "@/lib/utils/bookFormats";
@@ -1782,7 +1783,7 @@ export function Reader() {
       sessionPending
         ? null
         : new ReadTracker(
-            postReadEvents(loggedIn ? undefined : visitorId()),
+            coalesceSends(postReadEvents(loggedIn ? undefined : visitorId())),
             undefined,
             document.visibilityState === "visible",
           ),
@@ -3904,7 +3905,7 @@ export function Reader() {
             </li>
             <li>
               <span className="reader-help-keys">
-                <Key>Ctrl</Key>
+                <Key><ModKey /></Key>
                 <Key>P</Key>
               </span>
               <span>{t("reader.ctrlPReaderOptions")}</span>

@@ -3,21 +3,12 @@ import { useTranslation } from "react-i18next"
 import type { JobRecord } from "@/api/types"
 import { formatBytes, JobProgressBar } from "@/components/Display"
 import { FONT_SIZE_XS } from "@/theme"
-
-/** A file picked or dropped on the upload page, before the server has a queue row for it: that row
- *  only appears once the last chunk is in and ingest starts. */
-export interface PendingUpload {
-  key: string
-  name: string
-  size: number
-  /** Bytes the server holds so far, `null` while it waits its turn. */
-  loaded: number | null
-  /** Where a resumed transfer picked up, when it was one. */
-  resumedFrom: number | null
-}
+import type { PendingUpload } from "@/upload/uploadManager"
 
 /** One pending upload in the "from your computer" group, shaped like a queue row so the transfer
  *  reads the same way a download does. */
+export type { PendingUpload }
+
 export function PendingUploadRow({ upload }: { upload: PendingUpload }) {
   const { t } = useTranslation()
   // The bar takes a job record; this transfer has none yet, so it is described as one.

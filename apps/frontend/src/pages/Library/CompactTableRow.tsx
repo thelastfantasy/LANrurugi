@@ -29,7 +29,8 @@ export function CompactTableRow({
   columns: number
   selectedIds: string[]
   multiSelect: boolean
-  onToggleSelected: (id: string) => void
+  /** `range`: Shift was held (select or deselect everything since the last toggled row). */
+  onToggleSelected: (id: string, range?: boolean) => void
   onOpen: (id: string) => void
   onContextMenu: (e: ContextMenuTrigger, archive: ArchiveMetadata) => void
   onSearchTag: (namespacedTag: string) => void
@@ -44,13 +45,16 @@ export function CompactTableRow({
       className={selectedIds.includes(archive.arcid) ? "msm-selected" : undefined}
       data-page-peek={archive.arcid}
       onContextMenu={(e) => onContextMenu(e, archive)}
+      // Shift-click is a range pick here; without this the browser also selects the text between.
+      onMouseDown={multiSelect ? (e) => e.shiftKey && e.preventDefault() : undefined}
     >
       <td className="itd title" style={{ textAlign: "left" }}>
         {multiSelect && (
           <input
             type="checkbox"
             checked={selectedIds.includes(archive.arcid)}
-            onChange={() => onToggleSelected(archive.arcid)}
+            readOnly
+            onClick={(e) => onToggleSelected(archive.arcid, e.shiftKey)}
             style={{ marginRight: 6 }}
           />
         )}
@@ -68,6 +72,11 @@ export function CompactTableRow({
           <Link
             to={routes.reader(archive.arcid)}
             onClick={(e) => {
+              if (multiSelect && e.shiftKey && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault()
+                onToggleSelected(archive.arcid, true)
+                return
+              }
               // The browser keeps its own link gestures; a click that ended a text selection is
               // not a request to open the archive either.
               if (!isPlainLinkClick(e)) return

@@ -151,6 +151,15 @@ export function useCategories() {
   })
 }
 
+/** Saves the category bar's order, as every category's id. */
+export function useSetCategoryOrder() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: string[]) => sendJson("PUT", "/categories/order", { ids }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["categories"] }),
+  })
+}
+
 /** A static category has an empty `search`; a dynamic one stores its filter expression there. */
 export function useCreateCategory() {
   const queryClient = useQueryClient()
@@ -228,6 +237,19 @@ export function useUpdatePreferences() {
       queryClient.setQueryData<UserPreferences>(["preferences"], (previous) => ({
         library_sortby: variables.library_sortby ?? previous?.library_sortby ?? "title",
         library_sortdir: variables.library_sortdir ?? previous?.library_sortdir ?? "asc",
+        missing_volume_search_sites:
+          variables.missing_volume_search_sites ?? previous?.missing_volume_search_sites ?? [],
+        saved_searches: variables.saved_searches ?? previous?.saved_searches ?? [],
+        saved_search_order: variables.saved_search_order ?? previous?.saved_search_order ?? "manual",
+        saved_search_uses: previous?.saved_search_uses ?? {},
+        badge_styles: variables.badge_styles ?? previous?.badge_styles ?? [],
+        library_view_mode:
+          variables.library_view_mode ?? previous?.library_view_mode ?? "thumbnail",
+        library_columns: variables.library_columns ?? previous?.library_columns ?? 2,
+        library_crop_thumbs: variables.library_crop_thumbs ?? previous?.library_crop_thumbs ?? true,
+        library_hide_completed:
+          variables.library_hide_completed ?? previous?.library_hide_completed ?? false,
+        library_group_tanks: variables.library_group_tanks ?? previous?.library_group_tanks ?? true,
       }))
     },
   })
@@ -2426,6 +2448,15 @@ export function useJobProgressOverride(jobId: string | undefined) {
   )
 }
 
+/** The server's queue order (`queue_order` in `download_queue.rs`). */
+function byQueuePosition(a: DownloadQueueItem, b: DownloadQueueItem): number {
+  return (
+    (a.position ?? a.created_at) - (b.position ?? b.created_at) ||
+    a.created_at - b.created_at ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )
+}
+
 export function useDownloadQueue() {
   const queryClient = useQueryClient()
 
@@ -2433,7 +2464,8 @@ export function useDownloadQueue() {
   const query = useQuery({
     queryKey: ["download-queue"],
     queryFn: () => fetchJson<DownloadQueueListResponse>("/download_queue"),
-    select: (data) => data.items,
+    // Sorted here rather than kept in order by each delta: a move arrives as a `position` update.
+    select: (data) => [...data.items].sort(byQueuePosition),
   })
 
   useEffect(() => {
@@ -2739,10 +2771,25 @@ export function useStopQueueItem() {
  *  the row from looking stale until the server confirms; the partial file is kept for a resume. */
 /** Sends a download still waiting for its plugin's slot to the back of that line. The row keeps
  *  its place in the list (that is its creation order); only the order jobs start in changes. */
-export function useDeferQueueItem() {
+/** Where `useReorderQueueItems` puts the rows: either end of their group, or next to `anchor`. */
+export type QueueMove =
+  | { to: "top" | "bottom" }
+  | { to: "before" | "after"; anchor: string }
+
+/** Moves rows within their plugin's group without changing their state. The new order arrives over
+ *  the queue's stream; this only applies it early. */
+export function useReorderQueueItems() {
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) =>
-      sendJson("POST", `/download_queue/${encodeURIComponent(id)}/defer`),
+    mutationFn: ({ ids, move }: { ids: string[]; move: QueueMove }) =>
+      sendJson<{ positions: Record<string, number> }>("POST", "/download_queue/reorder", { ids, ...move }),
+    onSuccess: ({ positions }) => {
+      queryClient.setQueryData<DownloadQueueListResponse>(["download-queue"], (data) =>
+        data
+          ? { ...data, items: data.items.map((it) => (it.id in positions ? { ...it, position: positions[it.id] } : it)) }
+          : data,
+      )
+    },
   })
 }
 

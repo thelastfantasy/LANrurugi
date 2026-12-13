@@ -30,6 +30,31 @@ pub struct CallSpec {
     /// Set on every round of a multi-round conversation, so the seam checks each round extends
     /// the previous one (`crate::prefix`).
     pub conversation: Option<Conversation>,
+    /// Sent as DeepSeek's top-level `reasoning_effort` whenever thinking is on.
+    pub effort: ReasoningEffort,
+}
+
+/// The effort a call gets unless it sets its own: DeepSeek's documented default, which is what
+/// every call ran at before efforts were settable (an earlier `reasoning_effort: low` was sent
+/// inside `thinking`, where the API does not read it).
+pub const DEFAULT_EFFORT: ReasoningEffort = ReasoningEffort::High;
+
+/// DeepSeek's thinking effort levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Low,
+    High,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
 }
 
 impl CallSpec {
@@ -39,7 +64,13 @@ impl CallSpec {
             deadline: DEFAULT_DEADLINE,
             cancel: None,
             conversation: None,
+            effort: DEFAULT_EFFORT,
         }
+    }
+
+    pub fn with_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.effort = effort;
+        self
     }
 
     pub fn in_conversation(mut self, conversation: Conversation) -> Self {

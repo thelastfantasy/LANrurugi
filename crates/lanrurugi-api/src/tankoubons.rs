@@ -325,20 +325,7 @@ async fn create_or_rename_tankoubon(
             }
         }
         None => {
-            let mut candidate = TankId(format!("TANK_{now}"));
-            let mut attempt = now;
-            while state
-                .repos
-                .groupings
-                .get(&candidate)
-                .await
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                attempt += 1;
-                candidate = TankId(format!("TANK_{attempt}"));
-            }
+            let candidate = next_tank_id(&state, now).await;
             (
                 candidate.clone(),
                 Grouping {
@@ -1786,73 +1773,7 @@ async fn ai_rename_suggestions(
         );
     }
 
-    let member_list: Vec<String> = members
-        .iter()
-        .enumerate()
-        .map(|(i, (_id, title))| format!("{}. {}", i + 1, title))
-        .collect();
-
-    let system = crate::llm_prompts::tankoubon_rename_system();
-    let user = format!(
-        "当前单行本名称：{}
-
-成员档案（编号在前）：
-{}
-
-偏好原始作品语言。",
-        tank.name,
-        member_list.join(
-            "
-"
-        ),
-    );
-
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct AiResponse {
-        suggestions: Vec<RenameSuggestion>,
-    }
-
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct RenameSuggestion {
-        tank_name: String,
-        chapters: Vec<ChapterEntry>,
-    }
-
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct ChapterEntry {
-        original_index: u32,
-        sorted_index: u32,
-        name: String,
-    }
-
-    // The index mapping is deterministic, so a mismatch gets one repair naming it (FR-020).
-    let validate = |r: &AiResponse| {
-        let shaped: Vec<ShapedSuggestion> = r
-            .suggestions
-            .iter()
-            .map(|s| {
-                (
-                    s.tank_name.clone(),
-                    s.chapters
-                        .iter()
-                        .map(|c| (c.original_index, c.sorted_index, c.name.clone()))
-                        .collect(),
-                )
-            })
-            .collect();
-        check_rename_suggestions(members.len(), &shaped)
-    };
-    let outcome = crate::repair::json_chat_checked::<AiResponse>(
-        &state.redis.config,
-        &rename_spec(),
-        &system,
-        &user,
-        0.7,
-        2000,
-        validate,
-    )
-    .await
-    .map(|c| c.value);
+    let outcome = request_rename(&state, &tank.name, &members).await;
 
     match outcome {
         Ok(response) => axum::Json(serde_json::json!({
@@ -2028,6 +1949,147 @@ fn check_rename_suggestions(
 }
 
 /// Both rename suggestions are attributed to the same feature.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct RenameResponse {
+    pub suggestions: Vec<RenameSuggestion>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct RenameSuggestion {
+    pub tank_name: String,
+    pub chapters: Vec<ChapterEntry>,
+}
+
+/// One member's place: `original_index` is its 1-based position in the list the model was given.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct ChapterEntry {
+    pub original_index: u32,
+    pub sorted_index: u32,
+    pub name: String,
+}
+
+/// Asks the model for a tankoubon name, its members' order and chapter names. `members` are
+/// `(archive id, title)` in their current order.
+pub(crate) async fn request_rename(
+    state: &AppState,
+    tank_name: &str,
+    members: &[(String, String)],
+) -> Result<RenameResponse, lanrurugi_llm::LlmError> {
+    let member_list: Vec<String> = members
+        .iter()
+        .enumerate()
+        .map(|(i, (_id, title))| format!("{}. {}", i + 1, title))
+        .collect();
+    let system = crate::llm_prompts::tankoubon_rename_system();
+    let user = format!(
+        "当前单行本名称：{}\n\n成员档案（编号在前）：\n{}\n\n偏好原始作品语言。",
+        tank_name,
+        member_list.join("\n"),
+    );
+    let validate = |r: &RenameResponse| {
+        let shaped: Vec<ShapedSuggestion> = r
+            .suggestions
+            .iter()
+            .map(|s| {
+                (
+                    s.tank_name.clone(),
+                    s.chapters
+                        .iter()
+                        .map(|c| (c.original_index, c.sorted_index, c.name.clone()))
+                        .collect(),
+                )
+            })
+            .collect();
+        check_rename_suggestions(members.len(), &shaped)
+    };
+    crate::repair::json_chat_checked::<RenameResponse>(
+        &state.redis.config,
+        &rename_spec(),
+        &system,
+        &user,
+        0.7,
+        2000,
+        validate,
+    )
+    .await
+    .map(|c| c.value)
+}
+
+/// The first free tankoubon id at or after `now` (unix seconds).
+async fn next_tank_id(state: &AppState, now: u64) -> TankId {
+    let mut attempt = now;
+    loop {
+        let candidate = TankId(format!("TANK_{attempt}"));
+        if state
+            .repos
+            .groupings
+            .get(&candidate)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return candidate;
+        }
+        attempt += 1;
+    }
+}
+
+/// Creates a tankoubon named `name` holding `members` in that order, the way the Tankoubon pages
+/// create one: members that no longer exist dropped, the tags every member shares copied onto it,
+/// its cover taken from the first volume, and the creation recorded.
+pub(crate) async fn create_with_members(
+    state: &AppState,
+    auth: Option<&AuthContext>,
+    name: &str,
+    members: &[ArchiveId],
+    chapter_names: Vec<lanrurugi_core::entities::ChapterNameEntry>,
+) -> Result<Grouping, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let members = live_members(state, members).await;
+    let tags = common_member_tags(state, &members).await;
+    let candidate = next_tank_id(state, now).await;
+    let grouping = Grouping {
+        tankid: candidate,
+        name: name.to_string(),
+        summary: String::new(),
+        tags,
+        progress: 0,
+        lastreadtime: None,
+        archives: members,
+        thumbnail_manual: false,
+        thumbnail_source_archive: None,
+        thumbnail_source_page: None,
+        chapter_names,
+        created_at: Some(now),
+        updated_at: Some(now),
+    };
+    state
+        .lifecycle
+        .put_tank(&grouping)
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_tankoubon_thumbnail_with_first_archive(state, &grouping, None).await;
+    record_manual(
+        state,
+        auth,
+        action_types::TANKOUBON_CREATE,
+        ActivityTarget {
+            id: Some(grouping.tankid.0.clone()),
+            label: Some(grouping.name.clone()),
+            kind: Some("tankoubon".to_string()),
+        },
+        Outcome::Success,
+        None,
+        None,
+    )
+    .await;
+    Ok(grouping)
+}
+
 fn rename_spec() -> lanrurugi_llm::CallSpec {
     lanrurugi_llm::CallSpec::new(lanrurugi_llm::FeatureId::TANKOUBON_RENAME)
 }

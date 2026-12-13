@@ -203,7 +203,7 @@ table.itc {
 
 }
 
-.favtag-btn:hover,
+.favtag-btn:hover:not(.saved-search-badge):not(.saved-search-manage),
 .toggled {
   background: #E9A53A !important;
 }
@@ -1735,9 +1735,10 @@ textarea {
 
 /* Touch screens keep `:hover` on a button after a tap until something else is tapped, and
    `.favtag-btn:hover` is more specific than `.toggled`, so an unselected category button stayed
-   painted exactly like a selected one. Without hover, only `.toggled` may paint. */
+   painted exactly like a selected one. Without hover, only `.toggled` may paint.
+   Saved-search badges paint their own colours (`SavedSearchStyle.badgeLook`), so they are exempt too. */
 @media (hover: none) {
-    .favtag-btn:hover:not(.toggled) {
+    .favtag-btn:hover:not(.toggled):not(.saved-search-badge):not(.saved-search-manage) {
         background: #BE234B !important;
     }
 }
@@ -1762,6 +1763,14 @@ textarea {
   --job-active-color: rgb(26, 165, 26);
   /* Text of the Activity page's tinted "success" chip (activityColors.ts). */
   --activity-success-text: #2f8a4a;
+  /* Colours a badge's own style may name (var(--badge-accent)) instead of a fixed hex, so one
+     saved style follows whichever theme is active. Each is this theme's own. */
+  --badge-accent: #BE234B;
+  --badge-accent-ink: #FFFFFF;
+  --badge-accent-soft: #FBE3E9;
+  --badge-accent-deep: #8F1638;
+  --badge-ink: #F1F1F1;
+  --badge-border: #BE234B;
 }
 
 /* A disabled destructive button looks like any disabled `.stdbtn` (this theme's own), not a dimmed red one. */
@@ -1872,4 +1881,118 @@ div.gt.tag-manual:hover {
   outline: 2px solid #3f9a72;
   outline-offset: 1px;
   border-radius: 4px;
+}
+
+/* Saved-search badge colours (#475): each colour when the badge is off, and when it is the search
+   on (background and text swapped, like a highlight). Not legacy: LANraragi has no saved searches.
+   The badge is a .favtag-btn; its hover keeps the colour, since the theme's own would replace it. */
+/* The dynamic preset: this theme's own accent (the :root variables above), so a badge wearing it
+   belongs to the theme rather than to a fixed hue. */
+.favtag-btn.saved-search-c-dynamic,
+.favtag-btn.saved-search-c-dynamic:hover {
+    background: var(--badge-accent);
+    color: var(--badge-accent-ink);
+    border-color: var(--badge-border);
+}
+.favtag-btn.saved-search-c-dynamic.saved-search-on,
+.favtag-btn.saved-search-c-dynamic.saved-search-on:hover {
+    background: var(--badge-accent-soft);
+    color: var(--badge-accent-deep);
+    border-color: var(--badge-accent);
+}
+.favtag-btn.saved-search-c-red,
+.favtag-btn.saved-search-c-red:hover {
+    background: #C0392B;
+    color: #FFFFFF;
+    border-color: #C0392B;
+}
+.favtag-btn.saved-search-c-red.saved-search-on,
+.favtag-btn.saved-search-c-red.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #C0392B;
+    border-color: #C0392B;
+}
+.favtag-btn.saved-search-c-orange,
+.favtag-btn.saved-search-c-orange:hover {
+    background: #D35400;
+    color: #FFFFFF;
+    border-color: #D35400;
+}
+.favtag-btn.saved-search-c-orange.saved-search-on,
+.favtag-btn.saved-search-c-orange.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #D35400;
+    border-color: #D35400;
+}
+.favtag-btn.saved-search-c-yellow,
+.favtag-btn.saved-search-c-yellow:hover {
+    background: #9A7D0A;
+    color: #FFFFFF;
+    border-color: #9A7D0A;
+}
+.favtag-btn.saved-search-c-yellow.saved-search-on,
+.favtag-btn.saved-search-c-yellow.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #9A7D0A;
+    border-color: #9A7D0A;
+}
+.favtag-btn.saved-search-c-green,
+.favtag-btn.saved-search-c-green:hover {
+    background: #1E8449;
+    color: #FFFFFF;
+    border-color: #1E8449;
+}
+.favtag-btn.saved-search-c-green.saved-search-on,
+.favtag-btn.saved-search-c-green.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #1E8449;
+    border-color: #1E8449;
+}
+.favtag-btn.saved-search-c-teal,
+.favtag-btn.saved-search-c-teal:hover {
+    background: #138D75;
+    color: #FFFFFF;
+    border-color: #138D75;
+}
+.favtag-btn.saved-search-c-teal.saved-search-on,
+.favtag-btn.saved-search-c-teal.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #138D75;
+    border-color: #138D75;
+}
+.favtag-btn.saved-search-c-blue,
+.favtag-btn.saved-search-c-blue:hover {
+    background: #2874A6;
+    color: #FFFFFF;
+    border-color: #2874A6;
+}
+.favtag-btn.saved-search-c-blue.saved-search-on,
+.favtag-btn.saved-search-c-blue.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #2874A6;
+    border-color: #2874A6;
+}
+.favtag-btn.saved-search-c-purple,
+.favtag-btn.saved-search-c-purple:hover {
+    background: #7D3C98;
+    color: #FFFFFF;
+    border-color: #7D3C98;
+}
+.favtag-btn.saved-search-c-purple.saved-search-on,
+.favtag-btn.saved-search-c-purple.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #7D3C98;
+    border-color: #7D3C98;
+}
+.favtag-btn.saved-search-c-gray,
+.favtag-btn.saved-search-c-gray:hover {
+    background: #6C7A7B;
+    color: #FFFFFF;
+    border-color: #6C7A7B;
+}
+.favtag-btn.saved-search-c-gray.saved-search-on,
+.favtag-btn.saved-search-c-gray.saved-search-on:hover {
+    background: #FFFFFF;
+    color: #6C7A7B;
+    border-color: #6C7A7B;
 }

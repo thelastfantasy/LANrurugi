@@ -26,7 +26,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The most of one response body ever read into memory. Beyond it the read stops and the source's
 /// size is reported as a lower bound (FR-016's cap applies to the read itself, T028).
-pub(super) const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
 
 /// A real desktop-Chrome UA string — `reqwest`'s own default is trivially fingerprinted and
 /// blocked by Cloudflare-style bot mitigation on many target sites.
@@ -48,7 +48,7 @@ fn looks_like_cloudflare_challenge(status: StatusCode, body: &str) -> bool {
 
 /// Lower-cased host of a user-supplied link or bare domain (`https://www.a.example/x` and
 /// `a.example` both work). `None` when nothing host-like is present.
-pub(super) fn host_of(input: &str) -> Option<String> {
+pub(crate) fn host_of(input: &str) -> Option<String> {
     let input = input.trim();
     if input.is_empty() {
         return None;
@@ -66,7 +66,7 @@ pub(super) fn host_of(input: &str) -> Option<String> {
 
 /// `host` is `member` or a proper subdomain of it, compared at DNS-label boundaries — so
 /// `img.example.com` matches `example.com` but `evil-example.com` never does.
-pub(super) fn host_matches(host: &str, member: &str) -> bool {
+pub(crate) fn host_matches(host: &str, member: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let member = member.trim_end_matches('.').to_ascii_lowercase();
     host == member
@@ -77,7 +77,7 @@ pub(super) fn host_matches(host: &str, member: &str) -> bool {
 
 /// Loopback, private, link-local, unique-local, unspecified, multicast, broadcast and other
 /// non-global ranges (FR-004).
-pub(super) fn is_forbidden_address(ip: IpAddr) -> bool {
+pub(crate) fn is_forbidden_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
@@ -111,7 +111,7 @@ pub(super) fn is_forbidden_address(ip: IpAddr) -> bool {
 }
 
 /// Every `{{name}}` placeholder referenced by a header value.
-pub(super) fn placeholder_names(value: &str) -> Vec<String> {
+pub(crate) fn placeholder_names(value: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("{{") {
@@ -127,7 +127,7 @@ pub(super) fn placeholder_names(value: &str) -> Vec<String> {
 
 /// Why a request was refused before any traffic (data-model.md §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     SchemeNotAllowed,
     HostNotPermitted { host: String },
     CredentialHostNotPermitted { host: String },
@@ -138,7 +138,7 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    pub(super) fn reason(&self) -> &'static str {
+    pub(crate) fn reason(&self) -> &'static str {
         match self {
             Self::SchemeNotAllowed => "scheme_not_allowed",
             Self::HostNotPermitted { .. } => "host_not_permitted",
@@ -153,7 +153,7 @@ impl Refusal {
 
 /// The two host sets of one wizard action, derived only from what the user typed (FR-001/FR-002).
 #[derive(Debug, Clone, Default)]
-pub(super) struct FetchPolicy {
+pub(crate) struct FetchPolicy {
     /// Target domain plus every user-supplied link host: what may be fetched at all.
     fetch_hosts: Vec<String>,
     /// Target domain only: what may receive a substituted credential.
@@ -174,7 +174,7 @@ struct TestOverrides {
 }
 
 impl FetchPolicy {
-    pub(super) fn new<'a>(
+    pub(crate) fn new<'a>(
         target_domain: Option<&str>,
         links: impl IntoIterator<Item = &'a str>,
         credential_fields: impl IntoIterator<Item = String>,
@@ -266,7 +266,7 @@ impl FetchPolicy {
 }
 
 #[derive(Debug)]
-pub(super) struct FetchResult {
+pub(crate) struct FetchResult {
     /// The original URL, every intermediate hop, and the final landing URL, in order.
     pub redirect_trail: Vec<Url>,
     pub final_url: Url,
@@ -283,7 +283,7 @@ pub(super) struct FetchResult {
 }
 
 #[derive(Debug)]
-pub(super) enum FetchError {
+pub(crate) enum FetchError {
     /// More than [`REDIRECT_CAP`] hops occurred before a final response was reached — carries
     /// the trail accumulated so far.
     RedirectCapExceeded { trail: Vec<Url> },
@@ -297,7 +297,7 @@ pub(super) enum FetchError {
 /// `raw_headers` are the model-composed headers *before* substitution; credentials are
 /// substituted here, per hop, only after that hop passed every check (evaluation strictly
 /// precedes substitution and traffic).
-pub(super) async fn fetch_with_policy(
+pub(crate) async fn fetch_with_policy(
     url: &str,
     raw_headers: &HashMap<String, String>,
     credential_values: &HashMap<String, String>,

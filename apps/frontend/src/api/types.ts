@@ -88,6 +88,8 @@ export interface CategoryMetadata {
   visible_to_guest: number
   search: string | null
   archives: string[]
+  /** Its place in the category bar's arranged order (`PUT /categories/order`); null until it has one. */
+  order?: number | null
 }
 
 export interface TankoubonMetadata {
@@ -255,6 +257,79 @@ export type SettingsUpdate = Partial<Settings> & {
 export interface UserPreferences {
   library_sortby: string
   library_sortdir: "asc" | "desc"
+  /** Library layout, account-scoped (the sort above already was). `localStorage` only caches the
+   *  last answer for the first paint; the account's value wins whenever the two disagree. */
+  library_view_mode?: "thumbnail" | "compact"
+  library_columns?: number
+  library_crop_thumbs?: boolean
+  library_hide_completed?: boolean
+  library_group_tanks?: boolean
+  /** External search pages offered next to each missing volume; `url` holds `{q}`. */
+  missing_volume_search_sites?: SearchSite[]
+  /** Searches kept as badges under the library's search bar, in the order arranged. */
+  saved_searches?: SavedSearch[]
+  /** After the pinned ones: as arranged, or most used first. */
+  saved_search_order?: "manual" | "frequency"
+  /** How many times each saved search's badge was clicked, by id. */
+  saved_search_uses?: Record<string, number>
+  /** Badge looks the user kept, to copy onto any saved search. */
+  badge_styles?: NamedBadgeStyle[]
+}
+
+export interface NamedBadgeStyle {
+  id: string
+  name: string
+  style: BadgeStyle
+}
+
+/** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
+export const SAVED_SEARCH_COLOURS = ["dynamic", "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
+
+export type SavedSearchColour = (typeof SAVED_SEARCH_COLOURS)[number]
+
+/** The display state a saved search can pin; every part is optional and absent means "leave the
+ *  library as it is". */
+export interface SavedSearchView {
+  sortby?: string
+  sortdir?: "asc" | "desc"
+  mode?: "thumbnail" | "compact"
+  columns?: number
+  crop?: boolean
+  hide_read?: boolean
+  group_tanks?: boolean
+}
+
+export interface SavedSearch {
+  id: string
+  name: string
+  /** The filter it applies. */
+  search: string
+  /** A preset (one class per theme); an older entry may hold a picked `#rrggbb` instead. */
+  colour: SavedSearchColour | string
+  /** Shown before the others, whatever the order. */
+  pinned?: boolean
+  /** A category the badge also switches to, so one click lands on that category's shelf. */
+  category?: string
+  /** The layout and sort it pins, one click landing on that shape of the shelf. */
+  view?: SavedSearchView
+  /** The user's own colours over the preset; anything unset comes from it. */
+  style?: BadgeStyle
+}
+
+/** A saved-search badge's own look: `#rrggbb` colours for off and on, and a corner radius in px. */
+export interface BadgeStyle {
+  background?: string
+  text?: string
+  border?: string
+  active_background?: string
+  active_text?: string
+  active_border?: string
+  radius?: number
+}
+
+export interface SearchSite {
+  name: string
+  url: string
 }
 
 export interface PublicThemeSettings {
@@ -940,6 +1015,8 @@ export interface JobStatus {
   state: "inactive" | "active" | "finished" | "failed"
   /** 0–1, best effort. */
   progress?: number
+  /** The step it is on, for a job that reports phases. */
+  phase?: string | null
   notes: unknown
   error: string | null
 }
@@ -1157,6 +1234,11 @@ export interface DownloadQueueItem {
    *  it in by itself (`restored`), an upload offers it on the row (`offered`). */
   recycle_match?: RecycleMatch | null
   created_at: number
+  /** Place in its plugin's group, lowest first: the list's order, and the order waiting downloads
+   *  take a free slot in. `created_at` until the row is moved. */
+  position: number
+  /** The dropped folder a local upload came from and its place in it (`/upload-folders`). */
+  upload_folder?: { id: string; index: number } | null
 }
 
 export interface RecycleMatch {
@@ -1234,6 +1316,65 @@ export interface VersionChainSummary {
   none: number
   unsupported: number
   error: number
+}
+
+/** One archive in a missing-volume report (`/archives/missing-volumes`). `unclassified`: the model
+ *  left it out, so the server put it with the non-series works. */
+export interface MissingVolumeArchive {
+  id: string
+  title: string
+  unclassified?: boolean
+}
+
+export interface MissingVolumeRange {
+  from: number
+  to: number
+  /** `gap`: between owned volumes (or before the first); `tail`: after the highest owned one. */
+  kind: "gap" | "tail"
+  /** A tail is certain only when the hint, a page or the titles say how far the series goes. */
+  certain: boolean
+}
+
+export interface MissingVolumeSeries {
+  name: string
+  /** `volume_to`: the last volume of an archive that holds several (an omnibus). */
+  volumes: { volume: number; volume_to?: number; label?: string; archives: MissingVolumeArchive[] }[]
+  extras: MissingVolumeArchive[]
+  missing: MissingVolumeRange[]
+  latest: { volume: number; source: "hint" | "page" | "title" | "guess"; url?: string } | null
+  confidence: "high" | "medium" | "low"
+  reason: string
+}
+
+export interface MissingVolumePage {
+  url: string
+  status: "ok" | "truncated" | "failed" | "refused"
+  detail?: string
+  chars: number
+}
+
+/** The missing-volume analysis's result, carried on its job (`GET /jobs/{id}`). */
+/** Another series of the same work that none of the selection belongs to (a sequel, side story…). */
+export interface MissingVolumeRelated {
+  name: string
+  /** Volumes it has in all, when known. */
+  volumes: number | null
+  source: "hint" | "page" | "title" | "guess" | null
+  url?: string
+  confidence: "high" | "medium" | "low"
+  reason: string
+}
+
+export interface MissingVolumeReport {
+  series: MissingVolumeSeries[]
+  /** Absent in reports from before it existed. */
+  related?: MissingVolumeRelated[]
+  standalone: MissingVolumeArchive[]
+  pages: MissingVolumePage[]
+  /** Web searches the model ran (only with search allowed). */
+  searches?: { query: string; results: number; error?: string }[]
+  skipped: string[]
+  total: number
 }
 
 /** What a newer revision changed against the one it replaced (`/archives/{id}/revision-diff`). */

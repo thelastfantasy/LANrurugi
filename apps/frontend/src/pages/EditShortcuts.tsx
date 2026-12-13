@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Keycap as Key } from "@/components/common-ui/Display/Keycap"
+import { ModKey } from "@/components/common-ui/Display/ModKey"
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys"
 
 function editable(target: EventTarget | null) {
@@ -51,8 +52,6 @@ export function useEditShortcuts(onSave: () => void) {
 /** The edit pages' shortcut sheet, in the library's and reader's OSD style. */
 export function EditShortcutsOverlay({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform)
-  const mod = mac ? "⌘" : "Ctrl"
   return (
     <>
       <div className="shortcut-sheet-shade" onClick={onClose} aria-hidden="true" />
@@ -70,7 +69,7 @@ export function EditShortcutsOverlay({ onClose }: { onClose: () => void }) {
             <ul className="reader-help-list">
               <li>
                 <span className="reader-help-keys">
-                  <Key>{mod}</Key>
+                  <Key><ModKey /></Key>
                   <Key>S</Key>
                 </span>
                 <span>{t("edit.shortcutsSave")}</span>
@@ -114,14 +113,14 @@ export function EditShortcutsOverlay({ onClose }: { onClose: () => void }) {
               </li>
               <li>
                 <span className="reader-help-keys">
-                  <Key>{mod}</Key>
+                  <Key><ModKey /></Key>
                   <Key>Z</Key>
                 </span>
                 <span>{t("edit.shortcutsUndo")}</span>
               </li>
               <li>
                 <span className="reader-help-keys">
-                  <Key>{mod}</Key>
+                  <Key><ModKey /></Key>
                   <Key>Y</Key>
                 </span>
                 <span>{t("edit.shortcutsRedo")}</span>

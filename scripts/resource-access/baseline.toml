@@ -191,10 +191,6 @@ plugin-pool = 1
 fs-write = 3
 plugin-pool = 9
 
-["crates/lanrurugi-api/src/preferences.rs"]
-key-literal = 1
-redis-conn = 2
-
 ["crates/lanrurugi-api/src/read_stats.rs"]
 key-literal = 2
 
@@ -249,10 +245,6 @@ key-literal = 2
 ["crates/lanrurugi-api/src/search.rs"]
 key-literal = 4
 redis-conn = 3
-
-["crates/lanrurugi-api/src/search_history.rs"]
-key-literal = 1
-redis-conn = 4
 
 ["crates/lanrurugi-api/src/settings.rs"]
 redis-conn = 27
@@ -314,7 +306,7 @@ fs-write = 4
 
 ["crates/lanrurugi-api/src/tankoubons.rs"]
 fs-write = 2
-key-literal = 5
+key-literal = 4
 redis-conn = 3
 
 ["crates/lanrurugi-api/src/thumbnail_failures.rs"]

@@ -2494,21 +2494,21 @@ pub(crate) async fn start_download(
             .insert(item_id.clone(), cancel.clone());
     }
     let cancel_for_task = cancel.clone();
-    // The "defer" button's signal, live only until this job holds its plugin slot (removed right
-    // after the acquire below, and again in the cleanup in case the task ended before reaching it).
-    let defer = Arc::new(tokio::sync::Notify::new());
-    if let Some((_, item_id)) = &queue_link {
-        state
-            .download_deferrals
-            .lock()
-            .await
-            .insert(item_id.clone(), defer.clone());
-    }
-    // Taken before the spawn so jobs reach this plugin's concurrency limit in the order they were
-    // started, not in whatever order their pre-permit work happens to finish.
+    // Taken before the spawn so the job holds its place in the plugin's line (the queue row's own
+    // position) while its pre-permit work runs.
+    let (line_key, line_position) = match &queue_link {
+        Some((repo, item_id)) => {
+            let position = match repo.get(item_id).await {
+                Ok(Some(item)) => item.position,
+                _ => now_ms() as f64,
+            };
+            (Some(item_id.as_str()), position)
+        }
+        None => (None, now_ms() as f64),
+    };
     let job_turn = download_manager_for(&state, &plugin_namespace)
         .await
-        .take_job_turn();
+        .take_job_turn(line_key, line_position);
     let queue_link_for_cleanup = queue_link.clone();
     // A separate clone (not derived from `queue_link_for_cleanup` inside the inner task body)
     // specifically because that one is captured by the inner `async move` block below and must
@@ -2689,11 +2689,8 @@ pub(crate) async fn start_download(
                 // archiver request included — so the button only took effect once the transfer
                 // phase noticed the token, and the `Starting` write below overwrote a pause.
                 let acquired = negotiation_manager
-                    .acquire_job_deferrable(job_capacity, job_turn, &cancel_for_task, Some(&defer))
+                    .acquire_job(job_capacity, job_turn, &cancel_for_task)
                     .await;
-                if let Some((_, item_id)) = &queue_link {
-                    state_for_task.download_deferrals.lock().await.remove(item_id);
-                }
                 let _job_permit = match acquired {
                     Ok(permit) if !cancel_for_task.is_cancelled() => permit,
                     _ => {
@@ -3520,11 +3517,6 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
         if let Some((_, item_id)) = &queue_link_for_cleanup {
             state_for_cleanup
                 .download_cancellations
-                .lock()
-                .await
-                .remove(item_id);
-            state_for_cleanup
-                .download_deferrals
                 .lock()
                 .await
                 .remove(item_id);
@@ -4685,7 +4677,10 @@ async fn run_managed_downloads(
 
 /// Lazily creates (or returns the existing) [`DownloadManager`] for `namespace` — one instance
 /// per plugin, since different plugins' domain rules are independent (spec Assumptions).
-async fn download_manager_for(state: &AppState, namespace: &str) -> Arc<DownloadManager> {
+pub(crate) async fn download_manager_for(
+    state: &AppState,
+    namespace: &str,
+) -> Arc<DownloadManager> {
     let mut managers = state.download_managers.lock().await;
     managers
         .entry(namespace.to_string())
@@ -5328,7 +5323,6 @@ pub(crate) mod tests {
             )),
             new_archive_tx: tokio::sync::mpsc::unbounded_channel().0,
             download_cancellations: Default::default(),
-            download_deferrals: Default::default(),
             pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
         translation_runtime: Default::default(),

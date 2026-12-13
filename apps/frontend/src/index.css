@@ -4882,6 +4882,197 @@ div.gt.gt-single > span {
   justify-content: center;
   gap: 6px;
 }
+/* The minimized selection drawer: the count button, and under it the shortcuts hint. */
+.selection-fab-wrap {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.selection-fab-wrap .selection-fab-hint {
+  margin: 0;
+  min-width: 0;
+  height: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 10px;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+/* No keyboard to press `?` on a touch-only device. */
+@media (hover: none) {
+  .selection-fab-wrap .selection-fab-hint {
+    display: none;
+  }
+}
+/* Missing-volume report: borders and dividers are derived from the theme's own text colour, so the
+   cards follow every theme without a colour of their own. */
+/* Scoped under the panel to outrank the themes' own `.stdinput { width: 80%; max-width: 450px }`,
+   which load after this file. */
+.batch-ops-panel .batch-missing-hint {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  margin: 0;
+}
+.missing-volumes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+.missing-volume-card {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 4px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.missing-volume-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.missing-volume-card-name {
+  font-weight: bold;
+  word-break: break-word;
+}
+.missing-volume-confidence,
+.missing-volume-aside {
+  font-size: 12px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+/* Label left, value wrapping beside it: a long URL never pushes the value under its label. */
+.missing-volume-line {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+}
+.missing-volume-label {
+  opacity: 0.75;
+  flex: 0 0 auto;
+}
+.missing-volume-sources {
+  font-size: 12px;
+}
+.missing-volume-sources > summary {
+  cursor: pointer;
+  opacity: 0.8;
+}
+.missing-volume-sources .missing-volume-pages {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.missing-volume-failed {
+  opacity: 0.7;
+}
+.missing-volume-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.missing-volume-card .missing-volume-chip {
+  margin: 0;
+  min-width: 1.8em;
+  height: auto;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.missing-volume-sites {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.missing-volume-site-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.missing-volume-site-row .stdinput {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  box-sizing: border-box;
+}
+.missing-volume-site-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  text-align: center;
+  vertical-align: -3px;
+}
+.missing-volume-site-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+/* The themes give every `.stdbtn` a 150px minimum width: three of those overflow a phone, and the
+   row's delete button is an icon. Size these to their content instead. */
+.missing-volume-sites .stdbtn {
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+}
+.missing-volume-site-row .missing-volume-site-delete {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.batch-ops-panel .missing-volume-sites-toggle {
+  align-self: flex-start;
+  margin: 0;
+}
+.missing-volume-reason {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.missing-volume-url {
+  word-break: break-all;
+}
+.missing-volume-list,
+.missing-volume-pages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.missing-volume-list > li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.missing-volume-number {
+  flex: 0 0 auto;
+  min-width: 4.5em;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.missing-volume-archives {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.missing-volume-archive {
+  word-break: break-word;
+}
+.missing-volume-pages > li {
+  font-size: 12px;
+  word-break: break-all;
+}
 /* The AI-grouping filter row: `.stdinput` and `.stdbtn` are two different legacy controls, with
    different heights (21px + 2+2px padding vs 28px) and different margins (4px 1px 0 vs 1px), so the
    clear button stood a few pixels taller than the field beside it. One height, no margins, both
@@ -6314,4 +6505,582 @@ div.gt.gt-single > span {
     animation: none;
     opacity: 0;
   }
+}
+/* Upload progress shown on every page but the upload page (colours come from the theme's menu
+   palette, set inline). Bottom left: the bottom right belongs to the selection button. */
+.upload-dock {
+  position: fixed;
+  left: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 880;
+  width: min(320px, calc(100vw - 32px));
+  border: 1px solid;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 13px;
+  text-align: left;
+}
+.upload-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.upload-dock-title {
+  flex: 1;
+  min-width: 0;
+}
+.upload-dock-bar {
+  height: 3px;
+}
+.upload-dock-bar-fill {
+  height: 100%;
+  transition: width 300ms;
+}
+.upload-dock-body {
+  padding: 6px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.upload-dock-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
+}
+.upload-dock-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.upload-dock-list > li.upload-dock-folder {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.upload-dock-list .upload-dock-bar {
+  height: 2px;
+}
+.upload-dock-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-dock-state {
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upload-dock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.upload-dock-actions .stdbtn {
+  margin: 0;
+}
+/* A dropped folder in the upload queue's "from your computer" group. */
+.folder-upload-group {
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+.folder-upload-group > .folder-upload-row {
+  border-top: none;
+}
+/* The folder's own files, set in under it. */
+.folder-upload-members {
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+.folder-upload-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  text-align: left;
+}
+.folder-upload-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.folder-upload-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: bold;
+  word-break: break-word;
+}
+.batch-missing-search {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.missing-volume-trusted-icon {
+  margin-top: 3px;
+  cursor: help;
+  opacity: 0.75;
+}
+.missing-volume-trusted ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  columns: 2;
+  column-gap: 16px;
+}
+.missing-volume-related > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* The library's rectangle drag (MarqueeArea.tsx): fixed so it tracks the pointer without asking the
+   page to scroll, and painted from the theme's own text colour — every theme gets a visible box
+   without a rule of its own. `color-mix` is optional: without it the fill is simply transparent. */
+.selection-marquee {
+  position: fixed;
+  z-index: 900;
+  display: none;
+  pointer-events: none;
+  border: 1px dashed currentColor;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+/* Saved searches (#475): badges under the search bar, wrapping like the category bar.
+   `flex-basis: 100%` is what actually puts them there: the bar's parent is a wrapping flex row, so
+   a content-width bar sat on the *same* line as the filter buttons on a wide screen instead of
+   below them. Taking the whole line also keeps them centred under the bar at any width. */
+.saved-search-bar {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  margin-top: 0;
+}
+/* Smaller than `.favtag-btn`'s own 25px/10pt: these are shortcuts under the bar, not the primary
+   category buttons, and the toolbar's own 4px row gap is the whole separation from it. */
+.saved-search-bar .favtag-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 21px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
+}
+/* The badge that is the search on: its colours come from its preset's `.saved-search-on` rule in each
+   theme file, or from its own style (`SavedSearches.tsx`). */
+.saved-search-filter {
+  font-family: monospace;
+  word-break: break-all;
+  margin: 0 0 8px;
+}
+.saved-search-note {
+  margin: 0 0 8px;
+  opacity: 0.8;
+}
+.saved-search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.saved-search-field > span {
+  flex: 0 0 auto;
+  min-width: 3em;
+}
+.saved-search-field .stdinput {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+/* The themes give every .stdbtn a 150px minimum width, which pushed these rows past a phone's
+   dialog; size them to their text, and let a row wrap rather than overflow. */
+.saved-search-field {
+  flex-wrap: wrap;
+}
+.saved-search-field .stdbtn {
+  min-width: 0;
+  padding: 0 12px;
+  margin: 0;
+}
+.saved-search-actions,
+.category-order-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+.saved-search-actions .stdbtn,
+.category-order-actions .stdbtn {
+  min-width: 0;
+  padding: 0 12px;
+  margin: 0;
+}
+/* A badge sample, in the colour dropdown, the kept-style list and the style editor's preview: the
+   same box as a real badge in the search bar (`.saved-search-bar .favtag-btn`), so what the editor
+   shows is what the bar renders. The theme's .favtag-btn box puts its text high, hence the centring. */
+.favtag-btn.saved-search-swatch {
+  display: inline-flex;
+  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 21px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+}
+.saved-search-row,
+.category-order-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.saved-search-grip,
+.category-order-grip {
+  flex: 0 0 24px;
+  text-align: center;
+  touch-action: none;
+  opacity: 0.7;
+}
+.saved-search-row-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.saved-search-row-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.saved-search-row .stdinput {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  box-sizing: border-box;
+}
+.saved-search-row-filter {
+  font-family: monospace;
+}
+
+.category-order-list {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.category-order-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.category-order-dynamic {
+  opacity: 0.6;
+}
+.saved-search-colour-input {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.saved-search-uses {
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+
+.badge-style-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.badge-style-preview > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.badge-style-preview > div > .saved-search-note {
+  min-width: 3.5em;
+}
+.badge-style-preview .saved-search-note {
+  margin: 0;
+}
+.badge-style-table {
+  border-collapse: collapse;
+  margin-bottom: 4px;
+}
+.badge-style-table th,
+.badge-style-table td {
+  padding: 3px 10px 3px 0;
+  text-align: left;
+  font-weight: normal;
+}
+.badge-style-colour {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+/* The swatch, the theme-variable picker and the clear button are one height whatever the theme's
+   own button height is (g/ex use 21px), so the three controls line up inside a row. */
+.badge-style-colour > [role="combobox"] {
+  height: 28px;
+  min-width: 0;
+}
+.badge-style-colour .saved-search-note {
+  margin: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.saved-search-colour-input.badge-style-unset {
+  opacity: 0.35;
+}
+.stdbtn.badge-style-clear {
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+}
+
+/* The style table needs three columns; a phone cannot give them, so each row stacks and every
+   value cell prints the column heading it came from (the `data-label` above). */
+@media (max-width: 640px) {
+  .badge-style-table,
+  .badge-style-table tbody,
+  .badge-style-table tr,
+  .badge-style-table td {
+    display: block;
+    width: auto;
+  }
+  .badge-style-table thead {
+    display: none;
+  }
+  .badge-style-table tr {
+    margin-bottom: 8px;
+  }
+  .badge-style-table td {
+    padding: 2px 0;
+  }
+  .badge-style-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    opacity: 0.75;
+  }
+  .badge-style-colour {
+    display: flex;
+  }
+  .badge-style-colour > [role="combobox"] {
+    flex: 1 1 0;
+  }
+}
+.badge-style-radius {
+  flex: 1;
+  min-width: 80px;
+}
+.badge-style-radius-value {
+  min-width: 4em;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.badge-style-kept {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.badge-style-kept .saved-search-note {
+  margin: 0;
+}
+.badge-style-kept-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.badge-style-kept-edit {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.badge-style-kept-editing .saved-search-swatch {
+  outline: 2px dashed currentColor;
+  outline-offset: 2px;
+}
+/* The colour dropdown keeps its own width beside the name; the name field takes what is left (it
+   was being squeezed until the colour's label and arrow were cut off). */
+.saved-search-row-line > [role="combobox"],
+.saved-search-field > [role="combobox"] {
+  flex: 0 0 auto;
+}
+.saved-search-row-line .stdinput {
+  min-width: 0;
+}
+.saved-search-row-line {
+  flex-wrap: wrap;
+}
+.saved-search-view {
+  /* The layout bindings: one control per line's worth of text, wrapping into as many columns as the
+     modal has room for. Collapsed by default in the manage list, so a row stays three lines tall. */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 4px 12px;
+  margin: 4px 0 2px;
+  font-size: 12px;
+}
+
+.saved-search-view-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* An unbound on/off setting shows a dash — "not set", not "off" — and is dimmed to match. */
+.saved-search-view [role="checkbox"][data-indeterminate] {
+  opacity: 0.5;
+}
+.saved-search-view-follow {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  font-size: 11px;
+}
+.saved-search-view-follow:hover {
+  opacity: 1;
+}
+/* A control the row's other settings have made meaningless (columns without the compact view,
+   relevance with a direction) is disabled; it has to read as disabled, or the only clue is that
+   clicking does nothing. */
+.saved-search-view [role="combobox"]:disabled,
+.saved-search-view [role="combobox"][data-disabled],
+.saved-search-view [role="checkbox"][aria-disabled="true"],
+.saved-search-view [role="checkbox"][data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.saved-search-more {
+  width: min(300px, calc(100vw - 32px));
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.saved-search-more-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  text-align: left;
+}
+.saved-search-more-field [role="combobox"] {
+  max-width: none;
+}
+.saved-search-more-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.saved-search-view-popover {
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px 12px;
+}
+.saved-search-view-popover .saved-search-note {
+  margin: 0 0 2px;
+}
+.saved-search-view > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.saved-search-view > label > span {
+  flex: 0 0 auto;
+}
+
+.saved-search-view [role="combobox"] {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 21px;
+}
+
+.saved-search-row .stdbtn.saved-search-row-btn {
+  flex: 0 0 auto;
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+}
+/* The colour dropdown is a theme-styled `.favtag-btn`: 25px tall with `margin: 4px 1px 5px 1px`, a
+   bottom margin one pixel larger than the top, which pushed its box down against the 28px
+   `margin: 0` icon buttons beside it. Pin it to their box so neither theme nor centring can
+   misalign the row. */
+.saved-search-row-line > [role="combobox"] {
+  height: 28px;
+  margin: 0;
+  padding-block: 0;
+  box-sizing: border-box;
+}
+.saved-search-row-line .saved-search-uses {
+  margin-left: auto;
+}
+.saved-search-grip-off {
+  opacity: 0.2;
 }

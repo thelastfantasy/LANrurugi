@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { MAX_DWELL_MS, type ReadEvent, ReadTracker, SESSION_GAP_MS } from "@/lib/readEvents"
+import { coalesceSends, MAX_DWELL_MS, type ReadEvent, ReadTracker, SESSION_GAP_MS } from "@/lib/readEvents"
 
 function setup(visible = true) {
   let clock = 0
@@ -51,5 +51,59 @@ describe("read tracker", () => {
       { kind: "dwell", page: 7, ms: 3000 },
     ])
     expect(sent.at(-1)?.leaving).toBe(true)
+  })
+})
+
+describe("coalescing read events", () => {
+  function harness() {
+    const sent: { id: string; events: ReadEvent[]; leaving: boolean }[] = []
+    const timers: (() => void)[] = []
+    const send = coalesceSends(
+      (id, events, leaving) => sent.push({ id, events, leaving }),
+      (fn) => {
+        timers.push(fn)
+        return timers.length - 1
+      },
+      () => {},
+    )
+    const run = () => {
+      const pending = timers.splice(0)
+      pending.forEach((fn) => fn())
+    }
+    return { sent, send, timers, run }
+  }
+
+  it("sends one request for a burst and keeps the event order", () => {
+    const { sent, send, run } = harness()
+    send("a", [{ kind: "open" }, { kind: "page", page: 1 }], false)
+    send("a", [{ kind: "dwell", page: 1, ms: 200 }], false)
+    send("a", [{ kind: "page", page: 2 }], false)
+    expect(sent).toHaveLength(0)
+    run()
+    expect(sent).toHaveLength(1)
+    expect(sent[0].events).toEqual([
+      { kind: "open" },
+      { kind: "page", page: 1 },
+      { kind: "dwell", page: 1, ms: 200 },
+      { kind: "page", page: 2 },
+    ])
+  })
+
+  it("keeps archives apart and sends a leaving call at once", () => {
+    const { sent, send } = harness()
+    send("a", [{ kind: "page", page: 1 }], false)
+    send("b", [{ kind: "page", page: 9 }], false)
+    send("b", [{ kind: "dwell", page: 9, ms: 10 }], true)
+    expect(sent.map((s) => [s.id, s.leaving])).toEqual([
+      ["a", true],
+      ["b", true],
+    ])
+  })
+
+  it("ignores an empty batch", () => {
+    const { sent, send, run } = harness()
+    send("a", [], false)
+    run()
+    expect(sent).toHaveLength(0)
   })
 })

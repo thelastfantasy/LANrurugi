@@ -21,6 +21,7 @@ export function Menu({
   side,
   align,
   onSideChange,
+  zIndex = Z_OVERLAY_CONTENT,
   ...rootProps
 }: {
   trigger: ReactNode
@@ -36,6 +37,8 @@ export function Menu({
    * (e.g. an arrow icon) point the direction the popup genuinely opened, not just the requested
    * `side` — which collision detection may have overridden. */
   onSideChange?: (side: MenuSide) => void
+  /** Stacking level of the popup; a menu opened inside a drawer needs `Z_OVERLAY_ABOVE_DRAWER`. */
+  zIndex?: number
 } & Omit<ComponentProps<typeof BaseMenu.Root>, "children">) {
   const positionerRef = useRef<HTMLDivElement>(null)
 
@@ -65,7 +68,7 @@ export function Menu({
           align={align}
           sideOffset={4}
           className="outline-none"
-          style={{ zIndex: Z_OVERLAY_CONTENT }}
+          style={{ zIndex }}
         >
           <MenuSurface>{children}</MenuSurface>
         </BaseMenu.Positioner>

@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import { ApiError } from "@/api/client";
 import { useArchiveMetadata } from "@/api/hooks";
+import { MOD_KEY } from "@/components/common-ui/Display/ModKey";
 import { Link } from "@/components/common-ui/Link";
 import { ArchiveUpdatesProvider } from "@/components/Display";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -11,6 +13,7 @@ import { sourceTagFrom } from "@/lib/deleteArchive";
 import { routes } from "@/lib/routes";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
 import { useSession } from "@/session/SessionProvider";
+import { toast } from "@/toast";
 
 import { AiSmartTankoubonDrawer } from "./AiSmartTankoubonDrawer";
 import { ArchiveCard } from "./ArchiveCard";
@@ -19,10 +22,12 @@ import { CategoryBar } from "./CategoryBar";
 import { CompactTable } from "./CompactTable";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { LibraryShortcutsOverlay } from "./LibraryShortcutsOverlay";
+import { MarqueeArea } from "./MarqueeArea";
 import { PagePeek } from "./PagePeek";
 import { RecentlyAddedCarousel } from "./RecentlyAddedCarousel";
 import { ResultInfoAndPager } from "./ResultInfoAndPager";
 import { SearchBar } from "./SearchBar";
+import { SelectionShortcutsOverlay } from "./SelectionShortcutsOverlay";
 import { SettingsMenu } from "./SettingsMenu";
 import { SortBySelector } from "./SortBySelector";
 import { TagLineEnvironmentProvider } from "./TagLine";
@@ -46,6 +51,9 @@ function sourceOf(
   return sourceTagFrom(shown.find((a) => a.arcid === id)?.tags)
 }
 
+/** A second Ctrl+A within this long selects every result instead of the page. */
+const SELECT_ALL_AGAIN_MS = 2000;
+
 export function Library() {
   return (
     <TagLineEnvironmentProvider>
@@ -55,6 +63,7 @@ export function Library() {
 }
 
 function LibraryContent() {
+  const { t } = useTranslation();
   const lib = useLibrary();
   const deleteTarget = lib.deleteTarget;
   // The cards a first screen needs, then the rest of the page (see `useProgressiveList`).
@@ -78,6 +87,9 @@ function LibraryContent() {
   // Selection mode starts minimized, so the grid is free for picking.
   const [selectionDrawerOpen, setSelectionDrawerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [selectionShortcutsOpen, setSelectionShortcutsOpen] = useState(false);
+  // When the last Ctrl+A selected the page; a second one soon after selects every result.
+  const lastSelectAll = useRef(0);
   // The bottom pager scrolls back up to this bar, so a new page is read from its top.
   const optionsRef = useRef<HTMLDivElement>(null);
 
@@ -100,12 +112,54 @@ function LibraryContent() {
         // The suggestion panel is a layer of its own; leaving it open under the sheet makes the
         // next Escape close the wrong thing.
         lib.setAutocompleteOpen(false);
-        setShortcutsOpen((prev) => !prev);
+        // Selection mode has its own sheet: the keys that matter while picking.
+        if (lib.multiSelect) setSelectionShortcutsOpen((prev) => !prev);
+        else setShortcutsOpen((prev) => !prev);
         return;
       }
-      if (e.key === "Escape" && shortcutsOpen) {
+      if (e.key === "Escape" && (shortcutsOpen || selectionShortcutsOpen)) {
         setShortcutsOpen(false);
+        setSelectionShortcutsOpen(false);
         return;
+      }
+      // Selection keys act on the grid, so not while a menu, the suggestions or a dialog other than
+      // the selection drawer is up.
+      if (lib.multiSelect && !lib.contextMenu && !lib.autocompleteOpen && !e.altKey) {
+        const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length;
+        const free = dialogs <= (selectionDrawerOpen ? 1 : 0);
+        const mod = e.ctrlKey || e.metaKey;
+        if (free && mod && !e.shiftKey && e.key.toLowerCase() === "a") {
+          e.preventDefault();
+          // A held key repeats: only a real second press counts as "twice".
+          if (e.repeat) return;
+          const now = Date.now();
+          if (now - lastSelectAll.current < SELECT_ALL_AGAIN_MS) {
+            lastSelectAll.current = 0;
+            void lib.selectAllResults().then(() =>
+              toast({ text: t("library.selectedAllResults", { n: lib.filteredCount }) ?? undefined, icon: "success" }),
+            );
+          } else {
+            lastSelectAll.current = now;
+            lib.selectAllOnPage();
+            if (lib.filteredCount > (lib.search.data?.data?.length ?? 0)) {
+              toast({ text: t("library.selectAllAgainHint", { n: lib.filteredCount, key: MOD_KEY }) ?? undefined, icon: "info" });
+            }
+          }
+          return;
+        }
+        // Main keyboard and numpad minus alike; also keeps Ctrl+- from zooming the page.
+        if (free && mod && (e.code === "Minus" || e.code === "NumpadSubtract" || e.key === "-")) {
+          e.preventDefault();
+          lib.clearSelection();
+          return;
+        }
+        // Shift+8 and the numpad's * both arrive as "*".
+        if (free && !mod && e.key === "*") {
+          e.preventDefault();
+          if (e.repeat) return;
+          lib.invertSelectionOnPage();
+          return;
+        }
       }
       // Escape leaves selection mode whether or not the drawer is open (the drawer alone would only
       // minimize). A dialog or menu above it closes first: its own Escape is the one meant.
@@ -119,7 +173,7 @@ function LibraryContent() {
       }
     }
     return listenShortcutKeys(window, onKeyDown, true);
-  }, [lib, shortcutsOpen, selectionDrawerOpen]);
+  }, [lib, shortcutsOpen, selectionShortcutsOpen, selectionDrawerOpen, t]);
 
   if (lib.search.isError) {
     // 401 means the session just expired mid-view; RequireAuth is already navigating to /login.
@@ -157,9 +211,20 @@ function LibraryContent() {
             sortedCategories={lib.sortedCategories}
             hasTankoubons={(lib.tankoubons.data?.total ?? 0) > 0}
             onToggleCategory={lib.toggleCategory}
+            canArrange={lib.loggedIn}
           />
           <SearchBar
             filterInput={lib.filterInput}
+            selectedCategory={lib.selectedCategory}
+            currentView={{
+              sortby: lib.sortby,
+              sortdir: lib.order,
+              mode: lib.viewMode,
+              columns: lib.columns,
+              crop: lib.cropThumbs,
+              hide_read: lib.hideCompleted,
+              group_tanks: lib.groupbyTanks,
+            }}
             autocompleteOpen={lib.autocompleteOpen}
             suggestions={lib.suggestions}
             recentSearches={lib.recentSearches}
@@ -298,45 +363,62 @@ function LibraryContent() {
       ) : (
         // One check per page of results for a newer revision on each archive's source site.
         <ArchiveUpdatesProvider ids={updateCheckIds} enabled={isAuthenticated}>
-          {lib.viewMode === "compact" ? (
-            <CompactTable
-              shown={drawn}
-              columns={lib.columns}
-              selectedIds={lib.selectedIds}
-              multiSelect={lib.multiSelect}
-              sortby={lib.sortby}
-              order={lib.order}
-              onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
-              onSearchTag={lib.applyTagSearch}
-              onToggleSelected={lib.toggleSelected}
-              onOpen={lib.handleOpenArchive}
-              onContextMenu={lib.handleContextMenu}
-            />
-          ) : (
-            <div
-              id="thumbs_container"
-              className="library-thumb-grid"
-              style={{
-                textAlign: "center",
-                opacity: lib.search.isPlaceholderData ? 0.55 : 1,
-                transition: "opacity 120ms",
-              }}
-            >
-              {drawn.map((a) => (
-                <ArchiveCard
-                  key={a.arcid}
-                  archive={a}
+          {/* The rectangle drag previews the cards it covers as selected, then commits them. */}
+          <MarqueeArea enabled={lib.multiSelect} onCommit={lib.selectArchives}>
+            {(marquee, marqueeMode) => {
+              // Paint the drag as if it had already landed: covered cards read as about to join
+              // (or, holding Ctrl/⌘, about to leave) the selection.
+              const selectedIds =
+                marquee.size === 0
+                  ? lib.selectedIds
+                  : marqueeMode === "remove"
+                    ? lib.selectedIds.filter((id) => !marquee.has(id))
+                    : [...lib.selectedIds, ...marquee];
+              const isSelected = (id: string) =>
+                marquee.size > 0 && marqueeMode === "remove"
+                  ? lib.selectedIds.includes(id) && !marquee.has(id)
+                  : lib.selectedIds.includes(id) || marquee.has(id);
+              return lib.viewMode === "compact" ? (
+                <CompactTable
+                  shown={drawn}
+                  columns={lib.columns}
+                  selectedIds={selectedIds}
                   multiSelect={lib.multiSelect}
-                  selected={lib.selectedIds.includes(a.arcid)}
-                  cropThumbs={lib.cropThumbs}
-                  onToggleSelect={lib.toggleSelected}
-                  onContextMenu={lib.handleContextMenu}
-                  onOpen={lib.handleOpenArchive}
+                  sortby={lib.sortby}
+                  order={lib.order}
+                  onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
                   onSearchTag={lib.applyTagSearch}
+                  onToggleSelected={lib.toggleSelected}
+                  onOpen={lib.handleOpenArchive}
+                  onContextMenu={lib.handleContextMenu}
                 />
-              ))}
-            </div>
-          )}
+              ) : (
+                <div
+                  id="thumbs_container"
+                  className="library-thumb-grid"
+                  style={{
+                    textAlign: "center",
+                    opacity: lib.search.isPlaceholderData ? 0.55 : 1,
+                    transition: "opacity 120ms",
+                  }}
+                >
+                  {drawn.map((a) => (
+                    <ArchiveCard
+                      key={a.arcid}
+                      archive={a}
+                      multiSelect={lib.multiSelect}
+                      selected={isSelected(a.arcid)}
+                      cropThumbs={lib.cropThumbs}
+                      onToggleSelect={lib.toggleSelected}
+                      onContextMenu={lib.handleContextMenu}
+                      onOpen={lib.handleOpenArchive}
+                      onSearchTag={lib.applyTagSearch}
+                    />
+                  ))}
+                </div>
+              )
+            }}
+          </MarqueeArea>
         </ArchiveUpdatesProvider>
       )}
 
@@ -426,7 +508,7 @@ function LibraryContent() {
               setSelectionDrawerOpen(false);
               void lib.handleToggleMultiSelect();
             }}
-            onReorder={lib.setSelectedIds}
+            onReorder={lib.reorderSelectedIds}
             onRemove={lib.toggleSelected}
             onSelectPage={() => lib.selectAllOnPage()}
             onSelectResults={lib.selectAllResults}
@@ -446,7 +528,11 @@ function LibraryContent() {
             onMerge={() => void lib.mergeSelectionIntoTankoubon()}
           />
           {!selectionDrawerOpen && (
-            <SelectionFab count={lib.selectedIds.length} onOpen={() => setSelectionDrawerOpen(true)} />
+            <SelectionFab
+              count={lib.selectedIds.length}
+              onOpen={() => setSelectionDrawerOpen(true)}
+              onHelp={() => setSelectionShortcutsOpen(true)}
+            />
           )}
         </Suspense>
       )}
@@ -455,6 +541,7 @@ function LibraryContent() {
 
       <PagePeek />
       {shortcutsOpen && <LibraryShortcutsOverlay onClose={() => setShortcutsOpen(false)} />}
+      {selectionShortcutsOpen && <SelectionShortcutsOverlay onClose={() => setSelectionShortcutsOpen(false)} />}
 
       {shareIds && (
         <Suspense fallback={null}>

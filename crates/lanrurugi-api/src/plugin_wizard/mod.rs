@@ -4,7 +4,7 @@
 //! `route_policy.csv`, not a middleware here — see that file's own comments.
 
 mod analyze_login;
-mod fetch;
+pub(crate) mod fetch;
 mod generate;
 mod lookup;
 mod record;

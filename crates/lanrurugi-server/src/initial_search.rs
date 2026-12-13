@@ -88,7 +88,12 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
     };
     let is_builtin = matches!(
         selected,
-        "NEW_ONLY" | "UNTAGGED_ONLY" | "TANKOUBON_ONLY" | "SOURCE_ONLY" | "NO_SOURCE_ONLY"
+        "NEW_ONLY"
+            | "UNTAGGED_ONLY"
+            | "UNCATEGORIZED_ONLY"
+            | "TANKOUBON_ONLY"
+            | "SOURCE_ONLY"
+            | "NO_SOURCE_ONLY"
     );
     let filter = [applied.as_str(), builtin]
         .into_iter()
@@ -114,6 +119,7 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
         (selected == "NEW_ONLY", "newonly"),
         (selected == "UNTAGGED_ONLY", "untaggedonly"),
         (selected == "TANKOUBON_ONLY", "tankonly"),
+        (selected == "UNCATEGORIZED_ONLY", "uncategorized"),
         (prefs.hc, "hidecompleted"),
     ] {
         if flag {

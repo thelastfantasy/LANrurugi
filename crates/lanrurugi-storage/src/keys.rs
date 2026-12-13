@@ -36,6 +36,16 @@ pub const PENDING_VISIBILITY_SET: &str = "LANRURUGI_PENDING_VISIBILITY";
 /// nothing read them). Only the startup sweep still uses it, to delete leftovers.
 pub const LEGACY_PENDING_VISIBILITY_PREFIX: &str = "LANRURUGI_PENDING_VISIBILITY:";
 
+/// One dropped folder of local uploads (`upload_folders`), a hash that expires on its own.
+pub fn upload_folder_key(id: &str) -> String {
+    format!("LANRURUGI_UPLOAD_FOLDER:{id}")
+}
+
+/// One account's display preferences hash, in the config DB (`owner` is `admin` today).
+pub fn user_preferences_key(owner: &str) -> String {
+    format!("LANRURUGI_USER_PREFS_{owner}")
+}
+
 /// A plugin's own settings hash (`customargs`, `enabled`, `priority`), in the config DB.
 pub fn plugin_settings_key(namespace: &str) -> String {
     format!("LRR_PLUGIN_{}", namespace.to_uppercase())
@@ -374,6 +384,22 @@ pub fn read_stat_key(archive_id: &str) -> String {
 pub fn read_stat_day_key(archive_id: &str, date: &str) -> String {
     format!("LANRURUGI_READSTAT:{archive_id}:{date}")
 }
+
+/// Archive DB: the order the category bar shows categories in, as category ids (a list). Ones not
+/// in it follow, pinned first and then by name.
+pub const CATEGORY_ORDER_KEY: &str = "LANRURUGI_CATEGORY_ORDER";
+
+/// Config DB: one account's recent searches, newest first (a list).
+pub fn search_history_key(owner: &str) -> String {
+    format!("LANRURUGI_SEARCH_HISTORY_{owner}")
+}
+
+/// Every account's [`search_history_key`].
+pub const SEARCH_HISTORY_PATTERN: &str = "LANRURUGI_SEARCH_HISTORY_*";
+
+/// Config DB: set once stored searches stopped using a comma to separate terms (a comma is term
+/// text now, only an `origin:` list reads it).
+pub const SEARCH_COMMAS_MARKER_KEY: &str = "LANRURUGI_SEARCH_COMMAS_V1";
 
 /// Config DB: set once every existing archive's origin has been backfilled (035).
 pub const ORIGIN_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ORIGIN_BACKFILL_035";

@@ -20,7 +20,7 @@ const CLOSE = new Set([")", "}"])
 const DECORATIVE = /\p{So}/u
 
 function isSeparator(c: string): boolean {
-  return c === "," || /\s/.test(c) || DECORATIVE.test(c)
+  return /\s/.test(c) || DECORATIVE.test(c)
 }
 
 /** Which characters sit inside quotes (the quote characters themselves included), where nothing is
@@ -109,7 +109,7 @@ export function cleanSearchQuery(query: string): string {
     if (unmatched.has(i)) return
     if (isSeparator(c)) {
       flush()
-      out += c === "," ? c : " "
+      out += " "
     } else if (c === "|" || OPEN.has(c) || CLOSE.has(c)) {
       flush()
       out += c

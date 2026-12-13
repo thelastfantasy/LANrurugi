@@ -278,6 +278,10 @@ p, token_guest, /api/safety-password/reset, POST, deny
 p, token_guest, /api/logs/*, GET, deny
 p, token_guest, /api/plugins/export, GET, deny
 p, token_guest, /api/settings, GET, deny
+# The upload folders and the volume-research sites are settings too: their GETs list host paths and
+# the admin's configured sites, which a guest token (read-only *library* access) has no business in.
+p, token_guest, /api/upload-folders, *, deny
+p, token_guest, /api/archives/missing-volumes/sites, *, deny
 p, token_guest, /api/database/backup, GET, deny
 p, token_guest, /api/database/backup, POST, deny
 p, token_guest, /api/database/backup/:jobid, GET, deny

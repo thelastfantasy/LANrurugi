@@ -32,6 +32,41 @@ export function visitorId(): string {
 
 export type SendEvents = (archiveId: string, events: ReadEvent[], leaving: boolean) => void
 
+/** How long one `SendEvents` call may wait for a burst to gather. Infinite vertical scrolling flips
+ *  pages faster than one request each is worth, and the server counts per event, so a batch costs
+ *  exactly what the separate posts did. */
+export const COALESCE_MS = 1500
+
+/** Groups a burst of events into one request per archive: the first event starts the clock, a
+ *  `leaving` call (tab hidden or unloading) sends at once with keepalive. */
+export function coalesceSends(
+  send: SendEvents,
+  schedule: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
+  clear: (handle: unknown) => void = (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+): SendEvents {
+  const pending = new Map<string, ReadEvent[]>()
+  let timer: unknown = null
+  const flush = (leaving: boolean) => {
+    if (timer !== null) {
+      clear(timer)
+      timer = null
+    }
+    for (const [archiveId, events] of pending) send(archiveId, events, leaving)
+    pending.clear()
+  }
+  return (archiveId, events, leaving) => {
+    if (events.length === 0) return
+    const queued = pending.get(archiveId)
+    if (queued) queued.push(...events)
+    else pending.set(archiveId, [...events])
+    if (leaving) {
+      flush(true)
+      return
+    }
+    if (timer === null) timer = schedule(() => flush(false), COALESCE_MS)
+  }
+}
+
 /** Sends to the server, never retrying and never surfacing a failure. `leaving` keeps the request
  *  alive while the page unloads. */
 export function postReadEvents(visitor: string | undefined): SendEvents {

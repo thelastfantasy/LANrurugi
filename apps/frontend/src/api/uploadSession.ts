@@ -38,6 +38,8 @@ export interface ResumableUploadOptions {
   onResume?: (offset: number) => void
   /** Aborts between chunks, and mid-chunk if the in-flight request is cancelled. */
   signal?: AbortSignal
+  /** The dropped folder this file belongs to and its place in it (`/upload-folders`). */
+  uploadFolder?: { id: string; index: number }
 }
 
 /** The key an interrupted upload is found again by: the same file, re-picked in any tab, has the
@@ -249,7 +251,10 @@ async function completeUpload<T>(uploadId: string, options: ResumableUploadOptio
   const response = await axios.request<T>({
     url: `/api/archives/upload/session/${encodeURIComponent(uploadId)}/complete`,
     method: "POST",
-    data: options.catid ? { catid: options.catid } : {},
+    data: {
+      ...(options.catid ? { catid: options.catid } : {}),
+      ...(options.uploadFolder ? { upload_folder: options.uploadFolder } : {}),
+    },
     headers: { "Content-Type": "application/json" },
     signal: options.signal,
     validateStatus: () => true,
@@ -258,7 +263,8 @@ async function completeUpload<T>(uploadId: string, options: ResumableUploadOptio
     if (await recoverSession()) return completeUpload<T>(uploadId, options)
   }
   if (response.status < 200 || response.status >= 300) {
-    throw new ApiError(response.status, errorMessage(response.data, "Could not finish the upload."))
+    // The body names the queue row the refused upload became (and, for a duplicate, the archive).
+    throw new ApiError(response.status, errorMessage(response.data, "Could not finish the upload."), response.data)
   }
   return response.data
 }

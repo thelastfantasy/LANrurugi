@@ -17,11 +17,14 @@ import { expandNamespace } from "./namespaceAliases"
  * a row the user has to pick.
  */
 
-export type SearchSuggestionKind = "tag" | "title" | "phrase"
+export type SearchSuggestionKind = "tag" | "title" | "phrase" | "value"
 
-/** A row that rewrites part of the filter — tag completion, or a quoted phrase. */
+/** A row that rewrites part of the filter — tag completion, a quoted phrase, or one of the values
+ *  an enumerated operator takes. */
 export interface FilterSuggestion {
-  kind: "tag" | "phrase"
+  kind: "tag" | "phrase" | "value"
+  /** i18n key of what the row means, for a `value` row (`origin:scan` needs saying). */
+  hint?: string
   /** Text shown in the dropdown. */
   label: string
   /** What replaces `replaceRange` when this row is picked. */
@@ -92,14 +95,28 @@ const OPERATOR_NAMESPACES = new Set([
   "is",
   "has",
   "in",
+  "origin",
 ])
+
+/** The values of an operator that takes a fixed set of them, offered as rows once its `ns:` is
+ *  typed: the engine answers any other value with nothing, so there is nothing to guess. */
+const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]> = {
+  origin: [
+    { value: "upload", hint: "origin.kind.upload" },
+    { value: "download", hint: "origin.kind.download" },
+    { value: "subscription", hint: "origin.kind.subscription" },
+    { value: "share", hint: "origin.kind.share_import" },
+    { value: "scan", hint: "origin.kind.scan" },
+    { value: "split", hint: "origin.kind.split" },
+  ],
+}
 
 /** Splits a filter into its terms, tracking each one's offsets. */
 export function parseSearchTerms(input: string): SearchTerm[] {
   const terms: SearchTerm[] = []
   let i = 0
   while (i < input.length) {
-    while (i < input.length && (input[i] === "," || input[i] === " ")) i++
+    while (i < input.length && input[i] === " ") i++
     if (i >= input.length) break
     const start = i
     let negated = false
@@ -133,7 +150,8 @@ export function parseSearchTerms(input: string): SearchTerm[] {
         i++
         continue
       }
-      if (c === "," || c === " ") break
+      // Only a space separates; a comma is text (an `origin:` list reads it inside its own value).
+      if (c === " ") break
       if (c === ":") {
         i++
         if (input[i] === '"') {
@@ -246,8 +264,11 @@ export function tagSuggestions(
   stats: readonly TagStatLike[],
   limit: number,
 ): FilterSuggestion[] {
+  if (input === "" || /\s$/.test(input)) return []
+  const valueRows = operatorValueRows(input)
+  if (valueRows) return valueRows
   // Nothing to complete after a delimiter, matching the fragment-based behavior this replaced.
-  if (input === "" || /[\s,]$/.test(input)) return []
+  if (/,$/.test(input)) return []
   const terms = parseSearchTerms(input)
   const trailing = terms[terms.length - 1]
   if (!trailing) return []
@@ -302,6 +323,33 @@ export function tagSuggestions(
     // `female female:piercing`.
     replaceRange: { start: s.consumedFrom ?? trailing.start, end: trailing.end },
   }))
+}
+
+/** Rows for an enumerated operator being typed at the end of `input` (`origin:`, `-origin:sc`,
+ *  `origin:download,`): the values not yet in its comma list, each completing the whole term. `null`
+ *  when the input does not end in such an operator. */
+function operatorValueRows(input: string): FilterSuggestion[] | null {
+  const match = /(^|[\s(|])(-?)([a-z_]+):([a-z_,]*)$/i.exec(input)
+  if (!match) return null
+  const namespace = match[3].toLowerCase()
+  const values = OPERATOR_VALUES[namespace]
+  if (!values) return null
+  const parts = match[4].toLowerCase().split(",")
+  const typed = parts.pop() ?? ""
+  const chosen = parts.filter(Boolean)
+  const start = match.index + match[1].length
+  return values
+    .filter((v) => !chosen.includes(v.value) && v.value.startsWith(typed) && v.value !== typed)
+    .map((v) => {
+      const text = `${namespace}:${[...chosen, v.value].join(",")}`
+      return {
+        kind: "value" as const,
+        label: text,
+        insertValue: `${match[2]}${text}`,
+        hint: v.hint,
+        replaceRange: { start, end: input.length },
+      }
+    })
 }
 
 /** How well a tag answers the fragment being typed and the bare words before it, and the earliest
@@ -400,6 +448,15 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   // nothing else answers, and typing the leading minus by hand is exactly the kind of thing a chip
   // exists to avoid. Negation is a whole-term operator, so it toggles independently of `has:source`.
   { token: "-has:source", hint: "library.quickFilterHintNotHasSource" },
+  // How it came into the library: one chip for all six kinds — it types `origin:` and the
+  // suggestion list offers them (`OPERATOR_VALUES`), several as a comma list.
+  {
+    token: "origin:",
+    label: "origin:…",
+    namespace: "origin",
+    caret: 7,
+    hint: "library.quickFilterHintOrigin",
+  },
   // Size and length.
   { token: "size:>=500M", hint: "library.quickFilterHintSizeOver500M" },
   { token: "pages:>200", hint: "library.quickFilterHintPagesOver200" },

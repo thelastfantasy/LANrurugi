@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use deadpool_redis::redis::AsyncCommands;
+use lanrurugi_storage::search_history::SearchHistoryRepository;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -26,13 +26,11 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-/// How many entries an account keeps. Deliberately far above what the panel shows: history is also
-/// the "what did I search before" record this feature exists to keep, so old-but-still-useful
-/// queries should survive longer than a single screenful. The UI shows the newest few.
-const HISTORY_CAP: isize = 100;
-
-fn history_key(owner: &str) -> String {
-    format!("LANRURUGI_SEARCH_HISTORY_{owner}")
+/// The repository keeps 100 entries per account — deliberately far above what the panel shows:
+/// history is also the "what did I search before" record, so old-but-still-useful queries survive
+/// longer than a screenful.
+fn repository(state: &AppState) -> SearchHistoryRepository {
+    SearchHistoryRepository::new(state.redis.config.clone())
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,14 +64,7 @@ fn require_owner(auth: Option<&AuthContext>) -> History<&'static str> {
 }
 
 async fn read_history(state: &AppState, owner: &str) -> History<Vec<String>> {
-    let mut conn = state.redis.config.get().await.map_err(|e| {
-        Box::new(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "search_history",
-            e.to_string(),
-        ))
-    })?;
-    conn.lrange(history_key(owner), 0, -1).await.map_err(|e| {
+    repository(state).list(owner).await.map_err(|e| {
         Box::new(error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "search_history",
@@ -118,25 +109,8 @@ async fn remember_search(
             "An empty filter is not history.".to_string(),
         );
     }
-    let mut conn = match state.redis.config.get().await {
-        Ok(conn) => conn,
-        Err(e) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "search_history",
-                e.to_string(),
-            )
-        }
-    };
-    let key = history_key(owner);
     // Remove-then-push, atomically: a re-run query moves to the front instead of appearing twice.
-    let result: Result<(), _> = deadpool_redis::redis::pipe()
-        .atomic()
-        .lrem(&key, 0, trimmed)
-        .lpush(&key, trimmed)
-        .ltrim(&key, 0, HISTORY_CAP - 1)
-        .query_async(&mut conn)
-        .await;
+    let result = repository(&state).remember(owner, trimmed).await;
     match result {
         Ok(()) => match read_history(&state, owner).await {
             Ok(entries) => history_response(entries),
@@ -167,15 +141,8 @@ async fn forget_search(
             "A filter to forget is required.".to_string(),
         );
     };
-    let Ok(mut conn) = state.redis.config.get().await else {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "search_history",
-            "Redis unavailable.".to_string(),
-        );
-    };
     // Every occurrence, so a list edited by hand cannot leave a row the reader cannot dismiss.
-    let removed: Result<usize, _> = conn.lrem(history_key(owner), 0, filter).await;
+    let removed = repository(&state).forget(owner, filter).await;
     match removed {
         Ok(_) => match read_history(&state, owner).await {
             Ok(entries) => history_response(entries),

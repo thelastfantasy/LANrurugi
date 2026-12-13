@@ -1,0 +1,114 @@
+# Folders dropped onto the upload page — LANrurugi-only. The page records a folder before its files
+# go up; each file's upload then names the folder and its place in it (`upload_folder` in the
+# resumable upload's completion), and the last one settles the folder on the server, making its
+# tankoubon when the box is ticked — so a closed tab or a reload changes nothing about it.
+"/api/upload-folders":
+  post:
+    summary: Record a dropped folder
+    description: |
+      Records a folder of `total` files about to be uploaded; its "make a tankoubon" box starts
+      ticked. Each of its files' uploads then names the returned `id` and its own index. Records
+      expire after 7 days.
+    tags: [upload_folders]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, total]
+            properties:
+              name: { type: string, description: The folder's name (1–255 characters), kept as the tankoubon's name. }
+              total: { type: integer, minimum: 2, maximum: 10000 }
+    responses:
+      "200":
+        description: Recorded.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+      "400":
+        description: No name, or fewer than 2 files.
+  get:
+    summary: Read dropped folders
+    description: The given folders as they are now; unknown or expired ids are left out.
+    tags: [upload_folders]
+    parameters:
+      - name: ids
+        in: query
+        required: true
+        description: Comma-separated folder ids (at most 200 are read).
+        schema: { type: string }
+    responses:
+      "200":
+        description: The folders.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folders:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      total: { type: integer }
+                      done: { type: integer, description: Files counted so far, failed ones included. }
+                      make_tankoubon: { type: boolean }
+                      state:
+                        type: string
+                        enum: [uploading, creating, created, skipped, failed]
+                      tankoubon_id: { type: string, description: Present once its tankoubon exists. }
+                      tankoubon_name: { type: string }
+                      reason: { type: string, description: "Why no tankoubon was made: `too_few` (fewer than 2 archives came of it), or the failure." }
+"/api/upload-folders/{id}":
+  patch:
+    summary: Tick or clear a folder's tankoubon box
+    tags: [upload_folders]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [make_tankoubon]
+            properties:
+              make_tankoubon: { type: boolean }
+    responses:
+      "200":
+        description: Changed.
+      "409":
+        description: Every file is done and the folder is settled; the box no longer changes anything.
+"/api/upload-folders/{id}/skip":
+  post:
+    summary: Count a file that never reached the server
+    description: |
+      A file whose upload failed before the server saw it is counted here, so the folder still
+      settles once the rest are done.
+    tags: [upload_folders]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [index]
+            properties:
+              index: { type: integer, description: The file's place in the folder, from 0. }
+    responses:
+      "200":
+        description: Counted.

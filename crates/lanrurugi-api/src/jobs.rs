@@ -38,6 +38,8 @@ async fn job_status(State(state): State<AppState>, Path(jobid): Path<String>) ->
             "task": job.name,
             "state": state_str(job.state),
             "progress": job.progress,
+            // The step it is on, for a job that reports phases; null otherwise.
+            "phase": job.phases.last().filter(|p| p.ended_at.is_none()).map(|p| &p.name),
             "notes": job.result,
             "error": job.error,
         }))

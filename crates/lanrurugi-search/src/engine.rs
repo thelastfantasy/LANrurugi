@@ -52,6 +52,9 @@ pub struct SearchParams {
     pub order_desc: bool,
     pub newonly: bool,
     pub untaggedonly: bool,
+    /// Only archives filed into no category at all — a category lists archives (never a
+    /// Tankoubon), so this also flattens the rows; see `search`.
+    pub uncategorized: bool,
     pub hidecompleted: bool,
     pub groupby_tanks: bool,
     /// When true, only keep Tankoubon (TANK_-prefixed) entries in the filtered set.
@@ -97,6 +100,7 @@ impl Default for SearchParams {
             order_desc: false,
             newonly: false,
             untaggedonly: false,
+            uncategorized: false,
             tankonly: false,
             hidecompleted: false,
             groupby_tanks: true,
@@ -518,18 +522,45 @@ fn tag_string(raw: &str) -> String {
     lanrurugi_core::entities::TagList::from_stored(raw).as_string()
 }
 
-/// The furthest page an archive reached: `furthest_page`, or `progress` for a record saved before
-/// that field existed (or when it is behind, which only an older writer could leave). Every read
-/// state and percentage goes by this, so re-reading a finished work from page one leaves it finished.
-async fn furthest_page(archive_conn: &mut deadpool_redis::Connection, id: &str) -> u32 {
-    let (progress, furthest): (Option<u32>, Option<u32>) = deadpool_redis::redis::cmd("HMGET")
-        .arg(id)
-        .arg("progress")
-        .arg("furthest_page")
-        .query_async(&mut **archive_conn)
-        .await
-        .unwrap_or((None, None));
-    progress.unwrap_or(0).max(furthest.unwrap_or(0))
+/// Reads per pipeline in [`archive_fields`].
+const FIELD_BATCH: usize = 512;
+
+/// `fields` of every archive in `scope` (tankoubon aggregates skipped), in pipelined batches rather
+/// than a round trip per archive. A missing field, or a batch that fails, reads as `None`, the same
+/// leniency the per-archive reads this replaced had.
+async fn archive_fields(
+    archive_conn: &mut deadpool_redis::Connection,
+    scope: &HashSet<String>,
+    fields: &[&str],
+) -> Vec<(String, Vec<Option<String>>)> {
+    let ids: Vec<&String> = scope.iter().filter(|id| !id.starts_with("TANK")).collect();
+    let mut out = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(FIELD_BATCH) {
+        let mut pipe = deadpool_redis::redis::pipe();
+        for id in chunk {
+            pipe.cmd("HMGET").arg(id.as_str()).arg(fields);
+        }
+        let rows: Vec<Vec<Option<String>>> = pipe
+            .query_async(&mut **archive_conn)
+            .await
+            .unwrap_or_else(|_| vec![vec![None; fields.len()]; chunk.len()]);
+        out.extend(chunk.iter().map(|id| (*id).clone()).zip(rows));
+    }
+    out
+}
+
+/// The furthest page an archive reached and its page count, from an [`archive_fields`] row read
+/// with [`PROGRESS_FIELDS`]. The furthest page is `furthest_page`, or `progress` for a record saved
+/// before that field existed (or when it is behind, which only an older writer could leave): every
+/// read state and percentage goes by it, so re-reading a finished work from page one leaves it
+/// finished.
+const PROGRESS_FIELDS: &[&str] = &["progress", "furthest_page", "pagecount"];
+
+fn progress_of(row: &[Option<String>]) -> (u32, u32) {
+    (
+        parse_u32(&row[0]).max(parse_u32(&row[1])),
+        parse_u32(&row[2]),
+    )
 }
 
 fn parse_u32(value: &Option<String>) -> u32 {
@@ -543,15 +574,33 @@ fn parse_u32(value: &Option<String>) -> u32 {
 /// of starting from a scan of the whole archive keyspace.
 const SMALL_RESTRICTION: usize = 64;
 
-/// Whether `filter` holds a positive `is:archive` or `in:tank` term (outside quotes, not negated).
-fn asks_for_archive_rows(filter: &str) -> bool {
-    filter
+/// Which archive rows a grouped search should list flat instead of folding them into their
+/// tankoubons' rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveRows {
+    /// Neither term: the usual grouped rows.
+    Grouped,
+    /// A positive `is:archive`: the archives no tankoubon lists — the ones inside a tankoubon stay
+    /// in it, as everywhere else in the grouped library.
+    Standalone,
+    /// A positive `in:tank`: the archives tankoubons hold, which only a flat list can show.
+    Members,
+}
+
+/// Reads the positive `is:archive` / `in:tank` terms of `filter` (outside quotes, not negated).
+fn archive_rows_wanted(filter: &str) -> ArchiveRows {
+    let terms: Vec<&str> = filter
         .split_whitespace()
         .filter(|term| !term.starts_with('"'))
-        .any(|term| {
-            let term = term.trim_matches(|c| c == '(' || c == ')');
-            term.eq_ignore_ascii_case("is:archive") || term.eq_ignore_ascii_case("in:tank")
-        })
+        .map(|term| term.trim_matches(|c| c == '(' || c == ')'))
+        .collect();
+    if terms.iter().any(|t| t.eq_ignore_ascii_case("in:tank")) {
+        ArchiveRows::Members
+    } else if terms.iter().any(|t| t.eq_ignore_ascii_case("is:archive")) {
+        ArchiveRows::Standalone
+    } else {
+        ArchiveRows::Grouped
+    }
 }
 
 pub async fn search(
@@ -563,12 +612,28 @@ pub async fn search(
 ) -> Result<SearchResult> {
     // `is:archive` and `in:tank` ask for archives as such: folded back into their tankoubons'
     // rows they would come back as exactly what was excluded, so such a search lists them flat.
+    // `is:archive` keeps the grouped library's own rule that an archive inside a tankoubon is
+    // shown through it, so its flat list is narrowed to the archives no tankoubon lists.
     let flattened;
-    let params = if params.groupby_tanks && asks_for_archive_rows(&params.filter) {
-        flattened = SearchParams {
+    let rows = archive_rows_wanted(&params.filter);
+    let params = if flattens_rows(params, rows) {
+        let mut flat = SearchParams {
             groupby_tanks: false,
             ..params.clone()
         };
+        if rows == ArchiveRows::Standalone {
+            let mut conn = archive_pool.get().await?;
+            let standalone: HashSet<ArchiveId> = crate::grouping::standalone_archives(&mut conn)
+                .await?
+                .into_iter()
+                .map(ArchiveId)
+                .collect();
+            flat.restrict_to_archive_ids = Some(match flat.restrict_to_archive_ids.take() {
+                Some(allowed) => allowed.intersection(&standalone).cloned().collect(),
+                None => standalone,
+            });
+        }
+        flattened = flat;
         &flattened
     } else {
         params
@@ -683,6 +748,25 @@ pub async fn search(
 
     if params.tankonly {
         filtered.retain(|id| id.starts_with("TANK_"));
+    }
+
+    if params.uncategorized {
+        // Evaluate the dynamic categories too: their members are filed as much as a hand-filed
+        // one is, even though they hold no `archives` list of their own.
+        let mut ctx = EvalCtx {
+            archive_pool,
+            bookmarks,
+            archive_conn: &mut archive_conn,
+            search_conn: &mut search_conn,
+            eq,
+            legacy_fallback,
+            timezone: &params.timezone,
+            split_suggestions: None,
+            category_depth: 0,
+            source_equivalences: &params.source_equivalences,
+        };
+        let filed = filed_archive_ids(&mut ctx, &filtered).await?;
+        filtered.retain(|id| !filed.contains(id));
     }
 
     if params.newonly {
@@ -960,6 +1044,7 @@ async fn attribute_filter(
         )),
         "in" => Ok(Some(in_filter(archive_conn, &value, scope).await?)),
         "size" => Ok(Some(size_filter(archive_conn, &value, scope).await?)),
+        "origin" => Ok(Some(origin_filter(archive_conn, &value, scope).await?)),
         "bookmark" => Ok(Some(bookmark_name_filter(ctx, &value, scope).await?)),
         "stamp" => Ok(Some(stamp_text_filter(ctx, &value, scope).await?)),
         "filename" => Ok(Some(filename_filter(ctx, &value, scope).await?)),
@@ -983,40 +1068,20 @@ async fn state_filter(
         "untagged" => intersect_members(search_conn, UNTAGGED_KEY, scope).await,
         // The file is known to be unreadable: self-heal failed on it, or a damaged-archive scan
         // found it (#291). Both write the same field on the archive hash.
-        "damaged" => {
-            let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    continue;
-                }
-                let marked: bool = archive_conn
-                    .hexists(id, "heal_failed_at")
-                    .await
-                    .unwrap_or(false);
-                if marked {
-                    ids.insert(id.clone());
-                }
-            }
-            Ok(ids)
-        }
+        "damaged" => Ok(archive_fields(archive_conn, scope, &["heal_failed_at"])
+            .await
+            .into_iter()
+            .filter(|(_, row)| row[0].is_some())
+            .map(|(id, _)| id)
+            .collect()),
         // Replaced an older revision of itself (`always_overwrite`), which handed over its
         // bookmarks, stamps and progress (031).
-        "updated" => {
-            let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    continue;
-                }
-                let marked: bool = archive_conn
-                    .hexists(id, "replaced_at")
-                    .await
-                    .unwrap_or(false);
-                if marked {
-                    ids.insert(id.clone());
-                }
-            }
-            Ok(ids)
-        }
+        "updated" => Ok(archive_fields(archive_conn, scope, &["replaced_at"])
+            .await
+            .into_iter()
+            .filter(|(_, row)| row[0].is_some())
+            .map(|(id, _)| id)
+            .collect()),
         "tank" | "tankoubon" => Ok(scope
             .iter()
             .filter(|id| id.starts_with("TANK_"))
@@ -1033,20 +1098,16 @@ async fn state_filter(
         // hide-completed toggle can never disagree about a given archive.
         "completed" | "incomplete" => {
             let want_completed = value == "completed";
+            // A Tankoubon aggregate carries its members' summed page count but no meaningful
+            // progress of its own — excluded (`archive_fields` skips them), like every other
+            // per-candidate numeric filter here.
             let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    // A Tankoubon aggregate carries its members' summed page count but no
-                    // meaningful progress of its own — excluded, like every other per-candidate
-                    // numeric filter here.
-                    continue;
-                }
-                let progress = furthest_page(archive_conn, id).await;
-                let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
+            for (id, row) in archive_fields(archive_conn, scope, PROGRESS_FIELDS).await {
+                let (progress, pagecount) = progress_of(&row);
                 let completed = pagecount > 0
                     && (progress as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
                 if completed == want_completed {
-                    ids.insert(id.clone());
+                    ids.insert(id);
                 }
             }
             Ok(ids)
@@ -1057,33 +1118,24 @@ async fn state_filter(
         // no archive falls into two of them or into none.
         "reading" => {
             let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    continue;
-                }
-                let progress = furthest_page(archive_conn, id).await;
-                let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
+            for (id, row) in archive_fields(archive_conn, scope, PROGRESS_FIELDS).await {
+                let (progress, pagecount) = progress_of(&row);
                 let completed = pagecount > 0
                     && (progress as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
                 if progress > 0 && !completed {
-                    ids.insert(id.clone());
+                    ids.insert(id);
                 }
             }
             Ok(ids)
         }
         "read" | "unread" => {
             let want_read = value == "read";
-            let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    continue;
-                }
-                let progress = furthest_page(archive_conn, id).await;
-                if (progress > 0) == want_read {
-                    ids.insert(id.clone());
-                }
-            }
-            Ok(ids)
+            Ok(archive_fields(archive_conn, scope, PROGRESS_FIELDS)
+                .await
+                .into_iter()
+                .filter(|(_, row)| (progress_of(row).0 > 0) == want_read)
+                .map(|(id, _)| id)
+                .collect())
         }
         _ => Ok(HashSet::new()),
     }
@@ -1168,19 +1220,12 @@ async fn has_filter(
         // like any other atom, so `-has:source` is "has no source at all".
         "source" => intersect_members(search_conn, SOURCE_TAGGED_KEY, scope).await,
         "chapters" => chapters_filter(archive_conn, scope).await,
-        "patch" => {
-            let mut ids = HashSet::new();
-            for id in scope {
-                if id.starts_with("TANK") {
-                    continue;
-                }
-                let has: String = archive_conn.hget(id, "has_patch").await.unwrap_or_default();
-                if has == "true" {
-                    ids.insert(id.clone());
-                }
-            }
-            Ok(ids)
-        }
+        "patch" => Ok(archive_fields(archive_conn, scope, &["has_patch"])
+            .await
+            .into_iter()
+            .filter(|(_, row)| row[0].as_deref() == Some("true"))
+            .map(|(id, _)| id)
+            .collect()),
         _ => Ok(HashSet::new()),
     }
 }
@@ -1266,18 +1311,63 @@ async fn size_filter(
     let Some((op, size)) = parse_comparison::<u64>(value, parse_size_bytes) else {
         return Ok(HashSet::new());
     };
-    let mut ids = HashSet::new();
-    for id in scope {
-        if id.starts_with("TANK") {
-            continue;
-        }
-        let arcsize: u64 = archive_conn.hget(id, "arcsize").await.unwrap_or(0);
-        if compare_ord(op, arcsize, size) {
-            ids.insert(id.clone());
-        }
-    }
-    Ok(ids)
+    Ok(archive_fields(archive_conn, scope, &["arcsize"])
+        .await
+        .into_iter()
+        .filter(|(_, row)| {
+            let arcsize = row[0]
+                .as_deref()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            compare_ord(op, arcsize, size)
+        })
+        .map(|(id, _)| id)
+        .collect())
 }
+
+/// `origin:<kind>[,<kind>…]` — archives by how they came into the library (035): `upload`,
+/// `download`, `subscription`, `share` (or `share_import`), `scan`, `split`; a comma list is any of
+/// them (a comma is term text, so the list arrives whole). An unknown kind matches nothing, like
+/// every other reserved operator.
+async fn origin_filter(
+    archive_conn: &mut deadpool_redis::Connection,
+    value: &str,
+    scope: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    use lanrurugi_core::origin::{ArchiveOrigin, OriginKind};
+    let mut kinds = Vec::new();
+    for part in value
+        .split(',')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+    {
+        kinds.push(match part.as_str() {
+            "upload" => OriginKind::Upload,
+            "download" => OriginKind::Download,
+            "subscription" => OriginKind::Subscription,
+            "share" | "share_import" => OriginKind::ShareImport,
+            "scan" => OriginKind::Scan,
+            "split" => OriginKind::Split,
+            _ => return Ok(HashSet::new()),
+        });
+    }
+    Ok(archive_fields(archive_conn, scope, &["origin"])
+        .await
+        .into_iter()
+        .filter(|(_, row)| {
+            row[0]
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<ArchiveOrigin>(raw).ok())
+                .is_some_and(|origin| kinds.contains(&origin.kind))
+        })
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// How deep a chain of `category:` operators (through dynamic categories' own predicates) may go
+/// before it stops contributing. Capped rather than cycle-detected: a chain that deep is a
+/// misconfiguration either way, and matching nothing is the safe outcome.
+const MAX_CATEGORY_DEPTH: u8 = 4;
 
 /// `category:<id-or-name>` — every archive filed in a matching category.
 ///
@@ -1297,7 +1387,6 @@ async fn category_filter(
     value: &str,
     scope: &HashSet<String>,
 ) -> Result<Option<HashSet<String>>> {
-    const MAX_CATEGORY_DEPTH: u8 = 4;
     if value.is_empty() {
         return Ok(Some(HashSet::new()));
     }
@@ -1347,6 +1436,53 @@ async fn category_filter(
     Ok(any_category.then_some(matched))
 }
 
+/// Whether this request's rows must be plain archives rather than grouped ones: `is:archive` and
+/// `in:tank` ask for archives as such, and `uncategorized` judges archives too — a category never
+/// lists a Tankoubon, so a tank row would be a row that filter cannot judge (and would keep).
+fn flattens_rows(params: &SearchParams, rows: ArchiveRows) -> bool {
+    params.groupby_tanks && (rows != ArchiveRows::Grouped || params.uncategorized)
+}
+
+/// Every id in `scope` that is filed into at least one category: static membership from the
+/// category's own `archives` list, dynamic categories by evaluating their predicate. `scope` bounds
+/// the nested queries, so a predicate can only ever report on the candidates being judged.
+async fn filed_archive_ids(
+    ctx: &mut EvalCtx<'_>,
+    scope: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    let categories =
+        lanrurugi_storage::repository::CategoryRepository::new(ctx.archive_pool.clone())
+            .list_all()
+            .await?;
+    let mut filed = HashSet::new();
+    for category in categories {
+        match category
+            .search
+            .as_ref()
+            .filter(|predicate| !predicate.is_empty())
+        {
+            Some(predicate) => {
+                if ctx.category_depth >= MAX_CATEGORY_DEPTH {
+                    continue;
+                }
+                let expr = parse_query(predicate);
+                ctx.category_depth += 1;
+                let nested = Box::pin(eval_expr(ctx, &expr, scope.clone())).await;
+                ctx.category_depth -= 1;
+                filed.extend(nested?);
+            }
+            None => filed.extend(
+                category
+                    .archives
+                    .iter()
+                    .filter(|archive| scope.contains(archive.as_str()))
+                    .map(|archive| archive.as_str().to_string()),
+            ),
+        }
+    }
+    Ok(filed)
+}
+
 /// `phrase:"two words"` — the *ordered, adjacent* occurrence of that text anywhere in an archive's
 /// own searchable text (title plus tag text), which is the one thing the quoting syntax cannot
 /// express: quotes match a contiguous run inside a *single* tag key, or the title, and never across
@@ -1373,19 +1509,15 @@ async fn phrase_filter(
     }
     let folded_needle = eq.fold(value);
     let mut ids = HashSet::new();
-    for id in scope {
-        if id.starts_with("TANK") {
-            continue;
-        }
-        let title: String = archive_conn.hget(id, "title").await.unwrap_or_default();
-        let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
-        let tags = tag_string(&raw_tags);
+    for (id, row) in archive_fields(archive_conn, scope, &["title", "tags"]).await {
+        let title = row[0].as_deref().unwrap_or_default();
+        let tags = tag_string(row[1].as_deref().unwrap_or_default());
         let raw = format!("{title} {tags}").to_lowercase();
         // Fast path first: an unfolded containment check answers the common case (ASCII, already
         // matching case) without paying for the equivalence folding below.
         let hit = raw.contains(value) || eq.fold(&raw).contains(folded_needle.as_ref());
         if hit {
-            ids.insert(id.clone());
+            ids.insert(id);
         }
     }
     Ok(ids)
@@ -2050,46 +2182,35 @@ async fn token_matches(
     );
     if let Some((op, percent)) = parse_percent_filter(&token.tag) {
         let mut ids = HashSet::new();
-        for id in scope {
-            if id.starts_with("TANK") {
-                continue;
-            }
-            let progress = furthest_page(archive_conn, id).await;
-            let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
+        for (id, row) in archive_fields(archive_conn, scope, PROGRESS_FIELDS).await {
+            let (progress, pagecount) = progress_of(&row);
             if pagecount == 0 {
                 continue;
             }
             let percent_read = 100.0 * f64::from(progress) / f64::from(pagecount);
             if compare_ord(op, percent_read, percent) {
-                ids.insert(id.clone());
+                ids.insert(id);
             }
         }
         return Ok(ids);
     }
     if let Some((low, high)) = parse_progress_range_filter(&token.tag) {
         let mut ids = HashSet::new();
-        for id in scope {
-            if id.starts_with("TANK") {
-                continue;
-            }
-            let progress = furthest_page(archive_conn, id).await;
-            let pagecount: u32 = archive_conn.hget(id, "pagecount").await.unwrap_or(0);
+        for (id, row) in archive_fields(archive_conn, scope, PROGRESS_FIELDS).await {
+            let (progress, pagecount) = progress_of(&row);
             if pagecount == 0 {
                 continue;
             }
             let percent_read = 100.0 * f64::from(progress) / f64::from(pagecount);
             if percent_read >= low && percent_read <= high {
-                ids.insert(id.clone());
+                ids.insert(id);
             }
         }
         return Ok(ids);
     }
     if let Some(filter) = parse_date_filter(&token.tag, timezone) {
         let mut ids = HashSet::new();
-        for id in scope {
-            if id.starts_with("TANK") {
-                continue;
-            }
+        for (id, row) in archive_fields(archive_conn, scope, &["tags"]).await {
             // `date_added`/`timestamp` live inside the archive's comma-separated `tags` string as
             // `date_added:<unix_seconds>`, not as their own Redis hash fields — so unlike
             // `pages:`/`read:` (which read a dedicated `pagecount`/`progress` field) this has to
@@ -2097,8 +2218,7 @@ async fn token_matches(
             // numeric value (treated as not matching) rather than erroring, matching the rest of
             // this function's own `unwrap_or_default()` resilience. `time:` matches when *either*
             // namespace lands in the range (see `date_filter_tags`).
-            let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
-            let tags = tag_string(&raw_tags);
+            let tags = tag_string(row[0].as_deref().unwrap_or_default());
             let matches = tags.split(',').any(|t| {
                 let t = t.trim();
                 filter.tags.iter().any(|ns| {
@@ -2109,18 +2229,15 @@ async fn token_matches(
                 })
             });
             if matches {
-                ids.insert(id.clone());
+                ids.insert(id);
             }
         }
         return Ok(ids);
     }
     if let Some((col, op, value)) = parse_numeric_filter(&token.tag) {
         let mut ids = HashSet::new();
-        for id in scope {
-            if id.starts_with("TANK") {
-                continue;
-            }
-            let count: u32 = archive_conn.hget(id, col).await.unwrap_or(0);
+        for (id, row) in archive_fields(archive_conn, scope, &[col]).await {
+            let count = parse_u32(&row[0]);
             let matches = match op {
                 "=" => count == value,
                 ">" => count > value,
@@ -2130,17 +2247,14 @@ async fn token_matches(
                 _ => false,
             };
             if matches {
-                ids.insert(id.clone());
+                ids.insert(id);
             }
         }
         return Ok(ids);
     }
     if let Some((op, value)) = parse_rating_filter(&token.tag) {
         let mut ids = HashSet::new();
-        for id in scope {
-            if id.starts_with("TANK") {
-                continue;
-            }
+        for (id, row) in archive_fields(archive_conn, scope, &["tags"]).await {
             // `rating:` lives inside the archive's comma-separated `tags` string, same as
             // `date_added:` above — not a dedicated Redis hash field the way `pages:`/`read:`'s
             // `pagecount`/`progress` are, so this scans the tags string rather than a direct
@@ -2149,8 +2263,7 @@ async fn token_matches(
             // than being treated as `rating:0` — an unrated archive isn't the same claim as one
             // explicitly rated zero stars, and `rating:>=0` matching every unrated archive in the
             // library would be a surprising, almost certainly unwanted result for that query.
-            let raw_tags: String = archive_conn.hget(id, "tags").await.unwrap_or_default();
-            let tags = tag_string(&raw_tags);
+            let tags = tag_string(row[0].as_deref().unwrap_or_default());
             let matches = tags
                 .split(',')
                 .find_map(|t| t.trim().strip_prefix("rating:")?.trim().parse::<f64>().ok())
@@ -2163,7 +2276,7 @@ async fn token_matches(
                     _ => false,
                 });
             if matches {
-                ids.insert(id.clone());
+                ids.insert(id);
             }
         }
         return Ok(ids);
@@ -2976,6 +3089,37 @@ async fn tank_date_sort_value(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uncategorized_asks_for_flat_rows() {
+        use super::{flattens_rows, ArchiveRows, SearchParams};
+        let mut params = SearchParams {
+            uncategorized: true,
+            ..SearchParams::default()
+        };
+        assert!(flattens_rows(&params, ArchiveRows::Grouped));
+        params.groupby_tanks = false;
+        assert!(!flattens_rows(&params, ArchiveRows::Grouped));
+        let plain = SearchParams::default();
+        assert!(!flattens_rows(&plain, ArchiveRows::Grouped));
+    }
+
+    #[test]
+    fn is_archive_lists_standalone_archives_and_in_tank_the_members() {
+        use super::{archive_rows_wanted, ArchiveRows};
+        assert_eq!(archive_rows_wanted("female:x"), ArchiveRows::Grouped);
+        assert_eq!(archive_rows_wanted("is:archive"), ArchiveRows::Standalone);
+        assert_eq!(
+            archive_rows_wanted("(is:archive) x"),
+            ArchiveRows::Standalone
+        );
+        assert_eq!(archive_rows_wanted("-is:archive"), ArchiveRows::Grouped);
+        assert_eq!(archive_rows_wanted("\"is:archive\""), ArchiveRows::Grouped);
+        assert_eq!(
+            archive_rows_wanted("in:tank is:archive"),
+            ArchiveRows::Members
+        );
+    }
+
     /// Tags as this version stores them (JSON), written from a comma list for readability.
     fn stored(tags: impl AsRef<str>) -> String {
         lanrurugi_core::entities::TagList::parse(tags.as_ref()).to_stored()
@@ -4863,7 +5007,6 @@ mod tests {
         assert!(search_ids(r#"work:"maiden common""#).await.is_empty());
         // Unquoted, the value ends at the space: `common` is an ordinary token again, and a has it.
         assert_eq!(search_ids("work:maiden common").await, vec![id_a.clone()]);
-        assert_eq!(search_ids("work:maiden, common").await, vec![id_a.clone()]);
 
         // `title:` is strictly the title — no creator tags, and the same quoting rule.
         assert!(search_ids("title:zeta").await.is_empty());
@@ -5081,6 +5224,54 @@ mod tests {
                 deadpool_redis::redis::AsyncCommands::hdel(&mut conn, &id_b, "heal_failed_at")
                     .await
                     .unwrap();
+        }
+
+        // `origin:` reads the archive's `origin` record; a comma list (or an `|`) is any of them.
+        {
+            let mut conn = archive_pool.get().await.unwrap();
+            for (id, kind) in [(&id_a, "download"), (&id_b, "subscription")] {
+                let _: () = deadpool_redis::redis::AsyncCommands::hset(
+                    &mut conn,
+                    id,
+                    "origin",
+                    format!(r#"{{"kind":"{kind}","at":1}}"#),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) origin:download").await,
+            vec![id_a.clone()]
+        );
+        let mut both = vec![id_a.clone(), id_b.clone()];
+        both.sort();
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) (origin:download | origin:subscription)")
+                .await,
+            both
+        );
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) origin:download,subscription").await,
+            both
+        );
+        assert!(
+            search_ids("(artist:alpha | artist:beta) -origin:download,subscription")
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) -origin:download").await,
+            vec![id_b.clone()]
+        );
+        assert!(search_ids("artist:alpha origin:nonsense").await.is_empty());
+        {
+            let mut conn = archive_pool.get().await.unwrap();
+            for id in [&id_a, &id_b] {
+                let _: () = deadpool_redis::redis::AsyncCommands::hdel(&mut conn, id, "origin")
+                    .await
+                    .unwrap();
+            }
         }
 
         // `has:patch`.

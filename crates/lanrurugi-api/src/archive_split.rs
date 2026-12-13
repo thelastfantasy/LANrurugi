@@ -1135,6 +1135,16 @@ fn stamp_page_from_id(stamp_id: &str) -> Option<u32> {
     page.parse().ok()
 }
 
+/// The local page number, inside one split volume, of the source page `original_page` — `None`
+/// when that page belongs to another volume. `page_map` runs local page to the source's own, which
+/// is the direction `build_volumes` records.
+fn local_page_of(page_map: &HashMap<u32, u32>, original_page: u32) -> Option<u32> {
+    page_map
+        .iter()
+        .find(|(_, source_page)| **source_page == original_page)
+        .map(|(local, _)| *local)
+}
+
 /// `chosen` tags with the source's `date_added:`/`timestamp:` in place of any it carries: those
 /// keep the volumes in order under a date sort, so a hand-edited tag list never decides them.
 fn with_source_dates(chosen: &str, source: &str) -> String {
@@ -1259,7 +1269,9 @@ async fn inherit_metadata_to_split_archives(
         }
     }
 
-    // Bookmarks: map original page numbers to each split archive's local page numbers.
+    // Bookmarks: map original page numbers to each split archive's local page numbers. The anchor
+    // rides along because the page is the same picture — it is what lets the mark follow that page
+    // later, when the volume itself is replaced by a revision (031).
     if let Ok(bookmarks) = state.bookmarks.list_for_archive(original.id.as_str()).await {
         for (new_id, page_map) in page_maps {
             let mut original_to_local = HashMap::new();
@@ -1272,15 +1284,37 @@ async fn inherit_metadata_to_split_archives(
                 };
                 let _ = state
                     .bookmarks
-                    .add(new_id.as_str(), *local_page, bookmark.bookmarked_at)
+                    .put(
+                        new_id.as_str(),
+                        *local_page,
+                        bookmark.bookmarked_at,
+                        bookmark.name.as_deref(),
+                        bookmark.anchor.as_ref(),
+                    )
                     .await;
-                if let Some(name) = &bookmark.name {
-                    let _ = state
-                        .bookmarks
-                        .set_name(new_id.as_str(), *local_page, Some(name))
-                        .await;
-                }
             }
+        }
+    }
+
+    // Reading progress: the page the source was last open on lives in exactly one volume, so that
+    // volume inherits the place (and its timestamp) instead of every new archive starting at page 1.
+    if original.lastreadpage > 0 {
+        let page = original.lastreadpage;
+        let read_at = original.lastreadtime;
+        for (new_id, page_map) in page_maps {
+            let Some(local_page) = local_page_of(page_map, page) else {
+                continue;
+            };
+            let _ = state
+                .lifecycle
+                .update_archive(new_id, |archive| {
+                    archive.lastreadpage = local_page;
+                    if read_at > 0 {
+                        archive.lastreadtime = read_at;
+                    }
+                })
+                .await;
+            break;
         }
     }
 
@@ -1321,7 +1355,7 @@ async fn inherit_metadata_to_split_archives(
                 let Some(local_page) = original_to_local.get(&original_page) else {
                     continue;
                 };
-                let _ = state
+                if let Ok(new_stamp) = state
                     .repos
                     .stamps
                     .create(
@@ -1333,7 +1367,11 @@ async fn inherit_metadata_to_split_archives(
                         &stamp.rect,
                         now_millis + u64::from(*local_page) + stamp_salt,
                     )
-                    .await;
+                    .await
+                    && let Some(anchor) = &stamp.anchor
+                {
+                    let _ = state.repos.stamps.set_anchor(&new_stamp, anchor).await;
+                }
                 stamp_salt += 1;
             }
         }
@@ -2101,6 +2139,17 @@ mod tests {
             lanrurugi_storage::paths::sidecar_path(library, id),
             dest.with_extension("json")
         );
+    }
+
+    /// A split volume starts at its own page 1, so the source's last-read page has to be looked up
+    /// in the volume that actually holds it rather than copied as-is.
+    #[test]
+    fn the_last_read_page_lands_in_the_volume_that_holds_it() {
+        let first: HashMap<u32, u32> = [(1, 1), (2, 2), (3, 3)].into_iter().collect();
+        let second: HashMap<u32, u32> = [(1, 40), (2, 41)].into_iter().collect();
+        assert_eq!(local_page_of(&first, 2), Some(2));
+        assert_eq!(local_page_of(&second, 41), Some(2));
+        assert_eq!(local_page_of(&second, 2), None);
     }
 
     /// Every volume used to inherit the source's own `date_added` second, which left their order

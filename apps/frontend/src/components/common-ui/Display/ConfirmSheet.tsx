@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react"
 
-import { Z_DIALOG } from "@/theme"
+import { Z_OVERLAY_ABOVE_TOASTS } from "@/theme"
 
 import { BottomSheet } from "./BottomSheet"
 
@@ -45,7 +45,7 @@ export function ConfirmSheet({
       onExited={() => (confirmed.current ? onConfirm() : onCancel())}
       cancelLabel={cancelLabel}
       // A confirmation can come from inside a modal or drawer, so it covers them.
-      zIndex={Z_DIALOG}
+      zIndex={Z_OVERLAY_ABOVE_TOASTS}
       aboveKeyboard={aboveKeyboard}
     >
       <div style={{ textAlign: "center", padding: "14px 4px 16px" }}>
@@ -112,7 +112,7 @@ export function ChoiceSheet({
       onClose={() => setOpen(false)}
       onExited={() => onChoose(picked.current)}
       cancelLabel={cancelLabel}
-      zIndex={Z_DIALOG}
+      zIndex={Z_OVERLAY_ABOVE_TOASTS}
     >
       <div style={{ textAlign: "center", padding: "14px 4px 16px" }}>
         <i className="fa fa-exclamation-triangle fa-2x" aria-hidden="true"></i>
