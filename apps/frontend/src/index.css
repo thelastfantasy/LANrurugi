@@ -6717,10 +6717,19 @@ div.gt.gt-single > span {
   padding: 0 12px;
   margin: 0;
 }
-.saved-search-swatch {
-  display: inline-block;
+/* The badge samples in dropdowns and the style editor: the theme's .favtag-btn box puts its text
+   high, so these centre it themselves. */
+.favtag-btn.saved-search-swatch {
+  display: inline-flex;
+  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  min-height: 24px;
   margin: 0;
-  padding: 0 8px;
+  padding: 2px 8px;
+  line-height: 1.25;
+  box-sizing: border-box;
   pointer-events: none;
 }
 .saved-search-row,
@@ -6759,14 +6768,7 @@ div.gt.gt-single > span {
 .saved-search-row-filter {
   font-family: monospace;
 }
-.saved-search-row .stdbtn.saved-search-delete {
-  flex: 0 0 auto;
-  width: 28px;
-  min-width: 0;
-  height: 28px;
-  padding: 0;
-  margin: 0;
-}
+
 .category-order-list {
   max-height: 60vh;
   overflow-y: auto;
@@ -6793,38 +6795,29 @@ div.gt.gt-single > span {
   font-size: 12px;
   opacity: 0.65;
 }
-.saved-search-row .stdbtn.saved-search-pin {
-  flex: 0 0 auto;
-  width: 28px;
-  min-width: 0;
-  height: 28px;
-  padding: 0;
-  margin: 0;
-}
-.saved-search-row .stdbtn.saved-search-style-btn {
-  flex: 0 0 auto;
-  width: 28px;
-  min-width: 0;
-  height: 28px;
-  padding: 0;
-  margin: 0;
-}
+
+
 .badge-style-preview {
   display: flex;
-  gap: 24px;
+  flex-direction: column;
+  gap: 6px;
   margin-bottom: 12px;
 }
 .badge-style-preview > div {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.badge-style-preview > div > .saved-search-note {
+  min-width: 3.5em;
 }
 .badge-style-preview .saved-search-note {
   margin: 0;
 }
-.badge-style-preview .saved-search-swatch {
-  padding: 2px 12px;
+.badge-style-preview .favtag-btn.saved-search-swatch {
+  min-height: 30px;
+  padding: 4px 12px;
   font-size: 14px;
 }
 .badge-style-table {
@@ -6889,4 +6882,27 @@ div.gt.gt-single > span {
 .badge-style-kept-editing .saved-search-swatch {
   outline: 2px dashed currentColor;
   outline-offset: 2px;
+}
+/* The colour dropdown keeps its own width beside the name; the name field takes what is left (it
+   was being squeezed until the colour's label and arrow were cut off). */
+.saved-search-row-line > [role="combobox"],
+.saved-search-field > [role="combobox"] {
+  flex: 0 0 auto;
+}
+.saved-search-row-line .stdinput {
+  min-width: 0;
+}
+.saved-search-row-line {
+  flex-wrap: wrap;
+}
+.saved-search-row .stdbtn.saved-search-row-btn {
+  flex: 0 0 auto;
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+}
+.saved-search-row-line .saved-search-uses {
+  margin-left: auto;
 }

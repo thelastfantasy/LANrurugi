@@ -157,6 +157,9 @@ function Swatch({ search, on = false, children }: { search: Pick<SavedSearch, "c
   )
 }
 
+/** Mixed scripts for the preview: Han, Latin, kana, Hangul and digits. */
+const PREVIEW_SAMPLE = "汉字 English かなカナ 한글 123"
+
 type ColourKey = "background" | "text" | "border" | "active_background" | "active_text" | "active_border"
 
 /** Edits one saved search's own colours, off and on, and its corner radius, starting from what it
@@ -245,16 +248,18 @@ export function StyleEditor({
         {t("savedSearch.styleTitle")}
       </h2>
       <div className="badge-style-preview">
-        <div>
-          <span className="saved-search-note">{t("savedSearch.styleOff")}</span>
-          <Swatch search={current}>{name || "…"}</Swatch>
-        </div>
-        <div>
-          <span className="saved-search-note">{t("savedSearch.styleOn")}</span>
-          <Swatch search={current} on>
-            {name || "…"}
-          </Swatch>
-        </div>
+        {([false, true] as const).map((on) => (
+          <div key={String(on)}>
+            <span className="saved-search-note">{t(on ? "savedSearch.styleOn" : "savedSearch.styleOff")}</span>
+            <Swatch search={current} on={on}>
+              {name || "…"}
+            </Swatch>
+            {/* Scripts side by side, since a colour or weight that reads in one can blur in another. */}
+            <Swatch search={current} on={on}>
+              {PREVIEW_SAMPLE}
+            </Swatch>
+          </div>
+        ))}
       </div>
 
       <div className="saved-search-field">

@@ -261,52 +261,54 @@ function ManageRow({
       >
         <i className="fa fa-grip-vertical" aria-hidden="true" />
       </span>
+      {/* Name, filter, then the controls on a line of their own: side by side, a phone's width cut
+          the colour's label short and the name field down to a few characters. */}
       <div className="saved-search-row-fields">
-        <div className="saved-search-row-line">
-          <Input
-            value={row.name}
-            maxLength={40}
-            aria-label={t("savedSearch.name") ?? undefined}
-            onChange={(e) => onChange({ name: e.target.value })}
-          />
-          <ColourPicker search={row} onChange={onChange} />
-          <button
-            type="button"
-            className="stdbtn saved-search-style-btn"
-            title={t("savedSearch.styleTitle") ?? undefined}
-            aria-label={t("savedSearch.styleTitle") ?? undefined}
-            onClick={() => setEditing(true)}
-          >
-            <i className="fa fa-palette" aria-hidden="true" />
-          </button>
-        </div>
+        <Input
+          value={row.name}
+          maxLength={40}
+          aria-label={t("savedSearch.name") ?? undefined}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
         <Input
           value={row.search}
           aria-label={t("savedSearch.filter") ?? undefined}
           className="saved-search-row-filter"
           onChange={(e) => onChange({ search: e.target.value })}
         />
-        <span className="saved-search-uses">{t("savedSearch.uses", { count: uses })}</span>
+        <div className="saved-search-row-line">
+          <ColourPicker search={row} onChange={onChange} />
+          <button
+            type="button"
+            className="stdbtn saved-search-row-btn"
+            title={t("savedSearch.styleTitle") ?? undefined}
+            aria-label={t("savedSearch.styleTitle") ?? undefined}
+            onClick={() => setEditing(true)}
+          >
+            <i className="fa fa-palette" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`stdbtn saved-search-row-btn${row.pinned ? " toggled" : ""}`}
+            aria-pressed={!!row.pinned}
+            title={t(row.pinned ? "savedSearch.unpin" : "savedSearch.pin") ?? undefined}
+            aria-label={t(row.pinned ? "savedSearch.unpin" : "savedSearch.pin") ?? undefined}
+            onClick={() => onChange({ pinned: !row.pinned })}
+          >
+            <i className="fa fa-thumbtack" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="stdbtn saved-search-row-btn"
+            title={t("common.delete") ?? undefined}
+            aria-label={t("common.delete") ?? undefined}
+            onClick={onDelete}
+          >
+            <i className="fa fa-xmark" aria-hidden="true" />
+          </button>
+          <span className="saved-search-uses">{t("savedSearch.uses", { count: uses })}</span>
+        </div>
       </div>
-      <button
-        type="button"
-        className={`stdbtn saved-search-pin${row.pinned ? " toggled" : ""}`}
-        aria-pressed={!!row.pinned}
-        title={t(row.pinned ? "savedSearch.unpin" : "savedSearch.pin") ?? undefined}
-        aria-label={t(row.pinned ? "savedSearch.unpin" : "savedSearch.pin") ?? undefined}
-        onClick={() => onChange({ pinned: !row.pinned })}
-      >
-        <i className="fa fa-thumbtack" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="stdbtn saved-search-delete"
-        title={t("common.delete") ?? undefined}
-        aria-label={t("common.delete") ?? undefined}
-        onClick={onDelete}
-      >
-        <i className="fa fa-xmark" aria-hidden="true" />
-      </button>
     </div>
   )
 }
