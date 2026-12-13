@@ -4478,5 +4478,14 @@
   "library.categoryOrderHint": "ドラッグで並べ替えます。カテゴリバーやカテゴリ一覧はこの順に表示され、スマホでは先頭のものが優先されます。",
   "library.categoryOrderReset": "既定の順序",
   "library.categoryOrderResetHint": "ピン留めを先頭に、残りは名前順",
-  "library.categoryOrderFailed": "カテゴリの順序を保存できませんでした"
+  "library.categoryOrderFailed": "カテゴリの順序を保存できませんでした",
+  "savedSearch.order": "並び順",
+  "savedSearch.orderManual": "並べた順",
+  "savedSearch.orderFrequency": "よく使う順",
+  "savedSearch.orderManualHint": "ピン留めを先頭に、残りは下の並び順。",
+  "savedSearch.orderFrequencyHint": "ピン留めを先頭に、残りはクリック回数の多い順（同数は下の並び順）。新しい順序は次にページを開いたときに反映され、押したバッジがすぐ動くことはありません。",
+  "savedSearch.uses": "{{count}} 回使用",
+  "savedSearch.pin": "ピン留め",
+  "savedSearch.unpin": "ピン留めを外す",
+  "savedSearch.colours.custom": "カスタム…"
 }

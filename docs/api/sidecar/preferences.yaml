@@ -39,7 +39,16 @@
                       id: { type: string }
                       name: { type: string }
                       search: { type: string, description: The filter it applies. }
-                      colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), or empty for the theme's own." }
+                      colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), a picked `#rrggbb`, or empty for the theme's own." }
+                      pinned: { type: boolean, description: Shown before the others, whatever the order. }
+                saved_search_order:
+                  type: string
+                  enum: [manual, frequency]
+                  description: How the badges after the pinned ones are ordered — as arranged, or most used first.
+                saved_search_uses:
+                  type: object
+                  additionalProperties: { type: integer }
+                  description: How many times each saved search's badge was clicked, by id.
   put:
     summary: Update the caller's preferences
     description: |
@@ -70,8 +79,8 @@
                 type: array
                 description: |
                   Replaces the whole list. At most 50; each needs its own `id`, a 1–40 character
-                  `name`, a 1–1000 character `search` and a known `colour`, or the request is
-                  refused with 400.
+                  `name`, a 1–1000 character `search` and a preset or `#rrggbb` `colour`, or the
+                  request is refused with 400. A removed search's use count goes with it.
                 items:
                   type: object
                   properties:
@@ -79,6 +88,10 @@
                     name: { type: string }
                     search: { type: string }
                     colour: { type: string }
+                    pinned: { type: boolean }
+              saved_search_order:
+                type: string
+                enum: [manual, frequency]
     responses:
       "200":
         description: Stored; the body echoes the resulting values.
@@ -94,3 +107,20 @@
         content:
           application/json:
             schema: { $ref: "#/components/schemas/OperationResponse" }
+"/api/preferences/saved-searches/{id}/use":
+  post:
+    summary: Count a click on a saved-search badge
+    description: |
+      Adds one to the saved search's use count, which the "most used first" order reads. Requires an
+      authenticated account; an id the account has not saved is a 404.
+    tags: [preferences]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    responses:
+      "200":
+        description: Counted; `uses` is the new count.
+      "404":
+        description: No saved search with that id.

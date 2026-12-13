@@ -4478,5 +4478,14 @@
   "library.categoryOrderHint": "拖动调整顺序。分类栏和其他列出分类的地方都按这个顺序显示，手机上排在前面的优先显示。",
   "library.categoryOrderReset": "恢复默认顺序",
   "library.categoryOrderResetHint": "置顶的在前，其余按名称排序",
-  "library.categoryOrderFailed": "保存分类顺序失败"
+  "library.categoryOrderFailed": "保存分类顺序失败",
+  "savedSearch.order": "排序",
+  "savedSearch.orderManual": "按我排的顺序",
+  "savedSearch.orderFrequency": "按使用频率",
+  "savedSearch.orderManualHint": "置顶的排在最前，其余按下面拖动的顺序。",
+  "savedSearch.orderFrequencyHint": "置顶的排在最前，其余按点击次数从多到少；次数相同的按下面的顺序。新的顺序在下次打开页面时生效，点过的徽章不会马上跳走。",
+  "savedSearch.uses": "用过 {{count}} 次",
+  "savedSearch.pin": "置顶",
+  "savedSearch.unpin": "取消置顶",
+  "savedSearch.colours.custom": "自定义…"
 }

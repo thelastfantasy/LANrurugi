@@ -240,6 +240,8 @@ export function useUpdatePreferences() {
         missing_volume_search_sites:
           variables.missing_volume_search_sites ?? previous?.missing_volume_search_sites ?? [],
         saved_searches: variables.saved_searches ?? previous?.saved_searches ?? [],
+        saved_search_order: variables.saved_search_order ?? previous?.saved_search_order ?? "manual",
+        saved_search_uses: previous?.saved_search_uses ?? {},
       }))
     },
   })

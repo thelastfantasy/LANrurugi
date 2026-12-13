@@ -4467,5 +4467,14 @@
   "library.categoryOrderHint": "Drag to reorder. The category bar and every other category list follow this order; on a phone the first ones get the space.",
   "library.categoryOrderReset": "Default order",
   "library.categoryOrderResetHint": "Pinned first, the rest by name",
-  "library.categoryOrderFailed": "Could not save the category order"
+  "library.categoryOrderFailed": "Could not save the category order",
+  "savedSearch.order": "Order",
+  "savedSearch.orderManual": "As arranged",
+  "savedSearch.orderFrequency": "Most used first",
+  "savedSearch.orderManualHint": "Pinned ones first, then the rest in the order below.",
+  "savedSearch.orderFrequencyHint": "Pinned ones first, then the rest by how often they were clicked; ties keep the order below. The new order applies the next time the page loads, so a badge does not jump away right after a click.",
+  "savedSearch.pin": "Pin",
+  "savedSearch.unpin": "Unpin",
+  "savedSearch.colours.custom": "Custom…",
+  "savedSearch.uses": "Uses: {{count}}"
 }

@@ -6772,3 +6772,29 @@ div.gt.gt-single > span {
 .category-order-dynamic {
   opacity: 0.6;
 }
+.saved-search-colour {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.saved-search-colour-input {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.saved-search-uses {
+  font-size: 12px;
+  opacity: 0.65;
+}
+.saved-search-row .stdbtn.saved-search-pin {
+  flex: 0 0 auto;
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+}

@@ -27,7 +27,12 @@ use crate::common::{error, ok};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/preferences", get(get_preferences).put(put_preferences))
+    Router::new()
+        .route("/preferences", get(get_preferences).put(put_preferences))
+        .route(
+            "/preferences/saved-searches/{id}/use",
+            axum::routing::post(use_saved_search),
+        )
 }
 
 /// Newest first. Legacy defaulted to title order; a fresh library is easier to use this way.
@@ -54,11 +59,23 @@ const MAX_SEARCH_SITES: usize = 20;
 /// Searches kept as badges under the library's search bar (#475).
 const SAVED_SEARCHES_FIELD: &str = "saved_searches";
 const MAX_SAVED_SEARCHES: usize = 50;
-/// The badge colours: each is a class with a value per theme (`saved-search-c-<colour>` in every
-/// theme file), so a badge stays readable whichever theme is on. Empty is the theme's own button.
+/// The preset badge colours: each is a class with a value per theme (`saved-search-c-<colour>` in
+/// every theme file), so a badge stays readable whichever theme is on. Empty is the theme's own
+/// button; a `#rrggbb` the user picked is the other accepted form.
 const SAVED_SEARCH_COLOURS: &[&str] = &[
     "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray",
 ];
+/// How the badges are ordered after the pinned ones: as arranged, or by how often each is used.
+const SAVED_SEARCH_ORDER_FIELD: &str = "saved_search_order";
+const SAVED_SEARCH_ORDERS: &[&str] = &["manual", "frequency"];
+/// One counter field per saved search: how many times its badge was clicked.
+const SAVED_SEARCH_USE_PREFIX: &str = "saved_search_use:";
+
+fn is_picked_colour(colour: &str) -> bool {
+    colour.len() == 7
+        && colour.starts_with('#')
+        && colour[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
 
 /// One saved search: `search` is the filter it applies, `name` what its badge reads.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -68,6 +85,9 @@ struct SavedSearch {
     search: String,
     #[serde(default)]
     colour: String,
+    /// Shown before the others, whatever the order.
+    #[serde(default)]
+    pinned: bool,
 }
 
 /// Why a submitted saved-search list is refused, or `None` when every entry is usable.
@@ -86,7 +106,7 @@ fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
         if s.search.trim().is_empty() || s.search.chars().count() > 1000 {
             return Some("a saved search's filter must be 1..1000 characters".to_string());
         }
-        if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str()) {
+        if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str()) && !is_picked_colour(&s.colour) {
             return Some(format!("unknown colour {:?}", s.colour));
         }
     }
@@ -117,8 +137,19 @@ fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Valu
         .get(SAVED_SEARCHES_FIELD)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
+    let uses: serde_json::Map<String, serde_json::Value> = fields
+        .iter()
+        .filter_map(|(field, count)| {
+            let id = field.strip_prefix(SAVED_SEARCH_USE_PREFIX)?;
+            Some((id.to_string(), json!(count.parse::<u64>().unwrap_or(0))))
+        })
+        .collect();
     json!({
         SAVED_SEARCHES_FIELD: saved_searches,
+        SAVED_SEARCH_ORDER_FIELD: fields
+            .get(SAVED_SEARCH_ORDER_FIELD)
+            .map_or("manual", String::as_str),
+        "saved_search_uses": uses,
         "library_sortby": fields
             .get("library_sortby")
             .cloned()
@@ -184,6 +215,7 @@ struct UpdatePreferencesBody {
     library_sortdir: Option<String>,
     missing_volume_search_sites: Option<Vec<SearchSite>>,
     saved_searches: Option<Vec<SavedSearch>>,
+    saved_search_order: Option<String>,
 }
 
 async fn put_preferences(
@@ -244,6 +276,15 @@ async fn put_preferences(
     if let Some(problem) = saved.as_deref().and_then(saved_searches_problem) {
         return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
     }
+    if let Some(order) = &body.saved_search_order
+        && !SAVED_SEARCH_ORDERS.contains(&order.as_str())
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "put_preferences",
+            "saved_search_order must be \"manual\" or \"frequency\"".to_string(),
+        );
+    }
 
     let mut fields: Vec<(&str, String)> = Vec::new();
     if let Some(sortby) = sortby {
@@ -258,13 +299,73 @@ async fn put_preferences(
     if let Some(saved) = &saved {
         fields.push((SAVED_SEARCHES_FIELD, json!(saved).to_string()));
     }
-    match repository(&state).set(owner, &fields).await {
+    if let Some(order) = body.saved_search_order {
+        fields.push((SAVED_SEARCH_ORDER_FIELD, order));
+    }
+    let repo = repository(&state);
+    // A deleted saved search's use counter goes with it.
+    if let Some(saved) = &saved
+        && let Ok(existing) = repo.all(owner).await
+    {
+        let stale: Vec<String> = existing
+            .keys()
+            .filter(|field| {
+                field
+                    .strip_prefix(SAVED_SEARCH_USE_PREFIX)
+                    .is_some_and(|id| !saved.iter().any(|s| s.id == id))
+            })
+            .cloned()
+            .collect();
+        if let Err(e) = repo.remove(owner, &stale).await {
+            tracing::warn!(error = %e, "preferences: could not drop stale saved-search counters");
+        }
+    }
+    match repo.set(owner, &fields).await {
         Ok(()) => ok("put_preferences", []).into_response(),
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "put_preferences",
             e.to_string(),
         ),
+    }
+}
+
+/// `POST /preferences/saved-searches/{id}/use` — counts one click on a saved-search badge, for the
+/// "by how often" order.
+async fn use_saved_search(
+    State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    const OP: &str = "use_saved_search";
+    let Some(owner) = account_owner(auth.as_deref()) else {
+        return error(
+            StatusCode::FORBIDDEN,
+            OP,
+            "saved searches belong to an authenticated account".to_string(),
+        );
+    };
+    let repo = repository(&state);
+    let known = repo
+        .all(owner)
+        .await
+        .ok()
+        .and_then(|fields| fields.get(SAVED_SEARCHES_FIELD).cloned())
+        .and_then(|raw| serde_json::from_str::<Vec<SavedSearch>>(&raw).ok())
+        .is_some_and(|saved| saved.iter().any(|s| s.id == id));
+    if !known {
+        return error(
+            StatusCode::NOT_FOUND,
+            OP,
+            "no such saved search".to_string(),
+        );
+    }
+    match repo
+        .increment(owner, &format!("{SAVED_SEARCH_USE_PREFIX}{id}"))
+        .await
+    {
+        Ok(uses) => ok(OP, [("uses", json!(uses))]).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
     }
 }
 
@@ -326,10 +427,13 @@ mod tests {
             name: "New".to_string(),
             search: "is:new".to_string(),
             colour: colour.to_string(),
+            pinned: false,
         };
         assert!(saved_searches_problem(&[ok("a", ""), ok("b", "teal")]).is_none());
         assert!(saved_searches_problem(&[ok("a", ""), ok("a", "")]).is_some());
-        assert!(saved_searches_problem(&[ok("a", "#ff0000")]).is_some());
+        assert!(saved_searches_problem(&[ok("a", "#ff00aa")]).is_none());
+        assert!(saved_searches_problem(&[ok("a", "#ff00")]).is_some());
+        assert!(saved_searches_problem(&[ok("a", "pink")]).is_some());
         assert!(saved_searches_problem(&[SavedSearch {
             search: " ".to_string(),
             ..ok("a", "")
@@ -348,6 +452,10 @@ mod tests {
             preferences_from_fields(&HashMap::new())[SAVED_SEARCHES_FIELD],
             json!([])
         );
+        fields.insert(format!("{SAVED_SEARCH_USE_PREFIX}a"), "3".to_string());
+        let read = preferences_from_fields(&fields);
+        assert_eq!(read["saved_search_uses"]["a"], 3);
+        assert_eq!(read[SAVED_SEARCH_ORDER_FIELD], "manual");
     }
 
     #[test]

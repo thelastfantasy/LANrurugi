@@ -259,8 +259,12 @@ export interface UserPreferences {
   library_sortdir: "asc" | "desc"
   /** External search pages offered next to each missing volume; `url` holds `{q}`. */
   missing_volume_search_sites?: SearchSite[]
-  /** Searches kept as badges under the library's search bar, in display order. */
+  /** Searches kept as badges under the library's search bar, in the order arranged. */
   saved_searches?: SavedSearch[]
+  /** After the pinned ones: as arranged, or most used first. */
+  saved_search_order?: "manual" | "frequency"
+  /** How many times each saved search's badge was clicked, by id. */
+  saved_search_uses?: Record<string, number>
 }
 
 /** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
@@ -273,7 +277,10 @@ export interface SavedSearch {
   name: string
   /** The filter it applies. */
   search: string
-  colour: SavedSearchColour
+  /** A preset (one class per theme), or a `#rrggbb` the user picked. */
+  colour: SavedSearchColour | string
+  /** Shown before the others, whatever the order. */
+  pinned?: boolean
 }
 
 export interface SearchSite {

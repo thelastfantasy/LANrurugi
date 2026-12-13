@@ -2244,5 +2244,14 @@
   "library.categoryOrderHint": "拖動調整順序。分類列和其他列出分類的地方都按這個順序顯示，手機上排在前面的優先顯示。",
   "library.categoryOrderReset": "恢復預設順序",
   "library.categoryOrderResetHint": "置頂的在前，其餘按名稱排序",
-  "library.categoryOrderFailed": "儲存分類順序失敗"
+  "library.categoryOrderFailed": "儲存分類順序失敗",
+  "savedSearch.order": "排序",
+  "savedSearch.orderManual": "按我排的順序",
+  "savedSearch.orderFrequency": "按使用頻率",
+  "savedSearch.orderManualHint": "置頂的排在最前，其餘按下面拖動的順序。",
+  "savedSearch.orderFrequencyHint": "置頂的排在最前，其餘按點擊次數從多到少；次數相同的按下面的順序。新的順序在下次開啟頁面時生效，點過的徽章不會馬上跳走。",
+  "savedSearch.uses": "用過 {{count}} 次",
+  "savedSearch.pin": "置頂",
+  "savedSearch.unpin": "取消置頂",
+  "savedSearch.colours.custom": "自訂…"
 }
