@@ -266,18 +266,6 @@ impl RecommendService {
             .cloned()
             .chain([archive_id.to_string()])
             .collect();
-        let snapshot: Vec<(String, Arc<Vec<f32>>)> = {
-            let cache = self.vectors.lock().unwrap();
-            cache
-                .iter()
-                .filter(|(id, _)| !exclude_set.contains(*id))
-                .map(|(id, (_, vector))| (id.clone(), vector.clone()))
-                .collect()
-        };
-        if snapshot.is_empty() {
-            return Ok(Vec::new());
-        }
-
         let prefilter_limit = limit.max(crate::recommend_llm::PREFILTER_COUNT);
         // Hydrating each candidate's metadata is the expensive half of this request, so only a
         // pool sized by the user's precision setting is fetched; `reading::rank` then drops
@@ -286,26 +274,32 @@ impl RecommendService {
             .await
             .candidate_pool()
             .max(prefilter_limit);
-        let current_vec_for_scoring = current_vec.clone();
-        let scored: Vec<(String, f32)> = tokio::task::spawn_blocking(move || {
-            let mut scored: Vec<(String, f32)> = snapshot
+        // Score under the lock and clone only the ids that survive the cut: building a full
+        // `(String, Arc<Vec<f32>>)` snapshot first cost one `String` allocation per library row on
+        // every open (#506). Cosine over the whole table is a few milliseconds — the same order as
+        // holding the lock to clone it.
+        let scored: Vec<(String, f32)> = {
+            let cache = self.vectors.lock().unwrap();
+            let mut scored: Vec<(f32, &str)> = cache
                 .iter()
-                .map(|(id, vector)| {
+                .filter(|(id, _)| !exclude_set.contains(id.as_str()))
+                .map(|(id, (_, vector))| {
                     (
-                        id.clone(),
-                        lanrurugi_recommend::embedding::cosine_similarity(
-                            &current_vec_for_scoring,
-                            vector,
-                        ),
+                        lanrurugi_recommend::embedding::cosine_similarity(&current_vec, vector),
+                        id.as_str(),
                     )
                 })
                 .collect();
-            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             scored.truncate(pool);
             scored
-        })
-        .await
-        .map_err(|e| RecommendServiceError::Embedding(embed_err_from_join(e)))?;
+                .into_iter()
+                .map(|(similarity, id)| (id.to_string(), similarity))
+                .collect()
+        };
+        if scored.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let mut candidates: Vec<RankedCandidate> = Vec::with_capacity(scored.len());
         for (id, similarity) in scored {
@@ -393,10 +387,6 @@ fn reading_state(a: &lanrurugi_core::entities::Archive) -> ReadingState {
 
 fn embed_err_from_repo(e: impl std::fmt::Display) -> crate::embed_worker_client::EmbedWorkerError {
     crate::embed_worker_client::EmbedWorkerError::Worker(e.to_string())
-}
-
-fn embed_err_from_join(e: tokio::task::JoinError) -> crate::embed_worker_client::EmbedWorkerError {
-    crate::embed_worker_client::EmbedWorkerError::Worker(format!("blocking task failed: {e}"))
 }
 
 pub fn router() -> Router<AppState> {

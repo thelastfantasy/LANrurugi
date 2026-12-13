@@ -515,6 +515,10 @@ flowchart LR
     临时池在线程退出时回收（`exit_handler`）；
   - 任何任务结束（`jobs::set_job_end_hook`）和每 5 分钟，再在当前线程强制回收一次。
 
+  `core::memory::release_free_heap` 里的 `malloc_trim` 只回收 glibc 自己的 arena，对 mimalloc 无效，
+  所以图片任务空闲后的那条路径在服务端属于空操作：它现在按实测的 RSS 变化决定日志（只有真的降了才写
+  "returned free heap to the OS"，否则只记 debug 的「没有变化」），真正的归还仍然靠上面的 per-thread 回收。
+
   `/resources` 页面能看到程序自己"正在使用"的量、"C 库在用与空闲"、mimalloc 区域的常驻量和线程栈。
 - mimalloc 以 `override` 方式编译：服务里的 C 库（libarchive、libwebp、OpenSSL、libxml2 等）的 `malloc`
   也走 mimalloc，上面的回收一并覆盖它们，不再积在 glibc 的线程内存池里。Deno 与 book/gpu/embed worker
