@@ -2218,5 +2218,8 @@
   "upload.dockFolderCreated": "已建立單行本",
   "upload.dockFolderFailed": "單行本建立失敗",
   "upload.dockFolderNoTankoubon": "未建立單行本",
-  "upload.folderRecordFailed": "資料夾「{{name}}」無法在伺服器上登記，將作為一般檔案上傳"
+  "upload.folderRecordFailed": "資料夾「{{name}}」無法在伺服器上登記，將作為一般檔案上傳",
+  "library.suggestionGroupValue": "篩選值",
+  "library.suggestionKindValue": "篩選值",
+  "library.quickFilterHintOrigin": "按入庫來源篩選：本地上傳、外掛下載、訂閱下載、分享匯入、掃描入庫、拆分取得。點了以後在下拉清單裡選一種；要幾種一起看，接著輸入逗號再選，如 origin:download,subscription。"
 }

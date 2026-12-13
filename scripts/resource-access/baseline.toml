@@ -246,10 +246,6 @@ key-literal = 2
 key-literal = 4
 redis-conn = 3
 
-["crates/lanrurugi-api/src/search_history.rs"]
-key-literal = 1
-redis-conn = 4
-
 ["crates/lanrurugi-api/src/settings.rs"]
 redis-conn = 27
 

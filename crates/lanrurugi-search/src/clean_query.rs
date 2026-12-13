@@ -28,7 +28,7 @@ fn is_js_space(c: char) -> bool {
 }
 
 fn is_separator(c: char) -> bool {
-    c == ',' || is_js_space(c) || c.general_category() == GeneralCategory::OtherSymbol
+    is_js_space(c) || c.general_category() == GeneralCategory::OtherSymbol
 }
 
 fn is_open(c: char) -> bool {
@@ -154,7 +154,7 @@ pub fn clean_query(query: &str) -> String {
         }
         if is_separator(c) {
             flush(&mut out, &mut term, &mut term_quoted);
-            out.push(if c == ',' { ',' } else { ' ' });
+            out.push(' ');
         } else if c == '|' || is_open(c) || is_close(c) {
             flush(&mut out, &mut term, &mut term_quoted);
             out.push(c);

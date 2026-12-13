@@ -86,6 +86,10 @@ export function SearchSyntaxHelp() {
           <SyntaxExample>in:tank</SyntaxExample>
         </li>
         <li style={{ listStyleType: "disc", marginBottom: 6 }}>
+          {t("library.searchSyntaxOrigin")} <SyntaxExample>origin:upload</SyntaxExample>,{" "}
+          <SyntaxExample>origin:download,subscription</SyntaxExample>, <SyntaxExample>-origin:scan</SyntaxExample>
+        </li>
+        <li style={{ listStyleType: "disc", marginBottom: 6 }}>
           {t("library.searchSyntaxBookmarkName")}{" "}
           <SyntaxExample>bookmark:&quot;chapter one&quot;</SyntaxExample>,{" "}
           <SyntaxExample>bookmark:&quot;(intro | prologue) -draft&quot;</SyntaxExample>

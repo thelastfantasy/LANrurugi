@@ -12,7 +12,7 @@ describe("cleanSearchQuery", () => {
     expect(cleanSearchQuery("【DL版】 「タイトル」")).toBe("DL版 タイトル")
   })
 
-  it("keeps grouping, OR, negation and commas", () => {
+  it("keeps grouping, OR, negation and commas (which are term text)", () => {
     expect(cleanSearchQuery("(a | b) -c, d")).toBe("(a | b) -c, d")
     expect(cleanSearchQuery("-[circle]")).toBe("-circle")
     expect(cleanSearchQuery("a | b) c")).toBe("a | b c")

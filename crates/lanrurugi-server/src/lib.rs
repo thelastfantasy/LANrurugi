@@ -10,5 +10,6 @@ pub mod pre_upgrade;
 pub mod telemetry;
 pub mod upgrade_033;
 pub mod upgrade_036;
+pub mod upgrade_search_commas;
 pub mod upgrade_toc_array;
 pub mod upgrade_toc_codes;
