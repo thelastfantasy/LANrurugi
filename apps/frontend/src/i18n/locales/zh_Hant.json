@@ -2269,5 +2269,10 @@
   "savedSearch.keepAs": "存為我的樣式",
   "savedSearch.keepAsPlaceholder": "取個名字",
   "savedSearch.keep": "存",
-  "savedSearch.keptStyles": "我的樣式："
+  "savedSearch.keptStyles": "我的樣式（點一下編輯）：",
+  "savedSearch.editKept": "編輯這個樣式",
+  "savedSearch.editingKept": "正在編輯",
+  "savedSearch.updateKept": "更新",
+  "savedSearch.keepAsNew": "另存為新樣式",
+  "savedSearch.stopEditingKept": "不編輯了"
 }

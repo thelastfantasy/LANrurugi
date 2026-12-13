@@ -4492,5 +4492,10 @@
   "savedSearch.keepAs": "Keep as my style",
   "savedSearch.keepAsPlaceholder": "Name it",
   "savedSearch.keep": "Keep",
-  "savedSearch.keptStyles": "My styles:"
+  "savedSearch.keptStyles": "My styles (click one to edit):",
+  "savedSearch.editKept": "Edit this style",
+  "savedSearch.editingKept": "Editing",
+  "savedSearch.updateKept": "Update",
+  "savedSearch.keepAsNew": "Keep as new",
+  "savedSearch.stopEditingKept": "Stop editing"
 }

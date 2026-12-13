@@ -6690,7 +6690,18 @@ div.gt.gt-single > span {
 .saved-search-field .stdinput {
   flex: 1;
   width: auto;
+  min-width: 0;
   max-width: none;
+  margin: 0;
+}
+/* The themes give every .stdbtn a 150px minimum width, which pushed these rows past a phone's
+   dialog; size them to their text, and let a row wrap rather than overflow. */
+.saved-search-field {
+  flex-wrap: wrap;
+}
+.saved-search-field .stdbtn {
+  min-width: 0;
+  padding: 0 12px;
   margin: 0;
 }
 .saved-search-actions,
@@ -6868,4 +6879,14 @@ div.gt.gt-single > span {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+.badge-style-kept-edit {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.badge-style-kept-editing .saved-search-swatch {
+  outline: 2px dashed currentColor;
+  outline-offset: 2px;
 }

@@ -4503,5 +4503,10 @@
   "savedSearch.keepAs": "マイスタイルとして保存",
   "savedSearch.keepAsPlaceholder": "名前",
   "savedSearch.keep": "保存",
-  "savedSearch.keptStyles": "マイスタイル："
+  "savedSearch.keptStyles": "マイスタイル（クリックで編集）：",
+  "savedSearch.editKept": "このスタイルを編集",
+  "savedSearch.editingKept": "編集中",
+  "savedSearch.updateKept": "更新",
+  "savedSearch.keepAsNew": "新規として保存",
+  "savedSearch.stopEditingKept": "編集をやめる"
 }

@@ -180,6 +180,8 @@ export function StyleEditor({
   const [preset, setPreset] = useState(initial.preset)
   const [style, setStyle] = useState<BadgeStyle>(initial.style)
   const [keepName, setKeepName] = useState("")
+  // The kept style loaded for editing, when there is one: "keep" then updates it in place.
+  const [editingKept, setEditingKept] = useState<string | null>(null)
   const current = { colour: preset, style }
 
   const set = (key: ColourKey | "radius", value: string | number | undefined) =>
@@ -207,12 +209,28 @@ export function StyleEditor({
     }
   }
 
-  async function keep() {
+  async function keep(asNew: boolean) {
     const name = keepName.trim()
     if (!name) return
     // Kept as the colours it shows, so it looks the same wherever it is copied to.
     const snapshot = preset ? { ...readPreset(preset), ...style } : style
-    if (await saveKept([...kept, { id: newId(), name, style: snapshot }])) setKeepName("")
+    const next =
+      editingKept && !asNew
+        ? kept.map((k) => (k.id === editingKept ? { ...k, name, style: snapshot } : k))
+        : [...kept, { id: newId(), name, style: snapshot }]
+    if (await saveKept(next)) {
+      setKeepName("")
+      setEditingKept(null)
+    }
+  }
+
+  function editKept(id: string) {
+    const k = kept.find((x) => x.id === id)
+    if (!k) return
+    setPreset("")
+    setStyle({ ...k.style })
+    setKeepName(k.name)
+    setEditingKept(k.id)
   }
 
   const rows: [string, ColourKey, ColourKey][] = [
@@ -301,24 +319,53 @@ export function StyleEditor({
       </div>
 
       <div className="saved-search-field">
-        <span>{t("savedSearch.keepAs")}</span>
+        <span>{editingKept ? t("savedSearch.editingKept") : t("savedSearch.keepAs")}</span>
         <Input value={keepName} maxLength={30} placeholder={t("savedSearch.keepAsPlaceholder") ?? undefined} onChange={(e) => setKeepName(e.target.value)} />
-        <Button onClick={() => void keep()} disabled={!keepName.trim() || update.isPending}>
-          {t("savedSearch.keep")}
+        <Button onClick={() => void keep(false)} disabled={!keepName.trim() || update.isPending}>
+          {editingKept ? t("savedSearch.updateKept") : t("savedSearch.keep")}
         </Button>
+        {editingKept && (
+          <>
+            <Button onClick={() => void keep(true)} disabled={!keepName.trim() || update.isPending}>
+              {t("savedSearch.keepAsNew")}
+            </Button>
+            <Button
+              onClick={() => {
+                setEditingKept(null)
+                setKeepName("")
+              }}
+            >
+              {t("savedSearch.stopEditingKept")}
+            </Button>
+          </>
+        )}
       </div>
       {kept.length > 0 && (
         <div className="badge-style-kept">
           <span className="saved-search-note">{t("savedSearch.keptStyles")}</span>
           {kept.map((k) => (
-            <span key={k.id} className="badge-style-kept-item">
-              <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>
+            <span key={k.id} className={`badge-style-kept-item${editingKept === k.id ? " badge-style-kept-editing" : ""}`}>
+              <button
+                type="button"
+                className="badge-style-kept-edit"
+                title={t("savedSearch.editKept") ?? undefined}
+                aria-label={`${t("savedSearch.editKept")}: ${k.name}`}
+                onClick={() => editKept(k.id)}
+              >
+                <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>
+              </button>
               <button
                 type="button"
                 className="stdbtn badge-style-clear"
                 title={t("common.delete") ?? undefined}
                 aria-label={t("common.delete") ?? undefined}
-                onClick={() => void saveKept(kept.filter((x) => x.id !== k.id))}
+                onClick={() => {
+                  if (editingKept === k.id) {
+                    setEditingKept(null)
+                    setKeepName("")
+                  }
+                  void saveKept(kept.filter((x) => x.id !== k.id))
+                }}
               >
                 <i className="fa fa-xmark" aria-hidden="true" />
               </button>
