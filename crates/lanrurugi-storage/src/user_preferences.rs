@@ -47,4 +47,20 @@ impl UserPreferencesRepository {
             .await?;
         Ok(())
     }
+
+    /// Adds one to a counter field, atomically; returns the new value.
+    pub async fn increment(&self, owner: &str, field: &str) -> Result<i64> {
+        let mut conn = self.pool.get().await?;
+        Ok(conn.hincr(user_preferences_key(owner), field, 1).await?)
+    }
+
+    /// Removes fields.
+    pub async fn remove(&self, owner: &str, fields: &[String]) -> Result<()> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.pool.get().await?;
+        let _: () = conn.hdel(user_preferences_key(owner), fields).await?;
+        Ok(())
+    }
 }

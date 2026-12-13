@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { ConfirmSheet } from "@/components/common-ui/Display"
 import { PHONE_QUERY, useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
-import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
+import { Z_OVERLAY_ABOVE_TOASTS } from "@/theme"
 
 /** Generic confirm/warning dialog using `dialog.tsx`'s `.swal2-popup`/`.swal2-actions` styling, or
  * a bottom sheet at phone width. Owns no business copy — `message`/`confirmLabel`/`danger` are all
@@ -48,7 +48,7 @@ export function Confirm({
   return createPortal(
     <>
       <div
-        style={{ position: "fixed", inset: 0, zIndex: Z_OVERLAY_ABOVE_LEGACY_MODAL, background: "rgba(0,0,0,0.4)" }}
+        style={{ position: "fixed", inset: 0, zIndex: Z_OVERLAY_ABOVE_TOASTS, background: "rgba(0,0,0,0.4)" }}
         onClick={onCancel}
       />
       <div
@@ -60,7 +60,7 @@ export function Confirm({
           top: "50%",
           left: "50%",
           transform: "translate(-50%, -50%)",
-          zIndex: Z_OVERLAY_ABOVE_LEGACY_MODAL + 1,
+          zIndex: Z_OVERLAY_ABOVE_TOASTS + 1,
           display: "block",
           width: 360,
           padding: 20,

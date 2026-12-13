@@ -1,0 +1,82 @@
+# The batch drawer's missing-volume analysis (037) — LANrurugi-only. A job: start it, poll
+# `GET /api/jobs/{id}` (its `phase` names the step: pages, classify, review, search, fetch), read
+# the report from the job's `notes`.
+"/api/archives/missing-volumes":
+  post:
+    summary: Start a missing-volume analysis
+    description: |
+      Groups the given archives into series with the configured AI provider, works out the volumes
+      each series lacks (gaps, and after the newest owned one up to the series' last volume), and
+      lists other series of the same works none of the selection belongs to. Read-only: no archive
+      is changed. A running analysis is stopped first. Tankoubons stand for their members.
+
+      With `search`, the model may search the web and open pages through DeepSeek's Search/Fetch
+      APIs (billed per call); without it, only the pages named in `hint` are read, by this server,
+      and the model may follow their links. The report arrives in the job's `notes`.
+    tags: [missing_volumes]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                description: Archive or tankoubon ids; at most 300 archives once tankoubons are expanded.
+                items: { type: string }
+              hint:
+                type: string
+                description: Free text for the model (how far a series goes, page addresses); at most 4000 characters.
+              lang:
+                type: string
+                description: The language the model writes its reasons in (zh, en, ja…).
+              search:
+                type: boolean
+                description: Let the model search the web and open pages.
+    responses:
+      "200":
+        description: Started; `job` is the job to poll.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job: { type: string }
+      "400":
+        description: "`empty_selection`, `too_many_archives` or `hint_too_long`."
+      "503":
+        description: "`llm_not_configured`: no AI provider is set up."
+"/api/archives/missing-volumes/stop":
+  post:
+    summary: Stop the running missing-volume analysis
+    description: The running analysis ends at its next step and its job fails with the error `stopped`.
+    tags: [missing_volumes]
+    responses:
+      "200":
+        description: "`stopped` says whether an analysis was running."
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stopped: { type: boolean }
+"/api/archives/missing-volumes/sites":
+  get:
+    summary: Reference sites the analysis may open on its own
+    description: |
+      The encyclopedias, book catalogues and shops whose pages the model may open without the hint
+      or a read page linking them, as host plus path prefix (a host also covers its subdomains).
+    tags: [missing_volumes]
+    responses:
+      "200":
+        description: The sites.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sites:
+                  type: array
+                  items: { type: string }

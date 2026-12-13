@@ -21,7 +21,7 @@ import {
   useTankoubons,
   useUpdatePreferences,
 } from "@/api/hooks";
-import type { ArchiveMetadata, SearchResponse } from "@/api/types";
+import type { ArchiveMetadata, SavedSearchView, SearchResponse, UserPreferences } from "@/api/types";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
@@ -67,7 +67,7 @@ import {
   splitTagsByNamespace,
 } from "@/lib/tagFormat";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
-import { invertPage, selectRange } from "@/lib/utils/selectionRange";
+import { appendByRank, invertPage, placeByRank, selectRange } from "@/lib/utils/selectionRange";
 import { sortCategories } from "@/lib/utils/sortCategories";
 import {
   type ContextMenuState,
@@ -242,32 +242,18 @@ const { t } = useTranslation();
     // field's direction — relevance's forced `asc` turned "Date" into oldest-first.
     navigate({ search: buildSearch({ ...overrides, order: nextOrder }) });
   }
+  // The layout switches are account-scoped, like the sort above: `/preferences` is the truth and
+  // `localStorage` is only this browser's cache of it, read once for the first paint (a brand-new
+  // device paints the defaults for a frame, then adopts the account's answer). Guests have no
+  // account to store against, so for them `localStorage` stays the only home.
   const [viewMode, setViewModeState] = useState<"thumbnail" | "compact">(() =>
     localStorage.getItem(INDEX_VIEW_MODE_KEY) === "0" ? "compact" : "thumbnail",
   );
-  function setViewMode(v: "thumbnail" | "compact") {
-    setViewModeState(v);
-    localStorage.setItem(INDEX_VIEW_MODE_KEY, v === "compact" ? "0" : "1");
-  }
   const [cropThumbs, setCropThumbsState] = useState(
     () => localStorage.getItem(CROP_THUMBS_KEY) !== "false",
   );
-  function setCropThumbs(v: boolean) {
-    setCropThumbsState(v);
-    localStorage.setItem(CROP_THUMBS_KEY, String(v));
-  }
   const [hideCompleted, setHideCompletedState] = useState(storedHideCompleted);
-  function setHideCompleted(v: boolean) {
-    setHideCompletedState(v);
-    localStorage.setItem(HIDE_COMPLETED_KEY, String(v));
-    syncLibraryCookie();
-  }
   const [groupbyTanks, setGroupbyTanksState] = useState(storedGroupbyTanks);
-  function setGroupbyTanks(v: boolean) {
-    setGroupbyTanksState(v);
-    localStorage.setItem(GROUP_TANKS_KEY, String(v));
-    syncLibraryCookie();
-  }
   const [columns, setColumnsState] = useState(() => {
     const stored = localStorage.getItem(COLUMN_COUNT_KEY);
     const parsed = stored ? Number.parseInt(stored, 10) : NaN;
@@ -275,13 +261,86 @@ const { t } = useTranslation();
       ? parsed
       : DEFAULT_COLUMN_COUNT;
   });
+
+  /** Writes all five switches at once: the DOM-facing state, this browser's cache, and — for an
+   *  account — one `/preferences` request rather than one per switch. */
+  function applyLayout(
+    layout: { mode?: "thumbnail" | "compact"; columns?: number; crop?: boolean; hide_read?: boolean; group_tanks?: boolean },
+    persist: boolean,
+  ) {
+    const fields: Partial<UserPreferences> = {}
+    if (layout.mode !== undefined) {
+      setViewModeState(layout.mode)
+      localStorage.setItem(INDEX_VIEW_MODE_KEY, layout.mode === "compact" ? "0" : "1")
+      fields.library_view_mode = layout.mode
+    }
+    if (layout.columns !== undefined) {
+      setColumnsState(layout.columns)
+      localStorage.setItem(COLUMN_COUNT_KEY, String(layout.columns))
+      fields.library_columns = layout.columns
+    }
+    if (layout.crop !== undefined) {
+      setCropThumbsState(layout.crop)
+      localStorage.setItem(CROP_THUMBS_KEY, String(layout.crop))
+      fields.library_crop_thumbs = layout.crop
+    }
+    if (layout.hide_read !== undefined) {
+      setHideCompletedState(layout.hide_read)
+      localStorage.setItem(HIDE_COMPLETED_KEY, String(layout.hide_read))
+      fields.library_hide_completed = layout.hide_read
+    }
+    if (layout.group_tanks !== undefined) {
+      setGroupbyTanksState(layout.group_tanks)
+      localStorage.setItem(GROUP_TANKS_KEY, String(layout.group_tanks))
+      fields.library_group_tanks = layout.group_tanks
+    }
+    if (layout.hide_read !== undefined || layout.group_tanks !== undefined) syncLibraryCookie()
+    if (persist && loggedIn && Object.keys(fields).length > 0) updatePreferences.mutate(fields)
+  }
+
+  function setViewMode(v: "thumbnail" | "compact") {
+    applyLayout({ mode: v }, true)
+  }
+  function setCropThumbs(v: boolean) {
+    applyLayout({ crop: v }, true)
+  }
+  function setHideCompleted(v: boolean) {
+    applyLayout({ hide_read: v }, true)
+  }
+  function setGroupbyTanks(v: boolean) {
+    applyLayout({ group_tanks: v }, true)
+  }
   const setColumns = (value: number) => {
-    setColumnsState(value);
-    localStorage.setItem(COLUMN_COUNT_KEY, String(value));
-  };
+    applyLayout({ columns: value }, true)
+  }
+
+  // Adopt the account's layout the first time `/preferences` answers. Once only: a later refetch
+  // must not undo a switch the user has just flipped (that switch already persisted itself).
+  const adoptedLayout = useRef(false)
+  const accountLayout = preferences.data
+  useEffect(() => {
+    if (adoptedLayout.current || !loggedIn || !accountLayout) return
+    adoptedLayout.current = true
+    applyLayout(
+      {
+        mode: accountLayout.library_view_mode === "compact" ? "compact" : "thumbnail",
+        columns: accountLayout.library_columns,
+        crop: accountLayout.library_crop_thumbs,
+        hide_read: accountLayout.library_hide_completed,
+        group_tanks: accountLayout.library_group_tanks,
+      },
+      false,
+    )
+    // Deliberately keyed on the account answer alone: the effect runs once and then stops.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loggedIn, accountLayout])
   const page = pageFrom(urlParams);
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Set once the reader has arranged the selection by hand (a drawer drag or the drawer's sort
+  // buttons): a later pick is then appended rather than spliced in at its result position, which
+  // would break the arrangement it lands in the middle of.
+  const orderedByHand = useRef(false);
   // A new search or category is a different set of results: picks left over from the old one would
   // be acted on unseen, so they are dropped (selection mode stays on, as with Ctrl+-). Paging and
   // re-sorting keep them. Reset while rendering, React's pattern for state that follows a value.
@@ -289,11 +348,20 @@ const { t } = useTranslation();
   const [selectionResultsKey, setSelectionResultsKey] = useState(resultsKey);
   if (selectionResultsKey !== resultsKey) {
     setSelectionResultsKey(resultsKey);
-    if (multiSelect) setSelectedIds([]);
+    if (multiSelect) {
+      orderedByHand.current = false;
+      setSelectedIds([]);
+    }
   }
   // The archive last toggled, where a Shift-click range starts — only within the results it was
   // toggled in.
   const selectionAnchor = useRef<{ id: string; results: string } | null>(null);
+  // Where each archive seen on a page sits in the results, so a new pick joins the selection in
+  // result order rather than click order. Pages are learnt as they are picked from; a new search,
+  // category or sort starts over.
+  const resultRanks = useRef<{ key: string; ranks: Map<string, number> }>({ key: "", ranks: new Map() });
+  const arrange = (prev: string[], next: string[], ranks: Map<string, number>) =>
+    (orderedByHand.current ? appendByRank : placeByRank)(prev, next, ranks);
   // The "select everything the filter matches" walk can take several requests on a big library.
   const [selectingAllResults, setSelectingAllResults] = useState(false);
   const [sortingSelection, setSortingSelection] = useState(false);
@@ -484,10 +552,21 @@ const { t } = useTranslation();
    *  composing) and unlike a plain text edit, a recent search is a *complete* query the user
    *  already ran once — picking it should show those results immediately, which is also what
    *  clicking a history entry in an address bar does. */
-  function applyRecentFilter(filter: string) {
+  function applyRecentFilter(filter: string, category?: string, view?: SavedSearchView) {
     setFilterInputOverride(filter);
     setAutocompleteOpen(false);
-    navigateSearch({ appliedFilter: filter, page: 0 });
+    // A saved search that pins a category switches to it in the same navigation; without one the
+    // category the user is browsing is cleared instead — the badge stands for the saved query
+    // itself, not for whatever filter happened to be on screen. Pinned layout fields are applied
+    // before the navigation so the results and the view mode change together.
+    if (view) applyLayout(view, true);
+    navigateSearch({
+      appliedFilter: filter,
+      page: 0,
+      selectedCategory: category ?? "",
+      sortby: view?.sortby,
+      order: view?.sortdir,
+    });
   }
 
   /** Applies one autocomplete row. A title row is an archive the input already matches, so it
@@ -525,26 +604,38 @@ const { t } = useTranslation();
     });
   }
 
+  /** The result places known so far, with this page's added. */
+  function currentRanks(): Map<string, number> {
+    const key = `${resultsKey}\u0000${sortby}\u0000${order}`;
+    if (resultRanks.current.key !== key) resultRanks.current = { key, ranks: new Map() };
+    const { ranks } = resultRanks.current;
+    shown.forEach((a, i) => ranks.set(a.arcid, page * PAGE_SIZE + i));
+    return ranks;
+  }
+
   /** `range`: Shift was held — everything between the last toggled archive on this page and `id`
    *  follows `id`'s new state. */
   function toggleSelected(id: string, range = false) {
-    const order = shown.map((a) => a.arcid);
+    const pageOrder = shown.map((a) => a.arcid);
     const last = selectionAnchor.current;
     const anchor = range && last?.results === resultsKey ? last.id : null;
-    setSelectedIds((prev) => selectRange(prev, order, anchor, id));
+    const ranks = currentRanks();
+    setSelectedIds((prev) => arrange(prev, selectRange(prev, pageOrder, anchor, id), ranks));
     selectionAnchor.current = { id, results: resultsKey };
   }
 
   function invertSelectionOnPage() {
-    setSelectedIds((prev) => invertPage(prev, shown.map((a) => a.arcid)));
+    const ranks = currentRanks();
+    setSelectedIds((prev) => arrange(prev, invertPage(prev, shown.map((a) => a.arcid)), ranks));
   }
 
   function selectAllOnPage() {
+    const ranks = currentRanks();
     setSelectedIds((prev) => {
       const additions = shown
         .map((a) => a.arcid)
         .filter((id) => !prev.includes(id));
-      return [...prev, ...additions];
+      return arrange(prev, [...prev, ...additions], ranks);
     });
   }
 
@@ -555,15 +646,46 @@ const { t } = useTranslation();
     setSelectingAllResults(true);
     try {
       const ids = await fetchFilteredIds();
-      if (ids.length > 0) setSelectedIds(ids);
+      if (ids.length > 0) {
+        orderedByHand.current = false;
+        setSelectedIds(ids);
+      }
     } finally {
       setSelectingAllResults(false);
     }
   }
 
+  /** A rectangle drag's result (`MarqueeArea`): add what it covered to the selection, or take it
+   *  away for Ctrl/⌘. Added archives go in result order unless the user has dragged them by hand. */
+  function selectArchives(ids: string[], mode: "add" | "remove" = "add") {
+    const ranks = currentRanks();
+    selectionAnchor.current = ids.length > 0 ? { id: ids[ids.length - 1], results: resultsKey } : null;
+    const append = orderedByHand.current;
+    if (mode === "remove") {
+      const drop = new Set(ids);
+      setSelectedIds((prev) => {
+        const kept = prev.filter((id) => !drop.has(id));
+        return append ? kept : placeByRank([], kept, ranks);
+      });
+      return;
+    }
+    setSelectedIds((prev) => {
+      const fresh = ids.filter((id) => !prev.includes(id));
+      if (fresh.length === 0) return prev;
+      return (append ? appendByRank : placeByRank)(prev, [...prev, ...fresh], ranks);
+    });
+  }
+
   function clearSelection() {
+    orderedByHand.current = false;
     setSelectedIds([]);
     selectionAnchor.current = null;
+  }
+
+  /** The drawer's own drag: keeps the order it produces, and from then on appends new picks. */
+  function reorderSelectedIds(ids: string[]) {
+    orderedByHand.current = true;
+    setSelectedIds(ids);
   }
 
   async function handleToggleMultiSelect() {
@@ -618,6 +740,7 @@ const { t } = useTranslation();
    *  return (the selection survives searches) keep their relative order at the end. */
   async function sortSelection(mode: "title" | "date_added" | "reverse") {
     if (sortingSelection) return;
+    orderedByHand.current = true;
     if (mode === "reverse") {
       setSelectedIds((prev) => [...prev].reverse());
       return;
@@ -855,6 +978,7 @@ const { t } = useTranslation();
     navigateSearch,
     buildSearch,
     viewMode,
+    applyLayout,
     setViewMode,
     cropThumbs,
     setCropThumbs,
@@ -874,6 +998,8 @@ const { t } = useTranslation();
     rangeEnd,
     selectedIds,
     setSelectedIds,
+    reorderSelectedIds,
+    selectArchives,
     toggleSelected,
     invertSelectionOnPage,
     selectAllOnPage,

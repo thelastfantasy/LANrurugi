@@ -29,6 +29,7 @@ export function Select<Value extends string>({
   align,
   popupZIndex,
   popupMatchesTrigger = false,
+  wrapItems = false,
   ...rootProps
 }: {
   value: Value
@@ -65,6 +66,11 @@ export function Select<Value extends string>({
   popupZIndex?: number
   /** The popup is at least as wide as the trigger, as a full-width form field's should be. */
   popupMatchesTrigger?: boolean
+  /** Let a long label wrap onto several lines instead of truncating with an ellipsis, and give the
+   *  popup a fixed width so it actually has room to wrap. For lists whose entries are real content
+   *  (chapter titles) rather than short setting names. Only the popup changes: the closed trigger
+   *  keeps its own height and shows what it always showed. */
+  wrapItems?: boolean
 } & Omit<ComponentProps<typeof BaseSelect.Root>, "value" | "onValueChange" | "items" | "children">) {
   const palette = useMenuPalette()
   const sizeStyle = size ? SELECT_SIZES[size] : undefined
@@ -87,7 +93,11 @@ export function Select<Value extends string>({
         ref={triggerRef}
         className={variant}
         aria-label={ariaLabel}
-        style={{ display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: 4, ...sizeStyle, ...style }}
+        // The trigger borrows a badge class (`.favtag-btn` / `.stdbtn`), whose own `margin: 4px …`
+        // is spacing for a standalone badge; inside a flex/grid row it shifts this control off its
+        // neighbours' baseline (a Select beside a plain `.stdbtn` sat 2px low, twice). The row's
+        // own gap owns spacing, so a control starts with none.
+        style={{ display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: 4, margin: 0, flexShrink: 0, ...sizeStyle, ...style }}
       >
         {/* Render the selected item's own label, not just its value text: a caller that puts a glyph
             in `label` (the diagnostics state filter) otherwise loses it as soon as the popup closes. */}
@@ -123,6 +133,9 @@ export function Select<Value extends string>({
               // A caller's item label can be arbitrarily long; without a cap the popup grows past
               // the viewport, and on mobile that makes the page itself scroll sideways.
               maxWidth: "min(28rem, calc(100vw - 2rem))",
+              // Wrapped items need a width to wrap against; otherwise the popup shrinks to the
+              // longest unwrapped run and the extra lines never happen.
+              ...(wrapItems ? { width: "min(28rem, calc(100vw - 2rem))" } : {}),
               // Base UI sets `--anchor-width` to the trigger's width on the positioner.
               ...(popupMatchesTrigger ? { minWidth: "var(--anchor-width)" } : {}),
               overflowY: "auto",
@@ -135,6 +148,7 @@ export function Select<Value extends string>({
                   key={item.value}
                   value={item.value}
                   showIndicator={showItemIndicator}
+                  wrap={wrapItems}
                   className={item.itemClassName}
                   style={item.itemStyle}
                 >
@@ -163,12 +177,14 @@ export function Select<Value extends string>({
 function SelectItem({
   value,
   showIndicator,
+  wrap,
   className,
   style,
   children,
 }: {
   value: string
   showIndicator: boolean
+  wrap?: boolean
   className?: string
   style?: React.CSSProperties
   children: ReactNode
@@ -178,16 +194,21 @@ function SelectItem({
     <BaseSelect.Item
       value={value}
       style={{ ...restStyle, ...(backgroundColor ? { "--select-item-bg": backgroundColor } : {}) } as React.CSSProperties}
-      className={`select-item-highlighted relative box-border w-full cursor-pointer items-center gap-2 truncate select-none whitespace-nowrap bg-[var(--select-item-bg,transparent)] py-[.3em] pe-4 outline-none ${
-        showIndicator ? "grid grid-cols-[1em_1fr] ps-2" : "flex ps-4"
-      } ${className ?? ""}`}
+      className={`select-item-highlighted relative box-border w-full cursor-pointer gap-2 select-none bg-[var(--select-item-bg,transparent)] py-[.3em] pe-4 outline-none ${
+        wrap ? "items-start whitespace-normal break-words" : "items-center truncate whitespace-nowrap"
+      } ${showIndicator ? "grid grid-cols-[1em_1fr] ps-2" : "flex ps-4"} ${className ?? ""}`}
     >
       {showIndicator && (
         <BaseSelect.ItemIndicator className="col-start-1 flex text-xs">
           <FaCheck aria-hidden="true" />
         </BaseSelect.ItemIndicator>
       )}
-      <BaseSelect.ItemText className={showIndicator ? "col-start-2" : undefined}>{children}</BaseSelect.ItemText>
+      <BaseSelect.ItemText
+        className={showIndicator ? "col-start-2" : undefined}
+        style={wrap ? { whiteSpace: "normal" } : undefined}
+      >
+        {children}
+      </BaseSelect.ItemText>
     </BaseSelect.Item>
   )
 }

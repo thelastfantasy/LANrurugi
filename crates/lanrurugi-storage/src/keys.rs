@@ -385,6 +385,10 @@ pub fn read_stat_day_key(archive_id: &str, date: &str) -> String {
     format!("LANRURUGI_READSTAT:{archive_id}:{date}")
 }
 
+/// Archive DB: the order the category bar shows categories in, as category ids (a list). Ones not
+/// in it follow, pinned first and then by name.
+pub const CATEGORY_ORDER_KEY: &str = "LANRURUGI_CATEGORY_ORDER";
+
 /// Config DB: one account's recent searches, newest first (a list).
 pub fn search_history_key(owner: &str) -> String {
     format!("LANRURUGI_SEARCH_HISTORY_{owner}")

@@ -1141,6 +1141,26 @@ impl CategoryRepository {
         Self { pool }
     }
 
+    /// The category bar's order, as ids; empty until someone arranges it.
+    pub async fn order(&self) -> Result<Vec<CategoryId>> {
+        let mut conn = self.pool.get().await?;
+        let ids: Vec<String> = conn.lrange(crate::keys::CATEGORY_ORDER_KEY, 0, -1).await?;
+        Ok(ids.into_iter().map(CategoryId).collect())
+    }
+
+    /// Replaces the category bar's order.
+    pub async fn set_order(&self, ids: &[CategoryId]) -> Result<()> {
+        let key = crate::keys::CATEGORY_ORDER_KEY;
+        let mut conn = self.pool.get().await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.atomic().del(key);
+        if !ids.is_empty() {
+            pipe.rpush(key, ids.iter().map(|id| id.0.as_str()).collect::<Vec<_>>());
+        }
+        let () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
     pub async fn get(&self, catid: &CategoryId) -> Result<Option<Category>> {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.exists(catid.as_str()).await?;

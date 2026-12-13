@@ -22,6 +22,7 @@ import { CategoryBar } from "./CategoryBar";
 import { CompactTable } from "./CompactTable";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { LibraryShortcutsOverlay } from "./LibraryShortcutsOverlay";
+import { MarqueeArea } from "./MarqueeArea";
 import { PagePeek } from "./PagePeek";
 import { RecentlyAddedCarousel } from "./RecentlyAddedCarousel";
 import { ResultInfoAndPager } from "./ResultInfoAndPager";
@@ -210,9 +211,20 @@ function LibraryContent() {
             sortedCategories={lib.sortedCategories}
             hasTankoubons={(lib.tankoubons.data?.total ?? 0) > 0}
             onToggleCategory={lib.toggleCategory}
+            canArrange={lib.loggedIn}
           />
           <SearchBar
             filterInput={lib.filterInput}
+            selectedCategory={lib.selectedCategory}
+            currentView={{
+              sortby: lib.sortby,
+              sortdir: lib.order,
+              mode: lib.viewMode,
+              columns: lib.columns,
+              crop: lib.cropThumbs,
+              hide_read: lib.hideCompleted,
+              group_tanks: lib.groupbyTanks,
+            }}
             autocompleteOpen={lib.autocompleteOpen}
             suggestions={lib.suggestions}
             recentSearches={lib.recentSearches}
@@ -351,45 +363,62 @@ function LibraryContent() {
       ) : (
         // One check per page of results for a newer revision on each archive's source site.
         <ArchiveUpdatesProvider ids={updateCheckIds} enabled={isAuthenticated}>
-          {lib.viewMode === "compact" ? (
-            <CompactTable
-              shown={drawn}
-              columns={lib.columns}
-              selectedIds={lib.selectedIds}
-              multiSelect={lib.multiSelect}
-              sortby={lib.sortby}
-              order={lib.order}
-              onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
-              onSearchTag={lib.applyTagSearch}
-              onToggleSelected={lib.toggleSelected}
-              onOpen={lib.handleOpenArchive}
-              onContextMenu={lib.handleContextMenu}
-            />
-          ) : (
-            <div
-              id="thumbs_container"
-              className="library-thumb-grid"
-              style={{
-                textAlign: "center",
-                opacity: lib.search.isPlaceholderData ? 0.55 : 1,
-                transition: "opacity 120ms",
-              }}
-            >
-              {drawn.map((a) => (
-                <ArchiveCard
-                  key={a.arcid}
-                  archive={a}
+          {/* The rectangle drag previews the cards it covers as selected, then commits them. */}
+          <MarqueeArea enabled={lib.multiSelect} onCommit={lib.selectArchives}>
+            {(marquee, marqueeMode) => {
+              // Paint the drag as if it had already landed: covered cards read as about to join
+              // (or, holding Ctrl/⌘, about to leave) the selection.
+              const selectedIds =
+                marquee.size === 0
+                  ? lib.selectedIds
+                  : marqueeMode === "remove"
+                    ? lib.selectedIds.filter((id) => !marquee.has(id))
+                    : [...lib.selectedIds, ...marquee];
+              const isSelected = (id: string) =>
+                marquee.size > 0 && marqueeMode === "remove"
+                  ? lib.selectedIds.includes(id) && !marquee.has(id)
+                  : lib.selectedIds.includes(id) || marquee.has(id);
+              return lib.viewMode === "compact" ? (
+                <CompactTable
+                  shown={drawn}
+                  columns={lib.columns}
+                  selectedIds={selectedIds}
                   multiSelect={lib.multiSelect}
-                  selected={lib.selectedIds.includes(a.arcid)}
-                  cropThumbs={lib.cropThumbs}
-                  onToggleSelect={lib.toggleSelected}
-                  onContextMenu={lib.handleContextMenu}
-                  onOpen={lib.handleOpenArchive}
+                  sortby={lib.sortby}
+                  order={lib.order}
+                  onSort={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
                   onSearchTag={lib.applyTagSearch}
+                  onToggleSelected={lib.toggleSelected}
+                  onOpen={lib.handleOpenArchive}
+                  onContextMenu={lib.handleContextMenu}
                 />
-              ))}
-            </div>
-          )}
+              ) : (
+                <div
+                  id="thumbs_container"
+                  className="library-thumb-grid"
+                  style={{
+                    textAlign: "center",
+                    opacity: lib.search.isPlaceholderData ? 0.55 : 1,
+                    transition: "opacity 120ms",
+                  }}
+                >
+                  {drawn.map((a) => (
+                    <ArchiveCard
+                      key={a.arcid}
+                      archive={a}
+                      multiSelect={lib.multiSelect}
+                      selected={isSelected(a.arcid)}
+                      cropThumbs={lib.cropThumbs}
+                      onToggleSelect={lib.toggleSelected}
+                      onContextMenu={lib.handleContextMenu}
+                      onOpen={lib.handleOpenArchive}
+                      onSearchTag={lib.applyTagSearch}
+                    />
+                  ))}
+                </div>
+              )
+            }}
+          </MarqueeArea>
         </ArchiveUpdatesProvider>
       )}
 
@@ -479,7 +508,7 @@ function LibraryContent() {
               setSelectionDrawerOpen(false);
               void lib.handleToggleMultiSelect();
             }}
-            onReorder={lib.setSelectedIds}
+            onReorder={lib.reorderSelectedIds}
             onRemove={lib.toggleSelected}
             onSelectPage={() => lib.selectAllOnPage()}
             onSelectResults={lib.selectAllResults}

@@ -9,7 +9,11 @@ import type { CategoryMetadata } from "@/api/types"
  * 2026-09-01: Chinese-named categories sorted before Latin-named ones on PC, after them on
  * mobile). Pinning the locale to `"en"` makes the order deterministic across every device. */
 export function sortCategories(categories: CategoryMetadata[]): CategoryMetadata[] {
+  // The arranged order first (`PUT /categories/order`); categories it does not list yet follow in
+  // the default order.
+  const place = (c: CategoryMetadata) => c.order ?? Number.POSITIVE_INFINITY
   return [...categories].sort((a, b) => {
+    if (place(a) !== place(b)) return place(a) - place(b)
     if (a.pinned !== b.pinned) return b.pinned - a.pinned
     return a.name.localeCompare(b.name, "en")
   })

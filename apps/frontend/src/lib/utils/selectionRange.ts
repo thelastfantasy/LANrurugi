@@ -27,3 +27,31 @@ export function invertPage(selected: readonly string[], page: readonly string[])
   const have = new Set(selected)
   return [...selected.filter((id) => !onPage.has(id)), ...page.filter((id) => !have.has(id))]
 }
+
+/**
+ * `next` with the ids it adds to `prev` placed by their place in the search results (`rank`, lower
+ * first) rather than appended in the order they were ticked; what `prev` already held keeps its
+ * order, so a hand-arranged selection stays arranged. An id with no known place goes last.
+ */
+export function placeByRank(prev: readonly string[], next: readonly string[], rank: ReadonlyMap<string, number>): string[] {
+  const had = new Set(prev)
+  const placed = next.filter((id) => had.has(id))
+  const added = next.filter((id) => !had.has(id))
+  const at = (id: string) => rank.get(id) ?? Number.POSITIVE_INFINITY
+  for (const id of [...added].sort((a, b) => at(a) - at(b))) {
+    const before = placed.findIndex((other) => at(other) > at(id))
+    if (before === -1 || at(id) === Number.POSITIVE_INFINITY) placed.push(id)
+    else placed.splice(before, 0, id)
+  }
+  return placed
+}
+
+/** `next`'s additions appended after what `prev` already held, in their search order. Used once the
+ *  list has been arranged by hand: a later pick must not be spliced into the middle of it. */
+export function appendByRank(prev: readonly string[], next: readonly string[], rank: ReadonlyMap<string, number>): string[] {
+  const kept = new Set(next)
+  const had = new Set(prev)
+  const at = (id: string) => rank.get(id) ?? Number.POSITIVE_INFINITY
+  const added = next.filter((id) => !had.has(id)).sort((a, b) => at(a) - at(b))
+  return [...prev.filter((id) => kept.has(id)), ...added]
+}

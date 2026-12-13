@@ -8,6 +8,7 @@ import {
   PAGE_SIZE,
   SOURCE_ONLY,
   TANKOUBON_ONLY,
+  UNCATEGORIZED_ONLY,
   UNTAGGED_ONLY,
 } from "./constants"
 import { cleanSearchQuery } from "./searchQuery"
@@ -31,6 +32,7 @@ export interface SearchOptions {
   start?: number
   newonly?: boolean
   untaggedonly?: boolean
+  uncategorized?: boolean
   tankonly?: boolean
   hidecompleted?: boolean
   groupbyTanks?: boolean
@@ -47,6 +49,7 @@ export function searchParams(options: SearchOptions): URLSearchParams {
   if (options.start !== undefined) params.set("start", String(options.start))
   if (options.newonly) params.set("newonly", "true")
   if (options.untaggedonly) params.set("untaggedonly", "true")
+  if (options.uncategorized) params.set("uncategorized", "true")
   if (options.tankonly) params.set("tankonly", "true")
   if (options.hidecompleted) params.set("hidecompleted", "true")
   if (options.groupbyTanks === false) params.set("groupby_tanks", "false")
@@ -91,6 +94,7 @@ export function isBuiltinSelector(selectedCategory: string): boolean {
     selectedCategory === NEW_ONLY ||
     selectedCategory === UNTAGGED_ONLY ||
     selectedCategory === TANKOUBON_ONLY ||
+    selectedCategory === UNCATEGORIZED_ONLY ||
     selectedCategory === SOURCE_ONLY ||
     selectedCategory === NO_SOURCE_ONLY
   )
@@ -121,6 +125,7 @@ export function librarySearchContext(input: {
       !isBuiltinSelector(selectedCategory) && selectedCategory ? selectedCategory : undefined,
     newonly: selectedCategory === NEW_ONLY,
     untaggedonly: selectedCategory === UNTAGGED_ONLY,
+    uncategorized: selectedCategory === UNCATEGORIZED_ONLY,
     tankonly: selectedCategory === TANKOUBON_ONLY,
     hidecompleted: input.hideCompleted,
     groupbyTanks: input.groupbyTanks,
