@@ -1,0 +1,365 @@
+import { useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { usePreferences, useUpdatePreferences } from "@/api/hooks"
+import { type BadgeStyle, SAVED_SEARCH_COLOURS, type SavedSearch } from "@/api/types"
+import { Modal } from "@/components/common-ui/Display"
+import { Button, Input, Slider } from "@/components/common-ui/Form"
+import { Select } from "@/components/common-ui/Form/Select"
+import { toast } from "@/toast"
+
+const isHex = (colour: string | undefined): colour is string => !!colour && /^#[0-9a-f]{6}$/i.test(colour)
+
+/** Black or white, whichever reads better on `hex` (WCAG relative luminance). */
+export function inkFor(hex: string): string {
+  const channel = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+  return luminance > 0.4 ? "#111111" : "#ffffff"
+}
+
+/** The preset part of a saved search (an older entry kept a picked `#rrggbb` there instead) and
+ *  its own style, with such a colour folded into the style's background. */
+export function lookOf(search: Pick<SavedSearch, "colour" | "style">): { preset: string; style: BadgeStyle } {
+  if (isHex(search.colour)) return { preset: "", style: { background: search.colour, ...search.style } }
+  return { preset: search.colour, style: search.style ?? {} }
+}
+
+export const hasStyle = (style: BadgeStyle) => Object.values(style).some((v) => v !== undefined && v !== "")
+
+/**
+ * How a badge looks, off or on. The preset is a class with a value per theme (on: background and
+ * text swapped, in each theme file); the user's own colours go inline over it. When on with no
+ * colour of its own for that state, the off colours are swapped the same way the presets do.
+ */
+export function badgeLook(
+  search: Pick<SavedSearch, "colour" | "style">,
+  on: boolean,
+): { className: string; style: React.CSSProperties } {
+  const { preset, style } = lookOf(search)
+  const styled = hasStyle(style)
+  // A plain badge that is on reads as a selected category; any colour of its own needs our class,
+  // since the themes' `.toggled` paints over everything (`!important`).
+  const state = on ? (preset || styled ? " saved-search-on" : " toggled") : ""
+  const className = `${preset ? ` saved-search-c-${preset}` : ""}${state}`
+  const css: React.CSSProperties = {}
+  if (style.radius !== undefined) css.borderRadius = style.radius
+  const offText = style.text ?? (isHex(style.background) ? inkFor(style.background) : undefined)
+  if (!on) {
+    if (style.background) css.background = style.background
+    if (offText) css.color = offText
+    const border = style.border ?? style.background
+    if (border) css.borderColor = border
+    return { className, style: css }
+  }
+  const ownActive = style.active_background || style.active_text || style.active_border
+  const background = ownActive ? style.active_background : offText
+  const text = ownActive
+    ? (style.active_text ?? (isHex(style.active_background) ? inkFor(style.active_background) : undefined))
+    : style.background
+  if (background) css.background = background
+  if (text) css.color = text
+  const border = style.active_border ?? background
+  if (border) css.borderColor = border
+  return { className, style: css }
+}
+
+function hexOf(rgb: string): string | undefined {
+  const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(rgb)
+  if (!m) return undefined
+  return `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`
+}
+
+/** A preset's colours in the theme on now, read off a hidden badge in each state, so "copy from a
+ *  preset" starts from exactly what the badge shows. */
+function readPreset(preset: string): BadgeStyle {
+  const probe = (on: boolean) => {
+    const el = document.createElement("button")
+    el.className = `favtag-btn${preset ? ` saved-search-c-${preset}` : ""}${on ? (preset ? " saved-search-on" : " toggled") : ""}`
+    el.style.position = "fixed"
+    el.style.visibility = "hidden"
+    el.textContent = "x"
+    document.body.appendChild(el)
+    const cs = getComputedStyle(el)
+    const read = {
+      background: hexOf(cs.backgroundColor),
+      text: hexOf(cs.color),
+      border: hexOf(cs.borderTopColor),
+      radius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
+    }
+    el.remove()
+    return read
+  }
+  const off = probe(false)
+  const on = probe(true)
+  return {
+    background: off.background,
+    text: off.text,
+    border: off.border,
+    active_background: on.background,
+    active_text: on.text,
+    active_border: on.border,
+    radius: Math.min(24, off.radius),
+  }
+}
+
+// A plain counter-and-clock id: `crypto.randomUUID` exists only on secure origins.
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+
+/** The colour dropdown of a saved search: a preset sets the colour and drops the search's own
+ *  style; one of the user's kept styles is copied onto it; "custom" stands for a style of its own. */
+export function ColourPicker({
+  search,
+  onChange,
+}: {
+  search: Pick<SavedSearch, "colour" | "style">
+  onChange: (change: Pick<SavedSearch, "colour" | "style">) => void
+}) {
+  const { t } = useTranslation()
+  const kept = usePreferences().data?.badge_styles ?? []
+  const { preset, style } = lookOf(search)
+  const value = hasStyle(style) ? "custom" : preset
+  return (
+    <Select<string>
+      value={value}
+      onValueChange={(next) => {
+        if (next === "custom") return
+        const mine = kept.find((k) => `my:${k.id}` === next)
+        if (mine) onChange({ colour: "", style: { ...mine.style } })
+        else onChange({ colour: next, style: undefined })
+      }}
+      ariaLabel={t("savedSearch.colour") ?? undefined}
+      items={[
+        ...SAVED_SEARCH_COLOURS.map((colour) => ({
+          value: colour as string,
+          label: <Swatch search={{ colour }}>{t(`savedSearch.colours.${colour || "default"}`)}</Swatch>,
+        })),
+        ...kept.map((k) => ({
+          value: `my:${k.id}`,
+          label: <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>,
+        })),
+        ...(value === "custom"
+          ? [{ value: "custom", label: <Swatch search={search}>{t("savedSearch.colours.custom")}</Swatch> }]
+          : []),
+      ]}
+    />
+  )
+}
+
+function Swatch({ search, on = false, children }: { search: Pick<SavedSearch, "colour" | "style">; on?: boolean; children: React.ReactNode }) {
+  const look = badgeLook(search, on)
+  return (
+    <span className={`favtag-btn saved-search-swatch${look.className}`} style={look.style}>
+      {children}
+    </span>
+  )
+}
+
+type ColourKey = "background" | "text" | "border" | "active_background" | "active_text" | "active_border"
+
+/** Edits one saved search's own colours, off and on, and its corner radius, starting from what it
+ *  shows now; can start over from a preset or a kept style, and keep the result as a style. */
+export function StyleEditor({
+  search,
+  name,
+  onDone,
+  onClose,
+}: {
+  search: Pick<SavedSearch, "colour" | "style">
+  name: string
+  onDone: (change: Pick<SavedSearch, "colour" | "style">) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const prefs = usePreferences().data
+  const update = useUpdatePreferences()
+  const kept = useMemo(() => prefs?.badge_styles ?? [], [prefs?.badge_styles])
+  const initial = lookOf(search)
+  const [preset, setPreset] = useState(initial.preset)
+  const [style, setStyle] = useState<BadgeStyle>(initial.style)
+  const [keepName, setKeepName] = useState("")
+  const current = { colour: preset, style }
+
+  const set = (key: ColourKey | "radius", value: string | number | undefined) =>
+    setStyle((s) => ({ ...s, [key]: value }))
+
+  function copyFrom(source: string) {
+    const mine = kept.find((k) => `my:${k.id}` === source)
+    if (mine) {
+      setPreset("")
+      setStyle({ ...mine.style })
+    } else if (source.startsWith("preset:")) {
+      // Read with the preset applied, then keep only the colours, so the copy no longer depends on it.
+      setPreset("")
+      setStyle(readPreset(source.slice("preset:".length)))
+    }
+  }
+
+  async function saveKept(styles: typeof kept) {
+    try {
+      await update.mutateAsync({ badge_styles: styles })
+      return true
+    } catch (err) {
+      toast({ heading: t("savedSearch.saveFailed"), text: err instanceof Error ? err.message : String(err), icon: "error" })
+      return false
+    }
+  }
+
+  async function keep() {
+    const name = keepName.trim()
+    if (!name) return
+    // Kept as the colours it shows, so it looks the same wherever it is copied to.
+    const snapshot = preset ? { ...readPreset(preset), ...style } : style
+    if (await saveKept([...kept, { id: newId(), name, style: snapshot }])) setKeepName("")
+  }
+
+  const rows: [string, ColourKey, ColourKey][] = [
+    [t("savedSearch.styleBackground"), "background", "active_background"],
+    [t("savedSearch.styleText"), "text", "active_text"],
+    [t("savedSearch.styleBorder"), "border", "active_border"],
+  ]
+
+  return (
+    <Modal onClose={onClose} width={480} textAlign="left">
+      <h2 className="ih" style={{ marginTop: 0 }}>
+        {t("savedSearch.styleTitle")}
+      </h2>
+      <div className="badge-style-preview">
+        <div>
+          <span className="saved-search-note">{t("savedSearch.styleOff")}</span>
+          <Swatch search={current}>{name || "…"}</Swatch>
+        </div>
+        <div>
+          <span className="saved-search-note">{t("savedSearch.styleOn")}</span>
+          <Swatch search={current} on>
+            {name || "…"}
+          </Swatch>
+        </div>
+      </div>
+
+      <div className="saved-search-field">
+        <span>{t("savedSearch.copyFrom")}</span>
+        <Select<string>
+          value=""
+          placeholder={t("savedSearch.copyFromPlaceholder")}
+          onValueChange={(next) => next && copyFrom(next)}
+          items={[
+            ...SAVED_SEARCH_COLOURS.map((colour) => ({
+              value: `preset:${colour}`,
+              label: <Swatch search={{ colour }}>{t(`savedSearch.colours.${colour || "default"}`)}</Swatch>,
+            })),
+            ...kept.map((k) => ({
+              value: `my:${k.id}`,
+              label: <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>,
+            })),
+          ]}
+        />
+      </div>
+
+      <table className="badge-style-table">
+        <thead>
+          <tr>
+            <th />
+            <th>{t("savedSearch.styleOff")}</th>
+            <th>{t("savedSearch.styleOn")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, off, on]) => (
+            <tr key={off}>
+              <td>{label}</td>
+              <td>
+                <ColourField value={style[off]} onChange={(v) => set(off, v)} />
+              </td>
+              <td>
+                <ColourField value={style[on]} onChange={(v) => set(on, v)} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="saved-search-note">{t("savedSearch.styleUnsetHint")}</p>
+
+      <div className="saved-search-field">
+        <span>{t("savedSearch.styleRadius")}</span>
+        <Slider
+          value={style.radius ?? 3}
+          min={0}
+          max={24}
+          onValueChange={(v) => set("radius", v)}
+          aria-label={t("savedSearch.styleRadius") ?? undefined}
+          className="badge-style-radius"
+        />
+        <span className="badge-style-radius-value">{style.radius === undefined ? t("savedSearch.styleUnset") : `${style.radius}px`}</span>
+        {style.radius !== undefined && (
+          <button type="button" className="stdbtn badge-style-clear" title={t("savedSearch.styleClear") ?? undefined} onClick={() => set("radius", undefined)}>
+            <i className="fa fa-xmark" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      <div className="saved-search-field">
+        <span>{t("savedSearch.keepAs")}</span>
+        <Input value={keepName} maxLength={30} placeholder={t("savedSearch.keepAsPlaceholder") ?? undefined} onChange={(e) => setKeepName(e.target.value)} />
+        <Button onClick={() => void keep()} disabled={!keepName.trim() || update.isPending}>
+          {t("savedSearch.keep")}
+        </Button>
+      </div>
+      {kept.length > 0 && (
+        <div className="badge-style-kept">
+          <span className="saved-search-note">{t("savedSearch.keptStyles")}</span>
+          {kept.map((k) => (
+            <span key={k.id} className="badge-style-kept-item">
+              <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>
+              <button
+                type="button"
+                className="stdbtn badge-style-clear"
+                title={t("common.delete") ?? undefined}
+                aria-label={t("common.delete") ?? undefined}
+                onClick={() => void saveKept(kept.filter((x) => x.id !== k.id))}
+              >
+                <i className="fa fa-xmark" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="saved-search-actions">
+        <Button onClick={onClose}>{t("common.cancel")}</Button>
+        <Button
+          onClick={() => {
+            onDone({ colour: preset, style: hasStyle(style) ? style : undefined })
+            onClose()
+          }}
+        >
+          {t("common.ok")}
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
+/** One colour: a picker, and a clear button once set (unset falls back to the preset). */
+function ColourField({ value, onChange }: { value: string | undefined; onChange: (value: string | undefined) => void }) {
+  const { t } = useTranslation()
+  return (
+    <span className="badge-style-colour">
+      <input
+        type="color"
+        className={`saved-search-colour-input${value ? "" : " badge-style-unset"}`}
+        value={value ?? "#888888"}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {value ? (
+        <button type="button" className="stdbtn badge-style-clear" title={t("savedSearch.styleClear") ?? undefined} onClick={() => onChange(undefined)}>
+          <i className="fa fa-xmark" aria-hidden="true" />
+        </button>
+      ) : (
+        <span className="saved-search-note">{t("savedSearch.styleUnset")}</span>
+      )}
+    </span>
+  )
+}

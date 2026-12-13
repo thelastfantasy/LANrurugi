@@ -2253,5 +2253,21 @@
   "savedSearch.uses": "用過 {{count}} 次",
   "savedSearch.pin": "置頂",
   "savedSearch.unpin": "取消置頂",
-  "savedSearch.colours.custom": "自訂…"
+  "savedSearch.colours.custom": "自訂",
+  "savedSearch.styleTitle": "樣式",
+  "savedSearch.styleOff": "未選中",
+  "savedSearch.styleOn": "選中",
+  "savedSearch.styleBackground": "背景",
+  "savedSearch.styleText": "文字",
+  "savedSearch.styleBorder": "邊框",
+  "savedSearch.styleUnsetHint": "沒設定的跟隨預設顏色；選中狀態沒設定時，把未選中的背景和文字對調。",
+  "savedSearch.styleRadius": "圓角",
+  "savedSearch.styleUnset": "跟隨預設",
+  "savedSearch.styleClear": "清除，跟隨預設",
+  "savedSearch.copyFrom": "從預設複製",
+  "savedSearch.copyFromPlaceholder": "選一個預設或我的樣式…",
+  "savedSearch.keepAs": "存為我的樣式",
+  "savedSearch.keepAsPlaceholder": "取個名字",
+  "savedSearch.keep": "存",
+  "savedSearch.keptStyles": "我的樣式："
 }

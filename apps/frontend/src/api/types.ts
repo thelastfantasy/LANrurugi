@@ -265,6 +265,14 @@ export interface UserPreferences {
   saved_search_order?: "manual" | "frequency"
   /** How many times each saved search's badge was clicked, by id. */
   saved_search_uses?: Record<string, number>
+  /** Badge looks the user kept, to copy onto any saved search. */
+  badge_styles?: NamedBadgeStyle[]
+}
+
+export interface NamedBadgeStyle {
+  id: string
+  name: string
+  style: BadgeStyle
 }
 
 /** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
@@ -277,10 +285,23 @@ export interface SavedSearch {
   name: string
   /** The filter it applies. */
   search: string
-  /** A preset (one class per theme), or a `#rrggbb` the user picked. */
+  /** A preset (one class per theme); an older entry may hold a picked `#rrggbb` instead. */
   colour: SavedSearchColour | string
   /** Shown before the others, whatever the order. */
   pinned?: boolean
+  /** The user's own colours over the preset; anything unset comes from it. */
+  style?: BadgeStyle
+}
+
+/** A saved-search badge's own look: `#rrggbb` colours for off and on, and a corner radius in px. */
+export interface BadgeStyle {
+  background?: string
+  text?: string
+  border?: string
+  active_background?: string
+  active_text?: string
+  active_border?: string
+  radius?: number
 }
 
 export interface SearchSite {

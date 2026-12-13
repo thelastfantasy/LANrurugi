@@ -1812,13 +1812,19 @@ div.gt.tag-manual:hover {
   border-radius: 4px;
 }
 
-/* Saved-search badge colours (#475), one rule per colour. Not legacy: LANraragi has no saved
-   searches. The badge is a .favtag-btn; its hover keeps the colour, since the theme's own hover
-   would otherwise replace it. */
+/* Saved-search badge colours (#475): each colour when the badge is off, and when it is the search
+   on (background and text swapped, like a highlight). Not legacy: LANraragi has no saved searches.
+   The badge is a .favtag-btn; its hover keeps the colour, since the theme's own would replace it. */
 .favtag-btn.saved-search-c-red,
 .favtag-btn.saved-search-c-red:hover {
     background: #7A2E2E;
     color: #FFE1E1;
+    border-color: #7A2E2E;
+}
+.favtag-btn.saved-search-c-red.saved-search-on,
+.favtag-btn.saved-search-c-red.saved-search-on:hover {
+    background: #FFE1E1;
+    color: #7A2E2E;
     border-color: #7A2E2E;
 }
 .favtag-btn.saved-search-c-orange,
@@ -1827,10 +1833,22 @@ div.gt.tag-manual:hover {
     color: #FFE8D0;
     border-color: #7A4A1F;
 }
+.favtag-btn.saved-search-c-orange.saved-search-on,
+.favtag-btn.saved-search-c-orange.saved-search-on:hover {
+    background: #FFE8D0;
+    color: #7A4A1F;
+    border-color: #7A4A1F;
+}
 .favtag-btn.saved-search-c-yellow,
 .favtag-btn.saved-search-c-yellow:hover {
     background: #6B5D1A;
     color: #FFF6C8;
+    border-color: #6B5D1A;
+}
+.favtag-btn.saved-search-c-yellow.saved-search-on,
+.favtag-btn.saved-search-c-yellow.saved-search-on:hover {
+    background: #FFF6C8;
+    color: #6B5D1A;
     border-color: #6B5D1A;
 }
 .favtag-btn.saved-search-c-green,
@@ -1839,10 +1857,22 @@ div.gt.tag-manual:hover {
     color: #E1F5E0;
     border-color: #2F5E33;
 }
+.favtag-btn.saved-search-c-green.saved-search-on,
+.favtag-btn.saved-search-c-green.saved-search-on:hover {
+    background: #E1F5E0;
+    color: #2F5E33;
+    border-color: #2F5E33;
+}
 .favtag-btn.saved-search-c-teal,
 .favtag-btn.saved-search-c-teal:hover {
     background: #1F5A57;
     color: #DBF5F2;
+    border-color: #1F5A57;
+}
+.favtag-btn.saved-search-c-teal.saved-search-on,
+.favtag-btn.saved-search-c-teal.saved-search-on:hover {
+    background: #DBF5F2;
+    color: #1F5A57;
     border-color: #1F5A57;
 }
 .favtag-btn.saved-search-c-blue,
@@ -1851,15 +1881,33 @@ div.gt.tag-manual:hover {
     color: #DDE8FF;
     border-color: #2B4A7A;
 }
+.favtag-btn.saved-search-c-blue.saved-search-on,
+.favtag-btn.saved-search-c-blue.saved-search-on:hover {
+    background: #DDE8FF;
+    color: #2B4A7A;
+    border-color: #2B4A7A;
+}
 .favtag-btn.saved-search-c-purple,
 .favtag-btn.saved-search-c-purple:hover {
     background: #53386E;
     color: #EFE3FF;
     border-color: #53386E;
 }
+.favtag-btn.saved-search-c-purple.saved-search-on,
+.favtag-btn.saved-search-c-purple.saved-search-on:hover {
+    background: #EFE3FF;
+    color: #53386E;
+    border-color: #53386E;
+}
 .favtag-btn.saved-search-c-gray,
 .favtag-btn.saved-search-c-gray:hover {
     background: #55575C;
     color: #F1F1F1;
+    border-color: #55575C;
+}
+.favtag-btn.saved-search-c-gray.saved-search-on,
+.favtag-btn.saved-search-c-gray.saved-search-on:hover {
+    background: #F1F1F1;
+    color: #55575C;
     border-color: #55575C;
 }

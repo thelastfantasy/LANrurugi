@@ -88,7 +88,97 @@ struct SavedSearch {
     /// Shown before the others, whatever the order.
     #[serde(default)]
     pinned: bool,
+    /// The user's own colours over the preset, unset parts falling back to it.
+    #[serde(default, skip_serializing_if = "BadgeStyle::is_empty")]
+    style: BadgeStyle,
 }
+
+/// A saved-search badge's own look: colours as `#rrggbb` for when it is off and when it is the
+/// search on, and a corner radius in pixels. Anything unset comes from the preset colour.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+struct BadgeStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    radius: Option<u8>,
+}
+
+impl BadgeStyle {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn colours(&self) -> [&Option<String>; 6] {
+        [
+            &self.background,
+            &self.text,
+            &self.border,
+            &self.active_background,
+            &self.active_text,
+            &self.active_border,
+        ]
+    }
+}
+
+/// Badge looks the user kept, to copy onto any saved search.
+const BADGE_STYLES_FIELD: &str = "badge_styles";
+const MAX_BADGE_STYLES: usize = 30;
+
+/// A named [`BadgeStyle`] the user kept.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct NamedBadgeStyle {
+    id: String,
+    name: String,
+    style: BadgeStyle,
+}
+
+/// Why a badge style is refused, or `None` when it is usable.
+fn badge_style_problem(style: &BadgeStyle) -> Option<String> {
+    if style
+        .colours()
+        .iter()
+        .any(|c| c.as_deref().is_some_and(|c| !is_picked_colour(c)))
+    {
+        return Some("a badge style's colours must be #rrggbb".to_string());
+    }
+    if style.radius.is_some_and(|r| r > MAX_BADGE_RADIUS) {
+        return Some(format!("a badge's radius is at most {MAX_BADGE_RADIUS}px"));
+    }
+    None
+}
+
+/// Why a submitted list of kept badge styles is refused, or `None` when every entry is usable.
+fn badge_styles_problem(styles: &[NamedBadgeStyle]) -> Option<String> {
+    if styles.len() > MAX_BADGE_STYLES {
+        return Some(format!("at most {MAX_BADGE_STYLES} badge styles"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for s in styles {
+        if s.id.is_empty() || s.id.len() > 64 || !ids.insert(s.id.as_str()) {
+            return Some("each badge style needs its own id".to_string());
+        }
+        if s.name.trim().is_empty() || s.name.chars().count() > 30 {
+            return Some("a badge style's name must be 1..30 characters".to_string());
+        }
+        if let Some(problem) = badge_style_problem(&s.style) {
+            return Some(problem);
+        }
+    }
+    None
+}
+
+/// Largest corner radius a badge may ask for; beyond it a short badge is already a pill.
+const MAX_BADGE_RADIUS: u8 = 24;
 
 /// Why a submitted saved-search list is refused, or `None` when every entry is usable.
 fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
@@ -108,6 +198,9 @@ fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
         }
         if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str()) && !is_picked_colour(&s.colour) {
             return Some(format!("unknown colour {:?}", s.colour));
+        }
+        if let Some(problem) = badge_style_problem(&s.style) {
+            return Some(problem);
         }
     }
     None
@@ -144,8 +237,13 @@ fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Valu
             Some((id.to_string(), json!(count.parse::<u64>().unwrap_or(0))))
         })
         .collect();
+    let badge_styles: Vec<NamedBadgeStyle> = fields
+        .get(BADGE_STYLES_FIELD)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
     json!({
         SAVED_SEARCHES_FIELD: saved_searches,
+        BADGE_STYLES_FIELD: badge_styles,
         SAVED_SEARCH_ORDER_FIELD: fields
             .get(SAVED_SEARCH_ORDER_FIELD)
             .map_or("manual", String::as_str),
@@ -216,6 +314,7 @@ struct UpdatePreferencesBody {
     missing_volume_search_sites: Option<Vec<SearchSite>>,
     saved_searches: Option<Vec<SavedSearch>>,
     saved_search_order: Option<String>,
+    badge_styles: Option<Vec<NamedBadgeStyle>>,
 }
 
 async fn put_preferences(
@@ -276,6 +375,18 @@ async fn put_preferences(
     if let Some(problem) = saved.as_deref().and_then(saved_searches_problem) {
         return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
     }
+    let badge_styles = body.badge_styles.map(|styles| {
+        styles
+            .into_iter()
+            .map(|s| NamedBadgeStyle {
+                name: s.name.trim().to_string(),
+                ..s
+            })
+            .collect::<Vec<_>>()
+    });
+    if let Some(problem) = badge_styles.as_deref().and_then(badge_styles_problem) {
+        return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
+    }
     if let Some(order) = &body.saved_search_order
         && !SAVED_SEARCH_ORDERS.contains(&order.as_str())
     {
@@ -301,6 +412,9 @@ async fn put_preferences(
     }
     if let Some(order) = body.saved_search_order {
         fields.push((SAVED_SEARCH_ORDER_FIELD, order));
+    }
+    if let Some(styles) = &badge_styles {
+        fields.push((BADGE_STYLES_FIELD, json!(styles).to_string()));
     }
     let repo = repository(&state);
     // A deleted saved search's use counter goes with it.
@@ -428,12 +542,45 @@ mod tests {
             search: "is:new".to_string(),
             colour: colour.to_string(),
             pinned: false,
+            style: BadgeStyle::default(),
         };
         assert!(saved_searches_problem(&[ok("a", ""), ok("b", "teal")]).is_none());
         assert!(saved_searches_problem(&[ok("a", ""), ok("a", "")]).is_some());
         assert!(saved_searches_problem(&[ok("a", "#ff00aa")]).is_none());
         assert!(saved_searches_problem(&[ok("a", "#ff00")]).is_some());
         assert!(saved_searches_problem(&[ok("a", "pink")]).is_some());
+        let styled = |style: BadgeStyle| SavedSearch {
+            style,
+            ..ok("a", "")
+        };
+        assert!(saved_searches_problem(&[styled(BadgeStyle {
+            background: Some("#112233".to_string()),
+            active_border: Some("#abcdef".to_string()),
+            radius: Some(12),
+            ..BadgeStyle::default()
+        })])
+        .is_none());
+        assert!(saved_searches_problem(&[styled(BadgeStyle {
+            text: Some("red".to_string()),
+            ..BadgeStyle::default()
+        })])
+        .is_some());
+        assert!(saved_searches_problem(&[styled(BadgeStyle {
+            radius: Some(40),
+            ..BadgeStyle::default()
+        })])
+        .is_some());
+        let kept = |id: &str, name: &str| NamedBadgeStyle {
+            id: id.to_string(),
+            name: name.to_string(),
+            style: BadgeStyle {
+                background: Some("#000000".to_string()),
+                ..BadgeStyle::default()
+            },
+        };
+        assert!(badge_styles_problem(&[kept("a", "Ink"), kept("b", "Ink 2")]).is_none());
+        assert!(badge_styles_problem(&[kept("a", "Ink"), kept("a", "Again")]).is_some());
+        assert!(badge_styles_problem(&[kept("a", " ")]).is_some());
         assert!(saved_searches_problem(&[SavedSearch {
             search: " ".to_string(),
             ..ok("a", "")

@@ -41,10 +41,20 @@
                       search: { type: string, description: The filter it applies. }
                       colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), a picked `#rrggbb`, or empty for the theme's own." }
                       pinned: { type: boolean, description: Shown before the others, whatever the order. }
+                      style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
                 saved_search_order:
                   type: string
                   enum: [manual, frequency]
                   description: How the badges after the pinned ones are ordered — as arranged, or most used first.
+                badge_styles:
+                  type: array
+                  description: Badge looks the user kept, to copy onto any saved search.
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
                 saved_search_uses:
                   type: object
                   additionalProperties: { type: integer }
@@ -89,9 +99,19 @@
                     search: { type: string }
                     colour: { type: string }
                     pinned: { type: boolean }
+                    style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
               saved_search_order:
                 type: string
                 enum: [manual, frequency]
+              badge_styles:
+                type: array
+                description: Replaces the kept styles. At most 30, each with its own `id` and a 1–30 character `name`.
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
     responses:
       "200":
         description: Stored; the body echoes the resulting values.

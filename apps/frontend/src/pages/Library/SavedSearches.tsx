@@ -3,12 +3,13 @@ import { useTranslation } from "react-i18next"
 
 import { sendJson } from "@/api/client"
 import { usePreferences, useUpdatePreferences } from "@/api/hooks"
-import { SAVED_SEARCH_COLOURS, type SavedSearch, type UserPreferences } from "@/api/types"
+import type { SavedSearch, UserPreferences } from "@/api/types"
 import { Modal } from "@/components/common-ui/Display"
 import { type DragHandleProps, SortableList } from "@/components/common-ui/Display/SortableList"
 import { Button, Input, RadioGroup, RadioItem } from "@/components/common-ui/Form"
-import { Select } from "@/components/common-ui/Form/Select"
 import { toast } from "@/toast"
+
+import { badgeLook, ColourPicker, StyleEditor } from "./SavedSearchStyle"
 
 /** The same filter however it is spaced, so a badge lights up for the search it stands for. */
 function normalized(filter: string): string {
@@ -23,27 +24,6 @@ function newId(): string {
 
 function useSavedSearches(enabled: boolean) {
   return usePreferences({ enabled }).data?.saved_searches ?? []
-}
-
-const isPicked = (colour: string) => colour.startsWith("#")
-
-/** Black or white, whichever reads better on `hex` (WCAG relative luminance). */
-function inkFor(hex: string): string {
-  const channel = (i: number) => {
-    const v = parseInt(hex.slice(i, i + 2), 16) / 255
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
-  }
-  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
-  return luminance > 0.4 ? "#111111" : "#ffffff"
-}
-
-/** A badge's colour: a preset is a class with a value per theme; a picked colour is the user's own
- *  choice, so it is set inline with whichever ink reads on it. */
-function badgeLook(colour: string): { className: string; style?: React.CSSProperties } {
-  if (isPicked(colour)) {
-    return { className: "", style: { background: colour, color: inkFor(colour), borderColor: colour } }
-  }
-  return { className: colour ? ` saved-search-c-${colour}` : "" }
 }
 
 /** Display order: pinned first as arranged, then the rest as arranged or most used first (ties keep
@@ -99,14 +79,12 @@ export function SavedSearchBar({
     <div className="saved-search-bar">
       {saved.map((s) => {
         const on = normalized(s.search) === current
-        const look = badgeLook(s.colour)
+        const look = badgeLook(s, on)
         return (
           <button
             key={s.id}
             type="button"
-            // The themes' `.toggled` paints over any colour (`!important`), so a coloured badge marks
-            // itself as on with a ring of its own instead.
-            className={`favtag-btn saved-search-badge${look.className}${on ? (s.colour ? " saved-search-on" : " toggled") : ""}`}
+            className={`favtag-btn saved-search-badge${look.className}`}
             style={look.style}
             aria-pressed={on}
             title={s.search}
@@ -165,11 +143,11 @@ function SaveSearchModal({ search, onClose }: { search: string; onClose: () => v
   const saved = useSavedSearches(true)
   const list = useSaveList()
   const [name, setName] = useState(() => search.slice(0, 40))
-  const [colour, setColour] = useState("")
+  const [look, setLook] = useState<Pick<SavedSearch, "colour" | "style">>({ colour: "" })
   const existing = saved.find((s) => normalized(s.search) === search)
 
   async function submit() {
-    const entry: SavedSearch = { id: newId(), name: name.trim(), search, colour }
+    const entry: SavedSearch = { id: newId(), name: name.trim(), search, ...look }
     if (await list.save([...saved, entry])) onClose()
   }
 
@@ -186,7 +164,7 @@ function SaveSearchModal({ search, onClose }: { search: string; onClose: () => v
       </label>
       <div className="saved-search-field">
         <span>{t("savedSearch.colour")}</span>
-        <ColourPicker value={colour} onChange={setColour} />
+        <ColourPicker search={look} onChange={setLook} />
       </div>
       <div className="saved-search-actions">
         <Button onClick={onClose}>{t("common.cancel")}</Button>
@@ -269,8 +247,10 @@ function ManageRow({
   onDelete: () => void
 }) {
   const { t } = useTranslation()
+  const [editing, setEditing] = useState(false)
   return (
     <div className="saved-search-row" style={{ opacity: handle.isDragging ? 0.6 : 1 }}>
+      {editing && <StyleEditor search={row} name={row.name} onDone={onChange} onClose={() => setEditing(false)} />}
       <span
         ref={handle.handleRef}
         role="button"
@@ -289,7 +269,16 @@ function ManageRow({
             aria-label={t("savedSearch.name") ?? undefined}
             onChange={(e) => onChange({ name: e.target.value })}
           />
-          <ColourPicker value={row.colour} onChange={(colour) => onChange({ colour })} />
+          <ColourPicker search={row} onChange={onChange} />
+          <button
+            type="button"
+            className="stdbtn saved-search-style-btn"
+            title={t("savedSearch.styleTitle") ?? undefined}
+            aria-label={t("savedSearch.styleTitle") ?? undefined}
+            onClick={() => setEditing(true)}
+          >
+            <i className="fa fa-palette" aria-hidden="true" />
+          </button>
         </div>
         <Input
           value={row.search}
@@ -319,51 +308,5 @@ function ManageRow({
         <i className="fa fa-xmark" aria-hidden="true" />
       </button>
     </div>
-  )
-}
-
-/** A picked colour to start from when "custom" is first chosen. */
-const DEFAULT_PICK = "#4a90d9"
-
-/** The preset badge colours as a dropdown (each shown as a small badge in that colour), plus
- *  "custom", which brings up the browser's own colour picker. */
-function ColourPicker({ value, onChange }: { value: string; onChange: (colour: string) => void }) {
-  const { t } = useTranslation()
-  const picked = isPicked(value)
-  return (
-    <span className="saved-search-colour">
-      <Select<string>
-        value={picked ? "custom" : value}
-        onValueChange={(next) => onChange(next === "custom" ? (picked ? value : DEFAULT_PICK) : next)}
-        ariaLabel={t("savedSearch.colour") ?? undefined}
-        items={[
-          ...SAVED_SEARCH_COLOURS.map((colour) => ({
-            value: colour as string,
-            label: (
-              <span className={`favtag-btn saved-search-swatch${colour ? ` saved-search-c-${colour}` : ""}`}>
-                {t(`savedSearch.colours.${colour || "default"}`)}
-              </span>
-            ),
-          })),
-          {
-            value: "custom",
-            label: (
-              <span className="favtag-btn saved-search-swatch" style={picked ? badgeLook(value).style : undefined}>
-                {t("savedSearch.colours.custom")}
-              </span>
-            ),
-          },
-        ]}
-      />
-      {picked && (
-        <input
-          type="color"
-          className="saved-search-colour-input"
-          value={value}
-          aria-label={t("savedSearch.colours.custom") ?? undefined}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
-    </span>
   )
 }

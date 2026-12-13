@@ -4487,5 +4487,21 @@
   "savedSearch.uses": "{{count}} 回使用",
   "savedSearch.pin": "ピン留め",
   "savedSearch.unpin": "ピン留めを外す",
-  "savedSearch.colours.custom": "カスタム…"
+  "savedSearch.colours.custom": "カスタム",
+  "savedSearch.styleTitle": "スタイル",
+  "savedSearch.styleOff": "非選択",
+  "savedSearch.styleOn": "選択中",
+  "savedSearch.styleBackground": "背景",
+  "savedSearch.styleText": "文字",
+  "savedSearch.styleBorder": "枠線",
+  "savedSearch.styleUnsetHint": "未設定の項目はプリセットに従います。選択中の色が未設定なら、非選択の背景と文字を入れ替えます。",
+  "savedSearch.styleRadius": "角丸",
+  "savedSearch.styleUnset": "プリセット",
+  "savedSearch.styleClear": "クリア（プリセットに従う）",
+  "savedSearch.copyFrom": "コピー元",
+  "savedSearch.copyFromPlaceholder": "プリセットかマイスタイル…",
+  "savedSearch.keepAs": "マイスタイルとして保存",
+  "savedSearch.keepAsPlaceholder": "名前",
+  "savedSearch.keep": "保存",
+  "savedSearch.keptStyles": "マイスタイル："
 }

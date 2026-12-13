@@ -242,6 +242,7 @@ export function useUpdatePreferences() {
         saved_searches: variables.saved_searches ?? previous?.saved_searches ?? [],
         saved_search_order: variables.saved_search_order ?? previous?.saved_search_order ?? "manual",
         saved_search_uses: previous?.saved_search_uses ?? {},
+        badge_styles: variables.badge_styles ?? previous?.badge_styles ?? [],
       }))
     },
   })
