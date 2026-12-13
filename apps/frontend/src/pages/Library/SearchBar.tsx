@@ -15,6 +15,7 @@ import {
 } from "@/lib/searchSuggestions";
 import { FLOATING_POPUP_REVEAL_DOWN_CLASSES, FLOATING_POPUP_SHADOW, FONT_SIZE_SM, Z_OVERLAY_CONTENT } from "@/theme";
 
+import { SavedSearchBar, SaveSearchButton } from "./SavedSearches";
 import { SearchPanel } from "./SearchPanel";
 
 /** Z_OVERLAY_CONTENT is imported for the caller's own overlay stacking; the panel itself rides
@@ -359,6 +360,7 @@ export function SearchBar({
             {t("batch.selectArchives")}
           </Button>
         )}
+        {loggedIn && <SaveSearchButton filter={filterInput} />}
         {loggedIn && (
           // Icon-width, but the theme's own `.stdbtn` height and the row's 4px top margin, so it
           // lines up with the `searchbtn`s beside it (a fixed 21px icon button sat shorter).
@@ -382,6 +384,7 @@ export function SearchBar({
           </Tooltip>
         )}
       </div>
+      <SavedSearchBar filter={filterInput} loggedIn={loggedIn} onPick={onPickRecent} />
     </div>
   );
 }

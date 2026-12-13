@@ -1,8 +1,10 @@
+import { useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { CategoryMetadata } from "@/api/types"
 import { Select } from "@/components/common-ui/Form/Select"
 import { StatusIcon } from "@/components/Display"
+import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
 import {
   CATEGORY_BUTTON_CAP,
   NEW_ONLY,
@@ -12,27 +14,82 @@ import {
   UNTAGGED_ONLY,
 } from "@/lib/constants"
 
+import { CategoryOrderModal } from "./CategoryOrderModal"
+
+/** Rows the category bar may take on a phone, where the search bar and its saved searches sit just
+ *  below and every extra row pushes the library further down. */
+const PHONE_ROWS = 2
+
 export function CategoryBar({
   selectedCategory,
   sortedCategories,
   hasTankoubons,
   onToggleCategory,
+  canArrange,
 }: {
   selectedCategory: string
   sortedCategories: CategoryMetadata[]
   hasTankoubons: boolean
   onToggleCategory: (id: string) => void
+  /** Whether the "arrange categories" button shows (a signed-in account). */
+  canArrange: boolean
 }) {
   const { t } = useTranslation()
-  const visible = sortedCategories.slice(0, CATEGORY_BUTTON_CAP)
-  const overflow = sortedCategories.slice(CATEGORY_BUTTON_CAP)
+  const [arranging, setArranging] = useState(false)
+  const narrow = useIsNarrowViewport()
+  const containerRef = useRef<HTMLDivElement>(null)
+  // On a phone, how many categories still fit in PHONE_ROWS rows. Found by laying the bar out and
+  // dropping one at a time until it fits, since the buttons' widths depend on their names and the
+  // theme; `layoutKey` starts the count over when the width or the categories change.
+  const [fit, setFit] = useState<{ key: string; cap: number } | null>(null)
+  const [width, setWidth] = useState(0)
+  // Not the selection: picking a category from the overflow adds a chip, and the resize observer
+  // shrinks the bar again if that wraps, without the full list flashing back for a frame.
+  const layoutKey = `${width}|${sortedCategories.map((c) => c.id).join(",")}`
+  const cap = narrow && fit?.key === layoutKey ? fit.cap : CATEGORY_BUTTON_CAP
+  const visible = sortedCategories.slice(0, cap)
+  const overflow = sortedCategories.slice(cap)
+
+  // The measuring runs from the resize observer and then frame by frame, reading the newest render
+  // through this ref: each dropped category is one more layout to check.
+  const latest = useRef({ narrow, cap, layoutKey, total: sortedCategories.length })
+  useLayoutEffect(() => {
+    latest.current = { narrow, cap, layoutKey, total: sortedCategories.length }
+  })
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    let frame = 0
+    const measure = () => {
+      setWidth(Math.round(el.clientWidth))
+      const { narrow, cap, layoutKey, total } = latest.current
+      if (!narrow || cap === 0) return
+      const tops = new Set<number>()
+      for (const child of el.children) {
+        if (child instanceof HTMLElement && child.offsetParent !== null) tops.add(child.offsetTop)
+      }
+      if (tops.size <= PHONE_ROWS) return
+      setFit({ key: layoutKey, cap: Math.min(cap, total) - 1 })
+      frame = requestAnimationFrame(measure)
+    }
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(measure)
+    })
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [])
+
   // The overflow menu always reads "more categories" (it's a menu, not a state display), so a filter
   // picked from it is re-rendered as a chip that clears on click — without this, an active category
   // from the overflow was only visible in the URL.
   const activeOverflow = overflow.find((c) => c.id === selectedCategory)
 
   return (
-    <div id="category-container">
+    <div id="category-container" ref={containerRef}>
       <button
         type="button"
         className={`favtag-btn${selectedCategory === NEW_ONLY ? " toggled" : ""}`}
@@ -124,6 +181,18 @@ export function CategoryBar({
           ariaLabel={t("library.moreCategories") ?? undefined}
         />
       )}
+      {canArrange && sortedCategories.length > 1 && (
+        <button
+          type="button"
+          className="favtag-btn category-arrange-btn"
+          title={t("library.categoryOrderTitle") ?? undefined}
+          aria-label={t("library.categoryOrderTitle") ?? undefined}
+          onClick={() => setArranging(true)}
+        >
+          <i className="fa fa-arrow-down-up-across-line" aria-hidden="true" />
+        </button>
+      )}
+      {arranging && <CategoryOrderModal categories={sortedCategories} onClose={() => setArranging(false)} />}
     </div>
   )
 }

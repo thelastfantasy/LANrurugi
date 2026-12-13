@@ -151,6 +151,15 @@ export function useCategories() {
   })
 }
 
+/** Saves the category bar's order, as every category's id. */
+export function useSetCategoryOrder() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: string[]) => sendJson("PUT", "/categories/order", { ids }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["categories"] }),
+  })
+}
+
 /** A static category has an empty `search`; a dynamic one stores its filter expression there. */
 export function useCreateCategory() {
   const queryClient = useQueryClient()
@@ -230,6 +239,7 @@ export function useUpdatePreferences() {
         library_sortdir: variables.library_sortdir ?? previous?.library_sortdir ?? "asc",
         missing_volume_search_sites:
           variables.missing_volume_search_sites ?? previous?.missing_volume_search_sites ?? [],
+        saved_searches: variables.saved_searches ?? previous?.saved_searches ?? [],
       }))
     },
   })

@@ -916,6 +916,33 @@
           application/json:
             schema:
               $ref: '#/components/schemas/OperationResponse'
+/api/categories/order:
+  put:
+    operationId: setCategoryOrder
+    summary: Arrange the category bar
+    description: |
+      Sets the order the category bar (and every other category list) shows categories in, as their
+      ids. Each id once; an id for a category that no longer exists is kept and simply never
+      matches. An empty list goes back to the default order (pinned first, then by name).
+    tags:
+    - categories
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CategoryId'
+    responses:
+      '200':
+        description: Saved.
+      '400':
+        description: An id listed twice, or more than 10000.
 /api/categories/{id}:
   delete:
     operationId: deleteCategory
@@ -3263,6 +3290,9 @@ components:
           enum:
           - 0
           - 1
+        order:
+          type: [integer, "null"]
+          description: Its place in the category bar's arranged order (`PUT /api/categories/order`), from 0; null until it has one. Unarranged categories follow, pinned first and then by name.
         search:
           type:
           - string

@@ -88,6 +88,8 @@ export interface CategoryMetadata {
   visible_to_guest: number
   search: string | null
   archives: string[]
+  /** Its place in the category bar's arranged order (`PUT /categories/order`); null until it has one. */
+  order?: number | null
 }
 
 export interface TankoubonMetadata {
@@ -257,6 +259,21 @@ export interface UserPreferences {
   library_sortdir: "asc" | "desc"
   /** External search pages offered next to each missing volume; `url` holds `{q}`. */
   missing_volume_search_sites?: SearchSite[]
+  /** Searches kept as badges under the library's search bar, in display order. */
+  saved_searches?: SavedSearch[]
+}
+
+/** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
+export const SAVED_SEARCH_COLOURS = ["", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
+
+export type SavedSearchColour = (typeof SAVED_SEARCH_COLOURS)[number]
+
+export interface SavedSearch {
+  id: string
+  name: string
+  /** The filter it applies. */
+  search: string
+  colour: SavedSearchColour
 }
 
 export interface SearchSite {

@@ -51,6 +51,48 @@ pub(crate) fn account_owner(auth: Option<&AuthContext>) -> Option<&'static str> 
 const SEARCH_SITES_FIELD: &str = "missing_volume_search_sites";
 const MAX_SEARCH_SITES: usize = 20;
 
+/// Searches kept as badges under the library's search bar (#475).
+const SAVED_SEARCHES_FIELD: &str = "saved_searches";
+const MAX_SAVED_SEARCHES: usize = 50;
+/// The badge colours: each is a class with a value per theme (`saved-search-c-<colour>` in every
+/// theme file), so a badge stays readable whichever theme is on. Empty is the theme's own button.
+const SAVED_SEARCH_COLOURS: &[&str] = &[
+    "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray",
+];
+
+/// One saved search: `search` is the filter it applies, `name` what its badge reads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SavedSearch {
+    id: String,
+    name: String,
+    search: String,
+    #[serde(default)]
+    colour: String,
+}
+
+/// Why a submitted saved-search list is refused, or `None` when every entry is usable.
+fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
+    if searches.len() > MAX_SAVED_SEARCHES {
+        return Some(format!("at most {MAX_SAVED_SEARCHES} saved searches"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for s in searches {
+        if s.id.is_empty() || s.id.len() > 64 || !ids.insert(s.id.as_str()) {
+            return Some("each saved search needs its own id".to_string());
+        }
+        if s.name.trim().is_empty() || s.name.chars().count() > 40 {
+            return Some("a saved search's name must be 1..40 characters".to_string());
+        }
+        if s.search.trim().is_empty() || s.search.chars().count() > 1000 {
+            return Some("a saved search's filter must be 1..1000 characters".to_string());
+        }
+        if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str()) {
+            return Some(format!("unknown colour {:?}", s.colour));
+        }
+    }
+    None
+}
+
 /// One external search page: `url` holds `{q}`, replaced by the search words.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct SearchSite {
@@ -71,7 +113,12 @@ fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Valu
         Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
         None => default_search_sites(),
     };
+    let saved_searches: Vec<SavedSearch> = fields
+        .get(SAVED_SEARCHES_FIELD)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
     json!({
+        SAVED_SEARCHES_FIELD: saved_searches,
         "library_sortby": fields
             .get("library_sortby")
             .cloned()
@@ -136,6 +183,7 @@ struct UpdatePreferencesBody {
     library_sortby: Option<String>,
     library_sortdir: Option<String>,
     missing_volume_search_sites: Option<Vec<SearchSite>>,
+    saved_searches: Option<Vec<SavedSearch>>,
 }
 
 async fn put_preferences(
@@ -183,6 +231,19 @@ async fn put_preferences(
     if let Some(problem) = sites.as_deref().and_then(search_sites_problem) {
         return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
     }
+    let saved = body.saved_searches.map(|searches| {
+        searches
+            .into_iter()
+            .map(|s| SavedSearch {
+                name: s.name.trim().to_string(),
+                search: s.search.trim().to_string(),
+                ..s
+            })
+            .collect::<Vec<_>>()
+    });
+    if let Some(problem) = saved.as_deref().and_then(saved_searches_problem) {
+        return error(StatusCode::BAD_REQUEST, "put_preferences", problem);
+    }
 
     let mut fields: Vec<(&str, String)> = Vec::new();
     if let Some(sortby) = sortby {
@@ -193,6 +254,9 @@ async fn put_preferences(
     }
     if let Some(sites) = &sites {
         fields.push((SEARCH_SITES_FIELD, json!(sites).to_string()));
+    }
+    if let Some(saved) = &saved {
+        fields.push((SAVED_SEARCHES_FIELD, json!(saved).to_string()));
     }
     match repository(&state).set(owner, &fields).await {
         Ok(()) => ok("put_preferences", []).into_response(),
@@ -251,6 +315,37 @@ mod tests {
         fields.insert(SEARCH_SITES_FIELD.to_string(), "not json".to_string());
         assert_eq!(
             preferences_from_fields(&fields)[SEARCH_SITES_FIELD],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn saved_searches_need_an_id_a_name_a_filter_and_a_known_colour() {
+        let ok = |id: &str, colour: &str| SavedSearch {
+            id: id.to_string(),
+            name: "New".to_string(),
+            search: "is:new".to_string(),
+            colour: colour.to_string(),
+        };
+        assert!(saved_searches_problem(&[ok("a", ""), ok("b", "teal")]).is_none());
+        assert!(saved_searches_problem(&[ok("a", ""), ok("a", "")]).is_some());
+        assert!(saved_searches_problem(&[ok("a", "#ff0000")]).is_some());
+        assert!(saved_searches_problem(&[SavedSearch {
+            search: " ".to_string(),
+            ..ok("a", "")
+        }])
+        .is_some());
+        let mut fields = HashMap::new();
+        fields.insert(
+            SAVED_SEARCHES_FIELD.to_string(),
+            json!([ok("a", "red")]).to_string(),
+        );
+        assert_eq!(
+            preferences_from_fields(&fields)[SAVED_SEARCHES_FIELD][0]["colour"],
+            "red"
+        );
+        assert_eq!(
+            preferences_from_fields(&HashMap::new())[SAVED_SEARCHES_FIELD],
             json!([])
         );
     }

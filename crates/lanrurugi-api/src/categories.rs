@@ -33,6 +33,8 @@ fn category_json(c: &Category) -> serde_json::Value {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/categories", get(list_categories).put(create_category))
+        // Ahead of `/categories/{id}`: a literal segment wins over the parameter.
+        .route("/categories/order", put(set_category_order))
         .route(
             "/categories/{id}",
             get(get_category)
@@ -55,6 +57,7 @@ async fn list_categories(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
 ) -> Response {
+    let order = state.repos.categories.order().await.unwrap_or_default();
     match state.repos.categories.list_all().await {
         Ok(categories) => {
             let is_guest = matches!(
@@ -64,7 +67,12 @@ async fn list_categories(
             let json: Vec<_> = categories
                 .iter()
                 .filter(|c| !is_guest || c.visible_to_guest)
-                .map(category_json)
+                .map(|c| {
+                    let mut value = category_json(c);
+                    // Its place in the category bar's arranged order; null until it has one.
+                    value["order"] = json!(order.iter().position(|id| *id == c.catid));
+                    value
+                })
                 .collect();
             axum::Json(json).into_response()
         }
@@ -73,6 +81,34 @@ async fn list_categories(
             "get_category_list",
             e.to_string(),
         ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CategoryOrderBody {
+    ids: Vec<String>,
+}
+
+/// `PUT /categories/order` — the order the category bar shows categories in, as their ids. An id
+/// listed twice is refused; one for a category that no longer exists is kept and simply never
+/// matches (a deleted category drops out of the bar by itself).
+async fn set_category_order(
+    State(state): State<AppState>,
+    axum::Json(body): axum::Json<CategoryOrderBody>,
+) -> Response {
+    const OP: &str = "set_category_order";
+    let mut seen = std::collections::HashSet::new();
+    if body.ids.len() > 10_000 || !body.ids.iter().all(|id| seen.insert(id.as_str())) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            OP,
+            "each category once, at most 10000".to_string(),
+        );
+    }
+    let ids: Vec<CategoryId> = body.ids.into_iter().map(CategoryId).collect();
+    match state.repos.categories.set_order(&ids).await {
+        Ok(()) => crate::common::ok(OP, []).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
     }
 }
 

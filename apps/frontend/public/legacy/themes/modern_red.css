@@ -1873,3 +1873,55 @@ div.gt.tag-manual:hover {
   outline-offset: 1px;
   border-radius: 4px;
 }
+
+/* Saved-search badge colours (#475), one rule per colour. Not legacy: LANraragi has no saved
+   searches. The badge is a .favtag-btn; its hover keeps the colour, since the theme's own hover
+   would otherwise replace it. */
+.favtag-btn.saved-search-c-red,
+.favtag-btn.saved-search-c-red:hover {
+    background: #C0392B;
+    color: #FFFFFF;
+    border-color: #C0392B;
+}
+.favtag-btn.saved-search-c-orange,
+.favtag-btn.saved-search-c-orange:hover {
+    background: #D35400;
+    color: #FFFFFF;
+    border-color: #D35400;
+}
+.favtag-btn.saved-search-c-yellow,
+.favtag-btn.saved-search-c-yellow:hover {
+    background: #9A7D0A;
+    color: #FFFFFF;
+    border-color: #9A7D0A;
+}
+.favtag-btn.saved-search-c-green,
+.favtag-btn.saved-search-c-green:hover {
+    background: #1E8449;
+    color: #FFFFFF;
+    border-color: #1E8449;
+}
+.favtag-btn.saved-search-c-teal,
+.favtag-btn.saved-search-c-teal:hover {
+    background: #138D75;
+    color: #FFFFFF;
+    border-color: #138D75;
+}
+.favtag-btn.saved-search-c-blue,
+.favtag-btn.saved-search-c-blue:hover {
+    background: #2874A6;
+    color: #FFFFFF;
+    border-color: #2874A6;
+}
+.favtag-btn.saved-search-c-purple,
+.favtag-btn.saved-search-c-purple:hover {
+    background: #7D3C98;
+    color: #FFFFFF;
+    border-color: #7D3C98;
+}
+.favtag-btn.saved-search-c-gray,
+.favtag-btn.saved-search-c-gray:hover {
+    background: #6C7A7B;
+    color: #FFFFFF;
+    border-color: #6C7A7B;
+}

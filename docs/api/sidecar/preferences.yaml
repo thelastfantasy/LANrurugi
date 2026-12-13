@@ -30,6 +30,16 @@
                     properties:
                       name: { type: string }
                       url: { type: string }
+                saved_searches:
+                  type: array
+                  description: Searches kept as badges under the library's search bar, in display order.
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      search: { type: string, description: The filter it applies. }
+                      colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), or empty for the theme's own." }
   put:
     summary: Update the caller's preferences
     description: |
@@ -56,6 +66,19 @@
                   properties:
                     name: { type: string }
                     url: { type: string }
+              saved_searches:
+                type: array
+                description: |
+                  Replaces the whole list. At most 50; each needs its own `id`, a 1–40 character
+                  `name`, a 1–1000 character `search` and a known `colour`, or the request is
+                  refused with 400.
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    search: { type: string }
+                    colour: { type: string }
     responses:
       "200":
         description: Stored; the body echoes the resulting values.
