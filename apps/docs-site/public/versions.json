@@ -1,5 +1,11 @@
 [
   {
+    "version": "1.0.0-beta.19",
+    "tag": "v1.0.0-beta.19",
+    "date": "2026-12-14",
+    "prerelease": true
+  },
+  {
     "version": "1.0.0-beta.18",
     "tag": "v1.0.0-beta.18",
     "date": "2026-12-13",
