@@ -579,6 +579,22 @@ mod tests {
         assert!(!check_route(&e, Some(&guest), "/api/tokens", "GET"));
     }
 
+    /// The upload folders and the volume-research sites are settings: their GETs list host paths
+    /// and the admin's configured sites, so a guest token reads the library, not the host.
+    #[tokio::test]
+    async fn guest_token_cannot_read_settings_style_listings() {
+        let e = route_enforcer().await;
+        let guest = token_auth(TokenRole::Guest);
+        let admin = token_auth(TokenRole::Admin);
+        for path in ["/api/upload-folders", "/api/archives/missing-volumes/sites"] {
+            assert!(check_route(&e, Some(&session_auth()), path, "GET"));
+            assert!(check_route(&e, Some(&admin), path, "GET"));
+            assert!(!check_route(&e, Some(&guest), path, "GET"));
+            assert!(!check_route(&e, Some(&guest_visitor_auth()), path, "GET"));
+            assert!(!check_route(&e, Some(&anonymous_auth()), path, "GET"));
+        }
+    }
+
     /// 017 FR-007/FR-013a: management is admin-only; recipient routes are open to any caller.
     #[tokio::test]
     async fn share_routes_are_gated() {
