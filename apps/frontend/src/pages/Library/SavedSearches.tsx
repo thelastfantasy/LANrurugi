@@ -79,7 +79,7 @@ export function SavedSearchBar({
     <div className="saved-search-bar">
       {saved.map((s) => {
         const on = normalized(s.search) === current
-        const look = badgeLook(s, on)
+        const look = badgeLook(s, on, prefs?.badge_styles)
         return (
           <button
             key={s.id}

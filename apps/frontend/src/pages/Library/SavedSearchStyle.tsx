@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { usePreferences, useUpdatePreferences } from "@/api/hooks"
-import { type BadgeStyle, SAVED_SEARCH_COLOURS, type SavedSearch } from "@/api/types"
+import { type BadgeStyle, type NamedBadgeStyle, SAVED_SEARCH_COLOURS, type SavedSearch } from "@/api/types"
 import { Modal } from "@/components/common-ui/Display"
 import { Button, Input, Slider } from "@/components/common-ui/Form"
 import { Select } from "@/components/common-ui/Form/Select"
@@ -20,14 +20,25 @@ export function inkFor(hex: string): string {
   return luminance > 0.4 ? "#111111" : "#ffffff"
 }
 
-/** The preset part of a saved search (an older entry kept a picked `#rrggbb` there instead) and
- *  its own style, with such a colour folded into the style's background. */
-export function lookOf(search: Pick<SavedSearch, "colour" | "style">): { preset: string; style: BadgeStyle } {
+/** The preset part of a saved search and the colours drawn over it: its own style, or the kept
+ *  style it names (`my:<id>`, followed wherever it is used; a deleted one falls back to the theme).
+ *  An older entry kept a picked `#rrggbb` as its colour, read as its background. */
+export function lookOf(
+  search: Pick<SavedSearch, "colour" | "style">,
+  kept: NamedBadgeStyle[] = [],
+): { preset: string; style: BadgeStyle } {
+  const ref = keptRef(search.colour)
+  if (ref !== null) return { preset: "", style: kept.find((k) => k.id === ref)?.style ?? {} }
   if (isHex(search.colour)) return { preset: "", style: { background: search.colour, ...search.style } }
   return { preset: search.colour, style: search.style ?? {} }
 }
 
+/** The kept style a colour names (`my:<id>`), or `null`. */
+export const keptRef = (colour: string | null | undefined) => (colour?.startsWith("my:") ? colour.slice(3) : null)
+
 export const hasStyle = (style: BadgeStyle) => Object.values(style).some((v) => v !== undefined && v !== "")
+
+
 
 /**
  * How a badge looks, off or on. The preset is a class with a value per theme (on: background and
@@ -37,8 +48,9 @@ export const hasStyle = (style: BadgeStyle) => Object.values(style).some((v) => 
 export function badgeLook(
   search: Pick<SavedSearch, "colour" | "style">,
   on: boolean,
+  kept: NamedBadgeStyle[] = [],
 ): { className: string; style: React.CSSProperties } {
-  const { preset, style } = lookOf(search)
+  const { preset, style } = lookOf(search, kept)
   const styled = hasStyle(style)
   // A plain badge that is on reads as a selected category; any colour of its own needs our class,
   // since the themes' `.toggled` paints over everything (`!important`).
@@ -108,8 +120,9 @@ function readPreset(preset: string): BadgeStyle {
 // A plain counter-and-clock id: `crypto.randomUUID` exists only on secure origins.
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 
-/** The colour dropdown of a saved search: a preset sets the colour and drops the search's own
- *  style; one of the user's kept styles is copied onto it; "custom" stands for a style of its own. */
+/** The colour dropdown of a saved search: a preset or one of the user's kept styles (which it then
+ *  follows, edits and renames included), each dropping the search's own style; "custom" stands
+ *  for a style of its own. */
 export function ColourPicker({
   search,
   onChange,
@@ -119,16 +132,23 @@ export function ColourPicker({
 }) {
   const { t } = useTranslation()
   const kept = usePreferences().data?.badge_styles ?? []
-  const { preset, style } = lookOf(search)
-  const value = hasStyle(style) ? "custom" : preset
+  const ref = keptRef(search.colour)
+  // A kept style that has since been deleted reads as the theme's own look, "default".
+  const value =
+    ref !== null
+      ? kept.some((k) => k.id === ref)
+        ? search.colour
+        : ""
+      : hasStyle(lookOf(search).style)
+        ? "custom"
+        : search.colour
   return (
     <Select<string>
       value={value}
-      onValueChange={(next) => {
-        if (next === "custom") return
-        const mine = kept.find((k) => `my:${k.id}` === next)
-        if (mine) onChange({ colour: "", style: { ...mine.style } })
-        else onChange({ colour: next, style: undefined })
+      onValueChange={(next: string | null) => {
+        // Base UI reports `null` when the chosen item is picked again; nothing changes then.
+        if (next === null || next === "custom") return
+        onChange({ colour: next, style: undefined })
       }}
       ariaLabel={t("savedSearch.colour") ?? undefined}
       items={[
@@ -179,7 +199,9 @@ export function StyleEditor({
   const prefs = usePreferences().data
   const update = useUpdatePreferences()
   const kept = useMemo(() => prefs?.badge_styles ?? [], [prefs?.badge_styles])
-  const initial = lookOf(search)
+  // A search that follows a kept style starts from that style's colours; finishing here gives it a
+  // style of its own, so it stops following.
+  const initial = lookOf(search, kept)
   const [preset, setPreset] = useState(initial.preset)
   const [style, setStyle] = useState<BadgeStyle>(initial.style)
   const [keepName, setKeepName] = useState("")

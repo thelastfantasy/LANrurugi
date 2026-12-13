@@ -39,7 +39,7 @@
                       id: { type: string }
                       name: { type: string }
                       search: { type: string, description: The filter it applies. }
-                      colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), a picked `#rrggbb`, or empty for the theme's own." }
+                      colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), `my:<id>` for one of the kept `badge_styles` (followed wherever it is used, edits and renames included; a deleted one falls back to the theme's own look), or empty for the theme's own. An older entry may hold a picked `#rrggbb`." }
                       pinned: { type: boolean, description: Shown before the others, whatever the order. }
                       style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
                 saved_search_order:
@@ -48,7 +48,7 @@
                   description: How the badges after the pinned ones are ordered — as arranged, or most used first.
                 badge_styles:
                   type: array
-                  description: Badge looks the user kept, to copy onto any saved search.
+                  description: "Badge looks the user kept; a saved search uses one with `colour: my:<id>` and follows its edits."
                   items:
                     type: object
                     properties:

@@ -61,7 +61,8 @@ const SAVED_SEARCHES_FIELD: &str = "saved_searches";
 const MAX_SAVED_SEARCHES: usize = 50;
 /// The preset badge colours: each is a class with a value per theme (`saved-search-c-<colour>` in
 /// every theme file), so a badge stays readable whichever theme is on. Empty is the theme's own
-/// button; a `#rrggbb` the user picked is the other accepted form.
+/// button. `my:<id>` names one of the user's kept styles ([`NamedBadgeStyle`]), followed wherever
+/// it is used; a `#rrggbb` the user picked is an older form still read.
 const SAVED_SEARCH_COLOURS: &[&str] = &[
     "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray",
 ];
@@ -70,6 +71,14 @@ const SAVED_SEARCH_ORDER_FIELD: &str = "saved_search_order";
 const SAVED_SEARCH_ORDERS: &[&str] = &["manual", "frequency"];
 /// One counter field per saved search: how many times its badge was clicked.
 const SAVED_SEARCH_USE_PREFIX: &str = "saved_search_use:";
+
+/// `my:<id>`: a badge drawn with one of the kept styles, by reference (a missing one falls back to
+/// the theme's own look).
+fn is_kept_style_ref(colour: &str) -> bool {
+    colour
+        .strip_prefix("my:")
+        .is_some_and(|id| !id.is_empty() && id.len() <= 64)
+}
 
 fn is_picked_colour(colour: &str) -> bool {
     colour.len() == 7
@@ -196,7 +205,10 @@ fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
         if s.search.trim().is_empty() || s.search.chars().count() > 1000 {
             return Some("a saved search's filter must be 1..1000 characters".to_string());
         }
-        if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str()) && !is_picked_colour(&s.colour) {
+        if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str())
+            && !is_picked_colour(&s.colour)
+            && !is_kept_style_ref(&s.colour)
+        {
             return Some(format!("unknown colour {:?}", s.colour));
         }
         if let Some(problem) = badge_style_problem(&s.style) {
@@ -549,6 +561,8 @@ mod tests {
         assert!(saved_searches_problem(&[ok("a", "#ff00aa")]).is_none());
         assert!(saved_searches_problem(&[ok("a", "#ff00")]).is_some());
         assert!(saved_searches_problem(&[ok("a", "pink")]).is_some());
+        assert!(saved_searches_problem(&[ok("a", "my:abc123")]).is_none());
+        assert!(saved_searches_problem(&[ok("a", "my:")]).is_some());
         let styled = |style: BadgeStyle| SavedSearch {
             style,
             ..ok("a", "")
