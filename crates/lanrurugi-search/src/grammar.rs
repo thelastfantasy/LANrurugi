@@ -328,7 +328,10 @@ fn lex(filter: &str) -> Vec<Piece> {
             continue;
         }
 
-        let (raw, isexact) = read_term(&mut chars);
+        let (mut raw, isexact) = read_term(&mut chars);
+        if !isexact && takes_value_list(&raw) {
+            read_value_list(&mut chars, &mut raw);
+        }
         let raw = expand_namespace_alias(&raw);
         let (field, raw) = split_field_prefix(&raw);
         // `title:`/`work:` values end where the value does: at the closing quote, or at the first
@@ -374,6 +377,34 @@ fn lex(filter: &str) -> Vec<Piece> {
     }
 
     pieces
+}
+
+/// Operators whose value is a comma list of alternatives (`origin:download,upload`). Elsewhere a
+/// comma separates terms; inside these values it joins them.
+const LIST_OPERATORS: &[&str] = &["origin:"];
+
+fn takes_value_list(raw: &str) -> bool {
+    let raw = raw.strip_prefix('-').unwrap_or(raw).to_ascii_lowercase();
+    LIST_OPERATORS.iter().any(|op| raw.starts_with(op))
+}
+
+/// Extends a list operator's value over `,<value>` pieces written straight after it. A comma with
+/// a separator or a structural character after it still ends the term.
+fn read_value_list(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, raw: &mut String) {
+    while chars.peek() == Some(&',') {
+        let mut ahead = chars.clone();
+        ahead.next();
+        let continues = ahead
+            .peek()
+            .is_some_and(|c| !is_separator(*c) && !matches!(c, '|' | '(' | ')' | '{' | '}' | '"'));
+        if !continues {
+            break;
+        }
+        chars.next();
+        let (more, _) = read_term(chars);
+        raw.push(',');
+        raw.push_str(&more);
+    }
 }
 
 /// Reads one term's raw text (no field-prefix stripping, no normalization), mirroring legacy's
@@ -647,6 +678,30 @@ mod tests {
         assert_eq!(parse_query("fx:milf"), tok("fx:milf", false));
         // So is a bare word that happens to be a shorthand.
         assert_eq!(parse_query("f"), tok("f", false));
+    }
+
+    #[test]
+    fn a_list_operators_commas_join_its_value_and_separate_everywhere_else() {
+        assert_eq!(
+            parse_query("origin:download,upload"),
+            tok("origin:download,upload", false)
+        );
+        assert_eq!(
+            parse_query("-origin:scan,split artist:x"),
+            Expr::And(vec![
+                Expr::Not(Box::new(tok("origin:scan,split", false))),
+                tok("artist:x", false),
+            ])
+        );
+        // A comma followed by a space is still a separator, and other terms split on commas as ever.
+        assert_eq!(
+            parse_query("origin:download, upload"),
+            Expr::And(vec![tok("origin:download", false), tok("upload", false)])
+        );
+        assert_eq!(
+            parse_query("artist:a,artist:b"),
+            Expr::And(vec![tok("artist:a", false), tok("artist:b", false)])
+        );
     }
 
     #[test]

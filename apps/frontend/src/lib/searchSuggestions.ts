@@ -98,6 +98,9 @@ const OPERATOR_NAMESPACES = new Set([
   "origin",
 ])
 
+/** A term so far that is a list operator's value (`-origin:download`); see `OPERATOR_VALUES`. */
+const LIST_VALUE = /^-?origin:/i
+
 /** The values of an operator that takes a fixed set of them, offered as rows once its `ns:` is
  *  typed: the engine answers any other value with nothing, so there is nothing to guess. */
 const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]> = {
@@ -147,6 +150,12 @@ export function parseSearchTerms(input: string): SearchTerm[] {
           if (input[i] === "$") i++
           continue
         }
+        i++
+        continue
+      }
+      // Inside a list operator's value a comma written straight before the next value joins it
+      // (`origin:download,upload`, as the engine's `LIST_OPERATORS` reads it).
+      if (c === "," && LIST_VALUE.test(input.slice(start, i)) && /^[^\s,|(){}"]/.test(input.slice(i + 1))) {
         i++
         continue
       }
@@ -263,8 +272,11 @@ export function tagSuggestions(
   stats: readonly TagStatLike[],
   limit: number,
 ): FilterSuggestion[] {
+  if (input === "" || /\s$/.test(input)) return []
+  const valueRows = operatorValueRows(input)
+  if (valueRows) return valueRows
   // Nothing to complete after a delimiter, matching the fragment-based behavior this replaced.
-  if (input === "" || /[\s,]$/.test(input)) return []
+  if (/,$/.test(input)) return []
   const terms = parseSearchTerms(input)
   const trailing = terms[terms.length - 1]
   if (!trailing) return []
@@ -272,19 +284,6 @@ export function tagSuggestions(
   // A shorthand (`f:big`) completes within the namespace it stands for, and inserts that namespace.
   const typedNamespace = NAMESPACE_PREFIX.exec(trailing.text)?.[1] ?? null
   const namespace = typedNamespace !== null ? expandNamespace(typedNamespace) : null
-  const values = namespace !== null ? OPERATOR_VALUES[namespace.toLowerCase()] : undefined
-  if (values) {
-    const typed = (NAMESPACE_PREFIX.exec(trailing.text)?.[2] ?? "").toLowerCase()
-    return values
-      .filter((v) => v.value.startsWith(typed) && v.value !== typed)
-      .map((v) => ({
-        kind: "value" as const,
-        label: `${namespace}:${v.value}`,
-        insertValue: `${trailing.negated ? "-" : ""}${namespace}:${v.value}`,
-        hint: v.hint,
-        replaceRange: { start: trailing.start, end: trailing.end },
-      }))
-  }
   const needle = (
     namespace !== null
       ? (NAMESPACE_PREFIX.exec(trailing.text)?.[2] ?? "")
@@ -332,6 +331,33 @@ export function tagSuggestions(
     // `female female:piercing`.
     replaceRange: { start: s.consumedFrom ?? trailing.start, end: trailing.end },
   }))
+}
+
+/** Rows for an enumerated operator being typed at the end of `input` (`origin:`, `-origin:sc`,
+ *  `origin:download,`): the values not yet in its comma list, each completing the whole term. `null`
+ *  when the input does not end in such an operator. */
+function operatorValueRows(input: string): FilterSuggestion[] | null {
+  const match = /(^|[\s(|])(-?)([a-z_]+):([a-z_,]*)$/i.exec(input)
+  if (!match) return null
+  const namespace = match[3].toLowerCase()
+  const values = OPERATOR_VALUES[namespace]
+  if (!values) return null
+  const parts = match[4].toLowerCase().split(",")
+  const typed = parts.pop() ?? ""
+  const chosen = parts.filter(Boolean)
+  const start = match.index + match[1].length
+  return values
+    .filter((v) => !chosen.includes(v.value) && v.value.startsWith(typed) && v.value !== typed)
+    .map((v) => {
+      const text = `${namespace}:${[...chosen, v.value].join(",")}`
+      return {
+        kind: "value" as const,
+        label: text,
+        insertValue: `${match[2]}${text}`,
+        hint: v.hint,
+        replaceRange: { start, end: input.length },
+      }
+    })
 }
 
 /** How well a tag answers the fragment being typed and the bare words before it, and the earliest
@@ -431,7 +457,7 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   // exists to avoid. Negation is a whole-term operator, so it toggles independently of `has:source`.
   { token: "-has:source", hint: "library.quickFilterHintNotHasSource" },
   // How it came into the library: one chip for all six kinds — it types `origin:` and the
-  // suggestion list offers them (`OPERATOR_VALUES`).
+  // suggestion list offers them (`OPERATOR_VALUES`), several as a comma list.
   {
     token: "origin:",
     label: "origin:…",

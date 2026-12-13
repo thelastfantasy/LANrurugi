@@ -1280,25 +1280,28 @@ async fn size_filter(
     Ok(ids)
 }
 
-/// `origin:<kind>` — archives by how they came into the library (035): `upload`, `download`,
-/// `subscription`, `share` (or `share_import`), `scan`, `split`. Several kinds are an `|` of
-/// several terms (a comma separates terms). An unknown kind matches nothing, like every other
-/// reserved operator.
+/// `origin:<kind>[,<kind>…]` — archives by how they came into the library (035): `upload`,
+/// `download`, `subscription`, `share` (or `share_import`), `scan`, `split`; a comma list is any of
+/// them (`grammar::LIST_OPERATORS` keeps it one term). An unknown kind matches nothing, like every
+/// other reserved operator.
 async fn origin_filter(
     archive_conn: &mut deadpool_redis::Connection,
     value: &str,
     scope: &HashSet<String>,
 ) -> Result<HashSet<String>> {
     use lanrurugi_core::origin::{ArchiveOrigin, OriginKind};
-    let want = match value.trim().to_ascii_lowercase().as_str() {
-        "upload" => OriginKind::Upload,
-        "download" => OriginKind::Download,
-        "subscription" => OriginKind::Subscription,
-        "share" | "share_import" => OriginKind::ShareImport,
-        "scan" => OriginKind::Scan,
-        "split" => OriginKind::Split,
-        _ => return Ok(HashSet::new()),
-    };
+    let mut kinds = Vec::new();
+    for part in value.split(',').map(|p| p.trim().to_ascii_lowercase()) {
+        kinds.push(match part.as_str() {
+            "upload" => OriginKind::Upload,
+            "download" => OriginKind::Download,
+            "subscription" => OriginKind::Subscription,
+            "share" | "share_import" => OriginKind::ShareImport,
+            "scan" => OriginKind::Scan,
+            "split" => OriginKind::Split,
+            _ => return Ok(HashSet::new()),
+        });
+    }
     let mut ids = HashSet::new();
     for id in scope {
         if id.starts_with("TANK") {
@@ -1308,7 +1311,7 @@ async fn origin_filter(
         let kind = raw
             .and_then(|raw| serde_json::from_str::<ArchiveOrigin>(&raw).ok())
             .map(|origin| origin.kind);
-        if kind == Some(want) {
+        if kind.is_some_and(|kind| kinds.contains(&kind)) {
             ids.insert(id.clone());
         }
     }
@@ -5119,7 +5122,7 @@ mod tests {
                     .unwrap();
         }
 
-        // `origin:` reads the archive's `origin` record; several kinds are an `|`.
+        // `origin:` reads the archive's `origin` record; a comma list (or an `|`) is any of them.
         {
             let mut conn = archive_pool.get().await.unwrap();
             for (id, kind) in [(&id_a, "download"), (&id_b, "subscription")] {
@@ -5143,6 +5146,15 @@ mod tests {
             search_ids("(artist:alpha | artist:beta) (origin:download | origin:subscription)")
                 .await,
             both
+        );
+        assert_eq!(
+            search_ids("(artist:alpha | artist:beta) origin:download,subscription").await,
+            both
+        );
+        assert!(
+            search_ids("(artist:alpha | artist:beta) -origin:download,subscription")
+                .await
+                .is_empty()
         );
         assert_eq!(
             search_ids("(artist:alpha | artist:beta) -origin:download").await,

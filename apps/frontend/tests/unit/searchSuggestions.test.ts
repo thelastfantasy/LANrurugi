@@ -377,6 +377,26 @@ describe("origin: values", () => {
     // A complete value has nothing left to offer.
     expect(tagSuggestions("origin:scan", [], 15)).toEqual([])
   })
+
+  it("continues a comma list with the kinds not in it yet, and parses it as one term", () => {
+    const rows = tagSuggestions("artist:x origin:download,", [], 15)
+    expect(rows.map((s) => s.insertValue)).toEqual([
+      "origin:download,upload",
+      "origin:download,subscription",
+      "origin:download,share",
+      "origin:download,scan",
+      "origin:download,split",
+    ])
+    expect(rows[0].replaceRange).toEqual({ start: 9, end: 25 })
+    expect(tagSuggestions("-origin:scan,sp", [], 15).map((s) => s.insertValue)).toEqual(["-origin:scan,split"])
+    expect(parseSearchTerms("origin:download,upload artist:a,artist:b").map((t) => t.text)).toEqual([
+      "origin:download,upload",
+      "artist:a",
+      "artist:b",
+    ])
+    // A comma and then a space still separates.
+    expect(parseSearchTerms("origin:download, upload").map((t) => t.text)).toEqual(["origin:download", "upload"])
+  })
 })
 
 describe("QUICK_FILTER_TOKENS", () => {

@@ -427,7 +427,8 @@ flowchart LR
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
 `replaced_at`。`origin:upload|download|subscription|share|scan|split` 在 `origin_filter`，读 `origin` 的
-`kind`；来源留空的旧档案哪个值都不匹配。
+`kind`；来源留空的旧档案哪个值都不匹配。别处逗号分隔两个条件，`origin:` 的值里紧跟值的逗号却连成一个列表
+（`origin:download,upload` 表示任一种，`grammar::LIST_OPERATORS`），前端 `parseSearchTerms` 同样处理。
 
 **打开书库页时的第一次搜索嵌在页面里**（`lanrurugi-server/src/initial_search.rs`）。服务器返回 `/` 的
 `index.html` 时，先把页面主体发出去，同时在内部把 `/api/search` 跑一遍：带着原请求的 cookie 和客户端
