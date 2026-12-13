@@ -16,8 +16,13 @@ const IDLE_BEFORE_RELEASE: Duration = Duration::from_secs(3);
 /// Bumped by every request to release; a scheduled release only runs if it is still the latest.
 static RELEASE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Returns free heap to the OS now. `malloc_trim` on glibc (every arena since glibc 2.8); a no-op
-/// on other platforms, whose allocators already return memory on their own or offer no such call.
+/// Asks the C allocator to return free heap now: `malloc_trim` on glibc (every arena since glibc
+/// 2.8), nothing elsewhere.
+///
+/// The server builds mimalloc as its global allocator, and `malloc_trim` only reaches glibc's own
+/// arenas, so there this call is a no-op — mimalloc's per-thread pages come back through
+/// `lanrurugi_api::resources::memory::release_thread_memory` instead (issue #506). Keep it for the
+/// builds that really do use glibc; [`release_free_heap_soon`] reports what it actually measured.
 pub fn release_free_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim` only releases memory the allocator already considers free.
@@ -43,14 +48,30 @@ pub fn release_free_heap_soon(reason: &'static str) {
         tokio::task::spawn_blocking(release_free_heap).await.ok();
         let after = snapshot();
         if let (Some(before), Some(after)) = (before, after) {
-            tracing::info!(
-                reason,
-                rss_before_mib = before.rss_kib / 1024,
-                rss_after_mib = after.rss_kib / 1024,
-                peak_rss_mib = after.peak_rss_kib / 1024,
-                anon_huge_mib = after.anon_huge_kib / 1024,
-                "memory: returned free heap to the OS"
-            );
+            // Only claim a return when the numbers moved: under mimalloc this call cannot, and a
+            // log that keeps saying "returned" next to an unchanged RSS sent a reader looking for
+            // a bug that was not there (#506).
+            let freed_kib = before.rss_kib.saturating_sub(after.rss_kib);
+            if freed_kib > 0 {
+                tracing::info!(
+                    reason,
+                    freed_mib = freed_kib / 1024,
+                    rss_before_mib = before.rss_kib / 1024,
+                    rss_after_mib = after.rss_kib / 1024,
+                    peak_rss_mib = after.peak_rss_kib / 1024,
+                    anon_huge_mib = after.anon_huge_kib / 1024,
+                    "memory: returned free heap to the OS"
+                );
+            } else {
+                tracing::debug!(
+                    reason,
+                    rss_before_mib = before.rss_kib / 1024,
+                    rss_after_mib = after.rss_kib / 1024,
+                    peak_rss_mib = after.peak_rss_kib / 1024,
+                    anon_huge_mib = after.anon_huge_kib / 1024,
+                    "memory: heap trim changed nothing (mimalloc's pages are not glibc's to trim)"
+                );
+            }
         }
     });
 }
