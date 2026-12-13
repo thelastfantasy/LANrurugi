@@ -352,7 +352,11 @@ pub fn html_to_text(html: &str, fragment: Option<&str>) -> String {
                 }
             }
             if is_block(name.trim_start_matches('/')) {
-                out.push('\n');
+                // Adjacent block tags (`</h2><p>`) would otherwise emit two newlines, which
+                // `collapse` then keeps as a blank line between every heading and list item.
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
             } else if matches!(name.trim_start_matches('/'), "td" | "th") {
                 out.push(' ');
             }

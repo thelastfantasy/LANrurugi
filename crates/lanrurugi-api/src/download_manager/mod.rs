@@ -270,6 +270,12 @@ impl DownloadManager {
             tokio::select! {
                 biased;
                 permit = self.acquire_job_permit(capacity, cancel) => {
+                    // The line can change between the head check above and the permit arriving:
+                    // a job moved in front of us during that window must still get this permit,
+                    // so hand it back and line up again rather than start out of order.
+                    if !self.job_line.is_head(&turn) {
+                        continue;
+                    }
                     drop(turn);
                     return permit;
                 }
