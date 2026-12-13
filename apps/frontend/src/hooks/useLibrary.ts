@@ -67,7 +67,7 @@ import {
   splitTagsByNamespace,
 } from "@/lib/tagFormat";
 import { isTankoubonId } from "@/lib/utils/isTankoubonId";
-import { invertPage, selectRange } from "@/lib/utils/selectionRange";
+import { appendByRank, invertPage, placeByRank, selectRange } from "@/lib/utils/selectionRange";
 import { sortCategories } from "@/lib/utils/sortCategories";
 import {
   type ContextMenuState,
@@ -282,6 +282,10 @@ const { t } = useTranslation();
   const page = pageFrom(urlParams);
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Set once the reader has arranged the selection by hand (a drawer drag or the drawer's sort
+  // buttons): a later pick is then appended rather than spliced in at its result position, which
+  // would break the arrangement it lands in the middle of.
+  const orderedByHand = useRef(false);
   // A new search or category is a different set of results: picks left over from the old one would
   // be acted on unseen, so they are dropped (selection mode stays on, as with Ctrl+-). Paging and
   // re-sorting keep them. Reset while rendering, React's pattern for state that follows a value.
@@ -289,11 +293,20 @@ const { t } = useTranslation();
   const [selectionResultsKey, setSelectionResultsKey] = useState(resultsKey);
   if (selectionResultsKey !== resultsKey) {
     setSelectionResultsKey(resultsKey);
-    if (multiSelect) setSelectedIds([]);
+    if (multiSelect) {
+      orderedByHand.current = false;
+      setSelectedIds([]);
+    }
   }
   // The archive last toggled, where a Shift-click range starts — only within the results it was
   // toggled in.
   const selectionAnchor = useRef<{ id: string; results: string } | null>(null);
+  // Where each archive seen on a page sits in the results, so a new pick joins the selection in
+  // result order rather than click order. Pages are learnt as they are picked from; a new search,
+  // category or sort starts over.
+  const resultRanks = useRef<{ key: string; ranks: Map<string, number> }>({ key: "", ranks: new Map() });
+  const arrange = (prev: string[], next: string[], ranks: Map<string, number>) =>
+    (orderedByHand.current ? appendByRank : placeByRank)(prev, next, ranks);
   // The "select everything the filter matches" walk can take several requests on a big library.
   const [selectingAllResults, setSelectingAllResults] = useState(false);
   const [sortingSelection, setSortingSelection] = useState(false);
@@ -525,26 +538,38 @@ const { t } = useTranslation();
     });
   }
 
+  /** The result places known so far, with this page's added. */
+  function currentRanks(): Map<string, number> {
+    const key = `${resultsKey}\u0000${sortby}\u0000${order}`;
+    if (resultRanks.current.key !== key) resultRanks.current = { key, ranks: new Map() };
+    const { ranks } = resultRanks.current;
+    shown.forEach((a, i) => ranks.set(a.arcid, page * PAGE_SIZE + i));
+    return ranks;
+  }
+
   /** `range`: Shift was held — everything between the last toggled archive on this page and `id`
    *  follows `id`'s new state. */
   function toggleSelected(id: string, range = false) {
-    const order = shown.map((a) => a.arcid);
+    const pageOrder = shown.map((a) => a.arcid);
     const last = selectionAnchor.current;
     const anchor = range && last?.results === resultsKey ? last.id : null;
-    setSelectedIds((prev) => selectRange(prev, order, anchor, id));
+    const ranks = currentRanks();
+    setSelectedIds((prev) => arrange(prev, selectRange(prev, pageOrder, anchor, id), ranks));
     selectionAnchor.current = { id, results: resultsKey };
   }
 
   function invertSelectionOnPage() {
-    setSelectedIds((prev) => invertPage(prev, shown.map((a) => a.arcid)));
+    const ranks = currentRanks();
+    setSelectedIds((prev) => arrange(prev, invertPage(prev, shown.map((a) => a.arcid)), ranks));
   }
 
   function selectAllOnPage() {
+    const ranks = currentRanks();
     setSelectedIds((prev) => {
       const additions = shown
         .map((a) => a.arcid)
         .filter((id) => !prev.includes(id));
-      return [...prev, ...additions];
+      return arrange(prev, [...prev, ...additions], ranks);
     });
   }
 
@@ -555,15 +580,25 @@ const { t } = useTranslation();
     setSelectingAllResults(true);
     try {
       const ids = await fetchFilteredIds();
-      if (ids.length > 0) setSelectedIds(ids);
+      if (ids.length > 0) {
+        orderedByHand.current = false;
+        setSelectedIds(ids);
+      }
     } finally {
       setSelectingAllResults(false);
     }
   }
 
   function clearSelection() {
+    orderedByHand.current = false;
     setSelectedIds([]);
     selectionAnchor.current = null;
+  }
+
+  /** The drawer's own drag: keeps the order it produces, and from then on appends new picks. */
+  function reorderSelectedIds(ids: string[]) {
+    orderedByHand.current = true;
+    setSelectedIds(ids);
   }
 
   async function handleToggleMultiSelect() {
@@ -618,6 +653,7 @@ const { t } = useTranslation();
    *  return (the selection survives searches) keep their relative order at the end. */
   async function sortSelection(mode: "title" | "date_added" | "reverse") {
     if (sortingSelection) return;
+    orderedByHand.current = true;
     if (mode === "reverse") {
       setSelectedIds((prev) => [...prev].reverse());
       return;
@@ -874,6 +910,7 @@ const { t } = useTranslation();
     rangeEnd,
     selectedIds,
     setSelectedIds,
+    reorderSelectedIds,
     toggleSelected,
     invertSelectionOnPage,
     selectAllOnPage,

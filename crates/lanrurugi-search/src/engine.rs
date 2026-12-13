@@ -570,15 +570,33 @@ fn parse_u32(value: &Option<String>) -> u32 {
 /// of starting from a scan of the whole archive keyspace.
 const SMALL_RESTRICTION: usize = 64;
 
-/// Whether `filter` holds a positive `is:archive` or `in:tank` term (outside quotes, not negated).
-fn asks_for_archive_rows(filter: &str) -> bool {
-    filter
+/// Which archive rows a grouped search should list flat instead of folding them into their
+/// tankoubons' rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveRows {
+    /// Neither term: the usual grouped rows.
+    Grouped,
+    /// A positive `is:archive`: the archives no tankoubon lists — the ones inside a tankoubon stay
+    /// in it, as everywhere else in the grouped library.
+    Standalone,
+    /// A positive `in:tank`: the archives tankoubons hold, which only a flat list can show.
+    Members,
+}
+
+/// Reads the positive `is:archive` / `in:tank` terms of `filter` (outside quotes, not negated).
+fn archive_rows_wanted(filter: &str) -> ArchiveRows {
+    let terms: Vec<&str> = filter
         .split_whitespace()
         .filter(|term| !term.starts_with('"'))
-        .any(|term| {
-            let term = term.trim_matches(|c| c == '(' || c == ')');
-            term.eq_ignore_ascii_case("is:archive") || term.eq_ignore_ascii_case("in:tank")
-        })
+        .map(|term| term.trim_matches(|c| c == '(' || c == ')'))
+        .collect();
+    if terms.iter().any(|t| t.eq_ignore_ascii_case("in:tank")) {
+        ArchiveRows::Members
+    } else if terms.iter().any(|t| t.eq_ignore_ascii_case("is:archive")) {
+        ArchiveRows::Standalone
+    } else {
+        ArchiveRows::Grouped
+    }
 }
 
 pub async fn search(
@@ -590,12 +608,28 @@ pub async fn search(
 ) -> Result<SearchResult> {
     // `is:archive` and `in:tank` ask for archives as such: folded back into their tankoubons'
     // rows they would come back as exactly what was excluded, so such a search lists them flat.
+    // `is:archive` keeps the grouped library's own rule that an archive inside a tankoubon is
+    // shown through it, so its flat list is narrowed to the archives no tankoubon lists.
     let flattened;
-    let params = if params.groupby_tanks && asks_for_archive_rows(&params.filter) {
-        flattened = SearchParams {
+    let rows = archive_rows_wanted(&params.filter);
+    let params = if params.groupby_tanks && rows != ArchiveRows::Grouped {
+        let mut flat = SearchParams {
             groupby_tanks: false,
             ..params.clone()
         };
+        if rows == ArchiveRows::Standalone {
+            let mut conn = archive_pool.get().await?;
+            let standalone: HashSet<ArchiveId> = crate::grouping::standalone_archives(&mut conn)
+                .await?
+                .into_iter()
+                .map(ArchiveId)
+                .collect();
+            flat.restrict_to_archive_ids = Some(match flat.restrict_to_archive_ids.take() {
+                Some(allowed) => allowed.intersection(&standalone).cloned().collect(),
+                None => standalone,
+            });
+        }
+        flattened = flat;
         &flattened
     } else {
         params
@@ -2981,6 +3015,23 @@ async fn tank_date_sort_value(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn is_archive_lists_standalone_archives_and_in_tank_the_members() {
+        use super::{archive_rows_wanted, ArchiveRows};
+        assert_eq!(archive_rows_wanted("female:x"), ArchiveRows::Grouped);
+        assert_eq!(archive_rows_wanted("is:archive"), ArchiveRows::Standalone);
+        assert_eq!(
+            archive_rows_wanted("(is:archive) x"),
+            ArchiveRows::Standalone
+        );
+        assert_eq!(archive_rows_wanted("-is:archive"), ArchiveRows::Grouped);
+        assert_eq!(archive_rows_wanted("\"is:archive\""), ArchiveRows::Grouped);
+        assert_eq!(
+            archive_rows_wanted("in:tank is:archive"),
+            ArchiveRows::Members
+        );
+    }
+
     /// Tags as this version stores them (JSON), written from a comma list for readability.
     fn stored(tags: impl AsRef<str>) -> String {
         lanrurugi_core::entities::TagList::parse(tags.as_ref()).to_stored()

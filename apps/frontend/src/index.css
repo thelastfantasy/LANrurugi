@@ -6655,16 +6655,32 @@ div.gt.gt-single > span {
   flex-direction: column;
   gap: 2px;
 }
-/* Saved searches (#475): badges under the search bar, wrapping like the category bar. */
+/* Saved searches (#475): badges under the search bar, wrapping like the category bar.
+   `flex-basis: 100%` is what actually puts them there: the bar's parent is a wrapping flex row, so
+   a content-width bar sat on the *same* line as the filter buttons on a wide screen instead of
+   below them. Taking the whole line also keeps them centred under the bar at any width. */
 .saved-search-bar {
   display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
   gap: 4px;
-  margin-top: 6px;
+  margin-top: 0;
 }
+/* Smaller than `.favtag-btn`'s own 25px/10pt: these are shortcuts under the bar, not the primary
+   category buttons, and the toolbar's own 4px row gap is the whole separation from it. */
 .saved-search-bar .favtag-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 21px;
+  min-width: 0;
   margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
 }
 /* The badge that is the search on: its colours come from its preset's `.saved-search-on` rule in each
    theme file, or from its own style (`SavedSearches.tsx`). */
@@ -6905,4 +6921,7 @@ div.gt.gt-single > span {
 }
 .saved-search-row-line .saved-search-uses {
   margin-left: auto;
+}
+.saved-search-grip-off {
+  opacity: 0.2;
 }

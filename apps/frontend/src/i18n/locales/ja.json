@@ -4508,5 +4508,6 @@
   "savedSearch.editingKept": "編集中",
   "savedSearch.updateKept": "更新",
   "savedSearch.keepAsNew": "新規として保存",
-  "savedSearch.stopEditingKept": "編集をやめる"
+  "savedSearch.stopEditingKept": "編集をやめる",
+  "savedSearch.orderedByUse": "よく使う順では、ピン留めしていない検索の順序はクリック回数で決まります"
 }

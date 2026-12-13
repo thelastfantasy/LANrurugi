@@ -176,15 +176,40 @@ function SaveSearchModal({ search, onClose }: { search: string; onClose: () => v
   )
 }
 
+/** The list in the order the badges show: pinned first (as arranged), then the rest as arranged or,
+ *  in frequency order, most used first. A pinned row dragged among the others, or the other way
+ *  round, falls back to its own side. */
+function arrange(rows: SavedSearch[], order: "manual" | "frequency", uses: Record<string, number>): SavedSearch[] {
+  return orderedSearches({ saved_searches: rows, saved_search_order: order, saved_search_uses: uses })
+}
+
 /** Every saved search, to reorder by dragging and to rename, recolour, edit or delete. */
 function ManageSavedSearches({ prefs, onClose }: { prefs: UserPreferences; onClose: () => void }) {
   const { t } = useTranslation()
   const list = useSaveList()
-  const [rows, setRows] = useState(prefs.saved_searches ?? [])
-  const [order, setOrder] = useState(prefs.saved_search_order ?? "manual")
   const uses = prefs.saved_search_uses ?? {}
+  const [order, setOrderState] = useState(prefs.saved_search_order ?? "manual")
+  // Kept in display order, so what is saved as the arranged order is what the bar shows.
+  const [rows, setRows] = useState(() => arrange(prefs.saved_searches ?? [], order, uses))
+  // A drop across the pinned/unpinned boundary is put back; the list has to be remounted for that,
+  // since its own drag order would otherwise stay on screen.
+  const [resetKey, setResetKey] = useState(0)
+  const setOrder = (next: "manual" | "frequency") => {
+    setOrderState(next)
+    setRows((current) => arrange(current, next, uses))
+  }
   const patch = (id: string, change: Partial<SavedSearch>) =>
-    setRows((current) => current.map((r) => (r.id === id ? { ...r, ...change } : r)))
+    setRows((current) => {
+      const updated = current.map((r) => (r.id === id ? { ...r, ...change } : r))
+      if (change.pinned === undefined) return updated
+      // Pinning puts it first; unpinning puts it first among the rest (then the order applies).
+      const row = updated.find((r) => r.id === id)
+      if (!row) return updated
+      const others = updated.filter((r) => r.id !== id)
+      const firstUnpinned = others.findIndex((r) => !r.pinned)
+      const at = change.pinned ? 0 : firstUnpinned === -1 ? others.length : firstUnpinned
+      return arrange([...others.slice(0, at), row, ...others.slice(at)], order, uses)
+    })
   const invalid = rows.some((r) => r.name.trim() === "" || r.search.trim() === "")
 
   async function submit() {
@@ -209,14 +234,25 @@ function ManageSavedSearches({ prefs, onClose }: { prefs: UserPreferences; onClo
         <p className="saved-search-note">{t("savedSearch.none")}</p>
       ) : (
         <SortableList
+          key={resetKey}
           items={rows}
           getId={(r) => r.id}
-          onReorder={(ids) => setRows((current) => ids.map((id) => current.find((r) => r.id === id)).filter((r): r is SavedSearch => !!r))}
+          onReorder={(ids) => {
+            const next = arrange(
+              ids.map((id) => rows.find((r) => r.id === id)).filter((r): r is SavedSearch => !!r),
+              order,
+              uses,
+            )
+            setRows(next)
+            if (next.map((r) => r.id).join("\u0000") !== ids.join("\u0000")) setResetKey((k) => k + 1)
+          }}
           renderItem={(row, handle) => (
             <ManageRow
               row={row}
               uses={uses[row.id] ?? 0}
               handle={handle}
+              // By frequency, the count places an unpinned row; there is nothing to drag.
+              draggable={row.pinned || order === "manual"}
               onChange={(change) => patch(row.id, change)}
               onDelete={() => setRows((current) => current.filter((r) => r.id !== row.id))}
             />
@@ -237,12 +273,14 @@ function ManageRow({
   row,
   uses,
   handle,
+  draggable,
   onChange,
   onDelete,
 }: {
   row: SavedSearch
   uses: number
   handle: DragHandleProps
+  draggable: boolean
   onChange: (change: Partial<SavedSearch>) => void
   onDelete: () => void
 }) {
@@ -252,12 +290,14 @@ function ManageRow({
     <div className="saved-search-row" style={{ opacity: handle.isDragging ? 0.6 : 1 }}>
       {editing && <StyleEditor search={row} name={row.name} onDone={onChange} onClose={() => setEditing(false)} />}
       <span
-        ref={handle.handleRef}
+        ref={draggable ? handle.handleRef : undefined}
         role="button"
-        tabIndex={0}
+        tabIndex={draggable ? 0 : -1}
+        aria-disabled={!draggable}
         aria-label={t("library.dragToReorder") ?? undefined}
-        className="saved-search-grip"
-        style={{ cursor: handle.isDragging ? "grabbing" : "grab" }}
+        title={draggable ? undefined : (t("savedSearch.orderedByUse") ?? undefined)}
+        className={`saved-search-grip${draggable ? "" : " saved-search-grip-off"}`}
+        style={{ cursor: draggable ? (handle.isDragging ? "grabbing" : "grab") : "not-allowed" }}
       >
         <i className="fa fa-grip-vertical" aria-hidden="true" />
       </span>

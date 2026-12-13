@@ -4508,5 +4508,6 @@
   "savedSearch.editingKept": "正在编辑",
   "savedSearch.updateKept": "更新",
   "savedSearch.keepAsNew": "另存为新样式",
-  "savedSearch.stopEditingKept": "不编辑了"
+  "savedSearch.stopEditingKept": "不编辑了",
+  "savedSearch.orderedByUse": "按使用频率排序时，未置顶的顺序由点击次数决定"
 }

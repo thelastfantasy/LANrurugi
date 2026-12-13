@@ -2274,5 +2274,6 @@
   "savedSearch.editingKept": "正在編輯",
   "savedSearch.updateKept": "更新",
   "savedSearch.keepAsNew": "另存為新樣式",
-  "savedSearch.stopEditingKept": "不編輯了"
+  "savedSearch.stopEditingKept": "不編輯了",
+  "savedSearch.orderedByUse": "按使用頻率排序時，未置頂的順序由點擊次數決定"
 }

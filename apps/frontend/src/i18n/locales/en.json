@@ -4497,5 +4497,6 @@
   "savedSearch.editingKept": "Editing",
   "savedSearch.updateKept": "Update",
   "savedSearch.keepAsNew": "Keep as new",
-  "savedSearch.stopEditingKept": "Stop editing"
+  "savedSearch.stopEditingKept": "Stop editing",
+  "savedSearch.orderedByUse": "Ordered by use: unpinned searches are placed by how often they are clicked"
 }

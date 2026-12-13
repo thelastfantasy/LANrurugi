@@ -480,7 +480,7 @@ function LibraryContent() {
               setSelectionDrawerOpen(false);
               void lib.handleToggleMultiSelect();
             }}
-            onReorder={lib.setSelectedIds}
+            onReorder={lib.reorderSelectedIds}
             onRemove={lib.toggleSelected}
             onSelectPage={() => lib.selectAllOnPage()}
             onSelectResults={lib.selectAllResults}
