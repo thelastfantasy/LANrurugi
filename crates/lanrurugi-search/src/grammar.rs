@@ -253,16 +253,64 @@ fn ascii_quotes(filter: &str) -> String {
         .collect()
 }
 
-/// Whitespace (ASCII or not) and commas separate terms, and a *run* of them counts once: `a   b`
-/// and `a b` are the same query — what every search box does. A full-width space is included
-/// because a Japanese IME inserts one after a conversion, so it is a separator, never term text.
+/// A filter written when a comma still separated terms, rewritten for the grammar now: every comma
+/// outside quotes becomes a space (it meant exactly that), runs of spaces it leaves collapse to one,
+/// and the ends are trimmed. Quoted text, escapes included, stays as written, and so does an
+/// `origin:` list, the one place a comma already meant a list. For converting stored searches once;
+/// the live grammar never calls it.
+pub fn without_comma_separators(filter: &str) -> String {
+    let mut out = String::with_capacity(filter.len());
+    let mut quoted = false;
+    // Where the current unquoted term began in `out`.
+    let mut term_start = 0;
+    let mut chars = filter.chars();
+    while let Some(c) = chars.next() {
+        if quoted {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else if ascii_quotes(&c.to_string()) == "\"" {
+                quoted = false;
+            }
+            continue;
+        }
+        let in_origin_list = {
+            let term = out[term_start..].to_ascii_lowercase();
+            term.strip_prefix('-')
+                .unwrap_or(&term)
+                .starts_with("origin:")
+        };
+        if ascii_quotes(&c.to_string()) == "\"" {
+            quoted = true;
+            out.push(c);
+        } else if c == ',' && in_origin_list {
+            out.push(c);
+        } else if c == ',' || c == ' ' {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            term_start = out.len();
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Whitespace (ASCII or not) separates terms, and a *run* of it counts once: `a   b` and `a b` are
+/// the same query — what every search box does. A comma is ordinary text; only an operator that
+/// takes a list (`origin:download,upload`) gives it a meaning, inside its own value. A full-width
+/// space is included because a Japanese IME inserts one after a conversion, so it is a separator,
+/// never term text.
 ///
 /// A decorative symbol (`★`, `♡`, `♪`, emoji — Unicode's "other symbol" class) separates terms too:
 /// it searches for nothing, and `恋★愛` as the two terms `恋` and `愛` still finds the title that
 /// spells it with the star. Inside quotes it stays text, so a tag that carries one is reachable.
 fn is_separator(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
-    c == ',' || c.is_whitespace() || c.general_category() == GeneralCategory::OtherSymbol
+    c.is_whitespace() || c.general_category() == GeneralCategory::OtherSymbol
 }
 
 /// Splits the input into [`Piece`]s, mirroring the character scanning legacy's
@@ -328,10 +376,7 @@ fn lex(filter: &str) -> Vec<Piece> {
             continue;
         }
 
-        let (mut raw, isexact) = read_term(&mut chars);
-        if !isexact && takes_value_list(&raw) {
-            read_value_list(&mut chars, &mut raw);
-        }
+        let (raw, isexact) = read_term(&mut chars);
         let raw = expand_namespace_alias(&raw);
         let (field, raw) = split_field_prefix(&raw);
         // `title:`/`work:` values end where the value does: at the closing quote, or at the first
@@ -377,34 +422,6 @@ fn lex(filter: &str) -> Vec<Piece> {
     }
 
     pieces
-}
-
-/// Operators whose value is a comma list of alternatives (`origin:download,upload`). Elsewhere a
-/// comma separates terms; inside these values it joins them.
-const LIST_OPERATORS: &[&str] = &["origin:"];
-
-fn takes_value_list(raw: &str) -> bool {
-    let raw = raw.strip_prefix('-').unwrap_or(raw).to_ascii_lowercase();
-    LIST_OPERATORS.iter().any(|op| raw.starts_with(op))
-}
-
-/// Extends a list operator's value over `,<value>` pieces written straight after it. A comma with
-/// a separator or a structural character after it still ends the term.
-fn read_value_list(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, raw: &mut String) {
-    while chars.peek() == Some(&',') {
-        let mut ahead = chars.clone();
-        ahead.next();
-        let continues = ahead
-            .peek()
-            .is_some_and(|c| !is_separator(*c) && !matches!(c, '|' | '(' | ')' | '{' | '}' | '"'));
-        if !continues {
-            break;
-        }
-        chars.next();
-        let (more, _) = read_term(chars);
-        raw.push(',');
-        raw.push_str(&more);
-    }
 }
 
 /// Reads one term's raw text (no field-prefix stripping, no normalization), mirroring legacy's
@@ -681,7 +698,38 @@ mod tests {
     }
 
     #[test]
-    fn a_list_operators_commas_join_its_value_and_separate_everywhere_else() {
+    fn old_comma_separated_filters_convert_to_spaces_outside_quotes() {
+        assert_eq!(
+            without_comma_separators("female:big, male:x,language:chinese"),
+            "female:big male:x language:chinese"
+        );
+        assert_eq!(
+            without_comma_separators(r#"title:"a, b",artist:c"#),
+            r#"title:"a, b" artist:c"#
+        );
+        assert_eq!(
+            without_comma_separators(r#""say \"hi, there\"", x"#),
+            r#""say \"hi, there\"" x"#
+        );
+        assert_eq!(without_comma_separators(" , a ,, b , "), "a b");
+        assert_eq!(without_comma_separators("rating:5$"), "rating:5$");
+        assert_eq!(
+            without_comma_separators("origin:download,upload,language:x"),
+            "origin:download,upload,language:x"
+        );
+        assert_eq!(
+            without_comma_separators("a,-origin:scan,split b"),
+            "a -origin:scan,split b"
+        );
+        // The rewrite means what the old grammar read.
+        assert_eq!(
+            parse_query(&without_comma_separators("artist:jane,adventure")),
+            and(vec![tok("artist:jane", false), tok("adventure", false)])
+        );
+    }
+
+    #[test]
+    fn a_comma_is_text_and_only_a_list_operator_reads_it() {
         assert_eq!(
             parse_query("origin:download,upload"),
             tok("origin:download,upload", false)
@@ -693,14 +741,14 @@ mod tests {
                 tok("artist:x", false),
             ])
         );
-        // A comma followed by a space is still a separator, and other terms split on commas as ever.
-        assert_eq!(
-            parse_query("origin:download, upload"),
-            Expr::And(vec![tok("origin:download", false), tok("upload", false)])
-        );
+        // Spaces separate; a comma stays in the term it is written in.
         assert_eq!(
             parse_query("artist:a,artist:b"),
-            Expr::And(vec![tok("artist:a", false), tok("artist:b", false)])
+            tok("artist:a,artist:b", false)
+        );
+        assert_eq!(
+            parse_query("artist:jane, adventure"),
+            and(vec![tok("artist:jane,", false), tok("adventure", false)])
         );
     }
 
@@ -747,9 +795,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_simple_comma_separated_tags() {
+    fn parses_simple_space_separated_tags() {
         assert_eq!(
-            parse_query("artist:jane,adventure"),
+            parse_query("artist:jane adventure"),
             and(vec![tok("artist:jane", false), tok("adventure", false)])
         );
     }
@@ -827,7 +875,7 @@ mod tests {
     #[test]
     fn lowercases_and_trims() {
         assert_eq!(
-            parse_query(" Artist:JANE , Adventure "),
+            parse_query(" Artist:JANE  Adventure "),
             and(vec![tok("artist:jane", false), tok("adventure", false)])
         );
     }
@@ -1001,7 +1049,7 @@ mod tests {
         );
         assert_eq!(parse_query("   "), and(Vec::new()));
         assert_eq!(parse_query("\t"), and(Vec::new()));
-        assert_eq!(parse_query(" a , b "), parse_query("a,b"));
+        assert_eq!(parse_query(" a  b "), parse_query("a b"));
     }
 
     #[test]
@@ -1016,8 +1064,9 @@ mod tests {
             parse_query("a\t\nb"),
             and(vec![tok("a", false), tok("b", false)])
         );
+        // A lone comma between spaces searches for nothing, so it drops out.
         assert_eq!(
-            parse_query("a,,,b"),
+            parse_query("a , b"),
             and(vec![tok("a", false), tok("b", false)])
         );
         // Inside quotes a run is still one separating space: the phrase has to match an indexed

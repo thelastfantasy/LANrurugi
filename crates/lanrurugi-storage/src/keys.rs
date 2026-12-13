@@ -385,5 +385,17 @@ pub fn read_stat_day_key(archive_id: &str, date: &str) -> String {
     format!("LANRURUGI_READSTAT:{archive_id}:{date}")
 }
 
+/// Config DB: one account's recent searches, newest first (a list).
+pub fn search_history_key(owner: &str) -> String {
+    format!("LANRURUGI_SEARCH_HISTORY_{owner}")
+}
+
+/// Every account's [`search_history_key`].
+pub const SEARCH_HISTORY_PATTERN: &str = "LANRURUGI_SEARCH_HISTORY_*";
+
+/// Config DB: set once stored searches stopped using a comma to separate terms (a comma is term
+/// text now, only an `origin:` list reads it).
+pub const SEARCH_COMMAS_MARKER_KEY: &str = "LANRURUGI_SEARCH_COMMAS_V1";
+
 /// Config DB: set once every existing archive's origin has been backfilled (035).
 pub const ORIGIN_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ORIGIN_BACKFILL_035";

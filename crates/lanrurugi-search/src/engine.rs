@@ -1270,8 +1270,8 @@ async fn size_filter(
 
 /// `origin:<kind>[,<kind>…]` — archives by how they came into the library (035): `upload`,
 /// `download`, `subscription`, `share` (or `share_import`), `scan`, `split`; a comma list is any of
-/// them (`grammar::LIST_OPERATORS` keeps it one term). An unknown kind matches nothing, like every
-/// other reserved operator.
+/// them (a comma is term text, so the list arrives whole). An unknown kind matches nothing, like
+/// every other reserved operator.
 async fn origin_filter(
     archive_conn: &mut deadpool_redis::Connection,
     value: &str,
@@ -1279,7 +1279,11 @@ async fn origin_filter(
 ) -> Result<HashSet<String>> {
     use lanrurugi_core::origin::{ArchiveOrigin, OriginKind};
     let mut kinds = Vec::new();
-    for part in value.split(',').map(|p| p.trim().to_ascii_lowercase()) {
+    for part in value
+        .split(',')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+    {
         kinds.push(match part.as_str() {
             "upload" => OriginKind::Upload,
             "download" => OriginKind::Download,
@@ -4864,7 +4868,6 @@ mod tests {
         assert!(search_ids(r#"work:"maiden common""#).await.is_empty());
         // Unquoted, the value ends at the space: `common` is an ordinary token again, and a has it.
         assert_eq!(search_ids("work:maiden common").await, vec![id_a.clone()]);
-        assert_eq!(search_ids("work:maiden, common").await, vec![id_a.clone()]);
 
         // `title:` is strictly the title — no creator tags, and the same quoting rule.
         assert!(search_ids("title:zeta").await.is_empty());

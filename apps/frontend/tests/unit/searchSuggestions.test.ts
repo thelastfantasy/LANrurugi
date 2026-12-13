@@ -34,9 +34,9 @@ const stats = [
 ]
 
 describe("parseSearchTerms", () => {
-  it("splits on spaces and commas, tracking offsets and the `-` prefix", () => {
+  it("splits on spaces only, tracking offsets and the `-` prefix", () => {
     expect(parseSearchTerms("tari tari").map((t) => t.text)).toEqual(["tari", "tari"])
-    expect(parseSearchTerms("a,b").map((t) => t.text)).toEqual(["a", "b"])
+    expect(parseSearchTerms("a,b").map((t) => t.text)).toEqual(["a,b"])
     expect(parseSearchTerms("-tari x")).toEqual([
       { start: 0, end: 5, text: "-tari", plain: true, negated: true },
       { start: 6, end: 7, text: "x", plain: true, negated: false },
@@ -389,13 +389,10 @@ describe("origin: values", () => {
     ])
     expect(rows[0].replaceRange).toEqual({ start: 9, end: 25 })
     expect(tagSuggestions("-origin:scan,sp", [], 15).map((s) => s.insertValue)).toEqual(["-origin:scan,split"])
-    expect(parseSearchTerms("origin:download,upload artist:a,artist:b").map((t) => t.text)).toEqual([
+    expect(parseSearchTerms("origin:download,upload artist:a").map((t) => t.text)).toEqual([
       "origin:download,upload",
       "artist:a",
-      "artist:b",
     ])
-    // A comma and then a space still separates.
-    expect(parseSearchTerms("origin:download, upload").map((t) => t.text)).toEqual(["origin:download", "upload"])
   })
 })
 

@@ -582,6 +582,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     lanrurugi_server::upgrade_toc_codes::run(&redis, &backup).await?;
     // 036: the grouped search's old row set goes, after a backup, reporting what it had hidden.
     let upgrade_036 = lanrurugi_server::upgrade_036::run(&redis, &backup).await?;
+    // A comma stopped separating search terms: saved searches get spaces instead, once.
+    lanrurugi_server::upgrade_search_commas::run(&redis, &backup).await?;
     let refresh_tokens = Arc::new(
         lanrurugi_storage::refresh_tokens::RefreshTokenRepository::new(redis.config.clone()),
     );

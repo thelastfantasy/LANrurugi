@@ -28,6 +28,7 @@ pub mod recycle;
 pub mod redis;
 pub mod refresh_tokens;
 pub mod repository;
+pub mod search_history;
 pub mod shares;
 pub mod sidecar;
 pub mod subscriptions;

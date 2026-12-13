@@ -98,9 +98,6 @@ const OPERATOR_NAMESPACES = new Set([
   "origin",
 ])
 
-/** A term so far that is a list operator's value (`-origin:download`); see `OPERATOR_VALUES`. */
-const LIST_VALUE = /^-?origin:/i
-
 /** The values of an operator that takes a fixed set of them, offered as rows once its `ns:` is
  *  typed: the engine answers any other value with nothing, so there is nothing to guess. */
 const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]> = {
@@ -119,7 +116,7 @@ export function parseSearchTerms(input: string): SearchTerm[] {
   const terms: SearchTerm[] = []
   let i = 0
   while (i < input.length) {
-    while (i < input.length && (input[i] === "," || input[i] === " ")) i++
+    while (i < input.length && input[i] === " ") i++
     if (i >= input.length) break
     const start = i
     let negated = false
@@ -153,13 +150,8 @@ export function parseSearchTerms(input: string): SearchTerm[] {
         i++
         continue
       }
-      // Inside a list operator's value a comma written straight before the next value joins it
-      // (`origin:download,upload`, as the engine's `LIST_OPERATORS` reads it).
-      if (c === "," && LIST_VALUE.test(input.slice(start, i)) && /^[^\s,|(){}"]/.test(input.slice(i + 1))) {
-        i++
-        continue
-      }
-      if (c === "," || c === " ") break
+      // Only a space separates; a comma is text (an `origin:` list reads it inside its own value).
+      if (c === " ") break
       if (c === ":") {
         i++
         if (input[i] === '"') {
