@@ -80,7 +80,7 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
-import { postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
+import { coalesceSends, postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
 import { isBookExtension } from "@/lib/utils/bookFormats";
@@ -1783,7 +1783,7 @@ export function Reader() {
       sessionPending
         ? null
         : new ReadTracker(
-            postReadEvents(loggedIn ? undefined : visitorId()),
+            coalesceSends(postReadEvents(loggedIn ? undefined : visitorId())),
             undefined,
             document.visibilityState === "visible",
           ),

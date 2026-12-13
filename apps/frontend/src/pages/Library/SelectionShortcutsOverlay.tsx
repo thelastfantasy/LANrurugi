@@ -59,6 +59,19 @@ export function SelectionShortcutsOverlay({ onClose }: { onClose: () => void }) 
           </section>
 
           <section className="reader-help-section">
+            <h5 className="reader-help-section-title">{t("library.selectionShortcutsMarquee")}</h5>
+            <ul className="reader-help-list">
+              <li className="reader-help-plain">{t("library.selectionShortcutsDragAdd")}</li>
+              <li>
+                <span className="reader-help-keys">
+                  <Key><ModKey /></Key>+{t("library.selectionShortcutsDrag")}
+                </span>
+                <span>{t("library.selectionShortcutsDragRemove")}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section className="reader-help-section">
             <h5 className="reader-help-section-title">{t("library.shortcutsOther")}</h5>
             <ul className="reader-help-list">
               <li>

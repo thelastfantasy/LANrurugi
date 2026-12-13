@@ -243,6 +243,13 @@ export function useUpdatePreferences() {
         saved_search_order: variables.saved_search_order ?? previous?.saved_search_order ?? "manual",
         saved_search_uses: previous?.saved_search_uses ?? {},
         badge_styles: variables.badge_styles ?? previous?.badge_styles ?? [],
+        library_view_mode:
+          variables.library_view_mode ?? previous?.library_view_mode ?? "thumbnail",
+        library_columns: variables.library_columns ?? previous?.library_columns ?? 2,
+        library_crop_thumbs: variables.library_crop_thumbs ?? previous?.library_crop_thumbs ?? true,
+        library_hide_completed:
+          variables.library_hide_completed ?? previous?.library_hide_completed ?? false,
+        library_group_tanks: variables.library_group_tanks ?? previous?.library_group_tanks ?? true,
       }))
     },
   })

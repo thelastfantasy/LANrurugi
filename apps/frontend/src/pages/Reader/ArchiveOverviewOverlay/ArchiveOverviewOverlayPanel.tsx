@@ -1486,6 +1486,7 @@ export function ArchiveOverviewOverlay({
                 items={chapterSelectItems}
                 ariaLabel={t("reader.chapters")}
                 align="start"
+                wrapItems
                 style={{ width: 200 }}
               />
             )}

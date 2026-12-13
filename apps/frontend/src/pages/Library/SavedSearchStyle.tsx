@@ -4,11 +4,22 @@ import { useTranslation } from "react-i18next"
 import { usePreferences, useUpdatePreferences } from "@/api/hooks"
 import { type BadgeStyle, type NamedBadgeStyle, SAVED_SEARCH_COLOURS, type SavedSearch } from "@/api/types"
 import { Modal } from "@/components/common-ui/Display"
-import { Button, Input, Slider } from "@/components/common-ui/Form"
+import { Button, IconButton, Input, Slider } from "@/components/common-ui/Form"
 import { Select } from "@/components/common-ui/Form/Select"
+import { confirmDialog } from "@/dialog"
 import { toast } from "@/toast"
 
 const isHex = (colour: string | undefined): colour is string => !!colour && /^#[0-9a-f]{6}$/i.test(colour)
+
+/** A theme variable's `#rrggbb` for the theme on screen, so a `var(--badge-accent)` background can be
+ *  read (and darkened or inverted) exactly like a picked colour. `undefined` for anything else. */
+function resolvedHex(colour: string | undefined): string | undefined {
+  if (!colour) return undefined
+  if (/^#[0-9a-f]{6}$/i.test(colour)) return colour
+  if (!colour.startsWith("var(") || typeof document === "undefined") return undefined
+  const value = getComputedStyle(document.documentElement).getPropertyValue(colour.slice(4, -1).trim()).trim()
+  return isHex(value) ? value : undefined
+}
 
 /** Black or white, whichever reads better on `hex` (WCAG relative luminance). */
 export function inkFor(hex: string): string {
@@ -19,6 +30,9 @@ export function inkFor(hex: string): string {
   const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
   return luminance > 0.4 ? "#111111" : "#ffffff"
 }
+
+/** `inkFor` for a colour that may not be one (an unresolved theme variable, say). */
+const inkForMaybe = (hex: string | undefined) => (hex ? inkFor(hex) : undefined)
 
 /** The preset part of a saved search and the colours drawn over it: its own style, or the kept
  *  style it names (`my:<id>`, followed wherever it is used; a deleted one falls back to the theme).
@@ -58,7 +72,7 @@ export function badgeLook(
   const className = `${preset ? ` saved-search-c-${preset}` : ""}${state}`
   const css: React.CSSProperties = {}
   if (style.radius !== undefined) css.borderRadius = style.radius
-  const offText = style.text ?? (isHex(style.background) ? inkFor(style.background) : undefined)
+  const offText = style.text ?? inkForMaybe(resolvedHex(style.background))
   if (!on) {
     if (style.background) css.background = style.background
     if (offText) css.color = offText
@@ -66,11 +80,12 @@ export function badgeLook(
     if (border) css.borderColor = border
     return { className, style: css }
   }
-  const ownActive = style.active_background || style.active_text || style.active_border
-  const background = ownActive ? style.active_background : offText
-  const text = ownActive
-    ? (style.active_text ?? (isHex(style.active_background) ? inkFor(style.active_background) : undefined))
-    : style.background
+  // Each on-state field falls back on its own: setting just the on border must not drop the swapped
+  // background and text the badge shows when nothing on-state is set.
+  const background = style.active_background ?? offText
+  const text =
+    style.active_text ??
+    (style.active_background ? inkForMaybe(resolvedHex(style.active_background)) : style.background)
   if (background) css.background = background
   if (text) css.color = text
   const border = style.active_border ?? background
@@ -147,7 +162,14 @@ export function ColourPicker({
       value={value}
       onValueChange={(next: string | null) => {
         // Base UI reports `null` when the chosen item is picked again; nothing changes then.
-        if (next === null || next === "custom") return
+        if (next === null || next === value) return
+        if (next === "custom") {
+          // Keep the colours it shows now as its own, detaching it from a preset or a kept style.
+          const look = lookOf(search, kept)
+          const own = look.preset ? { ...readPreset(look.preset), ...look.style } : look.style
+          onChange({ colour: "", style: own })
+          return
+        }
         onChange({ colour: next, style: undefined })
       }}
       ariaLabel={t("savedSearch.colour") ?? undefined}
@@ -160,9 +182,7 @@ export function ColourPicker({
           value: `my:${k.id}`,
           label: <Swatch search={{ colour: "", style: k.style }}>{k.name}</Swatch>,
         })),
-        ...(value === "custom"
-          ? [{ value: "custom", label: <Swatch search={search}>{t("savedSearch.colours.custom")}</Swatch> }]
-          : []),
+        { value: "custom", label: <Swatch search={search}>{t("savedSearch.colours.custom")}</Swatch> },
       ]}
     />
   )
@@ -315,10 +335,11 @@ export function StyleEditor({
           {rows.map(([label, off, on]) => (
             <tr key={off}>
               <td>{label}</td>
-              <td>
+              {/* `data-label` is what the stacked phone layout prints as each cell's own heading. */}
+              <td data-label={t("savedSearch.styleOff")}>
                 <ColourField value={style[off]} onChange={(v) => set(off, v)} />
               </td>
-              <td>
+              <td data-label={t("savedSearch.styleOn")}>
                 <ColourField value={style[on]} onChange={(v) => set(on, v)} />
               </td>
             </tr>
@@ -326,6 +347,7 @@ export function StyleEditor({
         </tbody>
       </table>
       <p className="saved-search-note">{t("savedSearch.styleUnsetHint")}</p>
+      <p className="saved-search-note">{t("savedSearch.styleVariableHint")}</p>
 
       <div className="saved-search-field">
         <span>{t("savedSearch.styleRadius")}</span>
@@ -348,9 +370,12 @@ export function StyleEditor({
       <div className="saved-search-field">
         <span>{editingKept ? t("savedSearch.editingKept") : t("savedSearch.keepAs")}</span>
         <Input value={keepName} maxLength={30} placeholder={t("savedSearch.keepAsPlaceholder") ?? undefined} onChange={(e) => setKeepName(e.target.value)} />
-        <Button onClick={() => void keep(false)} disabled={!keepName.trim() || update.isPending}>
-          {editingKept ? t("savedSearch.updateKept") : t("savedSearch.keep")}
-        </Button>
+        <IconButton
+          icon={`fa ${editingKept ? "fa-check" : "fa-floppy-disk"}`}
+          title={editingKept ? t("savedSearch.updateKept") : t("savedSearch.keep")}
+          onClick={() => void keep(false)}
+          disabled={!keepName.trim() || update.isPending}
+        />
         {editingKept && (
           <>
             <Button onClick={() => void keep(true)} disabled={!keepName.trim() || update.isPending}>
@@ -387,11 +412,19 @@ export function StyleEditor({
                 title={t("common.delete") ?? undefined}
                 aria-label={t("common.delete") ?? undefined}
                 onClick={() => {
-                  if (editingKept === k.id) {
-                    setEditingKept(null)
-                    setKeepName("")
-                  }
-                  void saveKept(kept.filter((x) => x.id !== k.id))
+                  void (async () => {
+                    // Deleting a style is not undoable and one click away from the edit button.
+                    const sure = await confirmDialog(
+                      t("savedSearch.confirmDeleteStyle", { name: k.name }) ?? "",
+                      true,
+                    )
+                    if (!sure) return
+                    if (editingKept === k.id) {
+                      setEditingKept(null)
+                      setKeepName("")
+                    }
+                    await saveKept(kept.filter((x) => x.id !== k.id))
+                  })()
                 }}
               >
                 <i className="fa fa-xmark" aria-hidden="true" />
@@ -417,15 +450,38 @@ export function StyleEditor({
 }
 
 /** One colour: a picker, and a clear button once set (unset falls back to the preset). */
+/** Theme variables a badge colour may name instead of a hex; each theme supplies its own values
+ *  (see the `:root` block of every `public/legacy/themes/*.css`), so one style follows the theme. */
+const THEME_COLOUR_VARS = [
+  "--badge-accent",
+  "--badge-accent-ink",
+  "--badge-accent-soft",
+  "--badge-accent-deep",
+  "--badge-ink",
+  "--badge-border",
+].map((name) => ({ value: `var(${name})`, label: name }))
+
 function ColourField({ value, onChange }: { value: string | undefined; onChange: (value: string | undefined) => void }) {
   const { t } = useTranslation()
+  const variable = value?.startsWith("var(") ? value : undefined
   return (
     <span className="badge-style-colour">
-      <input
-        type="color"
-        className={`saved-search-colour-input${value ? "" : " badge-style-unset"}`}
-        value={value ?? "#888888"}
-        onChange={(e) => onChange(e.target.value)}
+      {variable === undefined && (
+        <input
+          type="color"
+          className={`saved-search-colour-input${value ? "" : " badge-style-unset"}`}
+          value={value ?? "#888888"}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+      <Select<string>
+        value={variable ?? ""}
+        onValueChange={(next) => onChange(next)}
+        items={THEME_COLOUR_VARS}
+        placeholder={variable === undefined ? t("savedSearch.styleThemeColour") ?? undefined : undefined}
+        ariaLabel={t("savedSearch.styleThemeColour") ?? undefined}
+        variant="stdbtn"
+        showItemIndicator={false}
       />
       {value ? (
         <button type="button" className="stdbtn badge-style-clear" title={t("savedSearch.styleClear") ?? undefined} onClick={() => onChange(undefined)}>

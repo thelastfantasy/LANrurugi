@@ -39,6 +39,19 @@ pub fn router() -> Router<AppState> {
 const DEFAULT_SORTBY: &str = "date_added";
 const DEFAULT_SORTDIR: &str = "desc";
 
+/// The library's layout switches, account-scoped like the sort above: the same shelf on every
+/// device, not a per-browser `localStorage` answer. The browser keeps a cache of them only so the
+/// first paint does not have to wait for `/preferences`.
+const LIBRARY_VIEW_MODE_FIELD: &str = "library_view_mode";
+const LIBRARY_COLUMNS_FIELD: &str = "library_columns";
+const LIBRARY_CROP_THUMBS_FIELD: &str = "library_crop_thumbs";
+const LIBRARY_HIDE_COMPLETED_FIELD: &str = "library_hide_completed";
+const LIBRARY_GROUP_TANKS_FIELD: &str = "library_group_tanks";
+const LIBRARY_VIEW_MODES: &[&str] = &["thumbnail", "compact"];
+const DEFAULT_LIBRARY_VIEW_MODE: &str = "thumbnail";
+const DEFAULT_LIBRARY_COLUMNS: u8 = 2;
+const MAX_LIBRARY_COLUMNS: u8 = 8;
+
 /// The only authenticated principals this app currently has share the single admin account.
 /// Shared with `search_history`, which scopes its list the same way.
 pub(crate) fn account_owner(auth: Option<&AuthContext>) -> Option<&'static str> {
@@ -58,13 +71,16 @@ const MAX_SEARCH_SITES: usize = 20;
 
 /// Searches kept as badges under the library's search bar (#475).
 const SAVED_SEARCHES_FIELD: &str = "saved_searches";
+/// Set once this account has been offered the language-built-in badge, so deleting it later sticks
+/// instead of the read path handing it out again.
+const BUILTIN_SEEDED_FIELD: &str = "builtin_saved_search_seeded";
 const MAX_SAVED_SEARCHES: usize = 50;
 /// The preset badge colours: each is a class with a value per theme (`saved-search-c-<colour>` in
 /// every theme file), so a badge stays readable whichever theme is on. Empty is the theme's own
 /// button. `my:<id>` names one of the user's kept styles ([`NamedBadgeStyle`]), followed wherever
 /// it is used; a `#rrggbb` the user picked is an older form still read.
 const SAVED_SEARCH_COLOURS: &[&str] = &[
-    "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray",
+    "dynamic", "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray",
 ];
 /// How the badges are ordered after the pinned ones: as arranged, or by how often each is used.
 const SAVED_SEARCH_ORDER_FIELD: &str = "saved_search_order";
@@ -86,6 +102,22 @@ fn is_picked_colour(colour: &str) -> bool {
         && colour[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// A badge colour is a picked `#rrggbb` or a theme variable (`var(--badge-accent)`), so one saved
+/// style can follow whichever theme is active.
+fn is_badge_colour(colour: &str) -> bool {
+    is_picked_colour(colour)
+        || colour
+            .strip_prefix("var(--")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|name| {
+                !name.is_empty()
+                    && name.len() <= 40
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+}
+
 /// One saved search: `search` is the filter it applies, `name` what its badge reads.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct SavedSearch {
@@ -97,9 +129,45 @@ struct SavedSearch {
     /// Shown before the others, whatever the order.
     #[serde(default)]
     pinned: bool,
+    /// A category the badge switches to as well, so one click lands on that category's shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
     /// The user's own colours over the preset, unset parts falling back to it.
     #[serde(default, skip_serializing_if = "BadgeStyle::is_empty")]
     style: BadgeStyle,
+    /// How the badge lays the results out, when it pins that as well: the shelf is one click away
+    /// with its sort order, view mode and filters already in place. An unset field keeps whatever
+    /// the library was using.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<SavedSearchView>,
+}
+
+/// The display state a saved search can pin. Every field is optional: absent means "leave the
+/// library as it is", so a badge can pin only the sort, only the view mode, or both.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+struct SavedSearchView {
+    /// A `/database/search` order: `date_added`, `title`, `lastread_all`, `relevance` or a tag
+    /// namespace such as `artist`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sortby: Option<String>,
+    /// `asc` or `desc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sortdir: Option<String>,
+    /// `thumbnail` or `compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    /// Compact table columns, matching the library's own 1..=8 range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    columns: Option<u8>,
+    /// Crop thumbnails to a uniform shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crop: Option<bool>,
+    /// Hide the archives already read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hide_read: Option<bool>,
+    /// Show a Tankoubon as one row rather than its members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_tanks: Option<bool>,
 }
 
 /// A saved-search badge's own look: colours as `#rrggbb` for when it is off and when it is the
@@ -156,9 +224,9 @@ fn badge_style_problem(style: &BadgeStyle) -> Option<String> {
     if style
         .colours()
         .iter()
-        .any(|c| c.as_deref().is_some_and(|c| !is_picked_colour(c)))
+        .any(|c| c.as_deref().is_some_and(|c| !is_badge_colour(c)))
     {
-        return Some("a badge style's colours must be #rrggbb".to_string());
+        return Some("a badge style's colours must be #rrggbb or var(--name)".to_string());
     }
     if style.radius.is_some_and(|r| r > MAX_BADGE_RADIUS) {
         return Some(format!("a badge's radius is at most {MAX_BADGE_RADIUS}px"));
@@ -190,6 +258,36 @@ fn badge_styles_problem(styles: &[NamedBadgeStyle]) -> Option<String> {
 const MAX_BADGE_RADIUS: u8 = 24;
 
 /// Why a submitted saved-search list is refused, or `None` when every entry is usable.
+fn saved_search_view_problem(view: &SavedSearchView) -> Option<String> {
+    if let Some(sortby) = &view.sortby
+        && (sortby.trim().is_empty()
+            || sortby.len() > 64
+            || !sortby
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    {
+        return Some("a saved search's sort must be a sort key".to_string());
+    }
+    if let Some(sortdir) = &view.sortdir
+        && sortdir != "asc"
+        && sortdir != "desc"
+    {
+        return Some("a saved search's sort direction must be \"asc\" or \"desc\"".to_string());
+    }
+    if let Some(mode) = &view.mode
+        && mode != "thumbnail"
+        && mode != "compact"
+    {
+        return Some("a saved search's view mode must be \"thumbnail\" or \"compact\"".to_string());
+    }
+    if let Some(columns) = view.columns
+        && !(1..=8).contains(&columns)
+    {
+        return Some("a saved search's column count must be 1..=8".to_string());
+    }
+    None
+}
+
 fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
     if searches.len() > MAX_SAVED_SEARCHES {
         return Some(format!("at most {MAX_SAVED_SEARCHES} saved searches"));
@@ -204,6 +302,20 @@ fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
         }
         if s.search.trim().is_empty() || s.search.chars().count() > 1000 {
             return Some("a saved search's filter must be 1..1000 characters".to_string());
+        }
+        if let Some(category) = &s.category
+            && (category.is_empty()
+                || category.len() > 32
+                || !category
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        {
+            return Some("a saved search's category must be a category id".to_string());
+        }
+        if let Some(view) = &s.view
+            && let Some(problem) = saved_search_view_problem(view)
+        {
+            return Some(problem);
         }
         if !SAVED_SEARCH_COLOURS.contains(&s.colour.as_str())
             && !is_picked_colour(&s.colour)
@@ -225,6 +337,96 @@ struct SearchSite {
     url: String,
 }
 
+/// The 14 interface languages this build ships, each with the tag the library labels a work's
+/// language with. The badge seeded for a fresh account reads "内置" rather than the language's own
+/// name, so one stored string reads right whatever UI language is on.
+const INTERFACE_LANGUAGES: &[(&str, &str)] = &[
+    ("en", "english"),
+    ("ja", "japanese"),
+    ("zh", "chinese"),
+    ("zh_Hant", "chinese"),
+    ("ko", "korean"),
+    ("fr", "french"),
+    ("de", "german"),
+    ("es", "spanish"),
+    ("it", "italian"),
+    ("pt", "portuguese"),
+    ("vi", "vietnamese"),
+    ("id", "indonesian"),
+    ("nb_NO", "norwegian"),
+    ("as", "assamese"),
+];
+
+fn builtin_saved_search(code: &str) -> Option<SavedSearch> {
+    let (_, tag) = INTERFACE_LANGUAGES.iter().find(|(c, _)| *c == code)?;
+    Some(SavedSearch {
+        id: "builtin-language".to_string(),
+        name: "内置".to_string(),
+        search: format!("language:{tag}"),
+        colour: "dynamic".to_string(),
+        pinned: false,
+        category: None,
+        style: BadgeStyle::default(),
+        view: None,
+    })
+}
+
+/// Maps a browser tag (`zh-TW`, `ja-JP`) to one of [`INTERFACE_LANGUAGES`]' codes, keeping the two
+/// Chinese scripts apart because the UI has a translation for each.
+fn interface_language_of(tag: &str) -> Option<&'static str> {
+    let lower = tag.trim().to_ascii_lowercase();
+    let primary = lower.split(['-', '_']).next()?;
+    let code = match primary {
+        "zh" => {
+            if lower.contains("hant")
+                || lower.ends_with("-tw")
+                || lower.ends_with("-hk")
+                || lower.ends_with("-mo")
+            {
+                "zh_Hant"
+            } else {
+                "zh"
+            }
+        }
+        "en" => "en",
+        "ja" => "ja",
+        "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        "it" => "it",
+        "pt" => "pt",
+        "vi" => "vi",
+        "id" => "id",
+        "nb" | "no" => "nb_NO",
+        "as" => "as",
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// The language whose works a fresh account's badge searches for: the stored preference first (the
+/// same ordered list the client reads), else the browser's own `Accept-Language` — which is what
+/// the client's `auto` setting detects anyway.
+fn default_saved_search(
+    stored: Option<&str>,
+    accept_language: Option<&str>,
+) -> Option<SavedSearch> {
+    let stored = stored.unwrap_or("auto").trim();
+    if !stored.is_empty() && stored != "auto" {
+        return stored
+            .split(',')
+            .filter_map(|code| builtin_saved_search(code.trim()))
+            .next();
+    }
+    accept_language
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|entry| entry.split(';').next())
+        .filter_map(interface_language_of)
+        .find_map(builtin_saved_search)
+}
+
 /// The sites an account starts with, until it saves its own list (an empty one included).
 fn default_search_sites() -> Vec<SearchSite> {
     vec![SearchSite {
@@ -233,15 +435,33 @@ fn default_search_sites() -> Vec<SearchSite> {
     }]
 }
 
+/// A stored `"true"`/`"false"`, or `fallback` when the field is absent or unreadable.
+fn stored_flag(fields: &HashMap<String, String>, field: &str, fallback: bool) -> bool {
+    match fields.get(field).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => fallback,
+    }
+}
+
 fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Value {
+    preferences_from_fields_with_default(fields, None)
+}
+
+/// [`preferences_from_fields`] with the badge a fresh account starts from (`None` when the stored
+/// list — possibly an empty one the user saved after deleting it — is the whole answer).
+fn preferences_from_fields_with_default(
+    fields: &HashMap<String, String>,
+    default_search: Option<SavedSearch>,
+) -> serde_json::Value {
     let search_sites: Vec<SearchSite> = match fields.get(SEARCH_SITES_FIELD) {
         Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
         None => default_search_sites(),
     };
-    let saved_searches: Vec<SavedSearch> = fields
-        .get(SAVED_SEARCHES_FIELD)
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default();
+    let saved_searches: Vec<SavedSearch> = match fields.get(SAVED_SEARCHES_FIELD) {
+        Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
+        None => default_search.into_iter().collect(),
+    };
     let uses: serde_json::Map<String, serde_json::Value> = fields
         .iter()
         .filter_map(|(field, count)| {
@@ -268,6 +488,17 @@ fn preferences_from_fields(fields: &HashMap<String, String>) -> serde_json::Valu
             .get("library_sortdir")
             .cloned()
             .unwrap_or_else(|| DEFAULT_SORTDIR.to_string()),
+        LIBRARY_VIEW_MODE_FIELD: fields
+            .get(LIBRARY_VIEW_MODE_FIELD)
+            .map_or(DEFAULT_LIBRARY_VIEW_MODE, String::as_str),
+        LIBRARY_COLUMNS_FIELD: fields
+            .get(LIBRARY_COLUMNS_FIELD)
+            .and_then(|raw| raw.parse::<u8>().ok())
+            .filter(|count| (1..=MAX_LIBRARY_COLUMNS).contains(count))
+            .unwrap_or(DEFAULT_LIBRARY_COLUMNS),
+        LIBRARY_CROP_THUMBS_FIELD: stored_flag(fields, LIBRARY_CROP_THUMBS_FIELD, true),
+        LIBRARY_HIDE_COMPLETED_FIELD: stored_flag(fields, LIBRARY_HIDE_COMPLETED_FIELD, false),
+        LIBRARY_GROUP_TANKS_FIELD: stored_flag(fields, LIBRARY_GROUP_TANKS_FIELD, true),
         SEARCH_SITES_FIELD: search_sites,
     })
 }
@@ -304,13 +535,65 @@ fn repository(state: &AppState) -> UserPreferencesRepository {
 
 async fn get_preferences(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     auth: Option<axum::extract::Extension<AuthContext>>,
 ) -> Response {
     let Some(owner) = account_owner(auth.as_deref()) else {
         return axum::Json(preferences_from_fields(&HashMap::new())).into_response();
     };
+    let accept_language = headers
+        .get(axum::http::header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok());
     match repository(&state).all(owner).await {
-        Ok(fields) => axum::Json(preferences_from_fields(&fields)).into_response(),
+        Ok(mut fields) => {
+            // The language-built-in badge is offered once per account and then materialised into
+            // the stored list: an account that already had saved searches before this feature
+            // would otherwise never see it, and re-offering it after a delete would undo that
+            // delete. `BUILTIN_SEEDED_FIELD` records the offer.
+            if !fields.contains_key(BUILTIN_SEEDED_FIELD) {
+                let language = crate::settings::fetch_language(&state).await;
+                if let Some(builtin) = default_saved_search(language.as_deref(), accept_language) {
+                    let stored = fields
+                        .get(SAVED_SEARCHES_FIELD)
+                        .and_then(|raw| serde_json::from_str::<Vec<SavedSearch>>(raw).ok())
+                        .unwrap_or_default();
+                    let mut list = stored;
+                    if !list.iter().any(|s| s.id == builtin.id) {
+                        list.insert(0, builtin);
+                        if let Ok(json) = serde_json::to_string(&list) {
+                            fields.insert(SAVED_SEARCHES_FIELD.to_string(), json.clone());
+                            let _: Result<(), _> = repository(&state)
+                                .set(
+                                    owner,
+                                    &[
+                                        (SAVED_SEARCHES_FIELD, json),
+                                        (BUILTIN_SEEDED_FIELD, "1".to_string()),
+                                    ],
+                                )
+                                .await;
+                        }
+                    } else {
+                        let _: Result<(), _> = repository(&state)
+                            .set(owner, &[(BUILTIN_SEEDED_FIELD, "1".to_string())])
+                            .await;
+                    }
+                    fields.insert(BUILTIN_SEEDED_FIELD.to_string(), "1".to_string());
+                }
+            }
+            // Read only when there is still nothing stored to answer with: the language setting
+            // costs a Redis round trip of its own.
+            let default_search = if fields.contains_key(SAVED_SEARCHES_FIELD) {
+                None
+            } else {
+                let language = crate::settings::fetch_language(&state).await;
+                default_saved_search(language.as_deref(), accept_language)
+            };
+            axum::Json(preferences_from_fields_with_default(
+                &fields,
+                default_search,
+            ))
+            .into_response()
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "get_preferences",
@@ -327,6 +610,11 @@ struct UpdatePreferencesBody {
     saved_searches: Option<Vec<SavedSearch>>,
     saved_search_order: Option<String>,
     badge_styles: Option<Vec<NamedBadgeStyle>>,
+    library_view_mode: Option<String>,
+    library_columns: Option<u8>,
+    library_crop_thumbs: Option<bool>,
+    library_hide_completed: Option<bool>,
+    library_group_tanks: Option<bool>,
 }
 
 async fn put_preferences(
@@ -409,6 +697,25 @@ async fn put_preferences(
         );
     }
 
+    if let Some(mode) = &body.library_view_mode
+        && !LIBRARY_VIEW_MODES.contains(&mode.as_str())
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "put_preferences",
+            "library_view_mode must be \"thumbnail\" or \"compact\"".to_string(),
+        );
+    }
+    if let Some(columns) = body.library_columns
+        && !(1..=MAX_LIBRARY_COLUMNS).contains(&columns)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "put_preferences",
+            "library_columns must be 1..=8".to_string(),
+        );
+    }
+
     let mut fields: Vec<(&str, String)> = Vec::new();
     if let Some(sortby) = sortby {
         fields.push(("library_sortby", sortby));
@@ -427,6 +734,21 @@ async fn put_preferences(
     }
     if let Some(styles) = &badge_styles {
         fields.push((BADGE_STYLES_FIELD, json!(styles).to_string()));
+    }
+    if let Some(mode) = body.library_view_mode {
+        fields.push((LIBRARY_VIEW_MODE_FIELD, mode));
+    }
+    if let Some(columns) = body.library_columns {
+        fields.push((LIBRARY_COLUMNS_FIELD, columns.to_string()));
+    }
+    if let Some(crop) = body.library_crop_thumbs {
+        fields.push((LIBRARY_CROP_THUMBS_FIELD, crop.to_string()));
+    }
+    if let Some(hide) = body.library_hide_completed {
+        fields.push((LIBRARY_HIDE_COMPLETED_FIELD, hide.to_string()));
+    }
+    if let Some(group) = body.library_group_tanks {
+        fields.push((LIBRARY_GROUP_TANKS_FIELD, group.to_string()));
     }
     let repo = repository(&state);
     // A deleted saved search's use counter goes with it.
@@ -554,6 +876,8 @@ mod tests {
             search: "is:new".to_string(),
             colour: colour.to_string(),
             pinned: false,
+            category: None,
+            view: None,
             style: BadgeStyle::default(),
         };
         assert!(saved_searches_problem(&[ok("a", ""), ok("b", "teal")]).is_none());
@@ -563,6 +887,52 @@ mod tests {
         assert!(saved_searches_problem(&[ok("a", "pink")]).is_some());
         assert!(saved_searches_problem(&[ok("a", "my:abc123")]).is_none());
         assert!(saved_searches_problem(&[ok("a", "my:")]).is_some());
+        let locked = |category: &str| SavedSearch {
+            category: Some(category.to_string()),
+            ..ok("a", "")
+        };
+        assert!(saved_searches_problem(&[locked("12")]).is_none());
+        assert!(saved_searches_problem(&[locked("SET_1796088688")]).is_none());
+        assert!(saved_searches_problem(&[locked("")]).is_some());
+        assert!(saved_searches_problem(&[locked("1 2")]).is_some());
+        assert!(saved_searches_problem(&[locked(&"1".repeat(33))]).is_some());
+        let pinned_view = |view: SavedSearchView| SavedSearch {
+            view: Some(view),
+            ..ok("a", "")
+        };
+        assert!(saved_searches_problem(&[pinned_view(SavedSearchView {
+            sortby: Some("date_added".to_string()),
+            sortdir: Some("desc".to_string()),
+            mode: Some("compact".to_string()),
+            columns: Some(4),
+            crop: Some(false),
+            hide_read: Some(true),
+            group_tanks: Some(false),
+        })])
+        .is_none());
+        for refused in [
+            SavedSearchView {
+                sortby: Some("".to_string()),
+                ..SavedSearchView::default()
+            },
+            SavedSearchView {
+                sortdir: Some("up".to_string()),
+                ..SavedSearchView::default()
+            },
+            SavedSearchView {
+                mode: Some("grid".to_string()),
+                ..SavedSearchView::default()
+            },
+            SavedSearchView {
+                columns: Some(0),
+                ..SavedSearchView::default()
+            },
+        ] {
+            assert!(
+                saved_searches_problem(&[pinned_view(refused)]).is_some(),
+                "a view binding with an invalid field is refused"
+            );
+        }
         let styled = |style: BadgeStyle| SavedSearch {
             style,
             ..ok("a", "")
@@ -579,6 +949,23 @@ mod tests {
             ..BadgeStyle::default()
         })])
         .is_some());
+        // A theme variable instead of a picked colour: one saved style follows every theme.
+        assert!(saved_searches_problem(&[styled(BadgeStyle {
+            background: Some("var(--badge-accent)".to_string()),
+            active_text: Some("var(--badge-accent-ink)".to_string()),
+            ..BadgeStyle::default()
+        })])
+        .is_none());
+        for refused in ["var(--)", "var(--Badge)", "var(--a b)", "#11223"] {
+            assert!(
+                saved_searches_problem(&[styled(BadgeStyle {
+                    background: Some(refused.to_string()),
+                    ..BadgeStyle::default()
+                })])
+                .is_some(),
+                "{refused} should be refused"
+            );
+        }
         assert!(saved_searches_problem(&[styled(BadgeStyle {
             radius: Some(40),
             ..BadgeStyle::default()
@@ -617,6 +1004,44 @@ mod tests {
         let read = preferences_from_fields(&fields);
         assert_eq!(read["saved_search_uses"]["a"], 3);
         assert_eq!(read[SAVED_SEARCH_ORDER_FIELD], "manual");
+    }
+
+    #[test]
+    fn a_fresh_account_starts_with_one_badge_in_its_interface_language() {
+        let chinese = default_saved_search(Some("zh,en"), None).expect("zh is a shipped language");
+        assert_eq!(chinese.search, "language:chinese");
+        assert_eq!(chinese.name, "内置");
+        assert_eq!(chinese.colour, "dynamic");
+        // `auto` (the stock setting) follows the browser header, the same signal the client's own
+        // detection reads.
+        assert_eq!(
+            default_saved_search(Some("auto"), Some("ja-JP,en;q=0.8"))
+                .map(|badge| badge.search)
+                .as_deref(),
+            Some("language:japanese")
+        );
+        assert_eq!(
+            default_saved_search(None, Some("zh-TW"))
+                .map(|badge| badge.search)
+                .as_deref(),
+            Some("language:chinese")
+        );
+        // A language this build has no translation for gets no badge rather than a wrong one.
+        assert!(default_saved_search(Some("tlh"), None).is_none());
+        assert!(default_saved_search(None, Some("tlh;q=0.9")).is_none());
+        // A fresh account sees it; a list already saved — an empty one included — is the answer.
+        let fresh = preferences_from_fields_with_default(
+            &HashMap::new(),
+            default_saved_search(Some("zh"), None),
+        );
+        assert_eq!(fresh[SAVED_SEARCHES_FIELD][0]["search"], "language:chinese");
+        let mut fields = HashMap::new();
+        fields.insert(SAVED_SEARCHES_FIELD.to_string(), "[]".to_string());
+        assert_eq!(
+            preferences_from_fields_with_default(&fields, default_saved_search(Some("zh"), None))
+                [SAVED_SEARCHES_FIELD],
+            json!([])
+        );
     }
 
     #[test]
@@ -659,16 +1084,45 @@ mod tests {
     #[test]
     fn applies_defaults_and_reads_saved_sort_preferences() {
         let mut fields = HashMap::new();
-        assert_eq!(
-            preferences_from_fields(&fields),
-            json!({ "library_sortby": "date_added", "library_sortdir": "desc" })
-        );
+        let defaults = preferences_from_fields(&fields);
+        assert_eq!(defaults["library_sortby"], "date_added");
+        assert_eq!(defaults["library_sortdir"], "desc");
 
         fields.insert("library_sortby".to_string(), "title".to_string());
         fields.insert("library_sortdir".to_string(), "asc".to_string());
+        let stored = preferences_from_fields(&fields);
+        assert_eq!(stored["library_sortby"], "title");
+        assert_eq!(stored["library_sortdir"], "asc");
+    }
+
+    #[test]
+    fn layout_switches_are_account_scoped_with_readable_defaults() {
+        let defaults = preferences_from_fields(&HashMap::new());
+        assert_eq!(defaults[LIBRARY_VIEW_MODE_FIELD], "thumbnail");
+        assert_eq!(defaults[LIBRARY_COLUMNS_FIELD], DEFAULT_LIBRARY_COLUMNS);
+        assert_eq!(defaults[LIBRARY_CROP_THUMBS_FIELD], true);
+        assert_eq!(defaults[LIBRARY_HIDE_COMPLETED_FIELD], false);
+        assert_eq!(defaults[LIBRARY_GROUP_TANKS_FIELD], true);
+
+        let mut fields = HashMap::new();
+        fields.insert(LIBRARY_VIEW_MODE_FIELD.to_string(), "compact".to_string());
+        fields.insert(LIBRARY_COLUMNS_FIELD.to_string(), "5".to_string());
+        fields.insert(LIBRARY_CROP_THUMBS_FIELD.to_string(), "false".to_string());
+        fields.insert(LIBRARY_HIDE_COMPLETED_FIELD.to_string(), "true".to_string());
+        fields.insert(LIBRARY_GROUP_TANKS_FIELD.to_string(), "false".to_string());
+        let stored = preferences_from_fields(&fields);
+        assert_eq!(stored[LIBRARY_VIEW_MODE_FIELD], "compact");
+        assert_eq!(stored[LIBRARY_COLUMNS_FIELD], 5);
+        assert_eq!(stored[LIBRARY_CROP_THUMBS_FIELD], false);
+        assert_eq!(stored[LIBRARY_HIDE_COMPLETED_FIELD], true);
+        assert_eq!(stored[LIBRARY_GROUP_TANKS_FIELD], false);
+
+        // A hand-edited or older value outside the accepted range reports the default rather than
+        // echoing a count the grid cannot lay out.
+        fields.insert(LIBRARY_COLUMNS_FIELD.to_string(), "0".to_string());
         assert_eq!(
-            preferences_from_fields(&fields),
-            json!({ "library_sortby": "title", "library_sortdir": "asc" })
+            preferences_from_fields(&fields)[LIBRARY_COLUMNS_FIELD],
+            DEFAULT_LIBRARY_COLUMNS
         );
     }
 }

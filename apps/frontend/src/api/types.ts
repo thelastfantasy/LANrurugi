@@ -257,6 +257,13 @@ export type SettingsUpdate = Partial<Settings> & {
 export interface UserPreferences {
   library_sortby: string
   library_sortdir: "asc" | "desc"
+  /** Library layout, account-scoped (the sort above already was). `localStorage` only caches the
+   *  last answer for the first paint; the account's value wins whenever the two disagree. */
+  library_view_mode?: "thumbnail" | "compact"
+  library_columns?: number
+  library_crop_thumbs?: boolean
+  library_hide_completed?: boolean
+  library_group_tanks?: boolean
   /** External search pages offered next to each missing volume; `url` holds `{q}`. */
   missing_volume_search_sites?: SearchSite[]
   /** Searches kept as badges under the library's search bar, in the order arranged. */
@@ -276,9 +283,21 @@ export interface NamedBadgeStyle {
 }
 
 /** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
-export const SAVED_SEARCH_COLOURS = ["", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
+export const SAVED_SEARCH_COLOURS = ["dynamic", "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
 
 export type SavedSearchColour = (typeof SAVED_SEARCH_COLOURS)[number]
+
+/** The display state a saved search can pin; every part is optional and absent means "leave the
+ *  library as it is". */
+export interface SavedSearchView {
+  sortby?: string
+  sortdir?: "asc" | "desc"
+  mode?: "thumbnail" | "compact"
+  columns?: number
+  crop?: boolean
+  hide_read?: boolean
+  group_tanks?: boolean
+}
 
 export interface SavedSearch {
   id: string
@@ -289,6 +308,10 @@ export interface SavedSearch {
   colour: SavedSearchColour | string
   /** Shown before the others, whatever the order. */
   pinned?: boolean
+  /** A category the badge also switches to, so one click lands on that category's shelf. */
+  category?: string
+  /** The layout and sort it pins, one click landing on that shape of the shelf. */
+  view?: SavedSearchView
   /** The user's own colours over the preset; anything unset comes from it. */
   style?: BadgeStyle
 }

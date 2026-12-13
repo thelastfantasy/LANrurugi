@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import type { SavedSearchView } from "@/api/types";
 import { Tooltip } from "@/components/common-ui/Display";
 import { Button } from "@/components/common-ui/Form";
 import { ClickPopover, SearchSyntaxHelp } from "@/components/Display";
@@ -23,6 +24,7 @@ import { SearchPanel } from "./SearchPanel";
 
 export function SearchBar({
   filterInput,
+  selectedCategory,
   autocompleteOpen,
   suggestions,
   recentSearches,
@@ -37,12 +39,14 @@ export function SearchBar({
   onInsertToken,
   onToggleToken,
   onPickRecent,
+  currentView,
   onRemoveRecent,
   onToggleMultiSelect,
   onAiSmartTankoubon,
   loggedIn,
 }: {
   filterInput: string;
+  selectedCategory?: string;
   autocompleteOpen: boolean;
   suggestions: SearchSuggestion[];
   recentSearches: string[];
@@ -59,7 +63,9 @@ export function SearchBar({
   /** Turns one quick-filter chip on or off (see `SearchPanel`). */
   onToggleToken: (chip: QuickFilter) => void;
   /** Runs a recent-search row as a complete query rather than filling the bar with it. */
-  onPickRecent: (filter: string) => void;
+  onPickRecent: (filter: string, category?: string, view?: SavedSearchView) => void;
+  /** The layout a newly saved search starts pinned to, so saving captures what is on screen. */
+  currentView?: SavedSearchView;
   /** Forgets one recent-search row (the panel's `Delete` key on a highlighted history entry). */
   onRemoveRecent: (filter: string) => void;
   onToggleMultiSelect: () => void;
@@ -360,7 +366,9 @@ export function SearchBar({
             {t("batch.selectArchives")}
           </Button>
         )}
-        {loggedIn && <SaveSearchButton filter={filterInput} />}
+        {loggedIn && (
+          <SaveSearchButton filter={filterInput} view={currentView} category={selectedCategory} />
+        )}
         {loggedIn && (
           // Icon-width, but the theme's own `.stdbtn` height and the row's 4px top margin, so it
           // lines up with the `searchbtn`s beside it (a fixed 21px icon button sat shorter).
@@ -384,7 +392,13 @@ export function SearchBar({
           </Tooltip>
         )}
       </div>
-      <SavedSearchBar filter={filterInput} loggedIn={loggedIn} onPick={onPickRecent} />
+      <SavedSearchBar
+        filter={filterInput}
+        selectedCategory={selectedCategory}
+        view={currentView}
+        loggedIn={loggedIn}
+        onPick={onPickRecent}
+      />
     </div>
   );
 }

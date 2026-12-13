@@ -6655,6 +6655,19 @@ div.gt.gt-single > span {
   flex-direction: column;
   gap: 2px;
 }
+/* The library's rectangle drag (MarqueeArea.tsx): fixed so it tracks the pointer without asking the
+   page to scroll, and painted from the theme's own text colour — every theme gets a visible box
+   without a rule of its own. `color-mix` is optional: without it the fill is simply transparent. */
+.selection-marquee {
+  position: fixed;
+  z-index: 900;
+  display: none;
+  pointer-events: none;
+  border: 1px dashed currentColor;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
 /* Saved searches (#475): badges under the search bar, wrapping like the category bar.
    `flex-basis: 100%` is what actually puts them there: the bar's parent is a wrapping flex row, so
    a content-width bar sat on the *same* line as the filter buttons on a wide screen instead of
@@ -6733,19 +6746,21 @@ div.gt.gt-single > span {
   padding: 0 12px;
   margin: 0;
 }
-/* The badge samples in dropdowns and the style editor: the theme's .favtag-btn box puts its text
-   high, so these centre it themselves. */
+/* A badge sample, in the colour dropdown, the kept-style list and the style editor's preview: the
+   same box as a real badge in the search bar (`.saved-search-bar .favtag-btn`), so what the editor
+   shows is what the bar renders. The theme's .favtag-btn box puts its text high, hence the centring. */
 .favtag-btn.saved-search-swatch {
   display: inline-flex;
   white-space: nowrap;
   align-items: center;
   justify-content: center;
-  height: auto;
-  min-height: 24px;
-  margin: 0;
-  padding: 2px 8px;
-  line-height: 1.25;
   box-sizing: border-box;
+  height: 21px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
   pointer-events: none;
 }
 .saved-search-row,
@@ -6831,11 +6846,6 @@ div.gt.gt-single > span {
 .badge-style-preview .saved-search-note {
   margin: 0;
 }
-.badge-style-preview .favtag-btn.saved-search-swatch {
-  min-height: 30px;
-  padding: 4px 12px;
-  font-size: 14px;
-}
 .badge-style-table {
   border-collapse: collapse;
   margin-bottom: 4px;
@@ -6848,22 +6858,64 @@ div.gt.gt-single > span {
 }
 .badge-style-colour {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+/* The swatch, the theme-variable picker and the clear button are one height whatever the theme's
+   own button height is (g/ex use 21px), so the three controls line up inside a row. */
+.badge-style-colour > [role="combobox"] {
+  height: 28px;
+  min-width: 0;
 }
 .badge-style-colour .saved-search-note {
   margin: 0;
   font-size: 12px;
+  white-space: nowrap;
 }
 .saved-search-colour-input.badge-style-unset {
   opacity: 0.35;
 }
 .stdbtn.badge-style-clear {
-  width: 22px;
+  width: 28px;
   min-width: 0;
-  height: 22px;
+  height: 28px;
   padding: 0;
   margin: 0;
+}
+
+/* The style table needs three columns; a phone cannot give them, so each row stacks and every
+   value cell prints the column heading it came from (the `data-label` above). */
+@media (max-width: 640px) {
+  .badge-style-table,
+  .badge-style-table tbody,
+  .badge-style-table tr,
+  .badge-style-table td {
+    display: block;
+    width: auto;
+  }
+  .badge-style-table thead {
+    display: none;
+  }
+  .badge-style-table tr {
+    margin-bottom: 8px;
+  }
+  .badge-style-table td {
+    padding: 2px 0;
+  }
+  .badge-style-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    opacity: 0.75;
+  }
+  .badge-style-colour {
+    display: flex;
+  }
+  .badge-style-colour > [role="combobox"] {
+    flex: 1 1 0;
+  }
 }
 .badge-style-radius {
   flex: 1;
@@ -6911,6 +6963,103 @@ div.gt.gt-single > span {
 .saved-search-row-line {
   flex-wrap: wrap;
 }
+.saved-search-view {
+  /* The layout bindings: one control per line's worth of text, wrapping into as many columns as the
+     modal has room for. Collapsed by default in the manage list, so a row stays three lines tall. */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 4px 12px;
+  margin: 4px 0 2px;
+  font-size: 12px;
+}
+
+.saved-search-view-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* An unbound on/off setting shows a dash — "not set", not "off" — and is dimmed to match. */
+.saved-search-view [role="checkbox"][data-indeterminate] {
+  opacity: 0.5;
+}
+.saved-search-view-follow {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  font-size: 11px;
+}
+.saved-search-view-follow:hover {
+  opacity: 1;
+}
+/* A control the row's other settings have made meaningless (columns without the compact view,
+   relevance with a direction) is disabled; it has to read as disabled, or the only clue is that
+   clicking does nothing. */
+.saved-search-view [role="combobox"]:disabled,
+.saved-search-view [role="combobox"][data-disabled],
+.saved-search-view [role="checkbox"][aria-disabled="true"],
+.saved-search-view [role="checkbox"][data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.saved-search-more {
+  width: min(300px, calc(100vw - 32px));
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.saved-search-more-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  text-align: left;
+}
+.saved-search-more-field [role="combobox"] {
+  max-width: none;
+}
+.saved-search-more-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.saved-search-view-popover {
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px 12px;
+}
+.saved-search-view-popover .saved-search-note {
+  margin: 0 0 2px;
+}
+.saved-search-view > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.saved-search-view > label > span {
+  flex: 0 0 auto;
+}
+
+.saved-search-view [role="combobox"] {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 21px;
+}
+
 .saved-search-row .stdbtn.saved-search-row-btn {
   flex: 0 0 auto;
   width: 28px;
@@ -6918,6 +7067,16 @@ div.gt.gt-single > span {
   height: 28px;
   padding: 0;
   margin: 0;
+}
+/* The colour dropdown is a theme-styled `.favtag-btn`: 25px tall with `margin: 4px 1px 5px 1px`, a
+   bottom margin one pixel larger than the top, which pushed its box down against the 28px
+   `margin: 0` icon buttons beside it. Pin it to their box so neither theme nor centring can
+   misalign the row. */
+.saved-search-row-line > [role="combobox"] {
+  height: 28px;
+  margin: 0;
+  padding-block: 0;
+  box-sizing: border-box;
 }
 .saved-search-row-line .saved-search-uses {
   margin-left: auto;

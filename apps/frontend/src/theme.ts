@@ -112,6 +112,11 @@ export const FLOATING_POPUP_REVEAL_DOWN_CLASSES =
 // rendering on top of that modal itself (not just a popup triggered from inside it) must clear it.
 export const Z_OVERLAY_ABOVE_LEGACY_MODAL = 9500
 
+// react-toastify's default container sits at 9999. A confirmation the user must answer (the phone
+// bottom sheet) has to be above the transient notices, or a toast covering its buttons swallows
+// the tap until it expires.
+export const Z_OVERLAY_ABOVE_TOASTS = 10000
+
 // `Drawer` sits at 9000/9001, above everything on the page — a dialog or tooltip opened from
 // inside one (the upload page's drawer holds the "new category" control) would otherwise render
 // underneath it and look like nothing happened.
