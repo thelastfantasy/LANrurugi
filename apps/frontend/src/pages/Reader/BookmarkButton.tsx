@@ -1,8 +1,8 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaListUl, FaPen, FaTrashCan } from "react-icons/fa6"
+import { FaListUl, FaPen } from "react-icons/fa6"
 
-import { useRemoveBookmark, useSetBookmarkName } from "@/api/hooks"
+import { useSetBookmarkName } from "@/api/hooks"
 import {
   BottomSheet,
   BubbleActionItem,
@@ -60,7 +60,6 @@ export function BookmarkButton({
   onOpenMarks?: () => void
 }) {
   const { t } = useTranslation()
-  const removeBookmark = useRemoveBookmark()
   // The page renaming started on: the reader may scroll to another while the field is open.
   const [renaming, setRenaming] = useState<number | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -148,14 +147,6 @@ export function BookmarkButton({
               setMenuOpen(false)
               if (onEditName) onEditName(page, name ?? null)
               else setRenaming(page)
-            }}
-          />
-          <BubbleActionItem
-            icon={<FaTrashCan />}
-            label={t("common.delete")}
-            onClick={() => {
-              setMenuOpen(false)
-              removeBookmark.mutate({ archiveId, page, quick: quickDefault })
             }}
           />
         </>
