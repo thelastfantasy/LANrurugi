@@ -2950,11 +2950,17 @@ export function Reader() {
 
       // With Ctrl/Cmd/Alt held the key belongs to the browser or the OS (Ctrl+K search, Ctrl+F,
       // Alt+←), not to the reader. Ctrl/Cmd+P is the one combination the reader claims.
-      // Alt+Q is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
-      // blanket "modifier means browser" rule below would otherwise swallow it. Alt+B is not used
-      // because Firefox binds it to its own Bookmarks menu, which opens alongside the write.
+      // Firefox opens its menu bar on a bare Alt press and then routes Alt+B to the Bookmarks
+      // menu, so the bare-Alt keydown is swallowed here; that keeps Alt+B on the reader.
+      if (e.key === "Alt" && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        return;
+      }
+      // Alt+B is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
+      // blanket "modifier means browser" rule below would otherwise swallow it.
       const altBookmark =
-        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q";
+        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "b";
+      if (altBookmark) e.preventDefault();
       const claimed =
         ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p") || altBookmark;
       if ((e.ctrlKey || e.metaKey || e.altKey) && !claimed) return;
@@ -3131,7 +3137,7 @@ export function Reader() {
         case "b":
         case "B":
           // Shift+B is the whole-book view; `b` writes the kind chosen in the reader options and
-          // `Alt+Q` always writes the other one, so picking a default never costs the other path.
+          // `Alt+B` always writes the other one, so picking a default never costs the other path.
           if (e.shiftKey) {
             e.preventDefault();
             setOverlay((prev) => (prev === "marks" ? null : "marks"));

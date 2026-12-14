@@ -33,7 +33,7 @@ export type KBehavior = (typeof K_BEHAVIOR)[keyof typeof K_BEHAVIOR];
 
 /** Which bookmark write `b` performs. `NORMAL` adds one of many; `QUICK` keeps only the current
  * page's bookmark, dropping every other in the book. Whichever is not the primary is still
- * reachable through `Alt+Q`, so this setting changes the default, never removes a path. Writing
+ * reachable through `Alt+B`, so this setting changes the default, never removes a path. Writing
  * either kind makes it the next default (see the reader's `toggleBookmark`). */
 export const BOOKMARK_KIND = {
   NORMAL: "normal",
@@ -82,7 +82,7 @@ export interface ReaderSettings {
   kBehavior: KBehavior;
   clickAction: ClickAction;
   keyRepeat: KeyRepeat;
-  /** `b`'s own write; `Alt+Q` always does the other one. */
+  /** `b`'s own write; `Alt+B` always does the other one. */
   bookmarkKind: BookmarkKind;
 }
 
