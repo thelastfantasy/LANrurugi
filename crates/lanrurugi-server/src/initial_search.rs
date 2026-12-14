@@ -100,6 +100,15 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
+    // A saved search's pinned layout travels in the address bar (`hide_read`/`group_tanks`), so the
+    // first search the page requests already uses it, without that layout being stored on the account.
+    let url_flag = |key: &str| match url_param(&params, key) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    };
+    let hide_completed = url_flag("hide_read").unwrap_or(prefs.hc);
+    let group_tanks = url_flag("group_tanks").unwrap_or(prefs.gt);
 
     let mut out = url::form_urlencoded::Serializer::new(String::new());
     if !filter.is_empty() {
@@ -119,14 +128,13 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
         (selected == "NEW_ONLY", "newonly"),
         (selected == "UNTAGGED_ONLY", "untaggedonly"),
         (selected == "TANKOUBON_ONLY", "tankonly"),
-        (selected == "UNCATEGORIZED_ONLY", "uncategorized"),
-        (prefs.hc, "hidecompleted"),
+        (hide_completed, "hidecompleted"),
     ] {
         if flag {
             out.append_pair(name, "true");
         }
     }
-    if !prefs.gt {
+    if !group_tanks {
         out.append_pair("groupby_tanks", "false");
     }
     format!("/search?{}", out.finish())
@@ -228,6 +236,12 @@ mod tests {
         assert_eq!(
             library_search_path(Some("c=TANKOUBON_ONLY"), &defaults),
             "/search?sortby=date_added&order=desc&start=0&tankonly=true"
+        );
+        // A saved search's pinned layout rides in the address bar; it overrides the cookie for
+        // this request without the account's preferences being touched.
+        assert_eq!(
+            library_search_path(Some("hide_read=1&group_tanks=0"), &defaults),
+            "/search?sortby=date_added&order=desc&start=0&hidecompleted=true&groupby_tanks=false"
         );
     }
 

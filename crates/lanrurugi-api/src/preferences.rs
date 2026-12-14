@@ -300,8 +300,8 @@ fn saved_searches_problem(searches: &[SavedSearch]) -> Option<String> {
         if s.name.trim().is_empty() || s.name.chars().count() > 40 {
             return Some("a saved search's name must be 1..40 characters".to_string());
         }
-        if s.search.trim().is_empty() || s.search.chars().count() > 1000 {
-            return Some("a saved search's filter must be 1..1000 characters".to_string());
+        if s.search.chars().count() > 1000 {
+            return Some("a saved search's filter must be at most 1000 characters".to_string());
         }
         if let Some(category) = &s.category
             && (category.is_empty()
@@ -982,8 +982,19 @@ mod tests {
         assert!(badge_styles_problem(&[kept("a", "Ink"), kept("b", "Ink 2")]).is_none());
         assert!(badge_styles_problem(&[kept("a", "Ink"), kept("a", "Again")]).is_some());
         assert!(badge_styles_problem(&[kept("a", " ")]).is_some());
+        // An empty filter is the library with nothing applied — a useful "everything" badge.
+        assert!(saved_searches_problem(&[SavedSearch {
+            search: String::new(),
+            ..ok("a", "")
+        }])
+        .is_none());
         assert!(saved_searches_problem(&[SavedSearch {
             search: " ".to_string(),
+            ..ok("a", "")
+        }])
+        .is_none());
+        assert!(saved_searches_problem(&[SavedSearch {
+            search: "x".repeat(1001),
             ..ok("a", "")
         }])
         .is_some());

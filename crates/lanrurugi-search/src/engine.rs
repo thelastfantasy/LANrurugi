@@ -52,9 +52,6 @@ pub struct SearchParams {
     pub order_desc: bool,
     pub newonly: bool,
     pub untaggedonly: bool,
-    /// Only archives filed into no category at all — a category lists archives (never a
-    /// Tankoubon), so this also flattens the rows; see `search`.
-    pub uncategorized: bool,
     pub hidecompleted: bool,
     pub groupby_tanks: bool,
     /// When true, only keep Tankoubon (TANK_-prefixed) entries in the filtered set.
@@ -100,7 +97,6 @@ impl Default for SearchParams {
             order_desc: false,
             newonly: false,
             untaggedonly: false,
-            uncategorized: false,
             tankonly: false,
             hidecompleted: false,
             groupby_tanks: true,
@@ -748,25 +744,6 @@ pub async fn search(
 
     if params.tankonly {
         filtered.retain(|id| id.starts_with("TANK_"));
-    }
-
-    if params.uncategorized {
-        // Evaluate the dynamic categories too: their members are filed as much as a hand-filed
-        // one is, even though they hold no `archives` list of their own.
-        let mut ctx = EvalCtx {
-            archive_pool,
-            bookmarks,
-            archive_conn: &mut archive_conn,
-            search_conn: &mut search_conn,
-            eq,
-            legacy_fallback,
-            timezone: &params.timezone,
-            split_suggestions: None,
-            category_depth: 0,
-            source_equivalences: &params.source_equivalences,
-        };
-        let filed = filed_archive_ids(&mut ctx, &filtered).await?;
-        filtered.retain(|id| !filed.contains(id));
     }
 
     if params.newonly {
@@ -1440,50 +1417,9 @@ async fn category_filter(
 }
 
 /// Whether this request's rows must be plain archives rather than grouped ones: `is:archive` and
-/// `in:tank` ask for archives as such, and `uncategorized` judges archives too — a category never
-/// lists a Tankoubon, so a tank row would be a row that filter cannot judge (and would keep).
+/// `in:tank` ask for archives as such.
 fn flattens_rows(params: &SearchParams, rows: ArchiveRows) -> bool {
-    params.groupby_tanks && (rows != ArchiveRows::Grouped || params.uncategorized)
-}
-
-/// Every id in `scope` that is filed into at least one category: static membership from the
-/// category's own `archives` list, dynamic categories by evaluating their predicate. `scope` bounds
-/// the nested queries, so a predicate can only ever report on the candidates being judged.
-async fn filed_archive_ids(
-    ctx: &mut EvalCtx<'_>,
-    scope: &HashSet<String>,
-) -> Result<HashSet<String>> {
-    let categories =
-        lanrurugi_storage::repository::CategoryRepository::new(ctx.archive_pool.clone())
-            .list_all()
-            .await?;
-    let mut filed = HashSet::new();
-    for category in categories {
-        match category
-            .search
-            .as_ref()
-            .filter(|predicate| !predicate.is_empty())
-        {
-            Some(predicate) => {
-                if ctx.category_depth >= MAX_CATEGORY_DEPTH {
-                    continue;
-                }
-                let expr = parse_query(predicate);
-                ctx.category_depth += 1;
-                let nested = Box::pin(eval_expr(ctx, &expr, scope.clone())).await;
-                ctx.category_depth -= 1;
-                filed.extend(nested?);
-            }
-            None => filed.extend(
-                category
-                    .archives
-                    .iter()
-                    .filter(|archive| scope.contains(archive.as_str()))
-                    .map(|archive| archive.as_str().to_string()),
-            ),
-        }
-    }
-    Ok(filed)
+    params.groupby_tanks && rows != ArchiveRows::Grouped
 }
 
 /// `phrase:"two words"` — the *ordered, adjacent* occurrence of that text anywhere in an archive's
@@ -3105,20 +3041,6 @@ async fn tank_date_sort_value(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn uncategorized_asks_for_flat_rows() {
-        use super::{flattens_rows, ArchiveRows, SearchParams};
-        let mut params = SearchParams {
-            uncategorized: true,
-            ..SearchParams::default()
-        };
-        assert!(flattens_rows(&params, ArchiveRows::Grouped));
-        params.groupby_tanks = false;
-        assert!(!flattens_rows(&params, ArchiveRows::Grouped));
-        let plain = SearchParams::default();
-        assert!(!flattens_rows(&plain, ArchiveRows::Grouped));
-    }
-
     #[test]
     fn is_archive_lists_standalone_archives_and_in_tank_the_members() {
         use super::{archive_rows_wanted, ArchiveRows};

@@ -6,8 +6,9 @@ export const UNTAGGED_ONLY = "UNTAGGED_ONLY"
 
 export const TANKOUBON_ONLY = "TANKOUBON_ONLY"
 
-/** A library filter, not a category id: archives filed into no category at all. Saved searches can
- *  pin it the same way they pin a real category. */
+/** The "no category open" state of the library — the category selection a clean home page has.
+ *  It is not an archive filter: `c=UNCATEGORIZED_ONLY` returns the same result set as no `c` at
+ *  all. Saved searches can pin it to land on that state explicitly. */
 export const UNCATEGORIZED_ONLY = "UNCATEGORIZED_ONLY"
 
 /** Quick filters that are really search-syntax atoms — `has:source` has no boolean Redis parameter

@@ -4471,7 +4471,7 @@
   "savedSearch.name": "名前",
   "savedSearch.category": "固定カテゴリ",
   "savedSearch.categoryNone": "カテゴリを固定しない",
-  "savedSearch.categoryUncategorized": "未分類のみ",
+  "savedSearch.categoryUncategorized": "カテゴリなしを固定",
   "savedSearch.colour": "色",
   "savedSearch.filter": "検索条件",
   "savedSearch.alreadySaved": "この検索は「{{name}}」として保存済みです。もう一度保存するとバッジが増えます。",

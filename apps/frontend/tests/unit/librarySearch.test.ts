@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest"
 
-import { initialLibrarySearchPath } from "@/lib/librarySearch"
+import {
+  initialLibrarySearchPath,
+  layoutOverrideFrom,
+  writeLayoutOverride,
+} from "@/lib/librarySearch"
 
 /** Same cases as `crates/lanrurugi-server/src/initial_search.rs`'s
  *  `builds_the_same_path_as_the_frontend`: the server's copy must produce these byte for byte. */
@@ -34,5 +38,30 @@ describe("initialLibrarySearchPath", () => {
     expect(initialLibrarySearchPath("?c=TANKOUBON_ONLY")).toBe(
       "/search?sortby=date_added&order=desc&start=0&tankonly=true",
     )
+    // A saved search's pinned layout travels in the address bar and wins over the cache for that
+    // view only.
+    withStorage({ hidecompleted: "false", grouptanks: "true" })
+    expect(initialLibrarySearchPath("?hide_read=1&group_tanks=0")).toBe(
+      "/search?sortby=date_added&order=desc&start=0&hidecompleted=true&groupby_tanks=false",
+    )
+  })
+
+  it("reads and rewrites a saved search's pinned layout in the address bar", () => {
+    const params = new URLSearchParams(
+      "q=a&mode=compact&columns=3&crop=0&hide_read=1&group_tanks=0&sort=title",
+    )
+    expect(layoutOverrideFrom(params)).toEqual({
+      mode: "compact",
+      columns: 3,
+      crop: false,
+      hide_read: true,
+      group_tanks: false,
+    })
+    // Invalid values are ignored, not treated as a pin.
+    expect(layoutOverrideFrom(new URLSearchParams("mode=bogus&columns=0&crop=yes"))).toEqual({})
+    writeLayoutOverride(params, { hide_read: false })
+    expect(params.toString()).toBe("q=a&sort=title&hide_read=0")
+    writeLayoutOverride(params, null)
+    expect(params.toString()).toBe("q=a&sort=title")
   })
 })

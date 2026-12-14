@@ -4460,7 +4460,7 @@
   "savedSearch.name": "Name",
   "savedSearch.category": "Locked category",
   "savedSearch.categoryNone": "No category",
-  "savedSearch.categoryUncategorized": "Uncategorised only",
+  "savedSearch.categoryUncategorized": "Locked: no category",
   "savedSearch.colour": "Colour",
   "savedSearch.filter": "Filter",
   "savedSearch.alreadySaved": "This search is already saved as \"{{name}}\"; saving it again adds another badge.",

@@ -264,7 +264,11 @@ export function SavedSearchBar({
           : boundCategory === UNCATEGORIZED_ONLY
             ? (t("savedSearch.categoryUncategorized") ?? boundCategory)
             : (categories.find((c) => c.id === boundCategory)?.name ?? boundCategory)
-        const on = normalized(s.search) === current && (boundCategory ?? "") === (selectedCategory ?? "")
+        // `UNCATEGORIZED_ONLY` is the "no category open" state, the same state as a cleared `c`,
+        // so a badge bound to either reads as on in both forms.
+        const selected = selectedCategory === UNCATEGORIZED_ONLY ? "" : (selectedCategory ?? "")
+        const locked = boundCategory === UNCATEGORIZED_ONLY ? "" : (boundCategory ?? "")
+        const on = normalized(s.search) === current && locked === selected
         const look = badgeLook(s, on, prefs?.badge_styles)
         return (
           <button
@@ -324,7 +328,6 @@ export function SaveSearchButton({
       <Button
         id="save-search"
         style={{ width: 32, minWidth: 32, padding: 0, marginTop: 4 }}
-        disabled={search === ""}
         title={t("savedSearch.saveCurrent") ?? undefined}
         aria-label={t("savedSearch.saveCurrent") ?? undefined}
         onClick={() => setOpen(true)}
@@ -473,7 +476,8 @@ function ManageSavedSearches({
       const at = change.pinned ? 0 : firstUnpinned === -1 ? others.length : firstUnpinned
       return arrange([...others.slice(0, at), row, ...others.slice(at)], order, uses)
     })
-  const invalid = rows.some((r) => r.name.trim() === "" || r.search.trim() === "")
+  // An empty filter is valid — it is the whole library, saved as a "home" badge.
+  const invalid = rows.some((r) => r.name.trim() === "")
 
   /** A category the account has since deleted is no longer a binding: the row shows "no category"
    *  and the save stores that, without a render-time rewrite of the list being edited. */
