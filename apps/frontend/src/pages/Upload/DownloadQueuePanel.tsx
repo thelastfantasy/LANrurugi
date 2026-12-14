@@ -501,9 +501,13 @@ export function DownloadQueuePanel({
               return at < 0 ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
             }
             const selectedInGroup = groupItems.filter((it) => effectiveSelected.has(it.id)).map((it) => it.id)
-            // 1 = the next waiting download to get a free slot; the line runs in queue order.
+            // 1 = the next waiting download to get a free slot; the line runs in queue order. A row
+            // waiting on the site's own permit is not in this line: it already holds its plugin slot
+            // and is ordered within one domain instead, so numbering it here would overstate its place.
             const waitingRank = new Map(
-              groupItems.filter((it) => it.state === "waiting").map((it, index) => [it.id, index + 1]),
+              groupItems
+                .filter((it) => it.state === "waiting" && it.waiting_on !== "site")
+                .map((it, index) => [it.id, index + 1]),
             )
             // Rows the server knows to belong to a folder it still has a record of.
             const inFolders = new Set(

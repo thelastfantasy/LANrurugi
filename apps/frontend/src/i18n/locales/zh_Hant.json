@@ -1053,6 +1053,8 @@
   "upload.moveSelectionToTop": "所選 {{n}} 項移到最前",
   "upload.moveSelectionToBottom": "所選 {{n}} 項移到最後",
   "upload.moveFailed": "移動失敗，請再試一次",
+  "upload.waitingSite": "等待站點併發中",
+  "upload.waitingSiteHint": "此站點同時下載的數量已滿，騰出名額後立即開始",
   "upload.waitingRank": "等待中 · 第 {{rank}} 位",
   "upload.waitingRankHint": "有空出的名額時，按這個順序開始",
   "upload.cancelDownload": "取消",

@@ -316,6 +316,14 @@ pub struct DownloadQueueItem {
     /// alone showed more items than the configured per-domain limit even while that limit held.
     #[serde(default)]
     pub transferring: bool,
+    /// Which queue this row is waiting in, while its state is [`DownloadQueueState::Waiting`].
+    ///
+    /// Two different waits share that state: the plugin's own job slot (the queue line), and a free
+    /// transfer permit on the domain being fetched from. They are ordered the same way (the row's
+    /// position) but a client cannot tell them apart from `state` alone, and a rank shown across
+    /// both misleads — a row can be first in one and behind others in the other (issue #518).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<QueueWaitPhase>,
     /// The recycle bin still held this same file's record when it was catalogued: a download
     /// folds it in by itself, an upload offers it on the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -331,6 +339,17 @@ pub struct DownloadQueueItem {
     /// a folder's rows together and lets the server make its tankoubon (`upload_folders`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_folder: Option<UploadFolderRef>,
+}
+
+/// Which wait a [`DownloadQueueState::Waiting`] row is in. See [`DownloadQueueItem::waiting_on`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueWaitPhase {
+    /// Waiting for the plugin's own job slot, in queue order.
+    #[default]
+    Slot,
+    /// Waiting for a free transfer permit on the domain it is fetching from.
+    Site,
 }
 
 /// A local upload's place in a dropped folder.
@@ -483,6 +502,7 @@ impl DownloadQueueRepository {
             started_at: None,
             finished_at: None,
             transferring: false,
+            waiting_on: None,
             recycle_match: None,
             created_at,
             position: created_at as f64,
@@ -682,6 +702,7 @@ mod tests {
             started_at: Some(created_at),
             finished_at: Some(created_at),
             transferring: false,
+            waiting_on: None,
             recycle_match: None,
             position: created_at as f64,
             upload_folder: None,
