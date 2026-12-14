@@ -7325,16 +7325,16 @@ div.gt.gt-single > span {
   background: transparent;
 }
 
-/* The caret sits in its own segment, tinted enough that the two halves read as one control
-   (the reference split's filled caret side), without adding a border at rest. */
+/* Quiet at rest (no fill, no border, matching "no border until hover"); hovering the control
+   tints the caret and outlines the whole split. */
 .reader-bookmark-split .toggle-bookmark-caret {
-  background: color-mix(in srgb, currentColor 12%, transparent);
+  background: transparent;
   color: inherit;
 }
 
 .reader-bookmark-split:hover .toggle-bookmark-caret,
 .reader-bookmark-split .toggle-bookmark-caret:hover {
-  background: color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 16%, transparent);
 }
 
 .bookmark-quick-badge {
