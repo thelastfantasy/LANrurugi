@@ -31,9 +31,10 @@ export const K_BEHAVIOR = {
  * `BACK_TOP` scroll incrementally to the edge first, mirroring `j`'s forward behavior. */
 export type KBehavior = (typeof K_BEHAVIOR)[keyof typeof K_BEHAVIOR];
 
-/** Which bookmark write `b` performs. `NORMAL` adds/removes one of many (`POST`); `QUICK` keeps
- * only the current page's bookmark, dropping every other (`PUT`). Whichever is not the primary is
- * still reachable through `Alt+B`, so this setting changes the default, never removes a path. */
+/** Which bookmark write `b` performs. `NORMAL` adds one of many; `QUICK` keeps only the current
+ * page's bookmark, dropping every other in the book. Whichever is not the primary is still
+ * reachable through `Alt+B`, so this setting changes the default, never removes a path. Writing
+ * either kind makes it the next default (see the reader's `toggleBookmark`). */
 export const BOOKMARK_KIND = {
   NORMAL: "normal",
   QUICK: "quick",

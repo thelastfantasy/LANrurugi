@@ -11,6 +11,7 @@ import {
 } from "@/components/common-ui/Display"
 import { IconButton, Input } from "@/components/common-ui/Form"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
+import { BOOKMARK_KIND, type BookmarkKind } from "@/hooks/useReaderSettings"
 import { FONT_SIZE_MD, Z_DIALOG } from "@/theme"
 import { toast } from "@/toast"
 
@@ -25,6 +26,7 @@ export function BookmarkButton({
   bookmarked,
   name,
   quick,
+  kind,
   loggedIn,
   onRequireLogin,
   onEditName,
@@ -38,6 +40,9 @@ export function BookmarkButton({
   name?: string | null
   /** This page holds the book's quick bookmark rather than an ordinary one. */
   quick?: boolean
+  /** The kind this button writes when clicked — the last kind used, so the icon is also the
+   * "what will I get" answer without opening the menu. */
+  kind?: BookmarkKind
   loggedIn: boolean
   onRequireLogin: () => void
   /** Hands renaming to the caller (a sheet on touch devices) instead of this button's popover. */
@@ -60,11 +65,20 @@ export function BookmarkButton({
     onToggle(quickKind)
   }
 
-  const icon = bookmarked ? (
-    <i className={`fas fa-bookmark fa-2x${quick ? " reader-bookmark-quick-icon" : ""}`} />
-  ) : (
-    <i className="far fa-bookmark fa-2x" />
-  )
+  const quickDefault = kind === BOOKMARK_KIND.QUICK
+  // Font Awesome's free set has no hollow bolt, so the quick kind's "not set here" state is the
+  // same glyph at reduced opacity: filled = the page holds it, faded = it is only what a press
+  // would write. A page holding *either* kind stays filled, since that is the page's state.
+  const icon =
+    bookmarked && quick ? (
+      <i className="fas fa-bolt fa-2x reader-bookmark-quick-icon" />
+    ) : bookmarked ? (
+      <i className="fas fa-bookmark fa-2x" />
+    ) : quickDefault ? (
+      <i className="fas fa-bolt fa-2x reader-bookmark-quick-idle" />
+    ) : (
+      <i className="far fa-bookmark fa-2x" />
+    )
 
   const toggleButton = (
     <IconButton
@@ -72,9 +86,7 @@ export function BookmarkButton({
       icon={icon}
       aria-label={t("reader.toggleBookmark") ?? ""}
       title={
-        bookmarked && quick
-          ? (t("reader.quickBookmark") ?? undefined)
-          : (t("reader.toggleBookmark") ?? undefined)
+        (quickDefault ? t("reader.quickBookmark") : t("reader.toggleBookmark")) ?? undefined
       }
       className="toggle-bookmark"
       size={32}

@@ -2332,5 +2332,5 @@
   "reader.quickBookmarkAdded": "已設為快速書籤（第 {{page}} 頁）",
   "reader.quickBookmarkRemoved": "已移除快速書籤",
   "reader.defaultBookmarkKind": "預設書籤類型",
-  "reader.defaultBookmarkKindHint": "決定 B 鍵寫入哪一種；另一種始終可以用 Alt+B。快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。"
+  "reader.defaultBookmarkKindHint": "決定 B 鍵寫哪一種，另一種始終可以用 Alt+B。最近用過哪一種，它就會成為下一次的預設；快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。"
 }

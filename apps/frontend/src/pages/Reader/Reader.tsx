@@ -2906,6 +2906,12 @@ export function Reader() {
         }
       } else {
         await addBookmark.mutateAsync({ archiveId, page: currentPage, quick });
+        // The kind just used becomes the default, so the toolbar icon (and a bare `b`) always
+        // means "the kind I last reached for" instead of one fixed choice the user must go and
+        // change in the options panel.
+        updateReaderSettings({
+          bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
+        });
         if (announce) {
           toast({
             heading: quick
@@ -4198,6 +4204,7 @@ export function Reader() {
             bookmarked={isPageBookmarked}
             name={currentBookmark?.name}
             quick={currentBookmark?.quick === true}
+            kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
             onToggle={(kind) =>
               void toggleBookmark({
@@ -4574,6 +4581,7 @@ export function Reader() {
             bookmarked={toolbarBookmark !== undefined}
             name={toolbarBookmark?.name}
             quick={toolbarBookmark?.quick === true}
+            kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
             onToggle={(kind) =>
               void toggleBookmark({

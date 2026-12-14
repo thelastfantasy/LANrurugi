@@ -542,9 +542,13 @@ export function SettingsOverlay({
               }}
             >
               <RadioItem value={BOOKMARK_KIND.NORMAL}>
+                {/* The glyph is the same one the toolbar shows for this kind, so the two options
+                    are recognisable without re-reading the labels. */}
+                <i className="far fa-bookmark" />
                 {t("reader.normalBookmark")}
               </RadioItem>
               <RadioItem value={BOOKMARK_KIND.QUICK}>
+                <i className="fas fa-bolt" />
                 {t("reader.quickBookmark")}
               </RadioItem>
             </RadioGroup>

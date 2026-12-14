@@ -7293,6 +7293,12 @@ div.gt.gt-single > span {
   color: var(--badge-accent, currentColor);
 }
 
+/* The quick kind's "nothing written here" state (no hollow bolt exists in the free set). */
+.reader-bookmark-quick-idle {
+  color: var(--badge-accent, currentColor);
+  opacity: 0.45;
+}
+
 .reader-bookmark-split {
   display: inline-flex;
   align-items: center;
