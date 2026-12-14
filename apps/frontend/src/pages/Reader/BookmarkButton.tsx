@@ -138,7 +138,9 @@ export function BookmarkButton({
           handleToggle(true)
         }}
       />
-      {bookmarked ? (
+      {/* A quick bookmark has no name of its own — the badge is its label — so only an ordinary
+          bookmark can be renamed here. */}
+      {bookmarked && !quickDefault ? (
         <>
           <BubbleActionItem
             icon={<FaPen />}

@@ -4559,7 +4559,6 @@
   "reader.marksBookmarks": "书签",
   "reader.marksStamps": "图章",
   "reader.marksEmpty": "暂无",
-  "reader.marksUnnamed": "未命名",
   "reader.marksDelete": "删除",
   "reader.marksJump": "跳到第 {{page}} 页",
   "reader.normalBookmark": "普通书签",

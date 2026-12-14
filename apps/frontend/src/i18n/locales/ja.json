@@ -4559,7 +4559,6 @@
   "reader.marksBookmarks": "しおり",
   "reader.marksStamps": "スタンプ",
   "reader.marksEmpty": "なし",
-  "reader.marksUnnamed": "名前なし",
   "reader.marksDelete": "削除",
   "reader.marksJump": "{{page}} ページへ移動",
   "reader.normalBookmark": "通常のしおり",

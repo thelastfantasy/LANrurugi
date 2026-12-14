@@ -155,7 +155,7 @@ export function MarksPanel({
                           {t("reader.quickBookmark")}
                         </span>
                       ) : null}
-                      {b.name ?? <span className="reader-marks-unnamed">{t("reader.marksUnnamed")}</span>}
+                      {b.name}
                     </span>
                     <button
                       type="button"

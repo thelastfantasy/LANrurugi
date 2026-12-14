@@ -1166,7 +1166,6 @@
   "reader.marksBookmarks": "Bookmarks",
   "reader.marksStamps": "Stamps",
   "reader.marksEmpty": "None yet",
-  "reader.marksUnnamed": "Unnamed",
   "reader.marksDelete": "Delete",
   "reader.marksJump": "Go to page {{page}}",
   "reader.normalBookmark": "Normal bookmark",
