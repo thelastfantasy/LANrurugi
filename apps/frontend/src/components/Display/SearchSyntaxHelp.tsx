@@ -99,6 +99,10 @@ export function SearchSyntaxHelp() {
           <SyntaxExample>has:stamp</SyntaxExample>
         </li>
         <li style={{ listStyleType: "disc", marginBottom: 6 }}>
+          {t("library.searchSyntaxMarkText")} <SyntaxExample>mark:&quot;chapter one&quot;</SyntaxExample>,{" "}
+          <SyntaxExample>-mark:&quot;draft&quot;</SyntaxExample>
+        </li>
+        <li style={{ listStyleType: "disc", marginBottom: 6 }}>
           {t("library.searchSyntaxPhrase")}{" "}
           <SyntaxExample>phrase:&quot;tari tari&quot;</SyntaxExample>
         </li>

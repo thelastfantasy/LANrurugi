@@ -502,6 +502,39 @@ async fn bookmark_search_operators_see_bookmarks_where_the_router_stores_them() 
         "`bookmark:\"chapter\"` must match a name containing it: {named}"
     );
 
+    // `mark:` is "a stamp or a bookmark" — this fixture only has the bookmark half, which is
+    // enough to prove the union reaches the config DB too, and that the negation excludes it.
+    let (status, marked) = get_json(
+        &app,
+        &format!("/api/search/ids?filter={tag}%20mark:%22chapter%22"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        marked["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(id.as_str())),
+        "`mark:\"chapter\"` must match a bookmarked page's name: {marked}"
+    );
+    let (status, unmarked) = get_json(
+        &app,
+        &format!("/api/search/ids?filter={tag}%20-mark:%22chapter%22"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        !unmarked["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(id.as_str())),
+        "`-mark:\"chapter\"` must exclude the archive: {unmarked}"
+    );
+
     bookmarks.remove(&id, 3, 1_700_000_100).await.unwrap();
     lanrurugi_search::indexer::remove_archive_index(
         &redis.search,
