@@ -4566,6 +4566,7 @@
   "reader.quickBookmark": "快速书签",
   "reader.bookmarkKinds": "书签类型",
   "reader.quickBookmarkAdded": "已设为快速书签（第 {{page}} 页）",
+  "reader.quickBookmarkRemoved": "已移除快速书签 · 第 {{page}} 页",
   "reader.quickBookmarkRemoved": "已移除快速书签",
   "reader.defaultBookmarkKind": "默认书签类型",
   "reader.defaultBookmarkKindHint": "决定 B 键写哪一种，另一种始终可以用 Alt+B。最近用过哪一种，它就会成为下一次的默认；快速书签每个档案只保留一个（单行本则是整本一个），新的会顶掉旧的。"

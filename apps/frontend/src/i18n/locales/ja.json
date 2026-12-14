@@ -4566,6 +4566,7 @@
   "reader.quickBookmark": "クイックしおり",
   "reader.bookmarkKinds": "しおりの種類",
   "reader.quickBookmarkAdded": "クイックしおりに設定しました（{{page}} ページ）",
+  "reader.quickBookmarkRemoved": "クイックしおりを削除しました · {{page}} ページ",
   "reader.quickBookmarkRemoved": "クイックしおりを削除しました",
   "reader.defaultBookmarkKind": "既定のしおりの種類",
   "reader.defaultBookmarkKindHint": "B キーが書き込む種類を選びます。もう一方は常に Alt+B で使えます。直近に使った種類が次回の既定になります。クイックしおりは 1 冊（単行本なら 1 冊全体）に 1 つだけで、新しいものが古いものを置き換えます。"

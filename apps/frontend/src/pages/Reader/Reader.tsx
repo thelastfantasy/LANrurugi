@@ -2886,7 +2886,8 @@ export function Reader() {
   async function toggleBookmark({
     announce = false,
     quick = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
-  }: { announce?: boolean; quick?: boolean } = {}) {
+    setDefault = false,
+  }: { announce?: boolean; quick?: boolean; setDefault?: boolean } = {}) {
     if (!loggedIn) {
       const template = t("reader.aHrefUrlLogin") ?? "";
       toast({
@@ -2905,7 +2906,13 @@ export function Reader() {
       if (held) {
         await removeBookmark.mutateAsync({ archiveId, page: currentPage, quick });
         if (announce) {
-          toast({ heading: t("reader.bookmarkRemoved", { page: currentPage }) ?? undefined, icon: "info" })
+          toast({
+            heading:
+              (quick
+                ? t("reader.quickBookmarkRemoved", { page: currentPage })
+                : t("reader.bookmarkRemoved", { page: currentPage })) ?? undefined,
+            icon: "info",
+          })
         }
       } else {
         await addBookmark.mutateAsync({ archiveId, page: currentPage, quick });
@@ -2918,12 +2925,13 @@ export function Reader() {
           })
         }
       }
-      // Either way the kind just reached for becomes the default, so the toolbar icon (and a bare
-      // `b`) always means "the kind I last reached for". Removing used to leave the default
-      // untouched, which read as "the menu item did nothing" when that kind already existed.
-      updateReaderSettings({
-        bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
-      });
+      // Picking a kind explicitly from the dropdown makes it the default; the shortcuts never do,
+      // or `b` would follow `Alt+B` and the two keys would end up writing the same kind.
+      if (setDefault) {
+        updateReaderSettings({
+          bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
+        });
+      }
     } catch (err) {
       // A failed write used to reject into nothing (`void toggleBookmark()`): in headless reading
       // there is no toolbar icon to notice it either, so say it out loud when nothing else can.
@@ -4229,6 +4237,8 @@ export function Reader() {
                 announce: headless,
                 quick:
                   kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+                // `kind` is only passed by the dropdown items; the main icon uses the default.
+                setDefault: kind !== undefined,
               })
             }
             onOpenMarks={() => setOverlay("marks")}
@@ -4614,6 +4624,8 @@ export function Reader() {
                 announce: headless,
                 quick:
                   kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+                // `kind` is only passed by the dropdown items; the main icon uses the default.
+                setDefault: kind !== undefined,
               })
             }
             onOpenMarks={() => setOverlay("marks")}
