@@ -2310,5 +2310,13 @@
   "savedSearch.viewOff": "關",
   "savedSearch.more": "更多操作",
   "savedSearch.confirmDelete": "刪除儲存的搜尋「{{name}}」？",
-  "savedSearch.confirmDeleteStyle": "刪除樣式「{{name}}」？使用它的徽章會回到預設。"
+  "savedSearch.confirmDeleteStyle": "刪除樣式「{{name}}」？使用它的徽章會回到預設。",
+  "duplicates.badgeTooltip": "這個檔案在一組尚未處理的重複掃描結果裡",
+  "duplicates.tankoubonBadgeTooltip": "這個單行本有 {{count}} 個成員在一組尚未處理的重複掃描結果裡",
+  "duplicates.openGroup": "查看重複掃描結果",
+  "duplicates.filteredToGroup": "只顯示這一組",
+  "duplicates.clearGroupFilter": "顯示全部組",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "補頁",
+  "library.marksUpdateAvailable": "有新版本可用"
 }

@@ -1,16 +1,14 @@
 import { useState } from "react"
-import { useTranslation } from "react-i18next"
 
 import type { ArchiveMetadata } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
-import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { useLongPress } from "@/hooks/useLongPress"
 import { routes } from "@/lib/routes"
 import { manualTagSet } from "@/lib/tagFormat"
-import { isBookExtension } from "@/lib/utils/bookFormats"
 import { coverUrl } from "@/lib/utils/coverUrl"
 
+import { ArchiveMarksInline } from "./ArchiveMarks"
 import { CustomColumnCell } from "./CustomColumnCell"
 import { TagLine } from "./TagLine"
 import type { ContextMenuTrigger } from "./types"
@@ -35,7 +33,6 @@ export function CompactTableRow({
   onContextMenu: (e: ContextMenuTrigger, archive: ArchiveMetadata) => void
   onSearchTag: (namespacedTag: string) => void
 }) {
-  const { t } = useTranslation()
   const [rowEl, setRowEl] = useState<HTMLTableRowElement | null>(null)
   useLongPress(rowEl, (_, e) => onContextMenu(e, archive), { blockContextMenu: () => true })
   return (
@@ -85,19 +82,8 @@ export function CompactTableRow({
               else onOpen(archive.arcid)
             }}
           >
-            {archive.isnew && (
-              <>
-                <StatusIcon kind="new" title={t("library.new") ?? undefined} />{" "}
-              </>
-            )}
             {archive.title}
-            <UpdateBadge id={archive.arcid} />
-            {isBookExtension(archive.extension) && (
-              <>
-                {" "}
-                <FormatBadge extension={archive.extension} />
-              </>
-            )}
+            <ArchiveMarksInline archive={archive} />
           </Link>
         </Tooltip>
       </td>

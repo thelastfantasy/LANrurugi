@@ -4544,5 +4544,13 @@
   "savedSearch.viewOff": "关",
   "savedSearch.more": "更多操作",
   "savedSearch.confirmDelete": "删除保存的搜索「{{name}}」？",
-  "savedSearch.confirmDeleteStyle": "删除样式「{{name}}」？使用它的徽章会回退到预设。"
+  "savedSearch.confirmDeleteStyle": "删除样式「{{name}}」？使用它的徽章会回退到预设。",
+  "duplicates.badgeTooltip": "这个档案在一组尚未处理的重复扫描结果里",
+  "duplicates.tankoubonBadgeTooltip": "这个单行本有 {{count}} 个成员在一组尚未处理的重复扫描结果里",
+  "duplicates.openGroup": "查看重复扫描结果",
+  "duplicates.filteredToGroup": "只显示这一组",
+  "duplicates.clearGroupFilter": "显示全部组",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "补页",
+  "library.marksUpdateAvailable": "有新版本可用"
 }

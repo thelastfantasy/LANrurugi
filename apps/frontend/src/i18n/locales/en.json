@@ -4533,5 +4533,13 @@
   "savedSearch.viewOff": "Off",
   "savedSearch.more": "More actions",
   "savedSearch.confirmDelete": "Delete the saved search \"{{name}}\"?",
-  "savedSearch.confirmDeleteStyle": "Delete the style \"{{name}}\"? Badges using it fall back to the preset."
+  "savedSearch.confirmDeleteStyle": "Delete the style \"{{name}}\"? Badges using it fall back to the preset.",
+  "duplicates.badgeTooltip": "This archive is in a duplicate group waiting for a review",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} of this Tankoubon's members are in a duplicate group waiting for a review",
+  "duplicates.openGroup": "Open duplicate review",
+  "duplicates.filteredToGroup": "Showing one duplicate group",
+  "duplicates.clearGroupFilter": "Show all groups",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Patched",
+  "library.marksUpdateAvailable": "A newer revision is available"
 }

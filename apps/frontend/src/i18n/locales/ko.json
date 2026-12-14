@@ -1282,5 +1282,13 @@
   "reader.splitStage.finished": "완료",
   "reader.splitCreatedVolumes": "{{count}}권 생성됨",
   "reader.splitPartialFailure": "{{total}}권 중 {{done}}권만 생성되었습니다. 원본 아카이브는 보존됩니다.",
-  "reader.tocStart": "목차에서 이 장의 시작"
+  "reader.tocStart": "목차에서 이 장의 시작",
+  "duplicates.badgeTooltip": "이 보관 파일은 아직 처리되지 않은 중복 검사 결과에 있습니다",
+  "duplicates.tankoubonBadgeTooltip": "이 단행본의 구성원 {{count}}개가 아직 처리되지 않은 중복 검사 결과에 있습니다",
+  "duplicates.openGroup": "중복 검사 결과 열기",
+  "duplicates.filteredToGroup": "이 그룹만 표시 중",
+  "duplicates.clearGroupFilter": "모든 그룹 표시",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "보충",
+  "library.marksUpdateAvailable": "새 버전이 있습니다"
 }

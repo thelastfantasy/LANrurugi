@@ -1146,5 +1146,13 @@
   "reader.splitStage.finished": "Ferdig",
   "reader.splitCreatedVolumes": "{{count}} bind opprettet",
   "reader.splitPartialFailure": "Bare {{done}} av {{total}} bind ble opprettet — kildeaktivet er beholdt.",
-  "reader.tocStart": "Start på dette kapittelet i innholdsfortegnelsen"
+  "reader.tocStart": "Start på dette kapittelet i innholdsfortegnelsen",
+  "duplicates.badgeTooltip": "Dette arkivet er i en duplikatgruppe som venter på gjennomgang",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} medlemmer av denne Tankoubon er i en duplikatgruppe som venter",
+  "duplicates.openGroup": "Åpne duplikatgjennomgang",
+  "duplicates.filteredToGroup": "Viser én duplikatgruppe",
+  "duplicates.clearGroupFilter": "Vis alle grupper",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Utbedret",
+  "library.marksUpdateAvailable": "En nyere versjon er tilgjengelig"
 }

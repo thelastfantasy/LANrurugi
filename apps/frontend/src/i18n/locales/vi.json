@@ -1153,5 +1153,13 @@
   "reader.splitStage.finished": "Xong",
   "reader.splitCreatedVolumes": "Đã tạo {{count}} tập",
   "reader.splitPartialFailure": "Chỉ tạo được {{done}}/{{total}} tập — tệp gốc vẫn được giữ lại.",
-  "reader.tocStart": "Bắt đầu chương này trong mục lục"
+  "reader.tocStart": "Bắt đầu chương này trong mục lục",
+  "duplicates.badgeTooltip": "Kho lưu trữ này nằm trong một nhóm trùng lặp đang chờ xem xét",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} thành viên của Tankoubon này nằm trong một nhóm trùng lặp đang chờ xem xét",
+  "duplicates.openGroup": "Mở phần xem xét trùng lặp",
+  "duplicates.filteredToGroup": "Đang chỉ hiển thị một nhóm trùng lặp",
+  "duplicates.clearGroupFilter": "Hiển thị tất cả nhóm",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Bổ sung",
+  "library.marksUpdateAvailable": "Đã có bản mới hơn"
 }

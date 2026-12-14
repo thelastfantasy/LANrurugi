@@ -9,7 +9,15 @@ export const routes = {
   edit: (archiveId: string) => `/edit/${archiveId}`,
   tankoubonEdit: (tankId: string) => `/tankoubon/${tankId}/edit`,
   upload: () => "/upload",
-  duplicates: () => "/duplicates",
+  /** `group` opens the list filtered to one group (#525's "see this group" links); `status`
+   * widens `pending` so a handled group still lands there. */
+  duplicates: (params?: { group?: string; status?: "pending" | "handled" }) => {
+    const search = new URLSearchParams()
+    if (params?.group) search.set("group", params.group)
+    if (params?.status) search.set("status", params.status)
+    const query = search.toString()
+    return query ? `/duplicates?${query}` : "/duplicates"
+  },
   stats: () => "/stats",
   backup: () => "/backup",
   /** Deep link to one Backup tab. The snapshot tab is the bare `/backup` path. */

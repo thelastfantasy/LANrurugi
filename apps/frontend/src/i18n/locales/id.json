@@ -1203,5 +1203,13 @@
   "reader.splitStage.finished": "Selesai",
   "reader.splitCreatedVolumes": "{{count}} volume dibuat",
   "reader.splitPartialFailure": "Hanya {{done}} dari {{total}} volume yang dibuat — arsip sumber dipertahankan.",
-  "reader.tocStart": "Awal bab ini di daftar isi"
+  "reader.tocStart": "Awal bab ini di daftar isi",
+  "duplicates.badgeTooltip": "Arsip ini ada dalam grup duplikat yang belum ditinjau",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} anggota Tankoubon ini ada dalam grup duplikat yang belum ditinjau",
+  "duplicates.openGroup": "Buka tinjauan duplikat",
+  "duplicates.filteredToGroup": "Hanya menampilkan satu grup duplikat",
+  "duplicates.clearGroupFilter": "Tampilkan semua grup",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Ditambal",
+  "library.marksUpdateAvailable": "Versi lebih baru tersedia"
 }

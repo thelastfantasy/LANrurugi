@@ -7099,3 +7099,52 @@ div.gt.gt-single > span {
 .saved-search-grip-off {
   opacity: 0.2;
 }
+
+/* The marks row between a thumbnail card's title and its cover (#528). Always rendered at its own
+   height, even when empty: `div.id1` is an inline-block, so a card that grew only when it had a
+   mark would start its cover lower than its neighbours' in the same row. */
+.archive-marks {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* The table row has the width, so its variant never folds marks away. */
+.archive-marks-inline {
+  display: inline-flex;
+  justify-content: flex-start;
+  margin-left: 6px;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+/* An attribute worth spelling out (a format, a page patch): an icon does not say which one. */
+.archive-mark-text {
+  display: inline-block;
+  padding: 0 3px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-size: 10px;
+  line-height: 12px;
+  opacity: 0.8;
+}
+
+.archive-mark-more {
+  cursor: default;
+}
+
+/* The reasons entry is a shortcut to "why", so it takes the theme's own accent. */
+.archive-mark-info {
+  color: var(--badge-accent, currentColor);
+}
+
+/* A group a deep link asked for (#525), outlined once so it is findable after the page scrolls. */
+.duplicate-group-highlight {
+  outline: 2px solid var(--badge-accent, currentColor);
+  outline-offset: 2px;
+}

@@ -1,3 +1,5 @@
+import type { TFunction } from "i18next"
+
 /** A member of the tankoubon that matched the query, as `search.rs` reports it. */
 export interface MatchReasonMember {
   arcid?: string
@@ -30,4 +32,10 @@ export function memberParts(member: MatchReasonMember): { lead: string; rest: st
 export function memberLabel(member: MatchReasonMember): string {
   const { lead, rest } = memberParts(member)
   return rest ? `${lead} — ${rest}` : lead
+}
+
+/** The one-line explanation a card and its tooltip share. */
+export function matchReasonText(members: MatchReasonMember[], t: TFunction): string {
+  const names = members.map(memberLabel).join("、")
+  return t("library.tankMatchedThroughMembers", { members: names })
 }

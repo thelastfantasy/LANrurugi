@@ -19,6 +19,11 @@ import { AutoUpdateControl, useScheduleLabel } from "./AutoUpdate"
 
 const ArchiveUpdatesContext = createContext<Record<string, ArchiveUpdate> | undefined>(undefined)
 
+/** The revision state of one archive, for a caller that renders the mark itself. */
+export function useArchiveUpdate(id: string): ArchiveUpdate | undefined {
+  return useContext(ArchiveUpdatesContext)?.[id]
+}
+
 /** Asks once for every archive in `ids` (one page of library results) and hands each card its
  *  answer through {@link UpdateBadge}. */
 export function ArchiveUpdatesProvider({

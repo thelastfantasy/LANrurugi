@@ -1188,5 +1188,13 @@
   "reader.splitStage.finished": "Fertig",
   "reader.splitCreatedVolumes": "{{count}} Band/Bände erstellt",
   "reader.splitPartialFailure": "Nur {{done}} von {{total}} Bänden wurden erstellt — das Quellarchiv bleibt erhalten.",
-  "reader.tocStart": "Beginn dieses Kapitels im Inhaltsverzeichnis"
+  "reader.tocStart": "Beginn dieses Kapitels im Inhaltsverzeichnis",
+  "duplicates.badgeTooltip": "Dieses Archiv gehört zu einer Duplikatgruppe, die noch geprüft werden muss",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} Mitglieder dieses Tankoubon gehören zu einer ungeprüften Duplikatgruppe",
+  "duplicates.openGroup": "Duplikatprüfung öffnen",
+  "duplicates.filteredToGroup": "Es wird eine Duplikatgruppe angezeigt",
+  "duplicates.clearGroupFilter": "Alle Gruppen anzeigen",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Ergänzt",
+  "library.marksUpdateAvailable": "Eine neuere Version ist verfügbar"
 }

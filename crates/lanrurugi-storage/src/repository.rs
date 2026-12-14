@@ -1535,6 +1535,36 @@ impl GroupingRepository {
         Ok(groupings)
     }
 
+    /// Every Tankoubon that lists at least one of `archives`, as tank id → the archives it holds.
+    /// One pipeline rather than a round trip per archive: the duplicate scan asks this for a whole
+    /// group at once.
+    pub async fn holding(
+        &self,
+        archives: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        let mut out: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        if archives.is_empty() {
+            return Ok(out);
+        }
+        let mut conn = self.pool.get().await?;
+        let mut pipe = redis::pipe();
+        for archive in archives {
+            pipe.smembers(crate::keys::archive_tankoubons_key(archive.as_str()));
+        }
+        let rows: Vec<Vec<String>> = pipe.query_async(&mut conn).await?;
+        for (archive, tanks) in archives.iter().zip(rows) {
+            for tank in tanks {
+                out.entry(tank).or_default().push(archive.clone());
+            }
+        }
+        for members in out.values_mut() {
+            members.sort();
+            members.dedup();
+        }
+        Ok(out)
+    }
+
     /// Unconditionally `SADD`s this grouping into every one of its current members' reverse-index
     /// entries — same "backfill needs an undiffed write" reasoning as
     /// `CategoryRepository::reindex_archive_membership`, see that method's own docs.
