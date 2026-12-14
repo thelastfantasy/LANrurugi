@@ -6658,6 +6658,21 @@ div.gt.gt-single > span {
 /* The library's rectangle drag (MarqueeArea.tsx): fixed so it tracks the pointer without asking the
    page to scroll, and painted from the theme's own text colour — every theme gets a visible box
    without a rule of its own. `color-mix` is optional: without it the fill is simply transparent. */
+/* A control carries no outer margin of its own: the row that holds it owns its spacing. Inline in
+   `Select.tsx` would win over the row rules below, so it lives here instead. */
+.common-select-trigger {
+  margin: 0;
+}
+
+/* The library's category chips are `.favtag-btn`s laid out inline-block, so their 4px top margin is
+   also the line spacing. A `Select` trigger drops that margin (common-ui zeroes it, which keeps
+   controls aligned in flex rows), and among these chips it then sits 2px above the row it shares.
+   Give it the row's margin back rather than un-zeroing the control everywhere else. */
+#category-container > [role="combobox"] {
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
 .selection-marquee {
   position: fixed;
   z-index: 900;
