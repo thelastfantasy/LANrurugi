@@ -2228,6 +2228,8 @@ export interface DuplicateListParams {
   reason: DuplicateReason | "all"
   status: "pending" | "handled"
   q: string
+  /** One group only, by key or by any member id (#525's deep links). */
+  group?: string
 }
 
 /**
@@ -2246,6 +2248,8 @@ export function useDuplicateGroups(params: DuplicateListParams) {
       else if (typeof pageParam === "number" && pageParam > 0) search.set("offset", String(pageParam))
       if (params.reason !== "all") search.set("reason", params.reason)
       if (params.q.trim()) search.set("q", params.q.trim())
+      // #525: a group deep link, by key or by any member id; the server resolves it.
+      if (params.group) search.set("group", params.group)
       return fetchJson<DuplicateGroupsResponse>(`/database/duplicates/groups?${search}`)
     },
     initialPageParam: null as string | number | null,
@@ -2256,6 +2260,26 @@ export function useDuplicateGroups(params: DuplicateListParams) {
     },
     // A new filter keeps the cards on screen until its first page arrives.
     placeholderData: keepPreviousData,
+  })
+}
+
+/** Which archives and Tankoubons sit in a duplicate group that still awaits a decision (#525):
+ * one index instead of a request per card. Rebuilt server-side only when a scan or a decision
+ * changes it, so it is fetched once per session. A failure means "no mark", never an error toast. */
+export interface PendingDuplicates {
+  revision: number
+  by_archive: Record<string, string>
+  by_tankoubon: Record<string, string[]>
+  groups: Record<string, { members: string[]; reason: string }>
+}
+
+export function usePendingDuplicates(enabled = true) {
+  return useQuery({
+    queryKey: ["duplicates", "pending"],
+    queryFn: () => fetchJson<PendingDuplicates>("/database/duplicates/pending"),
+    staleTime: Infinity,
+    retry: false,
+    enabled,
   })
 }
 

@@ -4544,5 +4544,13 @@
   "savedSearch.viewOff": "オフ",
   "savedSearch.more": "その他の操作",
   "savedSearch.confirmDelete": "保存した検索「{{name}}」を削除しますか？",
-  "savedSearch.confirmDeleteStyle": "スタイル「{{name}}」を削除しますか？ それを使うバッジはプリセットに戻ります。"
+  "savedSearch.confirmDeleteStyle": "スタイル「{{name}}」を削除しますか？ それを使うバッジはプリセットに戻ります。",
+  "duplicates.badgeTooltip": "このアーカイブは未処理の重複スキャン結果に含まれています",
+  "duplicates.tankoubonBadgeTooltip": "この単行本の{{count}}件のメンバーが未処理の重複スキャン結果に含まれています",
+  "duplicates.openGroup": "重複スキャン結果を開く",
+  "duplicates.filteredToGroup": "このグループのみ表示中",
+  "duplicates.clearGroupFilter": "すべてのグループを表示",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "補頁",
+  "library.marksUpdateAvailable": "新しい版があります"
 }

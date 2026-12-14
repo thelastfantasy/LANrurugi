@@ -718,5 +718,13 @@
   "reader.splitStage.finished": "সম্পূৰ্ণ",
   "reader.splitCreatedVolumes": "{{count}} খণ্ড সৃষ্টি হ’ল",
   "reader.splitPartialFailure": "মাত্ৰ {{done}} / {{total}} খণ্ডহে সৃষ্টি হ’ল — মূল আৰ্কাইভ ৰখা হৈছে।",
-  "reader.tocStart": "সূচীত এই অধ্যায়ৰ আৰম্ভণি"
+  "reader.tocStart": "সূচীত এই অধ্যায়ৰ আৰম্ভণি",
+  "duplicates.badgeTooltip": "এই আৰ্কাইভটো পুনৰীক্ষণৰ বাবে অপেক্ষাৰত এটা নকল গোটত আছে",
+  "duplicates.tankoubonBadgeTooltip": "এই Tankoubon ৰ {{count}} টা সদস্য পুনৰীক্ষণৰ বাবে অপেক্ষাৰত এটা নকল গোটত আছে",
+  "duplicates.openGroup": "নকল পুনৰীক্ষণ খোলক",
+  "duplicates.filteredToGroup": "কেৱল এটা নকল গোট দেখুওৱা হৈছে",
+  "duplicates.clearGroupFilter": "সকলো গোট দেখুওৱাওক",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "পূৰণ",
+  "library.marksUpdateAvailable": "এটা নতুন সংস্কৰণ উপলব্ধ"
 }

@@ -1,55 +1,23 @@
-import type { TFunction } from "i18next"
 import type { MouseEvent } from "react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaCircleInfo } from "react-icons/fa6"
 
 import type { ArchiveMetadata } from "@/api/types"
-import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
+import { ImagePlaceholder } from "@/components/common-ui/Display"
 import { isPlainLinkClick,Link } from "@/components/common-ui/Link"
-import { FormatBadge, StatusIcon, UpdateBadge } from "@/components/Display"
 import { fullTitleOverlayStyle, useFullTitle } from "@/hooks/useFullTitle"
 import { useLongPress } from "@/hooks/useLongPress"
 import { routes } from "@/lib/routes"
 import { manualTagSet } from "@/lib/tagFormat"
-import { isBookExtension } from "@/lib/utils/bookFormats"
 import { coverUrl } from "@/lib/utils/coverUrl"
 import { highlightText } from "@/lib/utils/highlightText"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 
-import { type MatchReasonMember,memberLabel, memberParts } from "./matchReason"
+import { ArchiveMarks } from "./ArchiveMarks"
 import { TagLine } from "./TagLine"
 import type { ContextMenuTrigger } from "./types"
 
 
-
-/** File format (e-books only) and status badges — new and read are mutually exclusive (a
- * Tankoubon can show both plus its own mark); read threshold is >85%. */
-function StatusIcons({ archive }: { archive: ArchiveMetadata }) {
-  const { t } = useTranslation()
-  const isTank = isTankoubonId(archive.arcid)
-  // The furthest page, not the current one: re-reading a finished work from the start keeps it read.
-  const furthest = Math.max(archive.furthest_page ?? 0, archive.progress)
-  const isRead = archive.pagecount > 0 && furthest / archive.pagecount > 0.85
-  const showNew = archive.isnew
-  const showCrown = isRead && (isTank || !showNew)
-  // No legacy equivalent, so no mutual-exclusion with the other badges.
-  const showPatch = archive.has_patch === true
-  const damaged = archive.damaged === true
-
-  const isBook = isBookExtension(archive.extension)
-  if (!showNew && !showCrown && !isTank && !showPatch && !isBook && !damaged) return null
-  return (
-    <>
-      {damaged && <StatusIcon kind="damaged" title={t("library.damaged") ?? undefined} />}
-      {isBook && <FormatBadge extension={archive.extension} />}
-      {showNew && <StatusIcon kind="new" title={t("library.new") ?? undefined} />}
-      {showCrown && <StatusIcon kind="read" title={t("common.read") ?? undefined} />}
-      {isTank && <StatusIcon kind="tankoubon" title={t("library.tankoubon") ?? undefined} />}
-      {showPatch && <StatusIcon kind="patch" title={t("library.hasAPagePatch") ?? undefined} />}
-    </>
-  )
-}
 
 /** A Tankoubon shows the 3-part `progress/pagecount/archive_count` form; a plain archive shows
  * the 2-part form. */
@@ -64,39 +32,6 @@ function PageCountBadge({ archive }: { archive: ArchiveMetadata }) {
           ? `${archive.progress}/${archive.pagecount}/${archive.archive_count}`
           : `${archive.progress}/${archive.pagecount}`}
       </sup>
-    </div>
-  )
-}
-
-/** Why a Tankoubon is in this result set: its own record did not match, these members did.
- *  Naming them beats a generic "matched via members" — the whole point is which volumes. */
-function matchReasonText(
-  members: MatchReasonMember[],
-  t: TFunction,
-): string {
-  const names = members.map(memberLabel).join("、")
-  return t("library.tankMatchedThroughMembers", { members: names })
-}
-
-/** The same as a tooltip: the explanation, then one volume per line — a run-on list of long
- *  titles joined by 、 was unreadable. */
-function MatchReason({ members, t }: { members: MatchReasonMember[]; t: TFunction }) {
-  return (
-    <div style={{ textAlign: "left" }}>
-      <div>{t("library.tankMatchedThroughMembersHeading")}</div>
-      <ul style={{ margin: "4px 0 0", paddingLeft: "1.2em" }}>
-        {members.map((m, i) => {
-          const parts = memberParts(m)
-          return (
-          <li key={i} style={{ listStyle: "disc" }}>
-            {/* The archive's own name is bold — it is the one thing a reader is looking for;
-                the chapter name the tankoubon gave it follows in normal weight. */}
-            <strong>{parts.lead}</strong>
-            {parts.rest ? ` — ${parts.rest}` : null}
-          </li>
-          )
-        })}
-      </ul>
     </div>
   )
 }
@@ -131,7 +66,6 @@ export function ArchiveCard({
   /** Space-separated keywords to `<mark>` inside the title, e.g. from a search box. */
   highlightQuery?: string
 }) {
-  const { t } = useTranslation()
   const id = archive.arcid
   const thumbSrc = coverUrl(archive)
   const [thumbLoaded, setThumbLoaded] = useState(() => loadedThumbs.has(thumbSrc))
@@ -199,32 +133,8 @@ export function ArchiveCard({
         >
           {highlightText(archive.title, highlightQuery)}
         </Link>
-        {/* One flex row for every mark: they centre on each other instead of each finding its
-            own baseline inside the title line. */}
-        <span
-          className="status-icons"
-          style={{ display: "inline", whiteSpace: "nowrap", flexShrink: 0 }}
-        >
-          <StatusIcons archive={archive} />
-          <UpdateBadge id={archive.arcid} />
-        {/* `openOnTap`: the icon sits inside the card link, whose pointer cursor it inherits, but is
-            decorative itself — a tap can only mean "show me the reason". */}
-        {archive.match_reason?.kind === "members" && (
-          <Tooltip openOnTap wrapperStyle={{ display: "inline-block", verticalAlign: "middle", whiteSpace: "nowrap", lineHeight: 1 }} label={<MatchReason members={archive.match_reason.members} t={t} />}>
-            <span
-              className="match-reason-icon archive-mark"
-              // Focusable so the tooltip is reachable without a mouse; the icon itself is
-              // decorative and the text lives in the tooltip.
-              tabIndex={0}
-              role="img"
-              aria-label={matchReasonText(archive.match_reason.members, t)}
-            >
-              <FaCircleInfo size="1em" aria-hidden="true" />
-            </span>
-          </Tooltip>
-          )}
-        </span>
       </div>
+      <ArchiveMarks archive={archive} />
       {/* A damaged file is greyed out: it is in the library but cannot be read (#291). */}
       <div
         className={cropThumbs ? "id3" : "id3 nocrop"}

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaChartBar, FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
+import { FaChartBar, FaClone, FaFileArchive, FaPlus, FaShareAlt } from "react-icons/fa"
 import { useNavigate } from "react-router-dom"
 
 import { ApiError, fetchJson } from "@/api/client"
@@ -52,6 +52,7 @@ import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { sortCategories } from "@/lib/utils/sortCategories"
 import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from "@/lib/utils/tocValidation"
+import { useDuplicateMark } from "@/pages/Library/ArchiveMarks"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
 import { TitleLockIcon } from "@/pages/Reader/TitleLockIcon"
@@ -321,6 +322,9 @@ export function ArchiveOverviewOverlay({
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  // #525: the same shortcut the card menu offers, for a group that still awaits a review. The
+  // overlay closes first so the jumps land on the page, not behind a panel.
+  const duplicateMark = useDuplicateMark(archive.arcid)
   const queryClient = useQueryClient()
   const createCategory = useCreateCategory()
   const staticCategories = sortCategories((categories ?? []).filter((c) => !c.search))
@@ -1378,6 +1382,21 @@ export function ArchiveOverviewOverlay({
                       aria-label={t("readStats.action")}
                     />
                   </Tooltip>
+                  {duplicateMark && (
+                    <Tooltip label={t("duplicates.openGroup")}>
+                      <IconButton
+                        variant="favtag-btn"
+                        icon={<FaClone />}
+                        size={25}
+                        style={{ margin: 0 }}
+                        onClick={() => {
+                          onClose()
+                          navigate(routes.duplicates({ group: duplicateMark.member, status: "pending" }))
+                        }}
+                        aria-label={t("duplicates.openGroup")}
+                      />
+                    </Tooltip>
+                  )}
                   {onShare && (
                     <Tooltip label={t("share.action.share")}>
                       <IconButton

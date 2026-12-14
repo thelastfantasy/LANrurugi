@@ -220,6 +220,7 @@ p, token_guest, /api/database/duplicates/scan, POST, deny
 p, token_guest, /api/database/duplicates/scan, DELETE, deny
 p, token_guest, /api/database/duplicates/events, GET, deny
 p, token_guest, /api/database/duplicates/groups, GET, deny
+p, token_guest, /api/database/duplicates/pending, GET, deny
 p, token_guest, /api/database/duplicates/groups/:key, GET, deny
 p, token_guest, /api/database/duplicates/compare, GET, deny
 p, token_guest, /api/database/duplicates/compare/progress, GET, deny

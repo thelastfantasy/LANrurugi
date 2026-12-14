@@ -1198,5 +1198,13 @@
   "reader.splitStage.finished": "Terminé",
   "reader.splitCreatedVolumes": "{{count}} volume(s) créé(s)",
   "reader.splitPartialFailure": "Seuls {{done}} volumes sur {{total}} ont été créés — l'archive source est conservée.",
-  "reader.tocStart": "Début de ce chapitre dans la table des matières"
+  "reader.tocStart": "Début de ce chapitre dans la table des matières",
+  "duplicates.badgeTooltip": "Cette archive fait partie d'un groupe de doublons en attente de vérification",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} membres de ce Tankoubon font partie d'un groupe de doublons en attente",
+  "duplicates.openGroup": "Ouvrir la vérification des doublons",
+  "duplicates.filteredToGroup": "Un seul groupe de doublons affiché",
+  "duplicates.clearGroupFilter": "Afficher tous les groupes",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Complété",
+  "library.marksUpdateAvailable": "Une version plus récente est disponible"
 }

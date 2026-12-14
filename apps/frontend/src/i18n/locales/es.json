@@ -1135,5 +1135,13 @@
   "reader.splitStage.finished": "Hecho",
   "reader.splitCreatedVolumes": "{{count}} volumen(es) creado(s)",
   "reader.splitPartialFailure": "Solo se crearon {{done}} de {{total}} volúmenes — el archivo original se conservó.",
-  "reader.tocStart": "Inicio de este capítulo en el índice"
+  "reader.tocStart": "Inicio de este capítulo en el índice",
+  "duplicates.badgeTooltip": "Este archivo está en un grupo de duplicados pendiente de revisión",
+  "duplicates.tankoubonBadgeTooltip": "{{count}} miembros de este Tankoubon están en un grupo de duplicados pendiente",
+  "duplicates.openGroup": "Abrir la revisión de duplicados",
+  "duplicates.filteredToGroup": "Mostrando un grupo de duplicados",
+  "duplicates.clearGroupFilter": "Mostrar todos los grupos",
+  "library.marksMore": "＋{{count}}",
+  "library.marksPatch": "Completado",
+  "library.marksUpdateAvailable": "Hay una versión más reciente"
 }
