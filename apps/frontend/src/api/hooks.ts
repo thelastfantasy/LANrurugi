@@ -2056,13 +2056,22 @@ export function useInfiniteBookmarks(sort: BookmarkSort, q?: string, enabled = t
 export function useAddBookmark() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page }: { archiveId: string; page: number }) =>
-      sendJson(
-        "POST",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}`
-          : `/archives/${archiveId}/bookmarks/${page}`,
-      ),
+    /** `quick` keeps only this page's bookmark (the server clears the rest first) — see the
+     * route's own docs. Omitted, this is the ordinary many-bookmarks-per-archive write. */
+    mutationFn: ({
+      archiveId,
+      page,
+      quick = false,
+    }: {
+      archiveId: string
+      page: number
+      quick?: boolean
+    }) => {
+      const path = isTankoubonId(archiveId)
+        ? `/tankoubons/${archiveId}/bookmarks/${page}`
+        : `/archives/${archiveId}/bookmarks/${page}`
+      return sendJson("POST", quick ? `${path}?quick=true` : path)
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),
   })
 }

@@ -80,6 +80,9 @@ interface Entry {
   bookmarked_at: number;
   stamp_count: number;
   name: string | null;
+  /** The book's one "quick bookmark"; rendered with its own badge so it reads apart from the
+   * ordinary ones beside it. */
+  quick: boolean;
   local_page?: number;
   local_pagecount?: number;
   archive_index?: number;
@@ -142,6 +145,7 @@ export function BookmarkHoverGrid({
           bookmarked_at: b.bookmarked_at,
           stamp_count: b.stamp_count,
           name: b.name,
+          quick: b.quick,
           local_page: b.local_page,
           local_pagecount: b.local_pagecount,
           archive_index: b.archive_index,
@@ -166,6 +170,7 @@ export function BookmarkHoverGrid({
             bookmarked_at: 0,
             stamp_count: 0,
             name: null,
+            quick: false,
           }))),
     pageOrder,
   );
@@ -411,6 +416,17 @@ export function BookmarkHoverGrid({
                         display: "block",
                       }}
                     />
+                    {entry?.quick && (
+                      <Tooltip
+                        label={t("reader.quickBookmark")}
+                        anchor="cursor"
+                        wrapperStyle={{ position: "absolute", top: 0, left: 0, display: "block" }}
+                      >
+                        <span className="bookmark-quick-badge">
+                          <i className="fas fa-bolt" aria-hidden="true" />
+                        </span>
+                      </Tooltip>
+                    )}
                     {entry?.name && (
                       // Overlaid on the thumbnail (own `position: relative` wrapper above, not the
                       // outer `<a>`) instead of a caption line — a fixed-height row across the grid.

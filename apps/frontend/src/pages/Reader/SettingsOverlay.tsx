@@ -7,6 +7,8 @@ import { RadioGroup, RadioItem } from "@/components/common-ui/Form/Radio";
 import { Switch } from "@/components/common-ui/Form/Switch";
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport";
 import {
+  BOOKMARK_KIND,
+  type BookmarkKind,
   CLICK_ACTION,
   type ClickAction,
   FIT_MODE,
@@ -521,6 +523,29 @@ export function SettingsOverlay({
               </RadioItem>
               <RadioItem value={CLICK_ACTION.SCROLL}>
                 {t("reader.clickActionScroll")}
+              </RadioItem>
+            </RadioGroup>
+          </SettingSection>
+
+          <SettingSection
+            title={t("reader.defaultBookmarkKind") ?? ""}
+            description={t("reader.defaultBookmarkKindHint") ?? undefined}
+          >
+            <RadioGroup<BookmarkKind>
+              value={settings.bookmarkKind}
+              onValueChange={(v) => update({ bookmarkKind: v })}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                fontSize: FONT_SIZE_MD,
+              }}
+            >
+              <RadioItem value={BOOKMARK_KIND.NORMAL}>
+                {t("reader.normalBookmark")}
+              </RadioItem>
+              <RadioItem value={BOOKMARK_KIND.QUICK}>
+                {t("reader.quickBookmark")}
               </RadioItem>
             </RadioGroup>
           </SettingSection>

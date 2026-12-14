@@ -1598,6 +1598,9 @@ export interface BookmarkedPageResponse {
   stamp_count: number
   /** Optional user-given name; `null` if never named. */
   name: string | null
+  /** The archive's one "quick bookmark" (written by the `PUT` route, which replaces the previous
+   * one) rather than one of several ordinary bookmarks. */
+  quick: boolean
 }
 
 /** `GET /tankoubons/{id}/bookmarks` — every bookmark across every member archive, translated
@@ -1616,6 +1619,8 @@ export interface TankBookmarkedPageResponse {
   stamp_count: number
   /** Optional user-given name; `null` if never named. */
   name: string | null
+  /** See `BookmarkedPageResponse.quick`. */
+  quick: boolean
 }
 
 /** Structured, persisted operator activity records, distinct from the unstructured request log. */

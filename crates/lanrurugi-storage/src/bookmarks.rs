@@ -91,6 +91,11 @@ pub struct Bookmark {
     pub bookmarked_at: u64,
     pub name: Option<String>,
     pub anchor: Option<PageIdentity>,
+    /// Written by `PUT /archives/{id}/bookmarks/{page}` ("quick bookmark": the archive keeps only
+    /// this one). The flag is what lets a listing show it differently from a normal bookmark —
+    /// nothing else about the record differs, and an ordinary `POST` on top of it leaves the flag
+    /// alone (the reader then has one bookmark, still the quick one).
+    pub quick: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -100,6 +105,8 @@ struct Record {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchor: Option<PageIdentity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quick: bool,
 }
 
 fn field(archive_id: &str, page: u32) -> String {
@@ -173,6 +180,7 @@ impl BookmarksRepository {
                     bookmarked_at: record.at,
                     name: record.name,
                     anchor: record.anchor,
+                    quick: record.quick,
                 })
             })
             .collect())
@@ -274,6 +282,28 @@ impl BookmarksRepository {
         )
         .await?;
         self.touch_updated_at(archive_id, bookmarked_at).await
+    }
+
+    /// Bookmarks a page as the archive's *quick* bookmark (the one `PUT` keeps, replacing every
+    /// other). Plain `add` deliberately does not clear the flag: a reader who adds an ordinary
+    /// bookmark later still has just one, and it is still the one the quick action wrote.
+    pub async fn add_quick(&self, archive_id: &str, page: u32, bookmarked_at: u64) -> Result<()> {
+        self.upsert(
+            archive_id,
+            page,
+            serde_json::json!({ "at": bookmarked_at, "quick": true }),
+            false,
+        )
+        .await?;
+        self.touch_updated_at(archive_id, bookmarked_at).await
+    }
+
+    /// Removes the quick flag from a bookmark that is being kept as an ordinary one — the reader's
+    /// "turn this into a normal bookmark" path and `page_relocate`'s carry-over both want the new
+    /// record to keep whatever the old one meant.
+    pub async fn set_quick(&self, archive_id: &str, page: u32, quick: bool) -> Result<bool> {
+        let patch = serde_json::json!({ "quick": quick });
+        self.upsert(archive_id, page, patch, true).await
     }
 
     /// Writes a whole bookmark in one step — a revision carry-over's new field with the new page's
@@ -390,6 +420,7 @@ impl BookmarksRepository {
                     at,
                     name: names.get(f).filter(|n| !n.is_empty()).cloned(),
                     anchor: None,
+                    quick: false,
                 };
                 let json = serde_json::to_string(&record).expect("a record always serializes");
                 converted.push((f.clone(), json));
@@ -491,6 +522,38 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// The quick bookmark is the one `POST ...?quick=true` writes: the flag survives a listing
+    /// round-trip, and `set_quick` can take it back off a record that stays otherwise untouched.
+    #[tokio::test]
+    async fn a_quick_bookmark_round_trips_and_can_be_cleared() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = BookmarksRepository::new(pool.clone());
+        let pages = [("test-quick", 3)];
+        clear_test_archives(&pool, &["test-quick"], &pages).await;
+
+        repo.add_quick("test-quick", 3, 1_700_000_000)
+            .await
+            .unwrap();
+        let listed = repo.list_for_archive("test-quick").await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].page, 3);
+        assert!(listed[0].quick);
+
+        // An ordinary write on the same page leaves the flag alone (the upsert merges keys).
+        repo.add("test-quick", 3, 1_700_000_050).await.unwrap();
+        let listed = repo.list_for_archive("test-quick").await.unwrap();
+        assert!(listed[0].quick);
+
+        assert!(repo.set_quick("test-quick", 3, false).await.unwrap());
+        let listed = repo.list_for_archive("test-quick").await.unwrap();
+        assert!(!listed[0].quick);
+
+        clear_test_archives(&pool, &["test-quick"], &pages).await;
     }
 
     #[tokio::test]

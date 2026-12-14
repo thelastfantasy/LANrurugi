@@ -7148,3 +7148,166 @@ div.gt.gt-single > span {
   outline: 2px solid var(--badge-accent, currentColor);
   outline-offset: 2px;
 }
+
+/* Reader: bookmarks & stamps panel (Shift+B). Same dark glass as the go-to panel, wider and
+   scrollable because it lists the whole book's marks. */
+.reader-marks-osd {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 92vw);
+  max-height: min(72vh, 560px);
+  margin: 0;
+  color: #f2f2f2;
+  background: rgba(28, 28, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+}
+
+.reader-marks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.reader-marks-title {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.reader-marks-close {
+  padding: 2px 6px;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.reader-marks-body {
+  overflow-y: auto;
+  padding: 6px 14px 14px;
+}
+
+.reader-marks-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.reader-marks-count {
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.6;
+}
+
+.reader-marks-empty {
+  margin: 0 0 6px;
+  font-size: 0.85rem;
+  opacity: 0.6;
+}
+
+.reader-marks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reader-marks-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 0.9rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.reader-marks-page {
+  flex: 0 0 auto;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.reader-marks-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-marks-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 0.75rem;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.reader-marks-unnamed {
+  opacity: 0.55;
+}
+
+.reader-marks-delete {
+  flex: 0 0 auto;
+  padding: 4px;
+  color: inherit;
+  opacity: 0.7;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.reader-marks-delete:hover {
+  opacity: 1;
+}
+
+/* Quick bookmark: theme accent on the toolbar icon, and a bolt badge on /bookmarks cells. */
+.reader-bookmark-quick-icon {
+  color: var(--badge-accent, currentColor);
+}
+
+.reader-bookmark-split {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 13px;
+}
+
+.bookmark-quick-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 4px;
+}

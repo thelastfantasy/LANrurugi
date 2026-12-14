@@ -4554,5 +4554,19 @@
   "duplicates.clearGroupFilter": "すべてのグループを表示",
   "library.marksMore": "＋{{count}}",
   "library.marksPatch": "補頁",
-  "library.marksUpdateAvailable": "新しい版があります"
+  "library.marksUpdateAvailable": "新しい版があります",
+  "reader.marksPanelTitle": "しおりとスタンプ",
+  "reader.marksBookmarks": "しおり",
+  "reader.marksStamps": "スタンプ",
+  "reader.marksEmpty": "なし",
+  "reader.marksUnnamed": "名前なし",
+  "reader.marksDelete": "削除",
+  "reader.marksJump": "{{page}} ページへ移動",
+  "reader.normalBookmark": "通常のしおり",
+  "reader.quickBookmark": "クイックしおり",
+  "reader.bookmarkKinds": "しおりの種類",
+  "reader.quickBookmarkAdded": "クイックしおりに設定しました（{{page}} ページ）",
+  "reader.quickBookmarkRemoved": "クイックしおりを削除しました",
+  "reader.defaultBookmarkKind": "既定のしおりの種類",
+  "reader.defaultBookmarkKindHint": "B キーが書き込む種類を選びます。もう一方は常に Alt+B で使えます。クイックしおりは 1 冊（単行本なら 1 冊全体）に 1 つだけで、新しいものが古いものを置き換えます。"
 }

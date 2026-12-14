@@ -2318,5 +2318,19 @@
   "duplicates.clearGroupFilter": "顯示全部組",
   "library.marksMore": "＋{{count}}",
   "library.marksPatch": "補頁",
-  "library.marksUpdateAvailable": "有新版本可用"
+  "library.marksUpdateAvailable": "有新版本可用",
+  "reader.marksPanelTitle": "書籤與圖章",
+  "reader.marksBookmarks": "書籤",
+  "reader.marksStamps": "圖章",
+  "reader.marksEmpty": "暫無",
+  "reader.marksUnnamed": "未命名",
+  "reader.marksDelete": "刪除",
+  "reader.marksJump": "跳到第 {{page}} 頁",
+  "reader.normalBookmark": "普通書籤",
+  "reader.quickBookmark": "快速書籤",
+  "reader.bookmarkKinds": "書籤類型",
+  "reader.quickBookmarkAdded": "已設為快速書籤（第 {{page}} 頁）",
+  "reader.quickBookmarkRemoved": "已移除快速書籤",
+  "reader.defaultBookmarkKind": "預設書籤類型",
+  "reader.defaultBookmarkKindHint": "決定 B 鍵寫入哪一種；另一種始終可以用 Alt+B。快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。"
 }

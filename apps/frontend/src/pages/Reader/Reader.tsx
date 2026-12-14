@@ -67,6 +67,7 @@ import {
   computeSpread,
 } from "@/hooks/useReaderNavigation";
 import {
+  BOOKMARK_KIND,
   CLICK_ACTION,
   FIT_MODE,
   J_SCROLL_UNIT,
@@ -122,6 +123,7 @@ import {
   storeFitAction,
 } from "./FitMenuButton";
 import { MarkerLayer } from "./MarkerLayer";
+import { MarksPanel } from "./MarksPanel";
 import { ReaderMagnifier } from "./ReaderMagnifier";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { TankoubonSplitModal } from "./TankoubonSplitModal";
@@ -301,7 +303,14 @@ function wipeDuration(renderedHeight: number): number {
   return Math.min(WIPE_MAX_MS, Math.max(WIPE_MIN_MS, Math.round(renderedHeight / WIPE_SPEED_PX_PER_MS)));
 }
 
-type OverlayKind = "archive" | "settings" | "help" | "chapters" | "goto" | null;
+type OverlayKind =
+  | "archive"
+  | "settings"
+  | "help"
+  | "chapters"
+  | "goto"
+  | "marks"
+  | null;
 
 interface WakeLockSentinelLike {
   release(): Promise<void>;
@@ -2869,7 +2878,10 @@ export function Reader() {
   const currentBookmark = (bookmarks.data ?? []).find((b) => b.page === currentPage);
   const isPageBookmarked = currentBookmark !== undefined;
 
-  async function toggleBookmark({ announce = false }: { announce?: boolean } = {}) {
+  async function toggleBookmark({
+    announce = false,
+    quick = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+  }: { announce?: boolean; quick?: boolean } = {}) {
     if (!loggedIn) {
       const template = t("reader.aHrefUrlLogin") ?? "";
       toast({
@@ -2881,16 +2893,26 @@ export function Reader() {
       return;
     }
     if (!archiveId) return;
+    // Pressing the kind this page already holds removes it, so `b` stays a toggle whichever kind
+    // is primary. A *normal* press on the quick bookmark also removes it: the alternative (adding
+    // an ordinary bookmark beside it) would silently leave two marks on one page, and the quick
+    // flag would still be the one listings point at.
+    const alreadyQuick = currentBookmark?.quick === true;
     try {
-      if (isPageBookmarked) {
+      if (isPageBookmarked && (quick === alreadyQuick || !quick)) {
         await removeBookmark.mutateAsync({ archiveId, page: currentPage });
         if (announce) {
           toast({ heading: t("reader.bookmarkRemoved", { page: currentPage }) ?? undefined, icon: "info" })
         }
       } else {
-        await addBookmark.mutateAsync({ archiveId, page: currentPage });
+        await addBookmark.mutateAsync({ archiveId, page: currentPage, quick });
         if (announce) {
-          toast({ heading: t("reader.bookmarkAdded", { page: currentPage }) ?? undefined, icon: "success" })
+          toast({
+            heading: quick
+              ? t("reader.quickBookmarkAdded") ?? undefined
+              : t("reader.bookmarkAdded", { page: currentPage }) ?? undefined,
+            icon: "success",
+          })
         }
       }
     } catch (err) {
@@ -2920,7 +2942,12 @@ export function Reader() {
 
       // With Ctrl/Cmd/Alt held the key belongs to the browser or the OS (Ctrl+K search, Ctrl+F,
       // Alt+←), not to the reader. Ctrl/Cmd+P is the one combination the reader claims.
-      const claimed = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p";
+      // Alt+B is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
+      // blanket "modifier means browser" rule below would otherwise swallow it.
+      const altBookmark =
+        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "b";
+      const claimed =
+        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p") || altBookmark;
       if ((e.ctrlKey || e.metaKey || e.altKey) && !claimed) return;
 
       // The chapter OSD owns the keyboard while it is open: arrows/space must not fall through to
@@ -2983,7 +3010,13 @@ export function Reader() {
         }
       }
       if (overlay !== null) {
-        const toggleKey = { archive: "q", settings: "o", help: "?", goto: "g" }[overlay];
+        const toggleKey = {
+          archive: "q",
+          settings: "o",
+          help: "?",
+          goto: "g",
+          marks: "B",
+        }[overlay];
         if (e.key !== "Escape" && e.key !== toggleKey) return;
       } else if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
         // Any other modal (a confirm, the split panel) owns the keyboard, Escape included.
@@ -3087,9 +3120,22 @@ export function Reader() {
           }
           return;
         case "b":
+        case "B":
+          // Shift+B is the whole-book view; `b` writes the kind chosen in the reader options and
+          // `Alt+B` always writes the other one, so picking a default never costs the other path.
+          if (e.shiftKey) {
+            e.preventDefault();
+            setOverlay((prev) => (prev === "marks" ? null : "marks"));
+            return;
+          }
           // Headless hides the toolbar, so the bookmark icon's own state change is the only
           // feedback there would be — the toast is what makes the shortcut answer at all.
-          void toggleBookmark({ announce: headless });
+          void toggleBookmark({
+            announce: headless,
+            quick: altBookmark
+              ? readerSettings.bookmarkKind !== BOOKMARK_KIND.QUICK
+              : readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+          });
           return;
         case "f":
           toggleFullScreen();
@@ -4151,7 +4197,16 @@ export function Reader() {
             page={currentPage}
             bookmarked={isPageBookmarked}
             name={currentBookmark?.name}
+            quick={currentBookmark?.quick === true}
             loggedIn={loggedIn}
+            onToggle={(kind) =>
+              void toggleBookmark({
+                announce: headless,
+                quick:
+                  kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+              })
+            }
+            onOpenMarks={() => setOverlay("marks")}
             onEditName={
               supportsHover
                 ? undefined
@@ -4518,7 +4573,16 @@ export function Reader() {
             page={toolbarPage}
             bookmarked={toolbarBookmark !== undefined}
             name={toolbarBookmark?.name}
+            quick={toolbarBookmark?.quick === true}
             loggedIn={loggedIn}
+            onToggle={(kind) =>
+              void toggleBookmark({
+                announce: headless,
+                quick:
+                  kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+              })
+            }
+            onOpenMarks={() => setOverlay("marks")}
             onEditName={
               supportsHover
                 ? undefined
@@ -5385,6 +5449,15 @@ export function Reader() {
           </>
         )}
 
+        {overlay === "marks" && (
+          <MarksPanel
+            archiveId={archiveId}
+            isTank={isTank}
+            chapters={tankReading.chapters}
+            onJump={selectPage}
+            onClose={() => setOverlay(null)}
+          />
+        )}
         {overlay === "goto" && (
           <>
             <div

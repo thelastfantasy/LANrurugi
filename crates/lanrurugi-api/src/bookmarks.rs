@@ -468,6 +468,9 @@ struct BookmarkedPageJson {
     /// includes every bookmark saved before this field existed, `BookmarksRepository::list_all`'s
     /// own docs on `NAMES_HASH_KEY`).
     name: Option<String>,
+    /// The archive's "quick bookmark" (written by `PUT`, replaced on every use) rather than one of
+    /// several ordinary ones. Listings render it with its own icon so the two read apart.
+    quick: bool,
 }
 
 /// `GET /archives/{id}/bookmarks` — unpaginated, just this one archive's bookmarked pages
@@ -553,6 +556,7 @@ async fn list_bookmarks_for_archive(
             bookmarked_at: b.bookmarked_at,
             stamp_count: stamp_counts.get(&b.page).copied().unwrap_or(0),
             name: b.name,
+            quick: b.quick,
         })
         .collect();
     axum::Json(result).into_response()
@@ -693,6 +697,14 @@ async fn rename_tank_bookmark(
     .await
 }
 
+/// Query for both bookmark-creating routes; absent means an ordinary bookmark, so every existing
+/// `POST` caller keeps its meaning without sending anything.
+#[derive(Debug, Default, Deserialize)]
+struct AddBookmarkParams {
+    #[serde(default)]
+    quick: bool,
+}
+
 /// `POST /archives/{id}/bookmarks/{page}` — bookmarks does not validate `page` against the
 /// archive's real `pagecount`, matching `update_progress`'s own leniency (`archives.rs`) — the
 /// reader is the only caller and always passes its own current, already-valid page.
@@ -700,6 +712,7 @@ async fn add_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((archive_id, page)): Path<(ArchiveId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
 ) -> Response {
     let Some(archive) = state.repos.archives.get(&archive_id).await.ok().flatten() else {
         return not_found("add_bookmark", format!("{archive_id} does not exist."));
@@ -713,7 +726,30 @@ async fn add_bookmark(
         label: Some(archive.title.clone()),
         kind: Some("archive".to_string()),
     };
-    match state.bookmarks.add(archive_id.as_str(), page, now).await {
+    // `quick=true` is the "keep only where I am" write: an ordinary bookmark accumulates one
+    // marker per page, the wrong shape for a single "resume here" point. Clearing first and
+    // storing the flag is what tells the two apart in every listing (`quick` in the JSON).
+    if params.quick
+        && let Err(e) = state
+            .bookmarks
+            .remove_all_for_archive(archive_id.as_str())
+            .await
+    {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "add_bookmark",
+            e.to_string(),
+        );
+    }
+    let written = if params.quick {
+        state
+            .bookmarks
+            .add_quick(archive_id.as_str(), page, now)
+            .await
+    } else {
+        state.bookmarks.add(archive_id.as_str(), page, now).await
+    };
+    match written {
         Ok(()) => {
             crate::page_relocate::anchor_later(
                 &state,
@@ -728,12 +764,16 @@ async fn add_bookmark(
                 target,
                 Outcome::Success,
                 None,
-                Some(json!({ "page": page })),
+                Some(json!({ "page": page, "quick": params.quick })),
             )
             .await;
             ok(
                 "add_bookmark",
-                [("archive_id", json!(archive_id)), ("page", json!(page))],
+                [
+                    ("archive_id", json!(archive_id)),
+                    ("page", json!(page)),
+                    ("quick", json!(params.quick)),
+                ],
             )
         }
         Err(e) => {
@@ -746,7 +786,7 @@ async fn add_bookmark(
                     reason: e.to_string(),
                 },
                 None,
-                Some(json!({ "page": page })),
+                Some(json!({ "page": page, "quick": params.quick })),
             )
             .await;
             error(
@@ -834,13 +874,54 @@ async fn add_tank_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((tank_id, page)): Path<(TankId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
 ) -> Response {
     let (archive_id, local_page) =
         match crate::tankoubons::resolve_tank_page(&state, &tank_id, "add_bookmark", page).await {
             Ok(v) => v,
             Err(r) => return r,
         };
-    add_bookmark(State(state), auth, Path((archive_id, local_page))).await
+    // A Tankoubon's quick bookmark is one across the whole book, so every member has to be
+    // cleared, not just the volume this page resolves into (`add_bookmark`'s own `quick` branch
+    // then clears that already-empty archive again — an idempotent no-op).
+    if params.quick {
+        let grouping = match state.repos.groupings.get(&tank_id).await {
+            Ok(Some(g)) => g,
+            Ok(None) => {
+                return not_found(
+                    "add_bookmark",
+                    format!("{tank_id} doesn't exist in the database!"),
+                )
+            }
+            Err(e) => {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "add_bookmark",
+                    e.to_string(),
+                )
+            }
+        };
+        for member in &grouping.archives {
+            if let Err(e) = state
+                .bookmarks
+                .remove_all_for_archive(member.as_str())
+                .await
+            {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "add_bookmark",
+                    e.to_string(),
+                );
+            }
+        }
+    }
+    add_bookmark(
+        State(state),
+        auth,
+        Path((archive_id, local_page)),
+        Query(params),
+    )
+    .await
 }
 
 /// `DELETE /tankoubons/{id}/bookmarks/{page}` — same resolve-then-delegate shape as
@@ -881,6 +962,8 @@ struct TankBookmarkedPageJson {
     bookmarked_at: u64,
     stamp_count: u32,
     name: Option<String>,
+    /// See `BookmarkedPageJson::quick`.
+    quick: bool,
 }
 
 /// `GET /tankoubons/{id}/bookmarks` — every bookmark across every member archive, translated into
@@ -990,6 +1073,7 @@ async fn list_bookmarks_for_tankoubon(
                 bookmarked_at: b.bookmarked_at,
                 stamp_count: stamp_counts.get(&b.page).copied().unwrap_or(0),
                 name: b.name,
+                quick: b.quick,
             });
         }
     }

@@ -4554,5 +4554,19 @@
   "duplicates.clearGroupFilter": "显示全部组",
   "library.marksMore": "＋{{count}}",
   "library.marksPatch": "补页",
-  "library.marksUpdateAvailable": "有新版本可用"
+  "library.marksUpdateAvailable": "有新版本可用",
+  "reader.marksPanelTitle": "书签与图章",
+  "reader.marksBookmarks": "书签",
+  "reader.marksStamps": "图章",
+  "reader.marksEmpty": "暂无",
+  "reader.marksUnnamed": "未命名",
+  "reader.marksDelete": "删除",
+  "reader.marksJump": "跳到第 {{page}} 页",
+  "reader.normalBookmark": "普通书签",
+  "reader.quickBookmark": "快速书签",
+  "reader.bookmarkKinds": "书签类型",
+  "reader.quickBookmarkAdded": "已设为快速书签（第 {{page}} 页）",
+  "reader.quickBookmarkRemoved": "已移除快速书签",
+  "reader.defaultBookmarkKind": "默认书签类型",
+  "reader.defaultBookmarkKindHint": "决定 B 键写入哪一种；另一种始终可以用 Alt+B。快速书签每个档案只保留一个（单行本则是整本一个），新的会顶掉旧的。"
 }

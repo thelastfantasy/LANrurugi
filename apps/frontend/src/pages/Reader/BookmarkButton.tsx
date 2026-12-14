@@ -1,15 +1,13 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaPen, FaTrashCan } from "react-icons/fa6"
+import { FaListUl, FaPen, FaTrashCan } from "react-icons/fa6"
 
-import { useAddBookmark, useRemoveBookmark, useSetBookmarkName } from "@/api/hooks"
+import { useRemoveBookmark, useSetBookmarkName } from "@/api/hooks"
 import {
   BottomSheet,
   BubbleActionItem,
   BubbleActionMenu,
   Popover,
-  SheetGrid,
-  SheetTile,
 } from "@/components/common-ui/Display"
 import { IconButton, Input } from "@/components/common-ui/Form"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
@@ -18,105 +16,151 @@ import { toast } from "@/toast"
 
 const MAX_BOOKMARK_NAME_LENGTH = 200
 
-/** Bookmarked state shows a menu (rename/delete) instead of click-to-remove; the `B` shortcut
- * still adds/removes directly via `Reader.tsx`'s `toggleBookmark()`, unaffected. */
+/** The toolbar's bookmark control. Clicking runs the reader's configured default kind; a menu
+ * (a caret beside the icon on touch devices) offers both kinds explicitly plus the whole-book
+ * management panel, and — on a bookmarked page — rename and delete. */
 export function BookmarkButton({
   archiveId,
   page,
   bookmarked,
   name,
+  quick,
   loggedIn,
   onRequireLogin,
   onEditName,
+  onToggle,
+  onOpenMarks,
 }: {
   archiveId: string
   page: number
   bookmarked: boolean
   /** Pre-fills the rename popover's input. */
   name?: string | null
+  /** This page holds the book's quick bookmark rather than an ordinary one. */
+  quick?: boolean
   loggedIn: boolean
   onRequireLogin: () => void
   /** Hands renaming to the caller (a sheet on touch devices) instead of this button's popover. */
   onEditName?: (page: number, name: string | null) => void
+  /** `quick` omitted = the kind chosen in the reader options; true/false = exactly that kind. */
+  onToggle: (quick?: boolean) => void
+  onOpenMarks?: () => void
 }) {
   const { t } = useTranslation()
-  const addBookmark = useAddBookmark()
   const removeBookmark = useRemoveBookmark()
   // The page renaming started on: the reader may scroll to another while the field is open.
   const [renaming, setRenaming] = useState<number | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
 
-  function handleAdd() {
+  function handleToggle(quickKind?: boolean) {
     if (!loggedIn) {
       onRequireLogin()
       return
     }
-    addBookmark.mutate({ archiveId, page })
+    onToggle(quickKind)
   }
 
-  if (!bookmarked) {
-    return (
-      <IconButton
-        variant="ghost-btn"
-        icon={<i className="far fa-bookmark fa-2x" />}
-        aria-label={t("reader.toggleBookmark") ?? ""}
-        title={t("reader.toggleBookmark") ?? undefined}
-        className="toggle-bookmark"
-        size={32}
-        style={{ marginRight: 13, borderRadius: "50%" }}
-        onClick={handleAdd}
-      />
-    )
-  }
+  const icon = bookmarked ? (
+    <i className={`fas fa-bookmark fa-2x${quick ? " reader-bookmark-quick-icon" : ""}`} />
+  ) : (
+    <i className="far fa-bookmark fa-2x" />
+  )
 
-  const bookmarkedIcon = (
+  const toggleButton = (
     <IconButton
       variant="ghost-btn"
-      icon={<i className="fas fa-bookmark fa-2x" />}
+      icon={icon}
       aria-label={t("reader.toggleBookmark") ?? ""}
-      title={t("reader.toggleBookmark") ?? undefined}
+      title={
+        bookmarked && quick
+          ? (t("reader.quickBookmark") ?? undefined)
+          : (t("reader.toggleBookmark") ?? undefined)
+      }
       className="toggle-bookmark"
       size={32}
       style={{ borderRadius: "50%" }}
-      onClick={onEditName ? () => setMenuOpen(true) : undefined}
+      onClick={() => handleToggle()}
     />
   )
 
-  // Touch devices: the same two actions as a sheet, like the toolbar's other menus there.
+  // Whole-book management is offered wherever a menu exists; on desktop it hangs off the
+  // bookmarked-state menu, so an unbookmarked page does not grow a second control for it.
+  const marksItem = onOpenMarks ? (
+    <BubbleActionItem
+      icon={<FaListUl />}
+      label={t("reader.marksPanelTitle")}
+      onClick={() => {
+        setMenuOpen(false)
+        onOpenMarks()
+      }}
+    />
+  ) : null
+
   if (onEditName) {
+    // Touch: the icon toggles the default kind and the caret opens the two-kind menu. A separate
+    // caret rather than long-press keeps "which kind did I just write" answerable at a glance.
     return (
-      <span style={{ display: "inline-block", marginRight: 13 }}>
-        {bookmarkedIcon}
-        <BottomSheet
+      <span className="reader-bookmark-split">
+        {toggleButton}
+        <BubbleActionMenu
           open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          cancelLabel={t("common.cancel")}
+          onOpenChange={setMenuOpen}
+          trigger={
+            <IconButton
+              variant="ghost-btn"
+              icon={<i className="fas fa-caret-down" />}
+              aria-label={t("reader.bookmarkKinds") ?? ""}
+              title={t("reader.bookmarkKinds") ?? undefined}
+              className="toggle-bookmark-caret"
+              size={20}
+            />
+          }
         >
-          <div style={{ paddingTop: 10 }}>
-            <SheetGrid>
-              <SheetTile
-                icon="fa-pen"
+          <BubbleActionItem
+            icon={<i className="far fa-bookmark" />}
+            label={t("reader.normalBookmark")}
+            onClick={() => {
+              setMenuOpen(false)
+              handleToggle(false)
+            }}
+          />
+          <BubbleActionItem
+            icon={<i className="fas fa-bolt" />}
+            label={t("reader.quickBookmark")}
+            onClick={() => {
+              setMenuOpen(false)
+              handleToggle(true)
+            }}
+          />
+          {bookmarked ? (
+            <>
+              <BubbleActionItem
+                icon={<FaPen />}
+                label={t("bookmarks.editName")}
                 onClick={() => {
                   setMenuOpen(false)
                   onEditName(page, name ?? null)
                 }}
-              >
-                {t("bookmarks.editName")}
-              </SheetTile>
-              <SheetTile
-                icon="fa-trash"
-                danger
+              />
+              <BubbleActionItem
+                icon={<FaTrashCan />}
+                label={t("common.delete")}
                 onClick={() => {
                   setMenuOpen(false)
                   removeBookmark.mutate({ archiveId, page })
                 }}
-              >
-                {t("common.delete")}
-              </SheetTile>
-            </SheetGrid>
-          </div>
-        </BottomSheet>
+              />
+            </>
+          ) : null}
+          {marksItem}
+        </BubbleActionMenu>
       </span>
+    )
+  }
+
+  if (!bookmarked) {
+    return (
+      <span style={{ display: "inline-block", marginRight: 13 }}>{toggleButton}</span>
     )
   }
 
@@ -125,8 +169,16 @@ export function BookmarkButton({
       <BubbleActionMenu
         open={menuOpen}
         onOpenChange={setMenuOpen}
-        trigger={bookmarkedIcon}
+        trigger={toggleButton}
       >
+        <BubbleActionItem
+          icon={quick ? <i className="far fa-bookmark" /> : <i className="fas fa-bolt" />}
+          label={quick ? t("reader.normalBookmark") : t("reader.quickBookmark")}
+          onClick={() => {
+            setMenuOpen(false)
+            handleToggle(!quick)
+          }}
+        />
         <BubbleActionItem
           icon={<FaPen />}
           label={t("bookmarks.editName")}
@@ -143,6 +195,7 @@ export function BookmarkButton({
             removeBookmark.mutate({ archiveId, page })
           }}
         />
+        {marksItem}
       </BubbleActionMenu>
       <RenamePopover
         archiveId={archiveId}

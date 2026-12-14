@@ -1290,5 +1290,19 @@
   "duplicates.clearGroupFilter": "모든 그룹 표시",
   "library.marksMore": "＋{{count}}",
   "library.marksPatch": "보충",
-  "library.marksUpdateAvailable": "새 버전이 있습니다"
+  "library.marksUpdateAvailable": "새 버전이 있습니다",
+  "reader.marksPanelTitle": "Bookmarks and stamps",
+  "reader.marksBookmarks": "Bookmarks",
+  "reader.marksStamps": "Stamps",
+  "reader.marksEmpty": "None yet",
+  "reader.marksUnnamed": "Unnamed",
+  "reader.marksDelete": "Delete",
+  "reader.marksJump": "Go to page {{page}}",
+  "reader.normalBookmark": "Normal bookmark",
+  "reader.quickBookmark": "Quick bookmark",
+  "reader.bookmarkKinds": "Bookmark kinds",
+  "reader.quickBookmarkAdded": "Set as the quick bookmark (page {{page}})",
+  "reader.quickBookmarkRemoved": "Quick bookmark removed",
+  "reader.defaultBookmarkKind": "Default bookmark kind",
+  "reader.defaultBookmarkKindHint": "Which kind the B key writes; the other kind is always available on Alt+B. A quick bookmark keeps only one per archive (one per Tankoubon), replacing the previous one."
 }
