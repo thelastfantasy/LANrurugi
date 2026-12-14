@@ -473,9 +473,19 @@ function ActiveBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boo
       {item.state === "waiting" ? (
         <div
           style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}
-          title={rank ? (t("upload.waitingRankHint") ?? undefined) : undefined}
+          title={
+            item.waiting_on === "site"
+              ? (t("upload.waitingSiteHint") ?? undefined)
+              : rank
+                ? (t("upload.waitingRankHint") ?? undefined)
+                : undefined
+          }
         >
-          {rank ? t("upload.waitingRank", { rank }) : t("upload.waiting")}
+          {item.waiting_on === "site"
+            ? t("upload.waitingSite")
+            : rank
+              ? t("upload.waitingRank", { rank })
+              : t("upload.waiting")}
         </div>
       ) : job && job.state === "active" && job.downloaded_bytes == null ? (
         // Nothing has arrived yet — either the plugin is still resolving the download URL or the

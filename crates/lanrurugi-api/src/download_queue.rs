@@ -2286,6 +2286,7 @@ mod tests {
             overwrite_on_duplicate: false,
             state,
             transferring: false,
+            waiting_on: None,
             version_history: None,
             started_at: None,
             finished_at: None,

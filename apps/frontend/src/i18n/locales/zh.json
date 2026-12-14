@@ -3234,6 +3234,8 @@
   "upload.moveSelectionToTop": "所选 {{n}} 项移到最前",
   "upload.moveSelectionToBottom": "所选 {{n}} 项移到最后",
   "upload.moveFailed": "移动失败，请再试一次",
+  "upload.waitingSite": "等待站点并发中",
+  "upload.waitingSiteHint": "这个站点同时下载的数量已满，腾出名额后立即开始",
   "upload.waitingRank": "等待中 · 第 {{rank}} 位",
   "upload.waitingRankHint": "有空出的名额时，按这个顺序开始",
   "upload.cancelDownload": "取消",

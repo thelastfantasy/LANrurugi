@@ -2668,6 +2668,13 @@ pub(crate) async fn start_download(
                         None,
                     )
                     .await;
+                    set_queue_item_waiting_on(
+                        repo,
+                        state_for_task.download_queue_tx.as_ref(),
+                        item_id,
+                        lanrurugi_storage::download_queue::QueueWaitPhase::Slot,
+                    )
+                    .await;
                 }
             let args = json!({ "url": url, "category": category, "customargs": customargs });
             let args = with_login_cookies(&state_for_task, &info, args).await;
@@ -3614,6 +3621,10 @@ pub(crate) async fn update_queue_item_state(
         match repo.get(item_id).await {
             Ok(Some(mut item)) => {
                 item.state = new_state;
+                // Only a waiting row has a wait to name; any other state has finished waiting.
+                if new_state != lanrurugi_storage::download_queue::DownloadQueueState::Waiting {
+                    item.waiting_on = None;
+                }
                 crate::download_queue::settle_transferring(&mut item);
                 // Terminal states get an end stamp (and a fresh start drops any stale one, so a
                 // retried item reports its own run). The size is written by the completion paths
@@ -3667,6 +3678,7 @@ pub(crate) async fn update_queue_item_state(
                                 // must not keep a stale "transferring" flag in a client that
                                 // never refetched the whole list.
                                 "transferring": &item.transferring,
+                                "waiting_on": &item.waiting_on,
                             }));
                         }
                         return;
@@ -3730,6 +3742,41 @@ async fn set_queue_item_transferring(
             "kind": "update",
             "id": item_id,
             "transferring": transferring,
+        }));
+    }
+}
+
+/// Names the wait a `Waiting` row is in (see [`DownloadQueueItem::waiting_on`]).
+///
+/// Best-effort like [`set_queue_item_transferring`], and for the same reason: it only refines what
+/// the row reports, and the next whole-list poll corrects anything missed.
+async fn set_queue_item_waiting_on(
+    repo: &lanrurugi_storage::download_queue::DownloadQueueRepository,
+    tx: Option<&tokio::sync::broadcast::Sender<serde_json::Value>>,
+    item_id: &str,
+    phase: lanrurugi_storage::download_queue::QueueWaitPhase,
+) {
+    let mut item = match repo.get(item_id).await {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(%item_id, error = %e, "could not load download-queue item to name its wait");
+            return;
+        }
+    };
+    if item.waiting_on == Some(phase) {
+        return;
+    }
+    item.waiting_on = Some(phase);
+    if let Err(e) = repo.update(&item).await {
+        tracing::warn!(%item_id, error = %e, "could not persist which wait the download-queue item is in");
+        return;
+    }
+    if let Some(tx) = tx {
+        let _ = tx.send(serde_json::json!({
+            "kind": "update",
+            "id": item_id,
+            "waiting_on": phase,
         }));
     }
 }
@@ -4525,8 +4572,27 @@ async fn run_managed_downloads(
                 None,
             )
             .await;
+            set_queue_item_waiting_on(
+                repo,
+                state.download_queue_tx.as_ref(),
+                item_id,
+                lanrurugi_storage::download_queue::QueueWaitPhase::Site,
+            )
+            .await;
         }
 
+        // Re-read the row's position right before queueing for a transfer permit: the job may have
+        // been moved in the queue since it started, and that new place is the one it must join in
+        // (a reorder only reaches a job already waiting in a line; this covers the other case).
+        let queue_position = match &queue_link {
+            Some((repo, item_id)) => repo
+                .get(item_id)
+                .await
+                .ok()
+                .flatten()
+                .map_or_else(|| now_ms() as f64, |item| item.position),
+            None => now_ms() as f64,
+        };
         let downloaded_result = download_one(
             &manager,
             &rules,
@@ -4537,6 +4603,8 @@ async fn run_managed_downloads(
             cancel,
             &on_permit_acquired,
             resume_key.as_deref(),
+            queue_link.as_ref().map(|(_, id)| id.as_str()),
+            queue_position,
         )
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
@@ -5860,6 +5928,8 @@ pub(crate) mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("the real H@H download must succeed");

@@ -1230,6 +1230,12 @@ export interface DownloadQueueItem {
    *  needs "actually transferring right now" (the per-group count in the queue header) reads this,
    *  not the state alone. */
   transferring?: boolean
+  /**
+   * Which queue this row is waiting in while `state` is "waiting": the plugin's own job slot
+   * ("slot", the queue order) or a free transfer permit on the site it fetches from ("site", that
+   * domain's own line). Absent on rows written before the distinction existed.
+   */
+  waiting_on?: "slot" | "site"
   /** The recycle bin still held this same file's record when it was catalogued: a download folds
    *  it in by itself (`restored`), an upload offers it on the row (`offered`). */
   recycle_match?: RecycleMatch | null

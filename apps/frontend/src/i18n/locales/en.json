@@ -3234,6 +3234,8 @@
   "upload.moveSelectionToTop": "Move {{n}} selected to top",
   "upload.moveSelectionToBottom": "Move {{n}} selected to bottom",
   "upload.moveFailed": "Couldn't move it — try again",
+  "upload.waitingSite": "Waiting for this site",
+  "upload.waitingSiteHint": "This site is at its download limit; it starts as soon as a slot frees",
   "upload.waitingRank": "Waiting · #{{rank}} in line",
   "upload.waitingRankHint": "Starts in this order as slots free up",
   "upload.cancelDownload": "Cancel",

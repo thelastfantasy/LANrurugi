@@ -322,6 +322,8 @@ pub async fn download_one(
     cancel: &tokio_util::sync::CancellationToken,
     on_permit_acquired: &(dyn Fn() + Send + Sync),
     resume_key: Option<&str>,
+    queue_key: Option<&str>,
+    queue_position: f64,
 ) -> Result<DownloadedFile, DownloadError> {
     if cancel.is_cancelled() {
         return Err(DownloadError::Cancelled);
@@ -332,7 +334,14 @@ pub async fn download_one(
 
     // FR-016 snapshot: acquired once, held for this whole function's lifetime (dropped when this
     // function returns/errors, at the very end of the transfer — see `_permit` below).
-    let permit = manager.acquire(&hostname, rules, cancel).await?;
+    let permit = match queue_key {
+        Some(key) => {
+            manager
+                .acquire_in_turn(&hostname, rules, key, queue_position, cancel)
+                .await?
+        }
+        None => manager.acquire(&hostname, rules, cancel).await?,
+    };
     // Fires the instant a concurrency permit is actually in hand — the caller
     // (`plugins.rs::run_managed_downloads`) uses this to flip the queue item's displayed state
     // from `Waiting` to `Downloading` at the one moment that's actually true, rather than at task
@@ -946,6 +955,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             Some(key),
+            None,
+            0.0,
         )
         .await
         .unwrap()
@@ -1026,6 +1037,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("a response with no Content-Length must be accepted as-is");
@@ -1095,6 +1108,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("download must succeed against a real local server");
@@ -1169,6 +1184,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("download must succeed against the real configured server");
@@ -1210,6 +1227,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect_err("a 404 response must surface as an error, not a successful empty file");
@@ -1267,6 +1286,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("download must succeed");
@@ -1335,6 +1356,8 @@ mod tests {
             &cancel,
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect_err("a pre-cancelled token must short-circuit before any request is sent");
@@ -1387,6 +1410,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("download with a custom header must succeed");
@@ -1456,6 +1481,8 @@ mod tests {
                 &tokio_util::sync::CancellationToken::new(),
                 &|| {},
                 None,
+                None,
+                0.0,
             )
             .await
             .unwrap();
@@ -1531,6 +1558,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect_err("a truncated body must surface as a real error, not a short-but-clean file");
@@ -1709,6 +1738,8 @@ mod tests {
             &cancel,
             &|| {},
             Some(&resume_key),
+            None,
+            0.0,
         )
         .await;
         assert!(
@@ -1742,6 +1773,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             Some(&resume_key),
+            None,
+            0.0,
         )
         .await
         .expect("the resumed download must succeed");
@@ -1845,6 +1878,8 @@ mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             Some(&resume_key),
+            None,
+            0.0,
         )
         .await
         .expect("must succeed by falling back to a fresh download, not error out");

@@ -54,6 +54,15 @@ pub struct DownloadManager {
     job_semaphore: Mutex<Option<SizedSemaphore>>,
     /// Jobs waiting for one of those permits, in queue order.
     job_line: Arc<JobLine>,
+    /// One line per [`domain_rules::resolved_key`], so waiting for a *transfer* permit is ordered
+    /// by the queue too. Keyed by the rule key rather than the plugin: limits are per domain, and
+    /// one plugin can fetch from several (E-Hentai's pages come from `*.hath.network`, its
+    /// archiver from the site itself), so a slot on one domain must not hold up a job whose turn
+    /// on another has come.
+    site_lines: std::sync::Mutex<HashMap<String, Arc<JobLine>>>,
+    /// The domain line each queue item is currently waiting on, so a queue reorder can move it
+    /// there as well as in [`Self::job_line`]. In-process only, like the lines themselves.
+    site_waiters: std::sync::Mutex<HashMap<String, Arc<JobLine>>>,
 }
 
 /// `f64` positions as a sortable key (`total_cmp`).
@@ -142,6 +151,45 @@ pub struct DownloadPermit {
     pub matched_pattern: String,
 }
 
+/// Joins `line` at `position` (lower first), returning the turn that leaves it again on drop.
+/// `None` gives the job a synthetic key: it never needs repositioning.
+fn join_line(line: &Arc<JobLine>, key: Option<&str>, position: f64) -> JobTurn {
+    let turn = {
+        let mut entries = line.lock();
+        entries.joined += 1;
+        let seq = entries.joined;
+        let key = key.map_or_else(|| format!("#{seq}"), str::to_string);
+        let entry = (LinePosition(position), seq);
+        if let Some(old) = entries.by_key.insert(key.clone(), entry) {
+            entries.order.remove(&old);
+        }
+        entries.order.insert(entry);
+        JobTurn {
+            line: line.clone(),
+            key,
+            seq,
+        }
+    };
+    line.changed.notify_waiters();
+    turn
+}
+
+/// Moves a job still waiting in `line` to `position`. `false` when no such job is waiting.
+fn move_line(line: &Arc<JobLine>, key: &str, position: f64) -> bool {
+    {
+        let mut entries = line.lock();
+        let Some(&(old, seq)) = entries.by_key.get(key) else {
+            return false;
+        };
+        entries.order.remove(&(old, seq));
+        let entry = (LinePosition(position), seq);
+        entries.order.insert(entry);
+        entries.by_key.insert(key.to_string(), entry);
+    }
+    line.changed.notify_waiters();
+    true
+}
+
 impl DownloadManager {
     pub fn new() -> Self {
         Self::default()
@@ -153,40 +201,33 @@ impl DownloadManager {
     ///
     /// [`DownloadQueueItem::position`]: lanrurugi_storage::download_queue::DownloadQueueItem::position
     pub fn take_job_turn(&self, key: Option<&str>, position: f64) -> JobTurn {
-        let turn = {
-            let mut entries = self.job_line.lock();
-            entries.joined += 1;
-            let seq = entries.joined;
-            let key = key.map_or_else(|| format!("#{seq}"), str::to_string);
-            let entry = (LinePosition(position), seq);
-            if let Some(old) = entries.by_key.insert(key.clone(), entry) {
-                entries.order.remove(&old);
-            }
-            entries.order.insert(entry);
-            JobTurn {
-                line: self.job_line.clone(),
-                key,
-                seq,
-            }
-        };
-        self.job_line.changed.notify_waiters();
-        turn
+        join_line(&self.job_line, key, position)
+    }
+
+    /// The line for one resolved domain rule, created on first use.
+    fn site_line(&self, key: &str) -> Arc<JobLine> {
+        let mut lines = self.site_lines.lock().unwrap_or_else(|e| e.into_inner());
+        lines.entry(key.to_string()).or_default().clone()
     }
 
     /// Moves a job still waiting in line to `position`. `false` when no such job is waiting.
+    ///
+    /// Covers both lines a queue item can be in: the plugin's job line and, once it holds a job
+    /// permit, the line for whichever domain it is waiting on a transfer permit from.
     pub fn reposition(&self, key: &str, position: f64) -> bool {
-        {
-            let mut entries = self.job_line.lock();
-            let Some(&(old, seq)) = entries.by_key.get(key) else {
-                return false;
-            };
-            entries.order.remove(&(old, seq));
-            let entry = (LinePosition(position), seq);
-            entries.order.insert(entry);
-            entries.by_key.insert(key.to_string(), entry);
-        }
-        self.job_line.changed.notify_waiters();
-        true
+        let site_line = self
+            .site_waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned();
+        let site = site_line.is_some_and(|line| move_line(&line, key, position));
+        site | self.reposition_job(key, position)
+    }
+
+    /// Moves a job still waiting in the plugin's own line. `false` when none is.
+    fn reposition_job(&self, key: &str, position: f64) -> bool {
+        move_line(&self.job_line, key, position)
     }
 
     /// Resolves `hostname` against `rules`, acquires a concurrency permit for however many
@@ -398,6 +439,73 @@ impl DownloadManager {
         })
     }
 
+    /// Like [`Self::acquire`], but a queue-tracked job waits its turn on its domain first.
+    ///
+    /// `tokio::Semaphore` is FIFO with no priority queue, so who gets the next free slot would
+    /// otherwise be decided by which job reached its transfer phase first — a row moved to the top
+    /// of the queue could still be overtaken by rows already sitting in that pool's wait list
+    /// (issue #518). Ordering is therefore enforced *before* the pool: only the head of the
+    /// domain's line may wait on it. The pool's own capacity is untouched, so this changes who
+    /// starts next, never how many run at once.
+    ///
+    /// `key` is the queue item id and `position` its queue position; a reorder moves a job through
+    /// [`Self::reposition`] while it waits here.
+    pub async fn acquire_in_turn(
+        &self,
+        hostname: &str,
+        rules: &[DomainRule],
+        key: &str,
+        position: f64,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<DownloadPermit, crate::download_manager::stream::DownloadError> {
+        // An unlimited domain has no slot to queue for, so a line would only add latency.
+        if resolve(rules, hostname).max_concurrent.is_none() {
+            return self.acquire(hostname, rules, cancel).await;
+        }
+        let line = self.site_line(&resolved_key(rules, hostname));
+        let turn = join_line(&line, Some(key), position);
+        {
+            let mut waiters = self.site_waiters.lock().unwrap_or_else(|e| e.into_inner());
+            waiters.insert(key.to_string(), line.clone());
+        }
+        let result = loop {
+            let changed = line.changed.notified();
+            tokio::pin!(changed);
+            // Registered before the check, so a change between the check and the wait still wakes us.
+            changed.as_mut().enable();
+            if !line.is_head(&turn) {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        break Err(crate::download_manager::stream::DownloadError::Cancelled);
+                    }
+                    _ = &mut changed => continue,
+                }
+            }
+            tokio::select! {
+                biased;
+                permit = self.acquire(hostname, rules, cancel) => {
+                    match permit {
+                        // The line can change while this job waits for the pool: a row moved in
+                        // front of it must get this slot instead, so hand it back and re-queue.
+                        Ok(permit) if !line.is_head(&turn) => {
+                            drop(permit);
+                            continue;
+                        }
+                        other => break other,
+                    }
+                }
+                _ = &mut changed => {}
+            }
+        };
+        {
+            let mut waiters = self.site_waiters.lock().unwrap_or_else(|e| e.into_inner());
+            waiters.remove(key);
+        }
+        drop(turn);
+        result
+    }
+
     pub fn rate_limiters(&self) -> &RateLimiterMap {
         &self.rate_limiters
     }
@@ -575,6 +683,41 @@ mod tests {
 
     /// A job moved while waiting is served at its new place; moving a job that is not waiting is
     /// reported as such.
+    #[tokio::test]
+    async fn a_transfer_permit_goes_to_the_top_of_the_domain_line() {
+        let mgr = Arc::new(DownloadManager::new());
+        let rules = vec![rule("example.com", 1)];
+        // The domain's only slot is taken, so both jobs below can only wait in its line.
+        let held = mgr
+            .acquire("example.com", &rules, &no_cancel())
+            .await
+            .unwrap();
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        // Item 1 reaches its transfer phase first but sits behind item 2 in the queue.
+        for (i, position) in [(1usize, 20.0f64), (2, 10.0)] {
+            let (mgr, order, rules) = (mgr.clone(), order.clone(), rules.clone());
+            let key = format!("item-{i}");
+            tasks.push(tokio::spawn(async move {
+                let permit = mgr
+                    .acquire_in_turn("example.com", &rules, &key, position, &no_cancel())
+                    .await
+                    .unwrap();
+                order.lock().unwrap().push(i);
+                drop(permit);
+            }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        // Moving item 1 behind item 2 must reach it while it waits for the site's permit, not just
+        // while it waits for the plugin's job slot.
+        assert!(mgr.reposition("item-1", 30.0));
+        drop(held);
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), vec![2, 1]);
+    }
+
     #[tokio::test]
     async fn a_moved_job_is_served_at_its_new_place() {
         let mgr = Arc::new(DownloadManager::new());
