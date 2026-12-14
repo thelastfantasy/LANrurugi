@@ -10,7 +10,7 @@ const EDGE_BRACKETS: &[char] = &[
     '[', ']', '<', '>', '【', '】', '（', '）', '「', '」', '『', '』', '〈', '〉', '《', '》',
 ];
 const DOUBLE_QUOTES: &[char] = &['"', '“', '”', '„', '‟', '＂'];
-const SINGLE_QUOTED_FIELDS: &[&str] = &["stamp", "bookmark", "title", "filename", "work"];
+const SINGLE_QUOTED_FIELDS: &[&str] = &["stamp", "bookmark", "mark", "title", "filename", "work"];
 
 /// JavaScript's `\s`, which is not Rust's `char::is_whitespace` (U+FEFF in, U+0085 out).
 fn is_js_space(c: char) -> bool {

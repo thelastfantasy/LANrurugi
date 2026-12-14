@@ -1047,6 +1047,9 @@ async fn attribute_filter(
         "origin" => Ok(Some(origin_filter(archive_conn, &value, scope).await?)),
         "bookmark" => Ok(Some(bookmark_name_filter(ctx, &value, scope).await?)),
         "stamp" => Ok(Some(stamp_text_filter(ctx, &value, scope).await?)),
+        // One operator for "the note I left on this page", because the reader rarely remembers
+        // which of the two holds it. See [`mark_text_filter`].
+        "mark" => Ok(Some(mark_text_filter(ctx, &value, scope).await?)),
         "filename" => Ok(Some(filename_filter(ctx, &value, scope).await?)),
         "phrase" => Ok(Some(
             phrase_filter(archive_conn, ctx.eq, &value, scope).await?,
@@ -1573,7 +1576,20 @@ async fn stamp_text_filter(
         .collect())
 }
 
-/// A `bookmark:`/`stamp:` value as a query over *one* text (one bookmark name, one stamp): the value
+/// `mark:"text"` — a stamp **or** a bookmark whose text matches. The union of `stamp:` and
+/// `bookmark:`, so an archive with both still answers once, and a negation (`-mark:`) excludes an
+/// archive whose either mark matches.
+async fn mark_text_filter(
+    ctx: &mut EvalCtx<'_>,
+    value: &str,
+    scope: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    let mut ids = stamp_text_filter(ctx, value, scope).await?;
+    ids.extend(bookmark_name_filter(ctx, value, scope).await?);
+    Ok(ids)
+}
+
+/// A `bookmark:`/`stamp:`/`mark:` value as a query over *one* text (one bookmark name, one stamp): the value
 /// is parsed with the search box's own grammar, so spaces AND, `|` ORs, `-` negates and parentheses
 /// group, while every word is a substring test with the tag/title folding and `?`/`*` globs.
 /// `stamp:"a -b"` is therefore "a stamp with a and without b", not two independent archive tests.

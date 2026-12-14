@@ -5,7 +5,7 @@ const EDGE_BRACKETS = new Set([..."[]<>【】（）「」『』〈〉《》"])
 const DOUBLE_QUOTES = new Set(['"', "“", "”", "„", "‟", "＂"])
 /** Single quotes delimit a value only after these namespaces, as on the server: an apostrophe in a
  *  tag (`girl's`) is text. */
-const SINGLE_QUOTED_FIELDS = ["stamp", "bookmark", "title", "filename", "work"]
+const SINGLE_QUOTED_FIELDS = ["stamp", "bookmark", "mark", "title", "filename", "work"]
 const SINGLE_QUOTE_CLOSE: Record<string, string[]> = {
   "'": ["'"],
   "‘": ["’", "'"],

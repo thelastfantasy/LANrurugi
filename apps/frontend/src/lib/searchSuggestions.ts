@@ -475,6 +475,14 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
     caret: 7,
     hint: "library.quickFilterHintStampText",
   },
+  // Both marks at once: the reader remembers the note, not which of the two holds it.
+  {
+    token: 'mark:""',
+    label: 'mark:"…"',
+    namespace: "mark",
+    caret: 6,
+    hint: "library.quickFilterHintMark",
+  },
   { token: "rating:<3", hint: "library.quickFilterHintRatingBelow3" },
   { token: "rating:>=4", hint: "library.quickFilterHintRatingAtLeast4" },
   // The two text fields that are *not* plain tag search. Both take a reader-supplied value, so they
