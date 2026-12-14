@@ -28,6 +28,8 @@ export function BookmarkButton({
   bookmarked,
   name,
   quick,
+  normalBookmarked,
+  quickBookmarked,
   kind,
   loggedIn,
   onRequireLogin,
@@ -42,6 +44,10 @@ export function BookmarkButton({
   name?: string | null
   /** This page holds the book's quick bookmark rather than an ordinary one. */
   quick?: boolean
+  /** Whether this page holds an ordinary bookmark — drives the menu's own glyph. */
+  normalBookmarked?: boolean
+  /** Whether this page holds the quick bookmark — drives the menu's own glyph. */
+  quickBookmarked?: boolean
   /** The kind this button writes when clicked — the last kind used, so the icon is also the
    * "what will I get" answer without opening the menu. */
   kind?: BookmarkKind
@@ -68,6 +74,11 @@ export function BookmarkButton({
   }
 
   const quickDefault = kind === BOOKMARK_KIND.QUICK
+  // The menu's glyphs answer "is this kind here", which the trigger alone cannot: it only knows
+  // the kind it writes. Callers that hand both flags in get an exact answer; the fallback keeps
+  // the old behaviour for callers that only know the button's own kind.
+  const hasNormal = normalBookmarked ?? (bookmarked && quick !== true)
+  const hasQuick = quickBookmarked ?? (bookmarked && quick === true)
   // Which glyph answers "what does a press write"; the colour answers "is it already here".
   const icon =
     bookmarked && quick ? (
@@ -113,7 +124,7 @@ export function BookmarkButton({
   const menuItems = (
     <>
       <BubbleActionItem
-        icon={<i className="far fa-bookmark" />}
+        icon={<i className={hasNormal ? "fas fa-bookmark" : "far fa-bookmark"} />}
         label={t("reader.normalBookmark")}
         onClick={() => {
           setMenuOpen(false)
@@ -121,7 +132,7 @@ export function BookmarkButton({
         }}
       />
       <BubbleActionItem
-        icon={<QuickBookmarkBolt set={bookmarked && quick === true} />}
+        icon={<QuickBookmarkBolt set={hasQuick} />}
         label={t("reader.quickBookmark")}
         onClick={() => {
           setMenuOpen(false)

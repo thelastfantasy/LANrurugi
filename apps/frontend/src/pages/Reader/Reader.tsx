@@ -4214,6 +4214,8 @@ export function Reader() {
             bookmarked={isPageBookmarked}
             name={currentBookmark?.name}
             quick={currentBookmark?.quick === true}
+            normalBookmarked={normalBookmark !== undefined}
+            quickBookmarked={quickBookmark !== undefined}
             kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
             onToggle={(kind) =>
@@ -4478,7 +4480,13 @@ export function Reader() {
       : currentPage;
   const toolbarChapter = chapterForPage(toolbarPage);
   // The bookmark button acts on that same page, so it has to show that page's bookmark.
-  const toolbarBookmark = (bookmarks.data ?? []).find((b) => b.page === toolbarPage);
+  // The toolbar follows the configured default kind, so "the" bookmark on that page is the one of
+  // that kind — the other one may exist alongside it.
+  const toolbarQuick = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK;
+  const toolbarPageBookmarks = (bookmarks.data ?? []).filter(
+    (b) => b.page === toolbarPage,
+  );
+  const toolbarBookmark = toolbarPageBookmarks.find((b) => b.quick === toolbarQuick);
   // The phone counterpart to headless reading's bottom-left chapter line: which chapter this page
   // belongs to, plus legacy's flag on the chapter's own first page. A caption, not a control.
   const toolbarChapterLabel = toolbarChapter && (
@@ -4591,6 +4599,8 @@ export function Reader() {
             bookmarked={toolbarBookmark !== undefined}
             name={toolbarBookmark?.name}
             quick={toolbarBookmark?.quick === true}
+            normalBookmarked={toolbarPageBookmarks.some((b) => !b.quick)}
+            quickBookmarked={toolbarPageBookmarks.some((b) => b.quick)}
             kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
             onToggle={(kind) =>
