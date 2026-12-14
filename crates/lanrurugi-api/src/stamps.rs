@@ -251,7 +251,7 @@ async fn add_stamp(
                                 &state,
                                 &archive,
                                 index,
-                                crate::page_relocate::AnchorTarget::Bookmark,
+                                crate::page_relocate::AnchorTarget::Bookmark { quick: false },
                             );
                             record_manual(
                                 &state,

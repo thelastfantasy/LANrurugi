@@ -105,20 +105,29 @@ struct Record {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchor: Option<PageIdentity>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    quick: bool,
 }
 
-fn field(archive_id: &str, page: u32) -> String {
-    format!("{archive_id}:{page}")
+/// Both kinds of bookmark live in the same Hash; the *field* carries the kind, so one page can
+/// hold an ordinary and a quick bookmark at once. Quick fields take a `:q` suffix — the ordinary
+/// layout stays exactly what it was before the quick kind existed.
+fn field(archive_id: &str, page: u32, quick: bool) -> String {
+    if quick {
+        format!("{archive_id}:{page}:q")
+    } else {
+        format!("{archive_id}:{page}")
+    }
 }
 
 /// Splits a `"{archive_id}:{page}"` field back into its parts — `rsplit_once` (not
 /// `split_once`) so the page number always comes from the *last* `:`-delimited segment,
 /// regardless of what an archive id itself could ever contain.
-fn parse_field(raw: &str) -> Option<(String, u32)> {
+fn parse_field(raw: &str) -> Option<(String, u32, bool)> {
+    if let Some(rest) = raw.strip_suffix(":q") {
+        let (archive_id, page) = rest.rsplit_once(':')?;
+        return Some((archive_id.to_string(), page.parse().ok()?, true));
+    }
     let (archive_id, page) = raw.rsplit_once(':')?;
-    Some((archive_id.to_string(), page.parse().ok()?))
+    Some((archive_id.to_string(), page.parse().ok()?, false))
 }
 
 /// What the startup conversion did.
@@ -145,13 +154,14 @@ impl BookmarksRepository {
         &self,
         archive_id: &str,
         page: u32,
+        quick: bool,
         patch: serde_json::Value,
         must_exist: bool,
     ) -> Result<bool> {
         let mut conn = self.pool.get().await?;
         let written: i64 = deadpool_redis::redis::Script::new(UPSERT_SCRIPT)
             .key(HASH_KEY)
-            .arg(field(archive_id, page))
+            .arg(field(archive_id, page, quick))
             .arg(patch.to_string())
             .arg(if must_exist { "1" } else { "0" })
             .invoke_async(&mut conn)
@@ -159,7 +169,7 @@ impl BookmarksRepository {
         match written {
             1 => Ok(true),
             0 => Ok(false),
-            _ => Err(BookmarksError::Corrupt(field(archive_id, page))),
+            _ => Err(BookmarksError::Corrupt(field(archive_id, page, quick))),
         }
     }
 
@@ -172,7 +182,7 @@ impl BookmarksRepository {
         Ok(raw
             .into_iter()
             .filter_map(|(f, v)| {
-                let (archive_id, page) = parse_field(&f)?;
+                let (archive_id, page, quick) = parse_field(&f)?;
                 let record: Record = serde_json::from_str(&v).ok()?;
                 Some(Bookmark {
                     archive_id,
@@ -180,15 +190,25 @@ impl BookmarksRepository {
                     bookmarked_at: record.at,
                     name: record.name,
                     anchor: record.anchor,
-                    quick: record.quick,
+                    quick,
                 })
             })
             .collect())
     }
 
     pub async fn is_bookmarked(&self, archive_id: &str, page: u32) -> Result<bool> {
+        self.is_bookmarked_kind(archive_id, page, false).await
+    }
+
+    pub async fn is_quick_bookmarked(&self, archive_id: &str, page: u32) -> Result<bool> {
+        self.is_bookmarked_kind(archive_id, page, true).await
+    }
+
+    async fn is_bookmarked_kind(&self, archive_id: &str, page: u32, quick: bool) -> Result<bool> {
         let mut conn = self.pool.get().await?;
-        Ok(conn.hexists(HASH_KEY, field(archive_id, page)).await?)
+        Ok(conn
+            .hexists(HASH_KEY, field(archive_id, page, quick))
+            .await?)
     }
 
     /// A single archive's own bookmarks (ascending isn't guaranteed here — callers that need
@@ -277,6 +297,7 @@ impl BookmarksRepository {
         self.upsert(
             archive_id,
             page,
+            false,
             serde_json::json!({ "at": bookmarked_at }),
             false,
         )
@@ -284,26 +305,19 @@ impl BookmarksRepository {
         self.touch_updated_at(archive_id, bookmarked_at).await
     }
 
-    /// Bookmarks a page as the archive's *quick* bookmark (the one `PUT` keeps, replacing every
-    /// other). Plain `add` deliberately does not clear the flag: a reader who adds an ordinary
-    /// bookmark later still has just one, and it is still the one the quick action wrote.
+    /// Bookmarks a page as the archive's *quick* bookmark. It lives in its own field, so an
+    /// ordinary bookmark on the same page is untouched — the caller clears the archive's previous
+    /// quick bookmark (`remove_all_quick_for_archive`) to keep one per archive.
     pub async fn add_quick(&self, archive_id: &str, page: u32, bookmarked_at: u64) -> Result<()> {
         self.upsert(
             archive_id,
             page,
-            serde_json::json!({ "at": bookmarked_at, "quick": true }),
+            true,
+            serde_json::json!({ "at": bookmarked_at }),
             false,
         )
         .await?;
         self.touch_updated_at(archive_id, bookmarked_at).await
-    }
-
-    /// Removes the quick flag from a bookmark that is being kept as an ordinary one — the reader's
-    /// "turn this into a normal bookmark" path and `page_relocate`'s carry-over both want the new
-    /// record to keep whatever the old one meant.
-    pub async fn set_quick(&self, archive_id: &str, page: u32, quick: bool) -> Result<bool> {
-        let patch = serde_json::json!({ "quick": quick });
-        self.upsert(archive_id, page, patch, true).await
     }
 
     /// Writes a whole bookmark in one step — a revision carry-over's new field with the new page's
@@ -312,6 +326,7 @@ impl BookmarksRepository {
         &self,
         archive_id: &str,
         page: u32,
+        quick: bool,
         bookmarked_at: u64,
         name: Option<&str>,
         anchor: Option<&PageIdentity>,
@@ -323,7 +338,7 @@ impl BookmarksRepository {
         if let Some(anchor) = anchor {
             patch["anchor"] = serde_json::to_value(anchor).unwrap_or_default();
         }
-        self.upsert(archive_id, page, patch, false).await?;
+        self.upsert(archive_id, page, quick, patch, false).await?;
         self.touch_updated_at(archive_id, bookmarked_at).await
     }
 
@@ -332,10 +347,11 @@ impl BookmarksRepository {
         &self,
         archive_id: &str,
         page: u32,
+        quick: bool,
         anchor: &PageIdentity,
     ) -> Result<bool> {
         let patch = serde_json::json!({ "anchor": anchor });
-        self.upsert(archive_id, page, patch, true).await
+        self.upsert(archive_id, page, quick, patch, true).await
     }
 
     /// Idempotent — un-bookmarking a page that isn't currently bookmarked is a no-op, not an
@@ -353,8 +369,23 @@ impl BookmarksRepository {
     /// `list_for_archive` call *after* the deletion, not before, so it reflects the post-removal
     /// state.
     pub async fn remove(&self, archive_id: &str, page: u32, removed_at: u64) -> Result<()> {
+        self.remove_kind(archive_id, page, false, removed_at).await
+    }
+
+    /// Removes only the quick bookmark of that page; an ordinary bookmark on the same page stays.
+    pub async fn remove_quick(&self, archive_id: &str, page: u32, removed_at: u64) -> Result<()> {
+        self.remove_kind(archive_id, page, true, removed_at).await
+    }
+
+    async fn remove_kind(
+        &self,
+        archive_id: &str,
+        page: u32,
+        quick: bool,
+        removed_at: u64,
+    ) -> Result<()> {
         let mut conn = self.pool.get().await?;
-        let _: () = conn.hdel(HASH_KEY, field(archive_id, page)).await?;
+        let _: () = conn.hdel(HASH_KEY, field(archive_id, page, quick)).await?;
         if self.list_for_archive(archive_id).await?.is_empty() {
             let _: () = conn.hdel(UPDATED_AT_HASH_KEY, archive_id).await?;
         } else {
@@ -386,12 +417,54 @@ impl BookmarksRepository {
     /// read-modify-write: `false`, and nothing written, when the bookmark is gone — a move may
     /// have taken it between the caller's existence check and this call.
     pub async fn set_name(&self, archive_id: &str, page: u32, name: Option<&str>) -> Result<bool> {
+        self.set_name_kind(archive_id, page, false, name).await
+    }
+
+    /// Renames only the quick bookmark of that page.
+    pub async fn set_name_quick(
+        &self,
+        archive_id: &str,
+        page: u32,
+        name: Option<&str>,
+    ) -> Result<bool> {
+        self.set_name_kind(archive_id, page, true, name).await
+    }
+
+    async fn set_name_kind(
+        &self,
+        archive_id: &str,
+        page: u32,
+        quick: bool,
+        name: Option<&str>,
+    ) -> Result<bool> {
         let value = match name {
             Some(name) if !name.is_empty() => serde_json::Value::from(name),
             _ => serde_json::Value::Null,
         };
-        self.upsert(archive_id, page, serde_json::json!({ "name": value }), true)
-            .await
+        self.upsert(
+            archive_id,
+            page,
+            quick,
+            serde_json::json!({ "name": value }),
+            true,
+        )
+        .await
+    }
+
+    /// Drops every *quick* bookmark of `archive_id`, leaving its ordinary bookmarks alone. This is
+    /// what keeps one quick bookmark per archive when a new one is written.
+    pub async fn remove_all_quick_for_archive(&self, archive_id: &str) -> Result<u32> {
+        let mut conn = self.pool.get().await?;
+        let prefix = format!("{archive_id}:");
+        let fields: Vec<String> = conn.hkeys(HASH_KEY).await?;
+        let mine: Vec<String> = fields
+            .into_iter()
+            .filter(|f| f.starts_with(&prefix) && f.ends_with(":q"))
+            .collect();
+        if !mine.is_empty() {
+            let _: () = conn.hdel(HASH_KEY, &mine).await?;
+        }
+        Ok(mine.len() as u32)
     }
 
     /// Whether any pre-031 data is left: a bare-timestamp value or the names Hash.
@@ -420,7 +493,6 @@ impl BookmarksRepository {
                     at,
                     name: names.get(f).filter(|n| !n.is_empty()).cloned(),
                     anchor: None,
-                    quick: false,
                 };
                 let json = serde_json::to_string(&record).expect("a record always serializes");
                 converted.push((f.clone(), json));
@@ -485,8 +557,12 @@ mod tests {
     #[test]
     fn field_round_trips_through_parse_field() {
         assert_eq!(
-            parse_field(&field("abc123", 42)),
-            Some(("abc123".to_string(), 42))
+            parse_field(&field("abc123", 42, false)),
+            Some(("abc123".to_string(), 42, false))
+        );
+        assert_eq!(
+            parse_field(&field("abc123", 42, true)),
+            Some(("abc123".to_string(), 42, true))
         );
     }
 
@@ -508,7 +584,7 @@ mod tests {
     /// wouldn't trigger).
     async fn clear_test_archives(pool: &Pool, archive_ids: &[&str], pages: &[(&str, u32)]) {
         let mut conn = pool.get().await.unwrap();
-        let fields: Vec<String> = pages.iter().map(|(a, p)| field(a, *p)).collect();
+        let fields: Vec<String> = pages.iter().map(|(a, p)| field(a, *p, false)).collect();
         let _: () = deadpool_redis::redis::AsyncCommands::hdel(&mut conn, HASH_KEY, fields.clone())
             .await
             .unwrap();
@@ -524,10 +600,10 @@ mod tests {
         .unwrap();
     }
 
-    /// The quick bookmark is the one `POST ...?quick=true` writes: the flag survives a listing
-    /// round-trip, and `set_quick` can take it back off a record that stays otherwise untouched.
+    /// Both kinds are their own field, so one page holds an ordinary and a quick bookmark at
+    /// once, and each is removed on its own.
     #[tokio::test]
-    async fn a_quick_bookmark_round_trips_and_can_be_cleared() {
+    async fn a_page_can_hold_both_kinds_and_each_is_removed_alone() {
         let Some(pool) = test_pool().await else {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
@@ -536,22 +612,34 @@ mod tests {
         let pages = [("test-quick", 3)];
         clear_test_archives(&pool, &["test-quick"], &pages).await;
 
-        repo.add_quick("test-quick", 3, 1_700_000_000)
+        repo.add("test-quick", 3, 1_700_000_000).await.unwrap();
+        repo.add_quick("test-quick", 3, 1_700_000_001)
+            .await
+            .unwrap();
+        let mut listed = repo.list_for_archive("test-quick").await.unwrap();
+        listed.sort_by_key(|b| b.quick);
+        assert_eq!(listed.len(), 2);
+        assert!(!listed[0].quick);
+        assert!(listed[1].quick);
+
+        repo.remove("test-quick", 3, 1_700_000_002).await.unwrap();
+        let listed = repo.list_for_archive("test-quick").await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(
+            listed[0].quick,
+            "removing the ordinary one keeps the quick one"
+        );
+
+        repo.add("test-quick", 3, 1_700_000_003).await.unwrap();
+        repo.remove_all_quick_for_archive("test-quick")
             .await
             .unwrap();
         let listed = repo.list_for_archive("test-quick").await.unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].page, 3);
-        assert!(listed[0].quick);
-
-        // An ordinary write on the same page leaves the flag alone (the upsert merges keys).
-        repo.add("test-quick", 3, 1_700_000_050).await.unwrap();
-        let listed = repo.list_for_archive("test-quick").await.unwrap();
-        assert!(listed[0].quick);
-
-        assert!(repo.set_quick("test-quick", 3, false).await.unwrap());
-        let listed = repo.list_for_archive("test-quick").await.unwrap();
-        assert!(!listed[0].quick);
+        assert!(
+            !listed[0].quick,
+            "clearing quick leaves ordinary bookmarks alone"
+        );
 
         clear_test_archives(&pool, &["test-quick"], &pages).await;
     }
@@ -839,12 +927,12 @@ mod tests {
     async fn write_legacy(pool: &Pool, archive_id: &str, page: u32, at: u64, name: Option<&str>) {
         let mut conn = pool.get().await.unwrap();
         let _: () = conn
-            .hset(HASH_KEY, field(archive_id, page), at.to_string())
+            .hset(HASH_KEY, field(archive_id, page, false), at.to_string())
             .await
             .unwrap();
         if let Some(name) = name {
             let _: () = conn
-                .hset(NAMES_HASH_KEY, field(archive_id, page), name)
+                .hset(NAMES_HASH_KEY, field(archive_id, page, false), name)
                 .await
                 .unwrap();
         }
@@ -852,7 +940,10 @@ mod tests {
 
     async fn raw_record(pool: &Pool, archive_id: &str, page: u32) -> Option<serde_json::Value> {
         let mut conn = pool.get().await.unwrap();
-        let raw: Option<String> = conn.hget(HASH_KEY, field(archive_id, page)).await.unwrap();
+        let raw: Option<String> = conn
+            .hget(HASH_KEY, field(archive_id, page, false))
+            .await
+            .unwrap();
         raw.map(|r| serde_json::from_str(&r).unwrap())
     }
 
@@ -884,7 +975,7 @@ mod tests {
             sha1: Some("cd".repeat(20)),
             phash: None,
         };
-        repo.put("rec-a", 2, 1_700_000_000, None, Some(&anchor))
+        repo.put("rec-a", 2, false, 1_700_000_000, None, Some(&anchor))
             .await
             .unwrap();
         let record = raw_record(&pool, "rec-a", 2).await.unwrap();

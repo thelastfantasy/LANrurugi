@@ -2875,7 +2875,12 @@ export function Reader() {
     };
   }, []);
 
-  const currentBookmark = (bookmarks.data ?? []).find((b) => b.page === currentPage);
+  const pageBookmarks = (bookmarks.data ?? []).filter((b) => b.page === currentPage);
+  const quickBookmark = pageBookmarks.find((b) => b.quick);
+  const normalBookmark = pageBookmarks.find((b) => !b.quick);
+  // The two kinds are separate records: the toolbar mirrors whichever kind a press would write,
+  // and each one is toggled on its own without touching the other.
+  const currentBookmark = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK ? quickBookmark : normalBookmark;
   const isPageBookmarked = currentBookmark !== undefined;
 
   async function toggleBookmark({
@@ -2893,16 +2898,12 @@ export function Reader() {
       return;
     }
     if (!archiveId) return;
-    // Pressing the kind this page already holds removes it, so `b` stays a toggle whichever kind
-    // is primary. A *normal* press on the quick bookmark also removes it: the alternative (adding
-    // an ordinary bookmark beside it) would silently leave two marks on one page, and the quick
-    // flag would still be the one listings point at.
-    const alreadyQuick = currentBookmark?.quick === true;
+    // Each kind is its own record, so a press toggles only its own: ordinary and quick bookmarks
+    // can sit on the same page, and removing one leaves the other alone.
+    const held = quick ? quickBookmark : normalBookmark;
     try {
-      // Same kind on a bookmarked page removes it; the other kind converts it in place (a page
-      // holds one marker, so "add normal on top of quick" must not silently drop the bookmark).
-      if (isPageBookmarked && quick === alreadyQuick) {
-        await removeBookmark.mutateAsync({ archiveId, page: currentPage });
+      if (held) {
+        await removeBookmark.mutateAsync({ archiveId, page: currentPage, quick });
         if (announce) {
           toast({ heading: t("reader.bookmarkRemoved", { page: currentPage }) ?? undefined, icon: "info" })
         }

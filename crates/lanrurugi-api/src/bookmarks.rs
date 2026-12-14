@@ -571,13 +571,21 @@ async fn rename_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((archive_id, page)): Path<(ArchiveId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
     axum::Json(body): axum::Json<RenameBookmarkBody>,
 ) -> Response {
-    match state
-        .bookmarks
-        .is_bookmarked(archive_id.as_str(), page)
-        .await
-    {
+    let exists = if params.quick {
+        state
+            .bookmarks
+            .is_quick_bookmarked(archive_id.as_str(), page)
+            .await
+    } else {
+        state
+            .bookmarks
+            .is_bookmarked(archive_id.as_str(), page)
+            .await
+    };
+    match exists {
         Ok(true) => {}
         Ok(false) => {
             return not_found(
@@ -621,11 +629,18 @@ async fn rename_bookmark(
         label: archive_title,
         kind: Some("archive".to_string()),
     };
-    match state
-        .bookmarks
-        .set_name(archive_id.as_str(), page, name)
-        .await
-    {
+    let renamed = if params.quick {
+        state
+            .bookmarks
+            .set_name_quick(archive_id.as_str(), page, name)
+            .await
+    } else {
+        state
+            .bookmarks
+            .set_name(archive_id.as_str(), page, name)
+            .await
+    };
+    match renamed {
         // Moved away (a revision carry-over) between the existence check above and now.
         Ok(false) => error(
             StatusCode::NOT_FOUND,
@@ -680,6 +695,7 @@ async fn rename_tank_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((tank_id, page)): Path<(TankId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
     axum::Json(body): axum::Json<RenameBookmarkBody>,
 ) -> Response {
     let (archive_id, local_page) =
@@ -692,6 +708,7 @@ async fn rename_tank_bookmark(
         State(state),
         auth,
         Path((archive_id, local_page)),
+        Query(params),
         axum::Json(body),
     )
     .await
@@ -726,13 +743,12 @@ async fn add_bookmark(
         label: Some(archive.title.clone()),
         kind: Some("archive".to_string()),
     };
-    // `quick=true` is the "keep only where I am" write: an ordinary bookmark accumulates one
-    // marker per page, the wrong shape for a single "resume here" point. Clearing first and
-    // storing the flag is what tells the two apart in every listing (`quick` in the JSON).
+    // `quick=true` is the "resume here" write: one per archive. It sits in its own field, so it
+    // never disturbs ordinary bookmarks — only the previous quick one is cleared.
     if params.quick
         && let Err(e) = state
             .bookmarks
-            .remove_all_for_archive(archive_id.as_str())
+            .remove_all_quick_for_archive(archive_id.as_str())
             .await
     {
         return error(
@@ -747,17 +763,7 @@ async fn add_bookmark(
             .add_quick(archive_id.as_str(), page, now)
             .await
     } else {
-        // An ordinary write on a page that already carries the quick flag turns it back into a
-        // normal bookmark: the page keeps one marker, and the kind follows the last press. The
-        // upsert merges, so the flag has to be cleared explicitly.
-        match state.bookmarks.add(archive_id.as_str(), page, now).await {
-            Ok(()) => state
-                .bookmarks
-                .set_quick(archive_id.as_str(), page, false)
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
-        }
+        state.bookmarks.add(archive_id.as_str(), page, now).await
     };
     match written {
         Ok(()) => {
@@ -765,7 +771,9 @@ async fn add_bookmark(
                 &state,
                 &archive,
                 page,
-                crate::page_relocate::AnchorTarget::Bookmark,
+                crate::page_relocate::AnchorTarget::Bookmark {
+                    quick: params.quick,
+                },
             );
             record_manual(
                 &state,
@@ -818,6 +826,7 @@ async fn remove_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((archive_id, page)): Path<(ArchiveId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
 ) -> Response {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -836,7 +845,15 @@ async fn remove_bookmark(
         label: title,
         kind: Some("archive".to_string()),
     };
-    match state.bookmarks.remove(archive_id.as_str(), page, now).await {
+    let removed = if params.quick {
+        state
+            .bookmarks
+            .remove_quick(archive_id.as_str(), page, now)
+            .await
+    } else {
+        state.bookmarks.remove(archive_id.as_str(), page, now).await
+    };
+    match removed {
         Ok(()) => {
             record_manual(
                 &state,
@@ -891,9 +908,9 @@ async fn add_tank_bookmark(
             Ok(v) => v,
             Err(r) => return r,
         };
-    // A Tankoubon's quick bookmark is one across the whole book, so every member has to be
-    // cleared, not just the volume this page resolves into (`add_bookmark`'s own `quick` branch
-    // then clears that already-empty archive again — an idempotent no-op).
+    // A Tankoubon's quick bookmark is one across the whole book, so every member's *quick*
+    // bookmark has to be cleared, not just the volume this page resolves into (that volume's
+    // ordinary bookmarks stay; `add_bookmark`'s own branch then clears it again — a no-op).
     if params.quick {
         let grouping = match state.repos.groupings.get(&tank_id).await {
             Ok(Some(g)) => g,
@@ -914,7 +931,7 @@ async fn add_tank_bookmark(
         for member in &grouping.archives {
             if let Err(e) = state
                 .bookmarks
-                .remove_all_for_archive(member.as_str())
+                .remove_all_quick_for_archive(member.as_str())
                 .await
             {
                 return error(
@@ -940,6 +957,7 @@ async fn remove_tank_bookmark(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((tank_id, page)): Path<(TankId, u32)>,
+    Query(params): Query<AddBookmarkParams>,
 ) -> Response {
     let (archive_id, local_page) =
         match crate::tankoubons::resolve_tank_page(&state, &tank_id, "remove_bookmark", page).await
@@ -947,7 +965,13 @@ async fn remove_tank_bookmark(
             Ok(v) => v,
             Err(r) => return r,
         };
-    remove_bookmark(State(state), auth, Path((archive_id, local_page))).await
+    remove_bookmark(
+        State(state),
+        auth,
+        Path((archive_id, local_page)),
+        Query(params),
+    )
+    .await
 }
 
 #[derive(Debug, Serialize)]
@@ -1251,6 +1275,68 @@ mod tests {
         }
     }
 
+    /// The two kinds are independent records: one page can hold both, `?quick=true` only replaces
+    /// the previous quick one, and a plain `DELETE` removes only the ordinary one.
+    #[tokio::test]
+    async fn an_ordinary_and_a_quick_bookmark_coexist_and_are_removed_separately() {
+        let Some(state) = crate::plugins::tests::test_state().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let archive_id = format!("bm-kinds-{}", uuid::Uuid::new_v4());
+        state
+            .repos
+            .archives
+            .create_or_replace(&test_archive(&archive_id))
+            .await
+            .unwrap();
+
+        for quick in [false, true] {
+            let resp = add_bookmark(
+                State(state.clone()),
+                None,
+                Path((ArchiveId(archive_id.clone()), 2)),
+                Query(AddBookmarkParams { quick }),
+            )
+            .await;
+            assert_eq!(resp.into_response().status(), StatusCode::OK);
+        }
+        let kinds = |list: Vec<lanrurugi_storage::bookmarks::Bookmark>| {
+            let mut kinds: Vec<bool> = list.into_iter().map(|b| b.quick).collect();
+            kinds.sort_unstable();
+            kinds
+        };
+        let listed = state.bookmarks.list_for_archive(&archive_id).await.unwrap();
+        assert_eq!(kinds(listed), vec![false, true]);
+
+        // A newer quick bookmark replaces the previous quick one, leaving page 2's ordinary alone.
+        let resp = add_bookmark(
+            State(state.clone()),
+            None,
+            Path((ArchiveId(archive_id.clone()), 4)),
+            Query(AddBookmarkParams { quick: true }),
+        )
+        .await;
+        assert_eq!(resp.into_response().status(), StatusCode::OK);
+        let listed = state.bookmarks.list_for_archive(&archive_id).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|b| b.page == 2 && !b.quick));
+        assert!(listed.iter().any(|b| b.page == 4 && b.quick));
+
+        // Removing the ordinary one (no `quick`) leaves the quick bookmark where it is.
+        let resp = remove_bookmark(
+            State(state.clone()),
+            None,
+            Path((ArchiveId(archive_id.clone()), 2)),
+            Query(AddBookmarkParams { quick: false }),
+        )
+        .await;
+        assert_eq!(resp.into_response().status(), StatusCode::OK);
+        let listed = state.bookmarks.list_for_archive(&archive_id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].quick && listed[0].page == 4);
+    }
+
     #[tokio::test]
     async fn rename_bookmark_404s_when_the_bookmark_does_not_exist() {
         let Some(state) = crate::plugins::tests::test_state().await else {
@@ -1262,6 +1348,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id), 1)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some("won't stick".to_string()),
             }),
@@ -1290,6 +1377,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id.clone()), 3)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some("  决战前夜  ".to_string()),
             }),
@@ -1304,6 +1392,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id.clone()), 3)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some("   ".to_string()),
             }),
@@ -1342,6 +1431,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id.clone()), 1)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some(too_long),
             }),
@@ -1389,6 +1479,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id.clone()), 1)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some(at_limit.clone()),
             }),
@@ -1403,6 +1494,7 @@ mod tests {
             State(state.clone()),
             None,
             Path((ArchiveId(archive_id.clone()), 1)),
+            Query(AddBookmarkParams { quick: false }),
             axum::Json(RenameBookmarkBody {
                 name: Some(over_limit),
             }),

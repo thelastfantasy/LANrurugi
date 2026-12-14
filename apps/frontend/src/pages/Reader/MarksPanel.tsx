@@ -164,7 +164,7 @@ export function MarksPanel({
                       title={t("reader.marksDelete")}
                       onClick={() =>
                         archiveId &&
-                        removeBookmark.mutate({ archiveId, page: b.page })
+                        removeBookmark.mutate({ archiveId, page: b.page, quick: b.quick })
                       }
                     >
                       <i className="fa fa-trash-can" aria-hidden="true" />

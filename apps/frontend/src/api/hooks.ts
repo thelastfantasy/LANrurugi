@@ -2080,12 +2080,22 @@ export function useAddBookmark() {
 export function useRemoveBookmark() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page }: { archiveId: string; page: number }) =>
+    mutationFn: ({
+      archiveId,
+      page,
+      quick,
+    }: {
+      archiveId: string
+      page: number
+      quick?: boolean
+    }) =>
       sendJson(
         "DELETE",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}`
-          : `/archives/${archiveId}/bookmarks/${page}`,
+        `${
+          isTankoubonId(archiveId)
+            ? `/tankoubons/${archiveId}/bookmarks/${page}`
+            : `/archives/${archiveId}/bookmarks/${page}`
+        }${quick ? "?quick=true" : ""}`,
       ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),
   })
@@ -2095,12 +2105,24 @@ export function useRemoveBookmark() {
 export function useSetBookmarkName() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page, name }: { archiveId: string; page: number; name: string | null }) =>
+    mutationFn: ({
+      archiveId,
+      page,
+      name,
+      quick,
+    }: {
+      archiveId: string
+      page: number
+      name: string | null
+      quick?: boolean
+    }) =>
       sendJson(
         "PUT",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}/name`
-          : `/archives/${archiveId}/bookmarks/${page}/name`,
+        `${
+          isTankoubonId(archiveId)
+            ? `/tankoubons/${archiveId}/bookmarks/${page}/name`
+            : `/archives/${archiveId}/bookmarks/${page}/name`
+        }${quick ? "?quick=true" : ""}`,
         { name },
       ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),

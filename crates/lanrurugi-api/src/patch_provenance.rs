@@ -463,6 +463,7 @@ async fn shift_bookmarks_and_stamps(
                     .put(
                         archive_id,
                         page,
+                        bookmark.quick,
                         bookmark.bookmarked_at,
                         bookmark.name.as_deref(),
                         bookmark.anchor.as_ref(),

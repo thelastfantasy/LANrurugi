@@ -90,7 +90,6 @@ export function BookmarkButton({
       }
       className="toggle-bookmark"
       size={32}
-      style={{ borderRadius: "50%" }}
       onClick={() => handleToggle()}
     />
   )
@@ -145,7 +144,7 @@ export function BookmarkButton({
             label={t("common.delete")}
             onClick={() => {
               setMenuOpen(false)
-              removeBookmark.mutate({ archiveId, page })
+              removeBookmark.mutate({ archiveId, page, quick: quickDefault })
             }}
           />
         </>
@@ -167,7 +166,8 @@ export function BookmarkButton({
             aria-label={t("reader.bookmarkKinds") ?? ""}
             title={t("reader.bookmarkKinds") ?? undefined}
             className="toggle-bookmark-caret"
-            size={20}
+            size={26}
+            style={{ minWidth: 22 }}
           />
         }
       >
@@ -178,6 +178,7 @@ export function BookmarkButton({
           archiveId={archiveId}
           page={renaming ?? page}
           name={name ?? null}
+          quick={quickDefault}
           open={renaming !== null}
           onOpenChange={(open) => setRenaming(open ? page : null)}
         />
@@ -191,12 +192,14 @@ function RenamePopover({
   archiveId,
   page,
   name,
+  quick,
   open,
   onOpenChange,
 }: {
   archiveId: string
   page: number
   name: string | null
+  quick: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -208,7 +211,7 @@ function RenamePopover({
   function save() {
     const trimmed = draft.trim()
     setName.mutate(
-      { archiveId, page, name: trimmed.length > 0 ? trimmed : null },
+      { archiveId, page, name: trimmed.length > 0 ? trimmed : null, quick },
       { onSuccess: () => onOpenChange(false) },
     )
   }

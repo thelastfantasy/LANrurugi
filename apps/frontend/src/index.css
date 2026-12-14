@@ -7304,17 +7304,37 @@ div.gt.gt-single > span {
   -webkit-text-stroke: 0;
 }
 
-/* The quick kind's "nothing written here" state (no hollow bolt exists in the free set). */
-.reader-bookmark-quick-idle {
-  color: var(--badge-accent, currentColor);
-  opacity: 0.45;
-}
 
+/* One joined control (icon + caret), square and borderless like the fit-mode pill; the outline
+   only appears on hover so the toolbar stays quiet at rest. */
 .reader-bookmark-split {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   margin-right: 13px;
+  border: 1px solid transparent;
+  border-radius: 0;
+}
+
+.reader-bookmark-split:hover {
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.reader-bookmark-split > .ghost-btn {
+  border-radius: 0;
+  background: transparent;
+}
+
+/* The caret sits in its own segment, tinted enough that the two halves read as one control
+   (the reference split's filled caret side), without adding a border at rest. */
+.reader-bookmark-split .toggle-bookmark-caret {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
+}
+
+.reader-bookmark-split:hover .toggle-bookmark-caret,
+.reader-bookmark-split .toggle-bookmark-caret:hover {
+  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 .bookmark-quick-badge {

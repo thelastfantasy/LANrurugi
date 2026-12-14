@@ -525,7 +525,7 @@ mod tests {
         state.repos.archives.create_or_replace(&b).await.unwrap();
         state
             .bookmarks
-            .put(b.id.as_str(), 3, 111, Some("mark"), Some(&anchor))
+            .put(b.id.as_str(), 3, false, 111, Some("mark"), Some(&anchor))
             .await
             .unwrap();
         let stamp = state

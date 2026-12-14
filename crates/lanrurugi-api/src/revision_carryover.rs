@@ -220,6 +220,7 @@ pub(crate) async fn apply(
             .put(
                 new_id.as_str(),
                 placement.page,
+                bookmark.quick,
                 bookmark.bookmarked_at,
                 bookmark.name.as_deref(),
                 new_anchors.get(&placement.page),

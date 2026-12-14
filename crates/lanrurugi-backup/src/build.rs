@@ -72,6 +72,10 @@ pub struct BackupBookmark {
     /// itself on `BackupDocument` already takes for a pre-bookmarks-feature backup entirely.
     #[serde(default)]
     pub name: Option<String>,
+    /// Additive — a quick bookmark exported before this field existed reads back as an ordinary
+    /// one; the two live in separate fields, so both can exist for the same page.
+    #[serde(default)]
+    pub quick: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -275,6 +279,7 @@ pub(crate) fn to_backup_bookmark(b: Bookmark) -> BackupBookmark {
         page: b.page,
         bookmarked_at: b.bookmarked_at,
         name: b.name,
+        quick: b.quick,
     }
 }
 

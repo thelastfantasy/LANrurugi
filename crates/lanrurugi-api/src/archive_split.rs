@@ -1287,6 +1287,7 @@ async fn inherit_metadata_to_split_archives(
                     .put(
                         new_id.as_str(),
                         *local_page,
+                        bookmark.quick,
                         bookmark.bookmarked_at,
                         bookmark.name.as_deref(),
                         bookmark.anchor.as_ref(),
