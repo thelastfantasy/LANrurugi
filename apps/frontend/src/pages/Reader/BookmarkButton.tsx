@@ -167,7 +167,9 @@ export function BookmarkButton({
             title={t("reader.bookmarkKinds") ?? undefined}
             className="toggle-bookmark-caret"
             size={26}
-            style={{ minWidth: 22 }}
+            // Full container height: the caret segment is a real half of the control, not an
+            // icon floating inside it (reported 2026-12-14).
+            style={{ height: "auto", minWidth: 22 }}
           />
         }
       >

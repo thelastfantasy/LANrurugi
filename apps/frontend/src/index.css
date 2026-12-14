@@ -7309,7 +7309,7 @@ div.gt.gt-single > span {
    only appears on hover so the toolbar stays quiet at rest. */
 .reader-bookmark-split {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
   gap: 0;
   margin-right: 13px;
   border: 1px solid transparent;
