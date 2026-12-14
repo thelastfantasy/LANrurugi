@@ -2324,6 +2324,7 @@
   "reader.marksStamps": "圖章",
   "reader.marksEmpty": "暫無",
   "reader.marksDelete": "刪除",
+  "reader.marksEdit": "Edit",
   "reader.marksJump": "跳到第 {{page}} 頁",
   "reader.normalBookmark": "普通書籤",
   "reader.quickBookmark": "快速書籤",

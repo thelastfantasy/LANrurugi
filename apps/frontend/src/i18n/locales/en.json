@@ -4549,6 +4549,7 @@
   "reader.marksStamps": "Stamps",
   "reader.marksEmpty": "None yet",
   "reader.marksDelete": "Delete",
+  "reader.marksEdit": "Edit",
   "reader.marksJump": "Go to page {{page}}",
   "reader.normalBookmark": "Normal bookmark",
   "reader.quickBookmark": "Quick bookmark",

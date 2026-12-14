@@ -4560,6 +4560,7 @@
   "reader.marksStamps": "スタンプ",
   "reader.marksEmpty": "なし",
   "reader.marksDelete": "削除",
+  "reader.marksEdit": "Edit",
   "reader.marksJump": "{{page}} ページへ移動",
   "reader.normalBookmark": "通常のしおり",
   "reader.quickBookmark": "クイックしおり",

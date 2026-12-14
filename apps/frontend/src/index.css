@@ -7271,7 +7271,8 @@ div.gt.gt-single > span {
 }
 
 
-.reader-marks-delete {
+.reader-marks-delete,
+.reader-marks-edit {
   flex: 0 0 auto;
   padding: 4px;
   color: inherit;
@@ -7281,8 +7282,22 @@ div.gt.gt-single > span {
   cursor: pointer;
 }
 
-.reader-marks-delete:hover {
+.reader-marks-delete:hover,
+.reader-marks-edit:hover {
   opacity: 1;
+}
+
+.reader-marks-edit-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
 }
 
 /* Quick bookmark: theme accent on the toolbar icon, and a bolt badge on /bookmarks cells. */

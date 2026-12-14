@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { fetchJson } from "@/api/client"
@@ -7,6 +8,7 @@ import {
   useBookmarksForTankoubon,
   useDeleteStamp,
   useRemoveBookmark,
+  useSetBookmarkName,
 } from "@/api/hooks"
 import type { StampedPagesResponse, StampsByPageResponse } from "@/api/types"
 
@@ -100,6 +102,26 @@ export function MarksPanel({
   const stamps = useMarksStamps(archiveId, isTank, chapters)
   const removeBookmark = useRemoveBookmark()
   const deleteStamp = useDeleteStamp()
+  const setName = useSetBookmarkName()
+  // Inline rename: the row swaps its text for a field, so the panel owns no second overlay and
+  // nothing has to fight its z-index. Quick bookmarks have no name, so they never enter this.
+  const [editing, setEditing] = useState<{ page: number; quick: boolean; draft: string } | null>(
+    null,
+  )
+
+  function saveEdit() {
+    if (!editing || !archiveId) return
+    const trimmed = editing.draft.trim()
+    setName.mutate(
+      {
+        archiveId,
+        page: editing.page,
+        name: trimmed.length > 0 ? trimmed : null,
+        quick: editing.quick,
+      },
+      { onSuccess: () => setEditing(null) },
+    )
+  }
 
   return (
     <>
@@ -135,8 +157,11 @@ export function MarksPanel({
               <p className="reader-marks-empty">{t("reader.marksEmpty")}</p>
             ) : (
               <ul className="reader-marks-list">
-                {bookmarks.map((b) => (
-                  <li key={b.page} className="reader-marks-row">
+                {bookmarks.map((b) => {
+                  const isEditing =
+                    editing !== null && editing.page === b.page && editing.quick === b.quick
+                  return (
+                  <li key={`${b.page}:${b.quick}`} className="reader-marks-row">
                     <button
                       type="button"
                       className="reader-marks-page"
@@ -145,18 +170,78 @@ export function MarksPanel({
                     >
                       {b.page}
                     </button>
-                    <span className="reader-marks-text">
-                      {b.quick ? (
-                        <span
-                          className="reader-marks-quick"
-                          title={t("reader.quickBookmark")}
+                    {isEditing ? (
+                      <span className="reader-marks-text">
+                        <input
+                          className="reader-marks-edit-input"
+                          value={editing.draft}
+                          autoFocus
+                          maxLength={200}
+                          placeholder={t("bookmarks.namePlaceholder", { max: 200 }) ?? undefined}
+                          aria-label={t("reader.marksEdit") ?? undefined}
+                          onChange={(e) =>
+                            setEditing((prev) =>
+                              prev ? { ...prev, draft: e.target.value } : prev,
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === "Enter") {
+                              e.preventDefault()
+                              saveEdit()
+                            } else if (e.key === "Escape") {
+                              e.preventDefault()
+                              setEditing(null)
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="reader-marks-edit"
+                          aria-label={t("Save")}
+                          title={t("Save")}
+                          onClick={saveEdit}
                         >
-                          <QuickBookmarkBolt set aria-hidden="true" />{" "}
-                          {t("reader.quickBookmark")}
-                        </span>
-                      ) : null}
-                      {b.name}
-                    </span>
+                          <i className="fa fa-check" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="reader-marks-edit"
+                          aria-label={t("common.cancel")}
+                          title={t("common.cancel")}
+                          onClick={() => setEditing(null)}
+                        >
+                          <i className="fa fa-xmark" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="reader-marks-text">
+                        {b.quick ? (
+                          <span
+                            className="reader-marks-quick"
+                            title={t("reader.quickBookmark")}
+                          >
+                            <QuickBookmarkBolt set aria-hidden="true" />{" "}
+                            {t("reader.quickBookmark")}
+                          </span>
+                        ) : null}
+                        {b.name}
+                      </span>
+                    )}
+                    {isEditing ? null : b.quick ? null : (
+                      <button
+                        type="button"
+                        className="reader-marks-edit"
+                        aria-label={t("reader.marksEdit")}
+                        title={t("reader.marksEdit")}
+                        onClick={() =>
+                          setEditing({ page: b.page, quick: b.quick, draft: b.name ?? "" })
+                        }
+                      >
+                        <i className="fa fa-pen" aria-hidden="true" />
+                      </button>
+                    )}
+                    {isEditing ? null : (
                     <button
                       type="button"
                       className="reader-marks-delete"
@@ -169,8 +254,10 @@ export function MarksPanel({
                     >
                       <i className="fa fa-trash-can" aria-hidden="true" />
                     </button>
+                    )}
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             )}
           </section>
