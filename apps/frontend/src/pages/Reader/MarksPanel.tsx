@@ -11,6 +11,8 @@ import {
   useSetBookmarkName,
 } from "@/api/hooks"
 import type { StampedPagesResponse, StampsByPageResponse } from "@/api/types"
+import { Tooltip } from "@/components/common-ui/Display"
+import { Z_OVERLAY_ABOVE_TOASTS } from "@/theme"
 
 import { QuickBookmarkBolt } from "./BookmarkGlyph"
 
@@ -225,7 +227,18 @@ export function MarksPanel({
                             {t("reader.quickBookmark")}
                           </span>
                         ) : null}
-                        {b.name}
+                        {b.name ? (
+                          // Long names are clipped by the row; the bubble sits above the OSD panel.
+                          <Tooltip
+                            label={b.name}
+                            dark
+                            maxWidth={420}
+                            zIndex={Z_OVERLAY_ABOVE_TOASTS}
+                            wrapperStyle={{ minWidth: 0, display: "inline-flex" }}
+                          >
+                            <span className="reader-marks-name">{b.name}</span>
+                          </Tooltip>
+                        ) : null}
                       </span>
                     )}
                     {isEditing ? null : b.quick ? null : (
@@ -280,8 +293,16 @@ export function MarksPanel({
                     >
                       {s.page}
                     </button>
-                    <span className="reader-marks-text" title={s.content}>
-                      {s.content}
+                    <span className="reader-marks-text">
+                      <Tooltip
+                        label={s.content}
+                        dark
+                        maxWidth={420}
+                        zIndex={Z_OVERLAY_ABOVE_TOASTS}
+                        wrapperStyle={{ minWidth: 0, display: "inline-flex" }}
+                      >
+                        <span className="reader-marks-name">{s.content}</span>
+                      </Tooltip>
                     </span>
                     <button
                       type="button"

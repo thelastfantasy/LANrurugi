@@ -53,6 +53,7 @@ export function Tooltip({
   zIndex = Z_OVERLAY_TOOLTIP,
   closeDelay = CLOSE_DELAY_MS,
   openOnTap,
+  dark = false,
 }: {
   label: React.ReactNode
   children: React.ReactNode
@@ -74,6 +75,9 @@ export function Tooltip({
    *  link, a button, a pointer cursor), where the first tap must stay theirs. Set it only to
    *  override that guess — `true` for a decorative icon that sits inside a link. */
   openOnTap?: boolean
+  /** Paint the bubble in the reader's dark OSD colours instead of the themed popup — for
+   * triggers that live on a dark panel rather than on the light library chrome. */
+  dark?: boolean
 }) {
   const [visible, setVisible] = useState(false)
   const [style, setStyle] = useState<React.CSSProperties>(HIDDEN_STYLE)
@@ -438,6 +442,13 @@ export function Tooltip({
                 textAlign: "left",
                 borderRadius: 4,
                 boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                ...(dark
+                  ? {
+                      background: "rgba(28, 28, 28, 0.96)",
+                      color: "#f2f2f2",
+                      border: "1px solid rgba(255, 255, 255, 0.18)",
+                    }
+                  : {}),
               }}
             >
               {/* Only claw back the parent's right padding when the bubble is actually

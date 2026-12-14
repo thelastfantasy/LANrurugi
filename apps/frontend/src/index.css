@@ -7260,6 +7260,13 @@ div.gt.gt-single > span {
   white-space: nowrap;
 }
 
+.reader-marks-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .reader-marks-quick {
   display: inline-flex;
   align-items: center;
