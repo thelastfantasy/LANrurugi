@@ -2909,12 +2909,6 @@ export function Reader() {
         }
       } else {
         await addBookmark.mutateAsync({ archiveId, page: currentPage, quick });
-        // The kind just used becomes the default, so the toolbar icon (and a bare `b`) always
-        // means "the kind I last reached for" instead of one fixed choice the user must go and
-        // change in the options panel.
-        updateReaderSettings({
-          bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
-        });
         if (announce) {
           toast({
             heading: quick
@@ -2924,6 +2918,12 @@ export function Reader() {
           })
         }
       }
+      // Either way the kind just reached for becomes the default, so the toolbar icon (and a bare
+      // `b`) always means "the kind I last reached for". Removing used to leave the default
+      // untouched, which read as "the menu item did nothing" when that kind already existed.
+      updateReaderSettings({
+        bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
+      });
     } catch (err) {
       // A failed write used to reject into nothing (`void toggleBookmark()`): in headless reading
       // there is no toolbar icon to notice it either, so say it out loud when nothing else can.
@@ -3250,6 +3250,12 @@ export function Reader() {
     navState,
     autoNextActive,
     isPageBookmarked,
+    // The bookmark shortcut picks its kind from these; without them the listener kept the kind
+    // that was current when it was last bound, so `Alt+B` then `b` wrote the same kind twice and
+    // the toolbar icon appeared not to follow the menu.
+    readerSettings.bookmarkKind,
+    normalBookmark,
+    quickBookmark,
     archiveId,
     loggedIn,
     markerPlacementMode,
