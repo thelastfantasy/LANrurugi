@@ -108,120 +108,80 @@ export function BookmarkButton({
     />
   ) : null
 
-  if (onEditName) {
-    // Touch: the icon toggles the default kind and the caret opens the two-kind menu. A separate
-    // caret rather than long-press keeps "which kind did I just write" answerable at a glance.
-    return (
-      <span className="reader-bookmark-split">
-        {toggleButton}
-        <BubbleActionMenu
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          trigger={
-            <IconButton
-              variant="ghost-btn"
-              icon={<i className="fas fa-caret-down" />}
-              aria-label={t("reader.bookmarkKinds") ?? ""}
-              title={t("reader.bookmarkKinds") ?? undefined}
-              className="toggle-bookmark-caret"
-              size={20}
-            />
-          }
-        >
+  // One shape on every device: the icon toggles the kind the last press used, the caret opens the
+  // full menu. Splitting the two is what keeps "what will this press write" readable at a glance
+  // without hiding the other kind behind a long-press or a second click.
+  const menuItems = (
+    <>
+      <BubbleActionItem
+        icon={<i className="far fa-bookmark" />}
+        label={t("reader.normalBookmark")}
+        onClick={() => {
+          setMenuOpen(false)
+          handleToggle(false)
+        }}
+      />
+      <BubbleActionItem
+        icon={<QuickBookmarkBolt set={bookmarked && quick === true} />}
+        label={t("reader.quickBookmark")}
+        onClick={() => {
+          setMenuOpen(false)
+          handleToggle(true)
+        }}
+      />
+      {bookmarked ? (
+        <>
           <BubbleActionItem
-            icon={<i className="far fa-bookmark" />}
-            label={t("reader.normalBookmark")}
+            icon={<FaPen />}
+            label={t("bookmarks.editName")}
             onClick={() => {
               setMenuOpen(false)
-              handleToggle(false)
+              if (onEditName) onEditName(page, name ?? null)
+              else setRenaming(page)
             }}
           />
           <BubbleActionItem
-            icon={<QuickBookmarkBolt set={bookmarked && quick === true} />}
-            label={t("reader.quickBookmark")}
+            icon={<FaTrashCan />}
+            label={t("common.delete")}
             onClick={() => {
               setMenuOpen(false)
-              handleToggle(true)
+              removeBookmark.mutate({ archiveId, page })
             }}
           />
-          {bookmarked ? (
-            <>
-              <BubbleActionItem
-                icon={<FaPen />}
-                label={t("bookmarks.editName")}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onEditName(page, name ?? null)
-                }}
-              />
-              <BubbleActionItem
-                icon={<FaTrashCan />}
-                label={t("common.delete")}
-                onClick={() => {
-                  setMenuOpen(false)
-                  removeBookmark.mutate({ archiveId, page })
-                }}
-              />
-            </>
-          ) : null}
-          {marksItem}
-        </BubbleActionMenu>
-      </span>
-    )
-  }
-
-  if (!bookmarked) {
-    return (
-      <span style={{ display: "inline-block", marginRight: 13 }}>{toggleButton}</span>
-    )
-  }
+        </>
+      ) : null}
+      {marksItem}
+    </>
+  )
 
   return (
-    <span style={{ position: "relative", display: "inline-block", marginRight: 13 }}>
+    <span className="reader-bookmark-split" style={{ marginRight: 13 }}>
+      {toggleButton}
       <BubbleActionMenu
         open={menuOpen}
         onOpenChange={setMenuOpen}
-        trigger={toggleButton}
+        trigger={
+          <IconButton
+            variant="ghost-btn"
+            icon={<i className="fas fa-caret-down" />}
+            aria-label={t("reader.bookmarkKinds") ?? ""}
+            title={t("reader.bookmarkKinds") ?? undefined}
+            className="toggle-bookmark-caret"
+            size={20}
+          />
+        }
       >
-        <BubbleActionItem
-          icon={
-            quick ? (
-              <i className="far fa-bookmark" />
-            ) : (
-              <QuickBookmarkBolt set={false} />
-            )
-          }
-          label={quick ? t("reader.normalBookmark") : t("reader.quickBookmark")}
-          onClick={() => {
-            setMenuOpen(false)
-            handleToggle(!quick)
-          }}
-        />
-        <BubbleActionItem
-          icon={<FaPen />}
-          label={t("bookmarks.editName")}
-          onClick={() => {
-            setMenuOpen(false)
-            setRenaming(page)
-          }}
-        />
-        <BubbleActionItem
-          icon={<FaTrashCan />}
-          label={t("common.delete")}
-          onClick={() => {
-            setMenuOpen(false)
-            removeBookmark.mutate({ archiveId, page })
-          }}
-        />
-        {marksItem}
+        {menuItems}
       </BubbleActionMenu>
-      <RenamePopover
-        archiveId={archiveId}
-        page={renaming ?? page}
-        name={name ?? null}
-        open={renaming !== null}
-        onOpenChange={(open) => setRenaming(open ? page : null)}
-      />
+      {onEditName ? null : (
+        <RenamePopover
+          archiveId={archiveId}
+          page={renaming ?? page}
+          name={name ?? null}
+          open={renaming !== null}
+          onOpenChange={(open) => setRenaming(open ? page : null)}
+        />
+      )}
     </span>
   )
 }

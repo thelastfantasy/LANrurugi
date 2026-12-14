@@ -2899,7 +2899,9 @@ export function Reader() {
     // flag would still be the one listings point at.
     const alreadyQuick = currentBookmark?.quick === true;
     try {
-      if (isPageBookmarked && (quick === alreadyQuick || !quick)) {
+      // Same kind on a bookmarked page removes it; the other kind converts it in place (a page
+      // holds one marker, so "add normal on top of quick" must not silently drop the bookmark).
+      if (isPageBookmarked && quick === alreadyQuick) {
         await removeBookmark.mutateAsync({ archiveId, page: currentPage });
         if (announce) {
           toast({ heading: t("reader.bookmarkRemoved", { page: currentPage }) ?? undefined, icon: "info" })
@@ -2915,7 +2917,7 @@ export function Reader() {
         if (announce) {
           toast({
             heading: quick
-              ? t("reader.quickBookmarkAdded") ?? undefined
+              ? t("reader.quickBookmarkAdded", { page: currentPage }) ?? undefined
               : t("reader.bookmarkAdded", { page: currentPage }) ?? undefined,
             icon: "success",
           })
@@ -2948,10 +2950,11 @@ export function Reader() {
 
       // With Ctrl/Cmd/Alt held the key belongs to the browser or the OS (Ctrl+K search, Ctrl+F,
       // Alt+←), not to the reader. Ctrl/Cmd+P is the one combination the reader claims.
-      // Alt+B is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
-      // blanket "modifier means browser" rule below would otherwise swallow it.
+      // Alt+Q is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
+      // blanket "modifier means browser" rule below would otherwise swallow it. Alt+B is not used
+      // because Firefox binds it to its own Bookmarks menu, which opens alongside the write.
       const altBookmark =
-        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "b";
+        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q";
       const claimed =
         ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p") || altBookmark;
       if ((e.ctrlKey || e.metaKey || e.altKey) && !claimed) return;
@@ -3128,7 +3131,7 @@ export function Reader() {
         case "b":
         case "B":
           // Shift+B is the whole-book view; `b` writes the kind chosen in the reader options and
-          // `Alt+B` always writes the other one, so picking a default never costs the other path.
+          // `Alt+Q` always writes the other one, so picking a default never costs the other path.
           if (e.shiftKey) {
             e.preventDefault();
             setOverlay((prev) => (prev === "marks" ? null : "marks"));

@@ -747,7 +747,17 @@ async fn add_bookmark(
             .add_quick(archive_id.as_str(), page, now)
             .await
     } else {
-        state.bookmarks.add(archive_id.as_str(), page, now).await
+        // An ordinary write on a page that already carries the quick flag turns it back into a
+        // normal bookmark: the page keeps one marker, and the kind follows the last press. The
+        // upsert merges, so the flag has to be cleared explicitly.
+        match state.bookmarks.add(archive_id.as_str(), page, now).await {
+            Ok(()) => state
+                .bookmarks
+                .set_quick(archive_id.as_str(), page, false)
+                .await
+                .map(|_| ()),
+            Err(e) => Err(e),
+        }
     };
     match written {
         Ok(()) => {
