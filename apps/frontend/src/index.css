@@ -7289,8 +7289,19 @@ div.gt.gt-single > span {
 }
 
 /* Quick bookmark: theme accent on the toolbar icon, and a bolt badge on /bookmarks cells. */
-.reader-bookmark-quick-icon {
+/* Quick kind: the free icon set has no hollow bolt, so the outline is drawn with a transparent
+   text fill plus a stroke in the inherited colour (both properties are `-webkit-` prefixed but
+   supported by Chrome, Safari and Firefox). Set = filled with the theme accent. */
+.reader-bookmark-bolt {
+  color: inherit;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 1.2px currentColor;
+}
+
+.reader-bookmark-bolt--set {
   color: var(--badge-accent, currentColor);
+  -webkit-text-fill-color: var(--badge-accent, currentColor);
+  -webkit-text-stroke: 0;
 }
 
 /* The quick kind's "nothing written here" state (no hollow bolt exists in the free set). */

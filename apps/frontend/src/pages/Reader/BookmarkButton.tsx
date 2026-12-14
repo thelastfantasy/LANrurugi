@@ -15,6 +15,8 @@ import { BOOKMARK_KIND, type BookmarkKind } from "@/hooks/useReaderSettings"
 import { FONT_SIZE_MD, Z_DIALOG } from "@/theme"
 import { toast } from "@/toast"
 
+import { QuickBookmarkBolt } from "./BookmarkGlyph"
+
 const MAX_BOOKMARK_NAME_LENGTH = 200
 
 /** The toolbar's bookmark control. Clicking runs the reader's configured default kind; a menu
@@ -66,16 +68,14 @@ export function BookmarkButton({
   }
 
   const quickDefault = kind === BOOKMARK_KIND.QUICK
-  // Font Awesome's free set has no hollow bolt, so the quick kind's "not set here" state is the
-  // same glyph at reduced opacity: filled = the page holds it, faded = it is only what a press
-  // would write. A page holding *either* kind stays filled, since that is the page's state.
+  // Which glyph answers "what does a press write"; the colour answers "is it already here".
   const icon =
     bookmarked && quick ? (
-      <i className="fas fa-bolt fa-2x reader-bookmark-quick-icon" />
+      <QuickBookmarkBolt set className="fa-2x" />
+    ) : quickDefault ? (
+      <QuickBookmarkBolt set={false} className="fa-2x" />
     ) : bookmarked ? (
       <i className="fas fa-bookmark fa-2x" />
-    ) : quickDefault ? (
-      <i className="fas fa-bolt fa-2x reader-bookmark-quick-idle" />
     ) : (
       <i className="far fa-bookmark fa-2x" />
     )
@@ -137,7 +137,7 @@ export function BookmarkButton({
             }}
           />
           <BubbleActionItem
-            icon={<i className="fas fa-bolt" />}
+            icon={<QuickBookmarkBolt set={bookmarked && quick === true} />}
             label={t("reader.quickBookmark")}
             onClick={() => {
               setMenuOpen(false)
@@ -184,7 +184,13 @@ export function BookmarkButton({
         trigger={toggleButton}
       >
         <BubbleActionItem
-          icon={quick ? <i className="far fa-bookmark" /> : <i className="fas fa-bolt" />}
+          icon={
+            quick ? (
+              <i className="far fa-bookmark" />
+            ) : (
+              <QuickBookmarkBolt set={false} />
+            )
+          }
           label={quick ? t("reader.normalBookmark") : t("reader.quickBookmark")}
           onClick={() => {
             setMenuOpen(false)

@@ -23,6 +23,8 @@ import {
 } from "@/hooks/useReaderSettings";
 import { ensureLink, FONT_SIZE_MD, FONT_SIZE_XS, removeLink } from "@/theme";
 
+import { QuickBookmarkBolt } from "./BookmarkGlyph";
+
 const CONFIG_CSS_ID = "reader-config-css";
 
 function SettingSection({
@@ -548,7 +550,7 @@ export function SettingsOverlay({
                 {t("reader.normalBookmark")}
               </RadioItem>
               <RadioItem value={BOOKMARK_KIND.QUICK}>
-                <i className="fas fa-bolt" />
+                <QuickBookmarkBolt set={false} />
                 {t("reader.quickBookmark")}
               </RadioItem>
             </RadioGroup>

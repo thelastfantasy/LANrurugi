@@ -10,6 +10,8 @@ import {
 } from "@/api/hooks"
 import type { StampedPagesResponse, StampsByPageResponse } from "@/api/types"
 
+import { QuickBookmarkBolt } from "./BookmarkGlyph"
+
 /** A stamp plus the page it sits on, in the reader's own page numbering. */
 export interface MarkStamp {
   id: string
@@ -149,7 +151,7 @@ export function MarksPanel({
                           className="reader-marks-quick"
                           title={t("reader.quickBookmark")}
                         >
-                          <i className="fa fa-bolt" aria-hidden="true" />{" "}
+                          <QuickBookmarkBolt set aria-hidden="true" />{" "}
                           {t("reader.quickBookmark")}
                         </span>
                       ) : null}
