@@ -792,7 +792,7 @@
   "Not a valid E-H URL!": "不是有效的 E-Hentai URL！",
   "Not logged in to FAKKU! Set your FAKKU SID in the plugin settings page!": "未登录 FAKKU！请在插件设置页面中设置您的 FAKKU SID！",
   "settings.numberOfArchivesShownOn": "主列表中每页显示的档案数量。",
-  "reader.oShowAdvancedReaderOptions": "显示高级阅读器选项。",
+  "reader.oOpenFullsizeImage": "在后台标签页打开当前页的全尺寸原图。",
   "reader.ctrlPReaderOptions": "打开阅读选项",
   "common.ok": "确定",
   "common.presets": "预设",
@@ -4571,5 +4571,6 @@
   "reader.duplicatePagesNone": "没有发现重复页",
   "reader.duplicatePagesSummary": "发现 {{groups}} 组重复页 · 建议删除 {{pages}} 页 · 约 {{size}}",
   "reader.duplicatePagesKeep": "保留",
-  "reader.duplicatePagesRemove": "建议删除"
+  "reader.duplicatePagesRemove": "建议删除",
+  "upload.notAValidArchive": "上传的文件不是有效的档案，可能已损坏或格式不受支持：{{detail}}"
 }

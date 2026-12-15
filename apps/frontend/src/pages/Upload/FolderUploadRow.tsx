@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CheckboxField } from "@/components/common-ui/Form"
@@ -9,7 +10,7 @@ import type { UploadFolderInfo } from "@/upload/useUploadFolders"
 
 /** A dropped folder heading its own rows in the "from your computer" group: its progress, and
  *  whether the server makes its files a tankoubon — changeable until the last of them is done. */
-export function FolderUploadRow({ folder }: { folder: UploadFolderInfo }) {
+export const FolderUploadRow = memo(function FolderUploadRow({ folder }: { folder: UploadFolderInfo }) {
   const { t } = useTranslation()
   const open = folder.state === "uploading"
   return (
@@ -49,4 +50,4 @@ export function FolderUploadRow({ folder }: { folder: UploadFolderInfo }) {
       )}
     </div>
   )
-}
+})

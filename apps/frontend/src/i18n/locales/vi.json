@@ -281,7 +281,7 @@
   "library.noResultsHere": "Không có kết quả ở đây.",
   "No, keep it!": "Không, giữ nó!",
   "settings.numberOfArchivesShownOn": "Số truyện hiển thị mỗi trang trong danh sách chính.",
-  "reader.oShowAdvancedReaderOptions": "mở tùy chọn đọc nâng cao.",
+  "reader.oOpenFullsizeImage": "Mở ảnh gốc kích thước đầy đủ của trang này trong tab nền.",
   "settings.ok": "OK!",
   "library.onDeck": "Mới đọc",
   "settings.onlyEditTheseFieldsIf": "Chỉ chỉnh sửa các trường này nếu bạn muốn đổi mật khẩu.",
@@ -1173,7 +1173,6 @@
   "reader.quickBookmark": "Quick bookmark",
   "reader.bookmarkKinds": "Bookmark kinds",
   "reader.quickBookmarkAdded": "Set as the quick bookmark (page {{page}})",
-  "reader.quickBookmarkRemoved": "Quick bookmark removed · page {{page}}",
   "reader.quickBookmarkRemoved": "Quick bookmark removed",
   "reader.defaultBookmarkKind": "Default bookmark kind",
   "reader.defaultBookmarkKindHint": "Which kind the B key writes; the other kind is always available on Alt+B. The kind you used last becomes the next default. A quick bookmark keeps only one per archive (one per Tankoubon), replacing the previous one."

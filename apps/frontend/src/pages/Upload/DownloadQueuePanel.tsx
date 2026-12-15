@@ -20,7 +20,7 @@ import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
-import type { LocalFolder } from "@/upload/uploadManager"
+import { useUploads } from "@/upload/uploadManager"
 import { useUploadFolders } from "@/upload/useUploadFolders"
 
 import { FolderUploadRow } from "./FolderUploadRow"
@@ -63,17 +63,15 @@ export function tabByGroupFromUrl(params: URLSearchParams): Record<string, Queue
 export function DownloadQueuePanel({
   downloadPlugins,
   metadataPlugins,
-  pendingUploads = [],
-  folderUploads = [],
 }: {
   downloadPlugins: PluginInfo[] | undefined
   metadataPlugins: PluginInfo[] | undefined
-  /** Files still uploading or waiting to, shown at the top of the "from your computer" group. */
-  pendingUploads?: PendingUpload[]
-  /** This tab's dropped folders (`uploadManager`); their records come from the server. */
-  folderUploads?: LocalFolder[]
 }) {
   const { t } = useTranslation()
+  // Subscribed here (not in UploadPage) so upload-byte flushes re-render only the queue, never
+  // the whole upload form around it.
+  const pendingUploads = useUploads((s) => s.pending)
+  const folderUploads = useUploads((s) => s.folders)
   const queue = useDownloadQueue()
   const jobs = useJobs()
   const settings = useSettings()
@@ -123,6 +121,20 @@ export function DownloadQueuePanel({
   const folderById = useMemo(
     () => new Map((uploadFolders.data ?? []).map((f) => [f.id, f])),
     [uploadFolders.data],
+  )
+  const pendingByFolder = useMemo(() => {
+    const map = new Map<string, PendingUpload[]>()
+    for (const upload of pendingUploads) {
+      if (upload.folder === null || !folderById.has(upload.folder)) continue
+      const list = map.get(upload.folder) ?? []
+      list.push(upload)
+      map.set(upload.folder, list)
+    }
+    return map
+  }, [pendingUploads, folderById])
+  const pendingLoose = useMemo(
+    () => pendingUploads.filter((u) => u.folder === null || !folderById.has(u.folder)),
+    [pendingUploads, folderById],
   )
 
   const grouped = useMemo(() => {
@@ -496,9 +508,11 @@ export function DownloadQueuePanel({
             const transferringCount = groupItems.filter((it) => it.transferring === true).length
             const shown = tabs ? (tab === "manual" ? manual : fromSubscriptions) : groupItems
             const movable = shown.filter(isMovable)
+            // A findIndex per row made the neighbours map O(n²) across a large queue.
+            const movableIndex = new Map(movable.map((it, index) => [it.id, index]))
             const neighboursOf = (id: string) => {
-              const at = movable.findIndex((it) => it.id === id)
-              return at < 0 ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
+              const at = movableIndex.get(id)
+              return at === undefined ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
             }
             const selectedInGroup = groupItems.filter((it) => effectiveSelected.has(it.id)).map((it) => it.id)
             // 1 = the next waiting download to get a free slot; the line runs in queue order. A row
@@ -654,20 +668,18 @@ export function DownloadQueuePanel({
                         <div key={id} className="folder-upload-group">
                           {folder && <FolderUploadRow folder={folder} />}
                           <div className="folder-upload-members">
-                            {pendingUploads
-                              .filter((upload) => upload.folder === id)
-                              .map((upload) => (
-                                <PendingUploadRow key={upload.key} upload={upload} />
-                              ))}
+                            {(pendingByFolder.get(id) ?? []).map((upload) => (
+                              <PendingUploadRow key={upload.key} upload={upload} />
+                            ))}
                             {members.map(renderRow)}
                           </div>
                         </div>
                       )
                     })}
                   {isLocalUpload &&
-                    pendingUploads
-                      .filter((upload) => upload.folder === null || !folderById.has(upload.folder))
-                      .map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
+                    pendingLoose.map((upload) => (
+                      <PendingUploadRow key={upload.key} upload={upload} />
+                    ))}
                   {shown.filter((item) => !inFolders.has(item.id)).map(renderRow)}
                 </div>
               </CollapsibleSection>

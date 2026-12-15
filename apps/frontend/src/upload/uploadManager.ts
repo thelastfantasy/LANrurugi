@@ -4,6 +4,7 @@ import { ApiError, sendJson } from "@/api/client"
 import { queryClient } from "@/api/queryClient"
 import { uploadResumable } from "@/api/uploadSession"
 import i18n from "@/i18n"
+import { uploadFailureMessage } from "@/lib/queueErrorText"
 import { toast } from "@/toast"
 
 /** Files transferring at once: enough to keep a fast link busy without every chunk of a large
@@ -70,6 +71,34 @@ let nextKey = 0
 
 function patchPending(key: string, patch: Partial<PendingUpload>) {
   useUploads.setState((s) => ({ pending: s.pending.map((u) => (u.key === key ? { ...u, ...patch } : u)) }))
+}
+
+/** Upload progress fires many times a second per file; painting every byte would re-render the
+ *  whole upload list dozens of times a second. Coalesce into a short cadence instead. */
+const PROGRESS_FLUSH_MS = 100
+const pendingProgress = new Map<string, number>()
+let progressTimer: ReturnType<typeof setTimeout> | null = null
+
+function flushProgress() {
+  progressTimer = null
+  if (pendingProgress.size === 0) return
+  const updates = new Map(pendingProgress)
+  pendingProgress.clear()
+  useUploads.setState((s) => {
+    let changed = false
+    const pending = s.pending.map((u) => {
+      const loaded = updates.get(u.key)
+      if (loaded === undefined) return u
+      changed = true
+      return { ...u, loaded }
+    })
+    return changed ? { pending } : s
+  })
+}
+
+function patchLoaded(key: string, loaded: number) {
+  pendingProgress.set(key, loaded)
+  if (progressTimer === null) progressTimer = setTimeout(flushProgress, PROGRESS_FLUSH_MS)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -175,7 +204,7 @@ function startWaiting() {
 
 async function uploadOne(job: Job) {
   const t = i18n.t.bind(i18n)
-  patchPending(job.key, { loaded: 0 })
+  patchLoaded(job.key, 0)
   let ok = true
   let failure: string | undefined
   try {
@@ -185,14 +214,18 @@ async function uploadOne(job: Job) {
       catid: job.catid,
       uploadFolder: job.folder ?? undefined,
       onResume: (offset) => patchPending(job.key, { resumedFrom: offset > 0 ? offset : null }),
-      onProgress: (loaded) => patchPending(job.key, { loaded }),
+      onProgress: (loaded) => patchLoaded(job.key, loaded),
     }).catch((err: unknown) => {
       // A 409 at `complete` is the ingest's duplicate refusal: the queue row already says which kind
       // and offers what can be done, so the toast only points there. Any other failure has no queue
       // row to show, so it is reported here instead of vanishing; the staged bytes stay on the
       // server, so picking the same file again resumes it.
       const duplicate = err instanceof ApiError && err.status === 409
-      const message = err instanceof Error ? err.message : String(err)
+      const message = uploadFailureMessage(
+        err instanceof ApiError ? err.body : null,
+        err instanceof Error ? err.message : String(err),
+        t,
+      )
       ok = false
       failure = duplicate ? t("upload.duplicateHeading") : message
       toast({
@@ -217,6 +250,7 @@ async function uploadOne(job: Job) {
     ])
   } finally {
     // Its queue row has been fetched by now, so the placeholder hands over without a gap.
+    pendingProgress.delete(job.key)
     useUploads.setState((s) => ({
       pending: s.pending.filter((u) => u.key !== job.key),
       finished: [...s.finished, { key: job.key, name: job.file.name, size: job.file.size, ok, message: failure }],

@@ -7512,3 +7512,12 @@ div.gt.gt-single > span {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* Long queues / large local uploads: offscreen rows skip layout and paint entirely. */
+.queue-items-scroll > .queue-item-row,
+.queue-items-scroll .folder-upload-members > .queue-item-row,
+.queue-items-scroll .folder-upload-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}

@@ -424,6 +424,17 @@ function TapSidesDemo() {
  * (`App.tsx` keys it by id) and must not turn it off; a page reload still does. */
 const magnifierSession = { on: false };
 
+/** Opens the page's raw original in a new tab without stealing focus from the reader. */
+function openFullsizeInBackground(url: string | undefined) {
+  if (!url) return;
+  const tab = window.open(url, "_blank");
+  if (tab) {
+    tab.opener = null;
+    tab.blur();
+    window.focus();
+  }
+}
+
 export function Reader() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -3034,14 +3045,18 @@ export function Reader() {
         }
       }
       if (overlay !== null) {
-        const toggleKey = {
-          archive: "q",
-          settings: "o",
-          help: "?",
-          goto: "g",
-          marks: "B",
-        }[overlay];
-        if (e.key !== "Escape" && e.key !== toggleKey) return;
+        const toggleKey =
+          overlay === "settings"
+            ? null
+            : {
+                archive: "q",
+                help: "?",
+                goto: "g",
+                marks: "B",
+              }[overlay];
+        const closesSettings =
+          overlay === "settings" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p";
+        if (e.key !== "Escape" && e.key !== toggleKey && !closesSettings) return;
       } else if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
         // Any other modal (a confirm, the split panel) owns the keyboard, Escape included.
         return;
@@ -3203,7 +3218,10 @@ export function Reader() {
           toggleAutoNextPage();
           return;
         case "o":
-          setOverlay((prev) => (prev === "settings" ? null : "settings"));
+        case "O":
+          // Plain O opens this page's original full-size image in a background tab; the reader
+          // options live on Ctrl/Cmd+P (and the toolbar gear).
+          openFullsizeInBackground(originalPageUrlsRef.current.left);
           return;
         case "p":
           // Ctrl/Cmd+P is the options panel (the browser's print dialog is not what a reader
@@ -3977,7 +3995,7 @@ export function Reader() {
               <span className="reader-help-keys">
                 <Key>O</Key>
               </span>
-              <span>{t("reader.oShowAdvancedReaderOptions")}</span>
+              <span>{t("reader.oOpenFullsizeImage")}</span>
             </li>
             <li>
               <span className="reader-help-keys">

@@ -1132,9 +1132,9 @@ async fn finalize_staged_upload(
                     "A file with this name already exists in the Library.".to_string(),
                     Some(existing_id.clone()),
                 ),
-                other => (
+                _other => (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{other:?}"),
+                    "The uploaded file could not be processed.".to_string(),
                     None,
                 ),
             };
@@ -1143,6 +1143,7 @@ async fn finalize_staged_upload(
                 axum::Json(json!({
                     "operation": "upload",
                     "error": message,
+                    "queue_error": queue_error,
                     "success": 0,
                     "id": existing_id,
                     "queue_item": queue_item.id,

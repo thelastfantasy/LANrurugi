@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { JobRecord } from "@/api/types"
@@ -9,7 +10,9 @@ import type { PendingUpload } from "@/upload/uploadManager"
  *  reads the same way a download does. */
 export type { PendingUpload }
 
-export function PendingUploadRow({ upload }: { upload: PendingUpload }) {
+/** Memoized: an upload progress flush replaces the pending array, but folders keep the same
+ *  object identity for the rows whose bytes did not change. */
+export const PendingUploadRow = memo(function PendingUploadRow({ upload }: { upload: PendingUpload }) {
   const { t } = useTranslation()
   // The bar takes a job record; this transfer has none yet, so it is described as one.
   const job = {
@@ -55,4 +58,4 @@ export function PendingUploadRow({ upload }: { upload: PendingUpload }) {
       </div>
     </div>
   )
-}
+})

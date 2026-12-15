@@ -759,7 +759,7 @@
   "Not a valid E-H URL!": "Not a valid E-H URL!",
   "Not logged in to FAKKU! Set your FAKKU SID in the plugin settings page!": "Not logged in to FAKKU! Set your FAKKU SID in the plugin settings page!",
   "settings.numberOfArchivesShownOn": "Number of archives shown on a page in the main list.",
-  "reader.oShowAdvancedReaderOptions": "show advanced reader options.",
+  "reader.oOpenFullsizeImage": "Open this page's full-size original in a background tab.",
   "reader.ctrlPReaderOptions": "Open the reader options",
   "common.ok": "OK",
   "common.presets": "Presets",
@@ -4560,5 +4560,6 @@
   "reader.duplicatePagesNone": "No duplicate pages found",
   "reader.duplicatePagesSummary": "{{groups}} duplicate groups · {{pages}} pages suggested for removal · about {{size}}",
   "reader.duplicatePagesKeep": "Keep",
-  "reader.duplicatePagesRemove": "Remove"
+  "reader.duplicatePagesRemove": "Remove",
+  "upload.notAValidArchive": "The uploaded file is not a valid archive; it may be corrupted or unsupported: {{detail}}"
 }

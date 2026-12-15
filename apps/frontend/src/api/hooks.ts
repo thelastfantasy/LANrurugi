@@ -2510,22 +2510,36 @@ type DownloadQueueDelta =
 /** SSE byte progress, keyed by job ID. Must stay OUTSIDE the `["jobs"]` query cache: writing
  * progress into it bumps `dataUpdatedAt` and starves the real `/jobs` poll for the whole download. */
 const jobProgressOverrides = new Map<string, { downloaded_bytes: number; total_bytes?: number }>()
-const jobProgressListeners = new Set<() => void>()
+/** One listener set per job: a progress event for job A must not re-render every other active row. */
+const jobProgressListeners = new Map<string, Set<() => void>>()
 
 function setJobProgressOverride(jobId: string, downloaded_bytes: number, total_bytes?: number) {
   jobProgressOverrides.set(jobId, { downloaded_bytes, total_bytes })
-  for (const listener of jobProgressListeners) listener()
+  const listeners = jobProgressListeners.get(jobId)
+  if (listeners) for (const listener of listeners) listener()
+}
+
+function subscribeJobProgress(jobId: string | undefined, onStoreChange: () => void) {
+  if (!jobId) return () => undefined
+  let listeners = jobProgressListeners.get(jobId)
+  if (!listeners) {
+    listeners = new Set()
+    jobProgressListeners.set(jobId, listeners)
+  }
+  listeners.add(onStoreChange)
+  return () => {
+    listeners.delete(onStoreChange)
+    if (listeners.size === 0) jobProgressListeners.delete(jobId)
+  }
 }
 
 /** Latest SSE-pushed progress for one job; merged over `useJobs()`'s polled values at call site. */
 export function useJobProgressOverride(jobId: string | undefined) {
-  return useSyncExternalStore(
-    (onStoreChange) => {
-      jobProgressListeners.add(onStoreChange)
-      return () => jobProgressListeners.delete(onStoreChange)
-    },
-    () => (jobId ? jobProgressOverrides.get(jobId) : undefined),
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => subscribeJobProgress(jobId, onStoreChange),
+    [jobId],
   )
+  return useSyncExternalStore(subscribe, () => (jobId ? jobProgressOverrides.get(jobId) : undefined))
 }
 
 /** The server's queue order (`queue_order` in `download_queue.rs`). */
@@ -2550,12 +2564,65 @@ export function useDownloadQueue() {
 
   useEffect(() => {
     const source = new EventSource("/api/download_queue/stream")
+    // Bulk adds and state transitions arrive as many separate deltas. Applying each one directly
+    // made a 300-URL paste re-render the whole queue 300 times; coalescing per frame paints once.
+    type QueueMutation =
+      | { kind: "update"; patch: Record<string, unknown> & { id: string } }
+      | { kind: "add"; item: DownloadQueueItem }
+      | { kind: "remove"; id: string }
+    const pendingMutations: QueueMutation[] = []
+    let mutationFrame: number | null = null
+    const flushMutations = () => {
+      mutationFrame = null
+      if (pendingMutations.length === 0) return
+      const mutations = pendingMutations.splice(0)
+      queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => {
+        if (!old) return old
+        let items = old.items
+        for (const mutation of mutations) {
+          switch (mutation.kind) {
+            case "update":
+              items = items.map((it) => (it.id === mutation.patch.id ? { ...it, ...mutation.patch } : it))
+              break
+            case "add":
+              items = items.some((it) => it.id === mutation.item.id)
+                ? items.map((it) => (it.id === mutation.item.id ? mutation.item : it))
+                : [...items, mutation.item]
+              break
+            case "remove":
+              items = items.filter((it) => it.id !== mutation.id)
+              break
+          }
+        }
+        return { ...old, items }
+      })
+    }
+    const scheduleMutations = () => {
+      if (mutationFrame === null) mutationFrame = requestAnimationFrame(flushMutations)
+    }
+    const pendingProgress = new Map<string, { downloaded_bytes: number; total_bytes?: number }>()
+    let progressFrame: number | null = null
+    const flushProgress = () => {
+      progressFrame = null
+      for (const [jobId, progress] of pendingProgress) {
+        setJobProgressOverride(jobId, progress.downloaded_bytes, progress.total_bytes)
+      }
+      pendingProgress.clear()
+    }
+    const cancelFrames = () => {
+      if (mutationFrame !== null) cancelAnimationFrame(mutationFrame)
+      if (progressFrame !== null) cancelAnimationFrame(progressFrame)
+      mutationFrame = null
+      progressFrame = null
+    }
     source.addEventListener("full", (e) => {
       const data = JSON.parse((e as MessageEvent<string>).data) as {
         type: "full"
         items: DownloadQueueItem[]
       }
       if (data.type !== "full") return
+      pendingMutations.length = 0
+      cancelFrames()
       queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => ({
         ...(old ?? { recordsTotal: 0, recordsFiltered: 0 }),
         items: data.items,
@@ -2567,7 +2634,11 @@ export function useDownloadQueue() {
       } & DownloadQueueDelta
       if (data.type !== "delta") return
       if (data.kind === "progress") {
-        setJobProgressOverride(data.job_id, data.downloaded_bytes, data.total_bytes ?? undefined)
+        pendingProgress.set(data.job_id, {
+          downloaded_bytes: data.downloaded_bytes,
+          total_bytes: data.total_bytes ?? undefined,
+        })
+        if (progressFrame === null) progressFrame = requestAnimationFrame(flushProgress)
         return
       }
       if (data.kind === "share_import") {
@@ -2577,29 +2648,25 @@ export function useDownloadQueue() {
         )
         return
       }
-      queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => {
-        if (!old) return old
-        let items = old.items
-        switch (data.kind) {
-          case "update": {
-            const { type: _type, kind: _kind, ...patch } = data
-            items = items.map((it) => (it.id === patch.id ? { ...it, ...patch } : it))
-            break
-          }
-          case "add":
-            // Replace (never duplicate) if `full` already raced this delta in.
-            items = items.some((it) => it.id === data.item.id)
-              ? items.map((it) => (it.id === data.item.id ? data.item : it))
-              : [...items, data.item]
-            break
-          case "remove":
-            items = items.filter((it) => it.id !== data.id)
-            break
+      switch (data.kind) {
+        case "update": {
+          const { type: _type, kind: _kind, ...patch } = data
+          pendingMutations.push({ kind: "update", patch })
+          break
         }
-        return { ...old, items }
-      })
+        case "add":
+          pendingMutations.push({ kind: "add", item: data.item })
+          break
+        case "remove":
+          pendingMutations.push({ kind: "remove", id: data.id })
+          break
+      }
+      scheduleMutations()
     })
-    return () => source.close()
+    return () => {
+      cancelFrames()
+      source.close()
+    }
   }, [queryClient])
 
   return query

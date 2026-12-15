@@ -419,7 +419,7 @@
   "library.noResultsHere": "結果はありません。",
   "No, keep it!": "いいえ、そのまま残します！",
   "settings.numberOfArchivesShownOn": "メイン一覧の1ページに表示されるアーカイブ数です。",
-  "reader.oShowAdvancedReaderOptions": "リーダーの詳細オプション表示。",
+  "reader.oOpenFullsizeImage": "このページの原寸画像をバックグラウンドタブで開く。",
   "settings.ok": "動作中！",
   "library.onDeck": "続きから",
   "settings.onlyEditTheseFieldsIf": "パスワードを変更する場合のみ入力してください。",
@@ -4571,5 +4571,6 @@
   "reader.duplicatePagesNone": "重複ページは見つかりませんでした",
   "reader.duplicatePagesSummary": "{{groups}} 組の重複 · 削除候補 {{pages}} ページ · 約 {{size}}",
   "reader.duplicatePagesKeep": "残す",
-  "reader.duplicatePagesRemove": "削除候補"
+  "reader.duplicatePagesRemove": "削除候補",
+  "upload.notAValidArchive": "アップロードされたファイルは有効なアーカイブではありません（破損しているか未対応の形式の可能性があります）：{{detail}}"
 }

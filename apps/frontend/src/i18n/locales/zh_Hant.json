@@ -422,7 +422,7 @@
   "No tags found.": "未找到任何標籤。",
   "No, keep it!": "不要，保留它！",
   "settings.numberOfArchivesShownOn": "主列表中每頁顯示的檔案數量。",
-  "reader.oShowAdvancedReaderOptions": "顯示進階閱讀器選項。",
+  "reader.oOpenFullsizeImage": "在背景分頁開啟目前頁面的全尺寸原圖。",
   "settings.ok": "正常！",
   "library.onDeck": "最近閱讀",
   "settings.onlyEditTheseFieldsIf": "僅當您想變更密碼時才需填寫這些欄位。",
@@ -2343,5 +2343,6 @@
   "reader.duplicatePagesNone": "沒有發現重複頁",
   "reader.duplicatePagesSummary": "發現 {{groups}} 組重複頁 · 建議刪除 {{pages}} 頁 · 約 {{size}}",
   "reader.duplicatePagesKeep": "保留",
-  "reader.duplicatePagesRemove": "建議刪除"
+  "reader.duplicatePagesRemove": "建議刪除",
+  "upload.notAValidArchive": "上傳的檔案不是有效的壓縮檔，可能已損壞或格式不受支援：{{detail}}"
 }
