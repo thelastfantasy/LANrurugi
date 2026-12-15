@@ -4561,5 +4561,15 @@
   "reader.duplicatePagesSummary": "{{groups}} duplicate groups · {{pages}} pages suggested for removal · about {{size}}",
   "reader.duplicatePagesKeep": "Keep",
   "reader.duplicatePagesRemove": "Remove",
-  "upload.notAValidArchive": "The uploaded file is not a valid archive; it may be corrupted or unsupported: {{detail}}"
+  "upload.notAValidArchive": "The uploaded file is not a valid archive; it may be corrupted or unsupported: {{detail}}",
+  "activity.historyTitle": "Update history",
+  "activity.historyEmpty": "No recorded updates yet.",
+  "activity.historyLoadFailed": "Could not load the update history.",
+  "activity.historyAutomatic": "Automatic",
+  "activity.metadataMembersAdded": "added {{count}} members",
+  "activity.metadataMembersRemoved": "removed {{count}} members",
+  "activity.metadataChaptersChanged": "renamed {{count}} chapters: {{changes}}",
+  "activity.metadataPluginsRun": "Ran metadata plugins: {{plugins}}",
+  "activity.tankoubonMemberAdded": "added member {{archive}}",
+  "activity.tankoubonMemberRemoved": "removed member {{archive}}"
 }

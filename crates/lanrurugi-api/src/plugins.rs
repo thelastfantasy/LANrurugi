@@ -682,6 +682,8 @@ async fn run_auto_plugins(
             "successes": summary.successes,
             "failures": summary.failures,
             "added_tags": summary.added_tags,
+            "replace_auto": query.replace_auto,
+            "plugins": summary.runs,
         })),
     )
     .await;
@@ -1679,6 +1681,10 @@ pub struct AutoPluginSummary {
     /// The last plugin-returned non-empty title, if any (later plugins in run order win, matching
     /// legacy's own `$newtitle` being reassigned on every plugin that returns one).
     pub new_title: Option<String>,
+    /// Per-plugin record of this run (namespace, name, outcome, the `customargs` parameters it was
+    /// called with, and the active tag rules) so activity entries can say which scraper ran and
+    /// with what parameters.
+    pub runs: Vec<serde_json::Value>,
 }
 
 /// Sorts plugins by the chain position they asked for (`pluginInfo().run_order`, highest first).
@@ -1747,6 +1753,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         declined: 0,
         added_tags: 0,
         new_title: None,
+        runs: Vec::new(),
     };
 
     let mut namespaces = Vec::new();
@@ -1827,6 +1834,13 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             .flatten();
         let file_path = archive.as_ref().map(|a| a.file.clone());
         let customargs = get_plugin_customargs(state, &ns, &info.parameters).await;
+        let run_args = json!({
+            "namespace": ns.clone(),
+            "name": info.name.clone(),
+            "outcome": "running",
+            "customargs": customargs,
+            "tagrules": config.tagrules.clone(),
+        });
         let mut args = serde_json::Map::new();
         args.insert("archive_id".to_string(), json!(archive_id));
         args.insert("arg".to_string(), Value::Null);
@@ -1872,10 +1886,17 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                 if plugin_declined(&e) {
                     tracing::info!(%archive_id, plugin = %ns, reason = %e, "auto-run metadata plugin declined the archive");
                     summary.declined += 1;
+                    let mut run = run_args.clone();
+                    run["outcome"] = json!("declined");
+                    summary.runs.push(run);
                 } else {
                     tracing::warn!(%archive_id, plugin = %ns, error = %e, "auto-run metadata plugin failed");
                     crate::diagnostics::capture_plugin_error(&ns, &e.to_string());
                     summary.failures += 1;
+                    let mut run = run_args.clone();
+                    run["outcome"] = json!("failed");
+                    run["error"] = json!(e.to_string());
+                    summary.runs.push(run);
                 }
                 continue;
             }
@@ -1883,6 +1904,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         if let Some(err) = data.get("error").and_then(Value::as_str) {
             tracing::warn!(%archive_id, plugin = %ns, error = %err, "auto-run metadata plugin returned an error");
             summary.failures += 1;
+            let mut run = run_args.clone();
+            run["outcome"] = json!("failed");
+            run["error"] = json!(err);
+            summary.runs.push(run);
             continue;
         }
 
@@ -1955,9 +1980,20 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         }
 
         match updated {
-            Ok(None) => summary.failures += 1,
+            Ok(None) => {
+                summary.failures += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("failed");
+                summary.runs.push(run);
+            }
             Ok(Some(archive)) => {
                 summary.successes += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("ok");
+                if let Some(tags) = &new_tags {
+                    run["tags"] = json!(tags);
+                }
+                summary.runs.push(run);
                 // Nothing to record: a plugin never marks what it adds, so every tag it
                 // contributes is automatic by construction.
                 if declared_primary.is_some() {
@@ -1967,6 +2003,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             Err(e) => {
                 tracing::warn!(%archive_id, plugin = %ns, error = %e, "failed to persist auto-run plugin's metadata");
                 summary.failures += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("failed");
+                run["error"] = json!(e.to_string());
+                summary.runs.push(run);
             }
         }
     }

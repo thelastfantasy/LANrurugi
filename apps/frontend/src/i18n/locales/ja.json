@@ -4572,5 +4572,15 @@
   "reader.duplicatePagesSummary": "{{groups}} 組の重複 · 削除候補 {{pages}} ページ · 約 {{size}}",
   "reader.duplicatePagesKeep": "残す",
   "reader.duplicatePagesRemove": "削除候補",
-  "upload.notAValidArchive": "アップロードされたファイルは有効なアーカイブではありません（破損しているか未対応の形式の可能性があります）：{{detail}}"
+  "upload.notAValidArchive": "アップロードされたファイルは有効なアーカイブではありません（破損しているか未対応の形式の可能性があります）：{{detail}}",
+  "activity.historyTitle": "更新履歴",
+  "activity.historyEmpty": "更新記録はまだありません。",
+  "activity.historyLoadFailed": "更新履歴を読み込めませんでした。",
+  "activity.historyAutomatic": "自動",
+  "activity.metadataMembersAdded": "{{count}} 件のメンバーを追加",
+  "activity.metadataMembersRemoved": "{{count}} 件のメンバーを削除",
+  "activity.metadataChaptersChanged": "{{count}} 件の章名を変更：{{changes}}",
+  "activity.metadataPluginsRun": "メタデータプラグインを実行：{{plugins}}",
+  "activity.tankoubonMemberAdded": "メンバー {{archive}} を追加",
+  "activity.tankoubonMemberRemoved": "メンバー {{archive}} を削除"
 }

@@ -45,6 +45,14 @@
         in: query
         schema: { type: string }
         description: Comma-separated outcomes; multiple values are OR'd together.
+      - name: target_kind
+        in: query
+        schema: { type: string }
+        description: Resource kind to restrict to (`archive` or `tankoubon`); requires `target_id`.
+      - name: target_id
+        in: query
+        schema: { type: string }
+        description: Resource id to restrict to (entries naming that archive or tankoubon).
     responses:
       "200":
         description: One page of entries.
@@ -216,6 +224,14 @@
       - name: outcome
         in: query
         schema: { type: string }
+      - name: target_kind
+        in: query
+        schema: { type: string }
+        description: Resource kind to restrict to (`archive` or `tankoubon`); requires `target_id`.
+      - name: target_id
+        in: query
+        schema: { type: string }
+        description: Resource id to restrict to (entries naming that archive or tankoubon).
     responses:
       "200":
         description: One page of archived entries.

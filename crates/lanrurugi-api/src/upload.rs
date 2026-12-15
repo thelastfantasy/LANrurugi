@@ -1035,6 +1035,7 @@ async fn finalize_staged_upload(
                     "metadata_plugins_declined": plugin_summary.declined,
                     "tags_added": plugin_summary.added_tags,
                     "title_updated": plugin_summary.new_title,
+                    "metadata_plugins": plugin_summary.runs,
                 })),
             )
             .await;

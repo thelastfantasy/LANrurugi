@@ -2344,5 +2344,15 @@
   "reader.duplicatePagesSummary": "發現 {{groups}} 組重複頁 · 建議刪除 {{pages}} 頁 · 約 {{size}}",
   "reader.duplicatePagesKeep": "保留",
   "reader.duplicatePagesRemove": "建議刪除",
-  "upload.notAValidArchive": "上傳的檔案不是有效的壓縮檔，可能已損壞或格式不受支援：{{detail}}"
+  "upload.notAValidArchive": "上傳的檔案不是有效的壓縮檔，可能已損壞或格式不受支援：{{detail}}",
+  "activity.historyTitle": "更新記錄",
+  "activity.historyEmpty": "暫無更新記錄。",
+  "activity.historyLoadFailed": "載入更新記錄失敗。",
+  "activity.historyAutomatic": "自動",
+  "activity.metadataMembersAdded": "新增了 {{count}} 個成員",
+  "activity.metadataMembersRemoved": "移除了 {{count}} 個成員",
+  "activity.metadataChaptersChanged": "修改了 {{count}} 個章節名：{{changes}}",
+  "activity.metadataPluginsRun": "已執行中繼資料外掛：{{plugins}}",
+  "activity.tankoubonMemberAdded": "新增了成員 {{archive}}",
+  "activity.tankoubonMemberRemoved": "移除了成員 {{archive}}"
 }

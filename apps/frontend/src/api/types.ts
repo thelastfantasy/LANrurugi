@@ -1816,6 +1816,9 @@ export interface ActivityFilter {
   actionTypes?: string[]
   /** `"success"` | `"failure"`, OR'd together. */
   outcomes?: string[]
+  /** Restrict to entries naming one resource (e.g. `archive`/`tankoubon` + its id). */
+  targetKind?: string
+  targetId?: string
   /** Read the on-disk archive (`/activity/archived`) instead of the live list. */
   archived?: boolean
 }

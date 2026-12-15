@@ -3019,6 +3019,10 @@ export function useActivity(filter: ActivityFilter) {
         params.set("action_type", filter.actionTypes.join(","))
       }
       if (filter.outcomes && filter.outcomes.length > 0) params.set("outcome", filter.outcomes.join(","))
+      if (filter.targetKind && filter.targetId) {
+        params.set("target_kind", filter.targetKind)
+        params.set("target_id", filter.targetId)
+      }
       const path = filter.archived ? "/activity/archived" : "/activity"
       return fetchJson<ActivityPage>(`${path}?${params.toString()}`)
     },

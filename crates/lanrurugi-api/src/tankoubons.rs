@@ -1193,6 +1193,7 @@ async fn update_tankoubon(
     let mut old_name = String::new();
     let mut old_summary = String::new();
     let mut old_archives: Vec<ArchiveId> = Vec::new();
+    let mut old_chapter_names: Vec<lanrurugi_core::entities::ChapterNameEntry> = Vec::new();
     let mut old_tags = String::new();
     let mut non_rating_change = false;
     let updated = state
@@ -1201,6 +1202,7 @@ async fn update_tankoubon(
             old_name = grouping.name.clone();
             old_summary = grouping.summary.clone();
             old_archives = grouping.archives.clone();
+            old_chapter_names = grouping.chapter_names.clone();
             // `updated_at` is bumped below, but only if something other than a bare rating change
             // actually happened — see that check's own comment for why a rating alone is excluded.
             old_tags = grouping.tags.clone();
@@ -1291,13 +1293,55 @@ async fn update_tankoubon(
                 label: Some(grouping.name.clone()),
                 kind: Some("tankoubon".to_string()),
             };
+            // Diff the member list here: `PUT /tankoubons/{id}` is the batch drawer's own path
+            // (merge into a new or existing Tankoubon), which used to leave no per-member trail.
+            let old_member_ids: std::collections::HashSet<&ArchiveId> =
+                old_archives.iter().collect();
+            let new_member_ids: std::collections::HashSet<&ArchiveId> =
+                grouping.archives.iter().collect();
+            let members_added: Vec<&ArchiveId> = grouping
+                .archives
+                .iter()
+                .filter(|a| !old_member_ids.contains(*a))
+                .collect();
+            let members_removed: Vec<&ArchiveId> = old_archives
+                .iter()
+                .filter(|a| !new_member_ids.contains(*a))
+                .collect();
+            let old_chapter_map: std::collections::HashMap<&str, &str> = old_chapter_names
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let new_chapter_map: std::collections::HashMap<&str, &str> = grouping
+                .chapter_names
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let mut chapter_ids: Vec<&str> = old_chapter_map
+                .keys()
+                .chain(new_chapter_map.keys())
+                .copied()
+                .collect();
+            chapter_ids.sort_unstable();
+            chapter_ids.dedup();
+            let chapter_names_changed: Vec<serde_json::Value> = chapter_ids
+                .into_iter()
+                .filter(|key| old_chapter_map.get(key) != new_chapter_map.get(key))
+                .map(|key| {
+                    json!({
+                        "id": key,
+                        "from": old_chapter_map.get(key),
+                        "to": new_chapter_map.get(key),
+                    })
+                })
+                .collect();
             if !non_rating_change {
                 if !tags_added.is_empty() || !tags_removed.is_empty() {
                     record_manual(
                         &state,
                         auth.as_ref().map(|e| &e.0),
                         action_types::TANKOUBON_RATING_UPDATE,
-                        target,
+                        target.clone(),
                         Outcome::Success,
                         Some(json!({ "rating": tags_removed.first() })),
                         Some(json!({ "rating": tags_added.first() })),
@@ -1309,7 +1353,7 @@ async fn update_tankoubon(
                     &state,
                     auth.as_ref().map(|e| &e.0),
                     action_types::TANKOUBON_METADATA_UPDATE,
-                    target,
+                    target.clone(),
                     Outcome::Success,
                     Some(json!({ "name": old_name, "summary": old_summary })),
                     Some(json!({
@@ -1317,7 +1361,36 @@ async fn update_tankoubon(
                         "summary": grouping.summary,
                         "tags_added": tags_added,
                         "tags_removed": tags_removed,
+                        "members_added": members_added.clone(),
+                        "members_removed": members_removed.clone(),
+                        "chapter_names_changed": chapter_names_changed.clone(),
                     })),
+                )
+                .await;
+            }
+            // Per-member records so the activity feed reads the same whether a member was added
+            // one at a time or by the batch drawer's `PUT /tankoubons/{id}`.
+            for archive in &members_added {
+                record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    action_types::TANKOUBON_MEMBER_ADD,
+                    target.clone(),
+                    Outcome::Success,
+                    None,
+                    Some(json!({ "archive": archive.0 })),
+                )
+                .await;
+            }
+            for archive in &members_removed {
+                record_manual(
+                    &state,
+                    auth.as_ref().map(|e| &e.0),
+                    action_types::TANKOUBON_MEMBER_REMOVE,
+                    target.clone(),
+                    Outcome::Success,
+                    Some(json!({ "archive": archive.0 })),
+                    None,
                 )
                 .await;
             }

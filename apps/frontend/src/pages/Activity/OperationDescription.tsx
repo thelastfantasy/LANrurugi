@@ -33,6 +33,14 @@ function readName(value: unknown): string | undefined {
   return undefined
 }
 
+function readMemberArchiveId(value: unknown): string | undefined {
+  if (value && typeof value === "object" && "archive" in value) {
+    const archive = (value as { archive: unknown }).archive
+    return typeof archive === "string" ? archive : undefined
+  }
+  return undefined
+}
+
 /** `download_queue.add`/`download_queue.start`'s own `after.url` — shown alongside `target.label`
  * so a bare URL doesn't lose the human-readable name once one's known. */
 function readUrl(value: unknown): string | undefined {
@@ -169,7 +177,15 @@ function metadataChangeSummary(
   after: unknown,
 ): string | undefined {
   if (!after || typeof after !== "object") return undefined
-  const a = after as { title?: unknown; name?: unknown; tags_added?: unknown; tags_removed?: unknown }
+  const a = after as {
+    title?: unknown
+    name?: unknown
+    tags_added?: unknown
+    tags_removed?: unknown
+    members_added?: unknown
+    members_removed?: unknown
+    chapter_names_changed?: unknown
+  }
   const b = before && typeof before === "object" ? (before as { title?: unknown; name?: unknown }) : {}
   const parts: string[] = []
   const titleChanged =
@@ -180,7 +196,44 @@ function metadataChangeSummary(
   const removedCount = Array.isArray(a.tags_removed) ? a.tags_removed.length : 0
   if (addedCount > 0) parts.push(t("activity.metadataTagsAdded", { count: addedCount }) ?? `添加了 ${addedCount} 个标签`)
   if (removedCount > 0) parts.push(t("activity.metadataTagsRemoved", { count: removedCount }) ?? `移除了 ${removedCount} 个标签`)
+  const membersAdded = Array.isArray(a.members_added) ? a.members_added.length : 0
+  const membersRemoved = Array.isArray(a.members_removed) ? a.members_removed.length : 0
+  if (membersAdded > 0) parts.push(t("activity.metadataMembersAdded", { count: membersAdded }) ?? `添加了 ${membersAdded} 个成员`)
+  if (membersRemoved > 0) parts.push(t("activity.metadataMembersRemoved", { count: membersRemoved }) ?? `移除了 ${membersRemoved} 个成员`)
+  const chapterChanges = Array.isArray(a.chapter_names_changed)
+    ? (a.chapter_names_changed as Array<{ id?: unknown; from?: unknown; to?: unknown }>)
+    : []
+  if (chapterChanges.length > 0) {
+    const labels = chapterChanges.map((c) => `${String(c.from ?? c.id ?? "")} → ${String(c.to ?? "")}`)
+    parts.push(
+      t("activity.metadataChaptersChanged", { count: chapterChanges.length, changes: labels.join("; ") }) ??
+        `修改了 ${chapterChanges.length} 个章节名：${labels.join("; ")}`,
+    )
+  }
   return parts.length > 0 ? parts.join(", ") : undefined
+}
+
+/** `metadata_plugin.autorun`'s per-plugin runs: which plugins ran, their arguments and outcome. */
+function metadataPluginsSummary(t: TFunction, after: unknown): string | undefined {
+  if (!isRecord(after) || !Array.isArray(after.plugins)) return undefined
+  const rows = after.plugins.filter(isRecord)
+  if (rows.length === 0) return undefined
+  const parts = rows.map((run) => {
+    const name = String(run.name ?? run.namespace ?? "?")
+    const args = isRecord(run.customargs)
+      ? Object.entries(run.customargs)
+          .filter(([, value]) => value !== null && value !== undefined && value !== "")
+          .map(([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`)
+      : []
+    const argsSuffix = args.length > 0 ? ` (${args.join(", ")})` : ""
+    const outcome = String(run.outcome ?? "ok")
+    const state =
+      outcome === "ok"
+        ? ""
+        : ` [${outcome}${typeof run.error === "string" && run.error ? `: ${run.error}` : ""}]`
+    return `${name}${argsSuffix}${state}`
+  })
+  return t("activity.metadataPluginsRun", { plugins: parts.join("; ") }) ?? `已运行元数据插件：${parts.join("; ")}`
 }
 
 /** A resource title, linked to its real page when `targetLink` has one, plain text otherwise. */
@@ -442,6 +495,36 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
         </>
       )
     }
+  }
+
+  if (
+    entry.action_type === "tankoubon.member_add" ||
+    entry.action_type === "tankoubon.member_remove"
+  ) {
+    const archiveId = readMemberArchiveId(
+      entry.action_type === "tankoubon.member_add" ? entry.after : entry.before,
+    )
+    if (archiveId) {
+      return (
+        <>
+          <TargetTitle entry={entry} title={title} />
+          {" — "}
+          {t(
+            entry.action_type === "tankoubon.member_add"
+              ? "activity.tankoubonMemberAdded"
+              : "activity.tankoubonMemberRemoved",
+            { archive: archiveId },
+          ) ?? (entry.action_type === "tankoubon.member_add"
+            ? `添加了成员 ${archiveId}`
+            : `移除了成员 ${archiveId}`)}
+        </>
+      )
+    }
+  }
+
+  if (entry.action_type === "metadata_plugin.autorun") {
+    const summary = metadataPluginsSummary(t, entry.after)
+    if (summary) return <>{summary}</>
   }
 
   if (TOC_ACTION_TYPES.has(entry.action_type)) {

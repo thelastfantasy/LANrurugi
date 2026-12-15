@@ -7521,3 +7521,72 @@ div.gt.gt-single > span {
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
 }
+
+/* Update history timeline in the stats modal (theme-aware via currentColor). */
+.update-history {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 14px;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-history-item {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+}
+.update-history-item::before {
+  content: "";
+  position: absolute;
+  left: -19px;
+  top: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+.update-history-time {
+  flex: 0 0 auto;
+  min-width: 132px;
+  opacity: 0.7;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.update-history-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.update-history-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.update-history-tag {
+  font-weight: normal;
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 3px;
+  opacity: 0.8;
+}
+.update-history-failed {
+  border-color: color-mix(in srgb, var(--badge-accent, currentColor) 55%, transparent);
+}
+.update-history-desc {
+  opacity: 0.85;
+  word-break: break-word;
+}
+.update-history-empty {
+  opacity: 0.65;
+  font-size: 13px;
+  margin: 4px 0;
+}

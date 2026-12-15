@@ -4572,5 +4572,15 @@
   "reader.duplicatePagesSummary": "发现 {{groups}} 组重复页 · 建议删除 {{pages}} 页 · 约 {{size}}",
   "reader.duplicatePagesKeep": "保留",
   "reader.duplicatePagesRemove": "建议删除",
-  "upload.notAValidArchive": "上传的文件不是有效的档案，可能已损坏或格式不受支持：{{detail}}"
+  "upload.notAValidArchive": "上传的文件不是有效的档案，可能已损坏或格式不受支持：{{detail}}",
+  "activity.historyTitle": "更新记录",
+  "activity.historyEmpty": "暂无更新记录。",
+  "activity.historyLoadFailed": "加载更新记录失败。",
+  "activity.historyAutomatic": "自动",
+  "activity.metadataMembersAdded": "添加了 {{count}} 个成员",
+  "activity.metadataMembersRemoved": "移除了 {{count}} 个成员",
+  "activity.metadataChaptersChanged": "修改了 {{count}} 个章节名：{{changes}}",
+  "activity.metadataPluginsRun": "已运行元数据插件：{{plugins}}",
+  "activity.tankoubonMemberAdded": "添加了成员 {{archive}}",
+  "activity.tankoubonMemberRemoved": "移除了成员 {{archive}}"
 }
