@@ -6664,6 +6664,16 @@ div.gt.gt-single > span {
   margin: 0;
 }
 
+/* The selected label is a single line: long names truncate with an ellipsis instead of wrapping
+   and spilling out of the trigger's fixed height. */
+.common-select-value {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The library's category chips are `.favtag-btn`s laid out inline-block, so their 4px top margin is
    also the line spacing. A `Select` trigger drops that margin (common-ui zeroes it, which keeps
    controls aligned in flex rows), and among these chips it then sits 2px above the row it shares.
