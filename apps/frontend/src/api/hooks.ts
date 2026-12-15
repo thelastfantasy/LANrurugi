@@ -107,6 +107,7 @@ import type {
   ServerInfo,
   Settings,
   SettingsUpdate,
+  SharedSavedSearches,
   ShinobuStatus,
   StampedPagesResponse,
   StampsByPageResponse,
@@ -225,6 +226,15 @@ export function usePreferences(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["preferences"],
     queryFn: () => fetchJson<UserPreferences>("/preferences"),
+    enabled: options?.enabled,
+  })
+}
+
+/** The saved searches the account marked visible to guests; the only preference slice a guest reads. */
+export function useSharedSavedSearches(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ["shared-saved-searches"],
+    queryFn: () => fetchJson<SharedSavedSearches>("/preferences/saved-searches/shared"),
     enabled: options?.enabled,
   })
 }

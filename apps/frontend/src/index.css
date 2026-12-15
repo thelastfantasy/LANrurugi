@@ -7024,6 +7024,7 @@ div.gt.gt-single > span {
   cursor: not-allowed;
 }
 .saved-search-more {
+  box-sizing: border-box;
   width: min(300px, calc(100vw - 32px));
   max-height: 62vh;
   overflow-y: auto;
@@ -7044,10 +7045,27 @@ div.gt.gt-single > span {
 }
 .saved-search-more-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: stretch;
   gap: 8px;
   padding-top: 4px;
   border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+/* Two equal halves: the themes give `.stdbtn` a 150px minimum width and a top margin, which
+   overflowed the 300px popover to the left and ate its padding. */
+.saved-search-more-actions .stdbtn {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+.saved-search-guest {
+  margin-bottom: 8px;
+}
+.saved-search-guest .saved-search-note {
+  margin: 4px 0 0;
 }
 
 .saved-search-view-popover {

@@ -33,6 +33,10 @@ pub fn router() -> Router<AppState> {
             "/preferences/saved-searches/{id}/use",
             axum::routing::post(use_saved_search),
         )
+        .route(
+            "/preferences/saved-searches/shared",
+            get(get_shared_saved_searches),
+        )
 }
 
 /// Newest first. Legacy defaulted to title order; a fresh library is easier to use this way.
@@ -140,6 +144,10 @@ struct SavedSearch {
     /// the library was using.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     view: Option<SavedSearchView>,
+    /// Whether a guest visitor sees this badge on the library's search bar. Guests can only run
+    /// shared searches, never edit or save one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    visible_to_guest: bool,
 }
 
 /// The display state a saved search can pin. Every field is optional: absent means "leave the
@@ -168,6 +176,30 @@ struct SavedSearchView {
     /// Show a Tankoubon as one row rather than its members.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group_tanks: Option<bool>,
+}
+
+impl SavedSearchView {
+    /// Whether nothing is pinned at all, so the badge can drop the empty object.
+    fn is_empty(&self) -> bool {
+        self.sortby.is_none()
+            && self.sortdir.is_none()
+            && self.mode.is_none()
+            && self.columns.is_none()
+            && self.crop.is_none()
+            && self.hide_read.is_none()
+            && self.group_tanks.is_none()
+    }
+
+    /// Guest visitors have no reading progress of their own, so a shared search drops the parts
+    /// that depend on it: hiding read archives and the last-read sort orders.
+    fn without_guest_unusable(mut self) -> Self {
+        self.hide_read = None;
+        if matches!(self.sortby.as_deref(), Some("lastread" | "lastread_all")) {
+            self.sortby = None;
+            self.sortdir = None;
+        }
+        self
+    }
 }
 
 /// A saved-search badge's own look: colours as `#rrggbb` for when it is off and when it is the
@@ -368,6 +400,7 @@ fn builtin_saved_search(code: &str) -> Option<SavedSearch> {
         category: None,
         style: BadgeStyle::default(),
         view: None,
+        visible_to_guest: false,
     })
 }
 
@@ -501,6 +534,58 @@ fn preferences_from_fields_with_default(
         LIBRARY_GROUP_TANKS_FIELD: stored_flag(fields, LIBRARY_GROUP_TANKS_FIELD, true),
         SEARCH_SITES_FIELD: search_sites,
     })
+}
+
+/// `GET /preferences/saved-searches/shared` — the read-only projection guest visitors get: the
+/// account's saved searches marked `visible_to_guest`, plus the ordering/use data and kept styles
+/// needed to draw them. Nothing else from the account's preferences leaves the server.
+fn shared_saved_searches_from_fields(fields: &HashMap<String, String>) -> serde_json::Value {
+    let saved: Vec<SavedSearch> = fields
+        .get(SAVED_SEARCHES_FIELD)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let shared_searches: Vec<SavedSearch> = saved
+        .into_iter()
+        .filter(|search| search.visible_to_guest)
+        .map(|mut search| {
+            search.view = search
+                .view
+                .take()
+                .map(SavedSearchView::without_guest_unusable)
+                .filter(|view| !view.is_empty());
+            search
+        })
+        .collect();
+    let uses: serde_json::Map<String, serde_json::Value> = fields
+        .iter()
+        .filter_map(|(field, count)| {
+            let id = field.strip_prefix(SAVED_SEARCH_USE_PREFIX)?;
+            if !shared_searches.iter().any(|search| search.id == id) {
+                return None;
+            }
+            Some((id.to_string(), json!(count.parse::<u64>().unwrap_or(0))))
+        })
+        .collect();
+    let badge_styles: Vec<NamedBadgeStyle> = fields
+        .get(BADGE_STYLES_FIELD)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    json!({
+        SAVED_SEARCHES_FIELD: shared_searches,
+        BADGE_STYLES_FIELD: badge_styles,
+        SAVED_SEARCH_ORDER_FIELD: fields
+            .get(SAVED_SEARCH_ORDER_FIELD)
+            .map_or("manual", String::as_str),
+        "saved_search_uses": uses,
+    })
+}
+
+async fn get_shared_saved_searches(State(state): State<AppState>) -> Response {
+    const OP: &str = "get_shared_saved_searches";
+    match repository(&state).all("admin").await {
+        Ok(fields) => axum::Json(shared_saved_searches_from_fields(&fields)).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
+    }
 }
 
 /// Why a submitted site list is refused, or `None` when every entry is usable.
@@ -879,6 +964,7 @@ mod tests {
             category: None,
             view: None,
             style: BadgeStyle::default(),
+            visible_to_guest: false,
         };
         assert!(saved_searches_problem(&[ok("a", ""), ok("b", "teal")]).is_none());
         assert!(saved_searches_problem(&[ok("a", ""), ok("a", "")]).is_some());
@@ -1015,6 +1101,93 @@ mod tests {
         let read = preferences_from_fields(&fields);
         assert_eq!(read["saved_search_uses"]["a"], 3);
         assert_eq!(read[SAVED_SEARCH_ORDER_FIELD], "manual");
+    }
+
+    fn saved_search(id: &str, colour: &str) -> SavedSearch {
+        SavedSearch {
+            id: id.to_string(),
+            name: "New".to_string(),
+            search: "is:new".to_string(),
+            colour: colour.to_string(),
+            pinned: false,
+            category: None,
+            style: BadgeStyle::default(),
+            view: None,
+            visible_to_guest: false,
+        }
+    }
+
+    #[test]
+    fn guest_shared_searches_are_a_read_only_projection() {
+        let mut fields = HashMap::new();
+        fields.insert(
+            SAVED_SEARCHES_FIELD.to_string(),
+            json!([
+                saved_search("public", "red"),
+                SavedSearch {
+                    visible_to_guest: true,
+                    ..saved_search("shared", "teal")
+                }
+            ])
+            .to_string(),
+        );
+        fields.insert(format!("{SAVED_SEARCH_USE_PREFIX}public"), "4".to_string());
+        fields.insert(format!("{SAVED_SEARCH_USE_PREFIX}shared"), "2".to_string());
+        fields.insert(
+            SAVED_SEARCH_ORDER_FIELD.to_string(),
+            "frequency".to_string(),
+        );
+        fields.insert(BADGE_STYLES_FIELD.to_string(), json!([]).to_string());
+        let shared = shared_saved_searches_from_fields(&fields);
+        assert_eq!(shared[SAVED_SEARCHES_FIELD].as_array().unwrap().len(), 1);
+        assert_eq!(shared[SAVED_SEARCHES_FIELD][0]["id"], "shared");
+        assert_eq!(shared[SAVED_SEARCHES_FIELD][0]["visible_to_guest"], true);
+        assert_eq!(shared["saved_search_uses"]["shared"], 2);
+        assert!(shared["saved_search_uses"].get("public").is_none());
+        assert_eq!(shared[SAVED_SEARCH_ORDER_FIELD], "frequency");
+        assert_eq!(shared[SAVED_SEARCHES_FIELD][0]["search"], "is:new");
+    }
+
+    #[test]
+    fn guest_shared_views_drop_reading_progress_options() {
+        let mut fields = HashMap::new();
+        let mut shared = saved_search("shared", "teal");
+        shared.visible_to_guest = true;
+        shared.view = Some(SavedSearchView {
+            sortby: Some("lastread_all".to_string()),
+            sortdir: Some("desc".to_string()),
+            mode: Some("compact".to_string()),
+            columns: Some(3),
+            crop: Some(false),
+            hide_read: Some(true),
+            group_tanks: Some(false),
+        });
+        fields.insert(
+            SAVED_SEARCHES_FIELD.to_string(),
+            json!([
+                saved_search("public", "red"),
+                shared,
+                SavedSearch {
+                    visible_to_guest: true,
+                    view: Some(SavedSearchView {
+                        hide_read: Some(true),
+                        ..SavedSearchView::default()
+                    }),
+                    ..saved_search("empty-view", "blue")
+                }
+            ])
+            .to_string(),
+        );
+        let projection = shared_saved_searches_from_fields(&fields);
+        let list = projection[SAVED_SEARCHES_FIELD].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        let view = &list[0]["view"];
+        assert!(view.get("sortby").is_none());
+        assert!(view.get("sortdir").is_none());
+        assert!(view.get("hide_read").is_none());
+        assert_eq!(view["mode"], "compact");
+        assert_eq!(view["columns"], 3);
+        assert!(list[1].get("view").is_none());
     }
 
     #[test]

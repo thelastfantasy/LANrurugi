@@ -282,6 +282,14 @@ export interface NamedBadgeStyle {
   style: BadgeStyle
 }
 
+/** The read-only slice of `/preferences` a guest visitor may fetch: shared badges only. */
+export interface SharedSavedSearches {
+  saved_searches?: SavedSearch[]
+  saved_search_order?: "manual" | "frequency"
+  saved_search_uses?: Record<string, number>
+  badge_styles?: NamedBadgeStyle[]
+}
+
 /** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
 export const SAVED_SEARCH_COLOURS = ["dynamic", "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
 
@@ -314,6 +322,9 @@ export interface SavedSearch {
   view?: SavedSearchView
   /** The user's own colours over the preset; anything unset comes from it. */
   style?: BadgeStyle
+  /** Whether a guest visitor sees this badge on the library's search bar. Guests can run shared
+   *  searches, never edit or save one. */
+  visible_to_guest?: boolean
 }
 
 /** A saved-search badge's own look: `#rrggbb` colours for off and on, and a corner radius in px. */

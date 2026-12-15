@@ -2236,6 +2236,8 @@
   "savedSearch.category": "鎖定分類",
   "savedSearch.categoryNone": "不鎖定分類",
   "savedSearch.categoryUncategorized": "鎖定無分類",
+  "savedSearch.visibleToGuest": "對訪客可見",
+  "savedSearch.visibleToGuestHint": "訪客會在庫頁搜尋列看到這個唯讀徽章，但不能編輯或儲存搜尋。",
   "savedSearch.colour": "顏色",
   "savedSearch.filter": "搜尋條件",
   "savedSearch.alreadySaved": "這條搜尋已經儲存為「{{name}}」，再儲存會多出一個徽章。",
@@ -2330,7 +2332,6 @@
   "reader.quickBookmark": "快速書籤",
   "reader.bookmarkKinds": "書籤類型",
   "reader.quickBookmarkAdded": "已設為快速書籤（第 {{page}} 頁）",
-  "reader.quickBookmarkRemoved": "已移除快速書籤 · 第 {{page}} 頁",
   "reader.quickBookmarkRemoved": "已移除快速書籤",
   "reader.defaultBookmarkKind": "預設書籤類型",
   "reader.defaultBookmarkKindHint": "決定 B 鍵寫哪一種，另一種始終可以用 Alt+B。最近用過哪一種，它就會成為下一次的預設；快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。"

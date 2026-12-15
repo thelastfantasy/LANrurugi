@@ -332,6 +332,17 @@ pub(crate) async fn guest_has_any_visible_archive(
     Ok(false)
 }
 
+/// Guest visitors have no reading progress of their own, so the options that depend on it —
+/// hiding read archives and the last-read sort orders — are dropped rather than answered from the
+/// account's progress.
+fn scrub_guest_search_params(params: &mut SearchParams) {
+    params.hidecompleted = false;
+    if matches!(params.sortby.as_deref(), Some("lastread" | "lastread_all")) {
+        params.sortby = Some("date_added".to_string());
+        params.order_desc = true;
+    }
+}
+
 /// 007-guest-restricted-access: the union of archive ids across every `visible_to_guest: true`
 /// category — a static category's own `archives` list contributes directly; a dynamic category
 /// (has a `search` predicate instead) is resolved by actually running that predicate through the
@@ -598,6 +609,7 @@ async fn search_archives_with_mode(
         auth.map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -758,6 +770,7 @@ async fn search_archive_ids(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -865,6 +878,7 @@ async fn search_suggest(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -976,6 +990,7 @@ async fn search_random(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -1039,6 +1054,31 @@ async fn discard_search_cache() -> Response {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn guest_searches_drop_reading_progress_options() {
+        let mut last_read = SearchParams {
+            sortby: Some("lastread_all".to_string()),
+            order_desc: false,
+            hidecompleted: true,
+            ..SearchParams::default()
+        };
+        scrub_guest_search_params(&mut last_read);
+        assert_eq!(last_read.sortby.as_deref(), Some("date_added"));
+        assert!(last_read.order_desc);
+        assert!(!last_read.hidecompleted);
+
+        let mut title = SearchParams {
+            sortby: Some("title".to_string()),
+            order_desc: false,
+            hidecompleted: true,
+            ..SearchParams::default()
+        };
+        scrub_guest_search_params(&mut title);
+        assert_eq!(title.sortby.as_deref(), Some("title"));
+        assert!(!title.order_desc);
+        assert!(!title.hidecompleted);
+    }
     use super::*;
 
     /// Pins the one shape `SuggestQuery` cannot take: `#[serde(flatten)]`-ing `SearchQuery` into it.

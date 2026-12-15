@@ -4461,6 +4461,8 @@
   "savedSearch.category": "Locked category",
   "savedSearch.categoryNone": "No category",
   "savedSearch.categoryUncategorized": "Locked: no category",
+  "savedSearch.visibleToGuest": "Visible to guests",
+  "savedSearch.visibleToGuestHint": "Guest visitors see this search as a read-only badge on the library's search bar. They cannot edit or save searches.",
   "savedSearch.colour": "Colour",
   "savedSearch.filter": "Filter",
   "savedSearch.alreadySaved": "This search is already saved as \"{{name}}\"; saving it again adds another badge.",
@@ -4555,7 +4557,6 @@
   "reader.quickBookmark": "Quick bookmark",
   "reader.bookmarkKinds": "Bookmark kinds",
   "reader.quickBookmarkAdded": "Set as the quick bookmark (page {{page}})",
-  "reader.quickBookmarkRemoved": "Quick bookmark removed · page {{page}}",
   "reader.quickBookmarkRemoved": "Quick bookmark removed",
   "reader.defaultBookmarkKind": "Default bookmark kind",
   "reader.defaultBookmarkKindHint": "Which kind the B key writes; the other kind is always available on Alt+B. The kind you used last becomes the next default. A quick bookmark keeps only one per archive (one per Tankoubon), replacing the previous one."

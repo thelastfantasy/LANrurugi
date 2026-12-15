@@ -121,7 +121,15 @@ const { t } = useTranslation();
   // A saved search's pinned layout lives in the address bar only while that saved search is the
   // view on screen — never in `/preferences` or `localStorage` — so the home link dropping the
   // query restores the account's own switch positions.
-  const layoutOverride = useMemo(() => layoutOverrideFrom(urlParams), [urlParams]);
+  const rawLayoutOverride = useMemo(() => layoutOverrideFrom(urlParams), [urlParams]);
+  // Guests have no reading progress, so a pinned "hide read" never applies to them (the server
+  // ignores it as well); drop it before it can reach the search or the next navigation.
+  const layoutOverride = useMemo(() => {
+    if (loggedIn || rawLayoutOverride.hide_read === undefined) return rawLayoutOverride;
+    const next = { ...rawLayoutOverride };
+    delete next.hide_read;
+    return next;
+  }, [loggedIn, rawLayoutOverride]);
 
   const [filterInputOverride, setFilterInputOverride] = useState<string | null>(
     null,
@@ -183,8 +191,14 @@ const { t } = useTranslation();
   const selectedCategory = urlParams.get("c") ?? "";
   const [autocompleteOpen, setAutocompleteOpen] = useState(false);
 
-  const sortby = sortbyFrom(urlParams, preferences.data?.library_sortby);
-  const order = orderFrom(urlParams, preferences.data?.library_sortdir);
+  const requestedSortby = sortbyFrom(urlParams, preferences.data?.library_sortby);
+  // The last-read orders describe the account's progress, which a guest does not have.
+  const guestReadSort =
+    !loggedIn && (requestedSortby === "lastread" || requestedSortby === "lastread_all");
+  const sortby = guestReadSort ? DEFAULT_INDEX_SORT : requestedSortby;
+  const order = guestReadSort
+    ? DEFAULT_INDEX_ORDER
+    : orderFrom(urlParams, preferences.data?.library_sortdir);
   // Every field being changed must go through a single call, since `buildSearch()` reads
   // un-overridden fields from stale closure values — two separate calls would clobber each other.
   /** The account's recent searches, from the server so one account has one history rather than one
@@ -307,7 +321,9 @@ const { t } = useTranslation();
   // otherwise the account/browser state stands.
   const viewMode = layoutOverride.mode ?? viewModeState;
   const cropThumbs = layoutOverride.crop ?? cropThumbsState;
-  const hideCompleted = layoutOverride.hide_read ?? hideCompletedState;
+  // Guests have no reading progress; the hidden-read switch is theirs to ignore even if this
+  // browser's cache still carries the account's old value.
+  const hideCompleted = loggedIn ? (layoutOverride.hide_read ?? hideCompletedState) : false;
   const groupbyTanks = layoutOverride.group_tanks ?? groupbyTanksState;
   const columns = layoutOverride.columns ?? columnsState;
 
@@ -627,6 +643,17 @@ const { t } = useTranslation();
   function applyRecentFilter(filter: string, category?: string, view?: SavedSearchView) {
     setFilterInputOverride(filter);
     setAutocompleteOpen(false);
+    // Guests have no reading progress, so the reading-progress parts of a pinned view are dropped
+    // even if an older/shared record still carries them.
+    let allowedView = view;
+    if (!loggedIn && view) {
+      allowedView = { ...view };
+      delete allowedView.hide_read;
+      if (allowedView.sortby === "lastread" || allowedView.sortby === "lastread_all") {
+        delete allowedView.sortby;
+        delete allowedView.sortdir;
+      }
+    }
     // A saved search that pins a category switches to it in the same navigation; without one the
     // category the user is browsing is cleared instead — the badge stands for the saved query
     // itself, not for whatever filter happened to be on screen. Pinned layout and sort fields ride
@@ -636,9 +663,9 @@ const { t } = useTranslation();
       appliedFilter: filter,
       page: 0,
       selectedCategory: category ?? "",
-      sortby: view?.sortby,
-      order: view?.sortdir,
-      layoutOverride: view ?? null,
+      sortby: allowedView?.sortby,
+      order: allowedView?.sortdir,
+      layoutOverride: allowedView ?? null,
       persistSort: false,
     });
   }

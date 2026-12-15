@@ -4472,6 +4472,8 @@
   "savedSearch.category": "锁定分类",
   "savedSearch.categoryNone": "不锁定分类",
   "savedSearch.categoryUncategorized": "锁定无分类",
+  "savedSearch.visibleToGuest": "对访客可见",
+  "savedSearch.visibleToGuestHint": "访客会在库页搜索栏看到这个只读徽章，但不能编辑或保存搜索。",
   "savedSearch.colour": "颜色",
   "savedSearch.filter": "搜索条件",
   "savedSearch.alreadySaved": "这条搜索已经保存为「{{name}}」，再保存会多出一个徽章。",
@@ -4566,7 +4568,6 @@
   "reader.quickBookmark": "快速书签",
   "reader.bookmarkKinds": "书签类型",
   "reader.quickBookmarkAdded": "已设为快速书签（第 {{page}} 页）",
-  "reader.quickBookmarkRemoved": "已移除快速书签 · 第 {{page}} 页",
   "reader.quickBookmarkRemoved": "已移除快速书签",
   "reader.defaultBookmarkKind": "默认书签类型",
   "reader.defaultBookmarkKindHint": "决定 B 键写哪一种，另一种始终可以用 Alt+B。最近用过哪一种，它就会成为下一次的默认；快速书签每个档案只保留一个（单行本则是整本一个），新的会顶掉旧的。"

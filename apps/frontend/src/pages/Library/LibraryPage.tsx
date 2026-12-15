@@ -259,17 +259,19 @@ function LibraryContent() {
           />
         </div>
 
-        <RecentlyAddedCarousel
-          filter={lib.appliedFilter}
-          category={lib.selectedCategory}
-          hideCompleted={lib.hideCompleted}
-          groupbyTanks={lib.groupbyTanks}
-          cropThumbs={lib.cropThumbs}
-          loggedIn={lib.loggedIn}
-          onContextMenu={lib.handleContextMenu}
-          onOpen={lib.handleOpenArchive}
-          onSearchTag={lib.applyTagSearch}
-        />
+        {lib.loggedIn && (
+          <RecentlyAddedCarousel
+            filter={lib.appliedFilter}
+            category={lib.selectedCategory}
+            hideCompleted={lib.hideCompleted}
+            groupbyTanks={lib.groupbyTanks}
+            cropThumbs={lib.cropThumbs}
+            loggedIn={lib.loggedIn}
+            onContextMenu={lib.handleContextMenu}
+            onOpen={lib.handleOpenArchive}
+            onSearchTag={lib.applyTagSearch}
+          />
+        )}
       </div>
 
       <div ref={optionsRef} className="table-options table-options-row">
@@ -279,6 +281,7 @@ function LibraryContent() {
             order={lib.order}
             stats={lib.stats.data}
             onSortBy={(key) => lib.navigateSearch({ sortby: key, page: 0 })}
+            guest={!lib.loggedIn}
             onToggleOrder={() =>
               lib.navigateSearch({
                 order: lib.order === "asc" ? "desc" : "asc",
@@ -344,6 +347,7 @@ function LibraryContent() {
               setHideCompleted={lib.setHideCompleted}
               groupbyTanks={lib.groupbyTanks}
               setGroupbyTanks={lib.setGroupbyTanks}
+              loggedIn={lib.loggedIn}
             />
           </div>
         </div>
