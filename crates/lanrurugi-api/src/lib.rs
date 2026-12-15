@@ -24,6 +24,7 @@ pub mod download_manager;
 pub mod download_queue;
 pub mod download_sources;
 pub mod download_url;
+pub mod duplicate_pages;
 pub mod duplicates;
 pub mod embed_worker_client;
 pub mod font_pattern;
@@ -169,6 +170,7 @@ pub fn router() -> Router<AppState> {
         .merge(snapshots::router())
         .merge(download_queue::router())
         .merge(subscriptions::api::router())
+        .merge(duplicate_pages::router())
         .merge(duplicates::router())
         .merge(jobs::router())
         .merge(settings::router())

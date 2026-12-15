@@ -1442,6 +1442,16 @@ impl GroupingRepository {
             .map(str::to_string))
     }
 
+    /// Looks up `id` only when it is shaped like a Tankoubon id (`TANK_…`). The archive and
+    /// tankoubon records share Redis and an archive id is a valid Redis key of a different type,
+    /// so a caller that accepts either kind of id must check this before calling [`Self::get`].
+    pub async fn get_if_tank(&self, id: &str) -> Result<Option<Grouping>> {
+        if !id.starts_with("TANK_") {
+            return Ok(None);
+        }
+        self.get(&TankId(id.to_string())).await
+    }
+
     pub async fn get(&self, tankid: &TankId) -> Result<Option<Grouping>> {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.exists(tankid.as_str()).await?;

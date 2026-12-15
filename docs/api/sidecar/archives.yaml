@@ -413,3 +413,67 @@
         description: No archive with this id.
       "423":
         description: Locked resource.
+"/api/archives/{id}/duplicate-pages":
+  get:
+    operationId: duplicateArchivePages
+    summary: Check an archive for duplicate pages
+    description: |
+      LANrurugi only. Compares only the pages inside the archive itself (never across archives)
+      and reports exact byte-duplicate groups: a group's `keep` is its first page in page order,
+      the rest are suggested for removal. No page is removed by this endpoint. When `id` is a
+      Tankoubon id (`TANK_...`), every member archive is checked on its own; non-archive book
+      files and missing members are skipped.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Archive id, or a Tankoubon id (`TANK_...`).
+    responses:
+      "200":
+        description: Duplicate page groups for the archive (or each Tankoubon member).
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [duplicate_pages] }
+                success: { type: integer, enum: [1] }
+                archives:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      archive_id: { type: string }
+                      title: { type: string }
+                      page_count: { type: integer }
+                      duplicate_group_count: { type: integer }
+                      extra_page_count: { type: integer }
+                      extra_bytes: { type: integer }
+                      groups:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            keep:
+                              $ref: "#/components/schemas/DuplicatePage"
+                            duplicates:
+                              type: array
+                              items:
+                                $ref: "#/components/schemas/DuplicatePage"
+                total_groups: { type: integer }
+                total_extra_pages: { type: integer }
+                total_extra_bytes: { type: integer }
+      "404":
+        description: No archive or Tankoubon with this id.
+components:
+  schemas:
+    DuplicatePage:
+      type: object
+      properties:
+        page: { type: integer, description: 1-based page number }
+        name: { type: string, description: Page entry name inside the archive }
+        size: { type: integer }
+        crc32: { type: integer, nullable: true }
+        sha1: { type: string, description: Lowercase hex SHA-1 of the page's bytes }

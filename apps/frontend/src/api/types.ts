@@ -1181,6 +1181,39 @@ export interface ArchiveSplitTreeResponse {
   entries: ArchiveEntryInfo[]
 }
 
+/** One page in an exact byte-duplicate set (see `GET /archives/{id}/duplicate-pages`). */
+export interface DuplicatePageInfo {
+  page: number
+  name: string
+  size: number
+  crc32?: number | null
+  sha1: string
+}
+
+export interface DuplicatePageGroup {
+  /** The first occurrence in page order — the page the check suggests keeping. */
+  keep: DuplicatePageInfo
+  duplicates: DuplicatePageInfo[]
+}
+
+export interface ArchiveDuplicatePagesReport {
+  archive_id: string
+  title: string
+  page_count: number
+  duplicate_group_count: number
+  extra_page_count: number
+  extra_bytes: number
+  groups: DuplicatePageGroup[]
+}
+
+/** `GET /archives/{id}/duplicate-pages` — for a TANK_ id each member archive is checked on its own. */
+export interface ArchiveDuplicatePagesResponse {
+  archives: ArchiveDuplicatePagesReport[]
+  total_groups: number
+  total_extra_pages: number
+  total_extra_bytes: number
+}
+
 /** Absent on records written before this field existed, which always means `'download'`. */
 export type QueueItemOrigin = "download" | "local_upload" | "share_import"
 

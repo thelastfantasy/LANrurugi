@@ -4562,5 +4562,14 @@
   "reader.quickBookmarkAdded": "已设为快速书签（第 {{page}} 页）",
   "reader.quickBookmarkRemoved": "已移除快速书签",
   "reader.defaultBookmarkKind": "默认书签类型",
-  "reader.defaultBookmarkKindHint": "决定 B 键写哪一种，另一种始终可以用 Alt+B。最近用过哪一种，它就会成为下一次的默认；快速书签每个档案只保留一个（单行本则是整本一个），新的会顶掉旧的。"
+  "reader.defaultBookmarkKindHint": "决定 B 键写哪一种，另一种始终可以用 Alt+B。最近用过哪一种，它就会成为下一次的默认；快速书签每个档案只保留一个（单行本则是整本一个），新的会顶掉旧的。",
+  "reader.duplicatePagesCheck": "检查重复页",
+  "reader.duplicatePagesTitle": "档案内重复页",
+  "reader.duplicatePagesHint": "只比较同一档案内部的页面；只有字节完全相同的页面才会列出。这里只给出建议保留/删除清单，不会自动删除。单行本按成员档案分别检查。",
+  "reader.duplicatePagesLoading": "正在检查重复页…",
+  "reader.duplicatePagesFailed": "重复页检查失败",
+  "reader.duplicatePagesNone": "没有发现重复页",
+  "reader.duplicatePagesSummary": "发现 {{groups}} 组重复页 · 建议删除 {{pages}} 页 · 约 {{size}}",
+  "reader.duplicatePagesKeep": "保留",
+  "reader.duplicatePagesRemove": "建议删除"
 }

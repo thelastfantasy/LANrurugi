@@ -43,6 +43,7 @@ import type {
   AddToQueueResponse,
   ApiToken,
   ApiTokenCreateResponse,
+  ArchiveDuplicatePagesResponse,
   ArchiveFilesResponse,
   ArchiveMetadata,
   ArchiveSplitTreeResponse,
@@ -684,6 +685,20 @@ export function useArchiveSplitSuggestion(id: string | null) {
     queryFn: () =>
       fetchJson<{ suggestion: ArchiveSplitSuggestion | null; running?: boolean }>(`/archives/${id}/split-suggestion`),
     enabled: id !== null,
+    retry: false,
+  })
+}
+
+/** Within-archive duplicate page check; runs on demand (`enabled`), never cached across opens. */
+export function useDuplicatePages(id: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ["archive-duplicate-pages", id],
+    queryFn: () => {
+      if (id === null) throw new Error("duplicate pages need an archive id")
+      return fetchJson<ArchiveDuplicatePagesResponse>(`/archives/${encodeURIComponent(id)}/duplicate-pages`)
+    },
+    enabled: id !== null && enabled,
+    staleTime: 0,
     retry: false,
   })
 }

@@ -4562,5 +4562,14 @@
   "reader.quickBookmarkAdded": "クイックしおりに設定しました（{{page}} ページ）",
   "reader.quickBookmarkRemoved": "クイックしおりを削除しました",
   "reader.defaultBookmarkKind": "既定のしおりの種類",
-  "reader.defaultBookmarkKindHint": "B キーが書き込む種類を選びます。もう一方は常に Alt+B で使えます。直近に使った種類が次回の既定になります。クイックしおりは 1 冊（単行本なら 1 冊全体）に 1 つだけで、新しいものが古いものを置き換えます。"
+  "reader.defaultBookmarkKindHint": "B キーが書き込む種類を選びます。もう一方は常に Alt+B で使えます。直近に使った種類が次回の既定になります。クイックしおりは 1 冊（単行本なら 1 冊全体）に 1 つだけで、新しいものが古いものを置き換えます。",
+  "reader.duplicatePagesCheck": "重複ページを確認",
+  "reader.duplicatePagesTitle": "アーカイブ内の重複ページ",
+  "reader.duplicatePagesHint": "同じアーカイブ内のページだけを比較し、バイトが完全に一致するページだけを一覧にします。ここでは残す/削除する候補を表示するだけで、自動削除は行いません。単行本は各メンバーアーカイブを個別に確認します。",
+  "reader.duplicatePagesLoading": "重複ページを確認しています…",
+  "reader.duplicatePagesFailed": "重複ページの確認に失敗しました",
+  "reader.duplicatePagesNone": "重複ページは見つかりませんでした",
+  "reader.duplicatePagesSummary": "{{groups}} 組の重複 · 削除候補 {{pages}} ページ · 約 {{size}}",
+  "reader.duplicatePagesKeep": "残す",
+  "reader.duplicatePagesRemove": "削除候補"
 }

@@ -2334,5 +2334,14 @@
   "reader.quickBookmarkAdded": "已設為快速書籤（第 {{page}} 頁）",
   "reader.quickBookmarkRemoved": "已移除快速書籤",
   "reader.defaultBookmarkKind": "預設書籤類型",
-  "reader.defaultBookmarkKindHint": "決定 B 鍵寫哪一種，另一種始終可以用 Alt+B。最近用過哪一種，它就會成為下一次的預設；快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。"
+  "reader.defaultBookmarkKindHint": "決定 B 鍵寫哪一種，另一種始終可以用 Alt+B。最近用過哪一種，它就會成為下一次的預設；快速書籤每個檔案只保留一個（單行本是整本一個），新的會取代舊的。",
+  "reader.duplicatePagesCheck": "檢查重複頁",
+  "reader.duplicatePagesTitle": "檔案內重複頁",
+  "reader.duplicatePagesHint": "只比較同一檔案內部的頁面；只有位元組完全相同的頁面才會列出。這裡只給出建議保留/刪除清單，不會自動刪除。單行本按成員檔案分別檢查。",
+  "reader.duplicatePagesLoading": "正在檢查重複頁…",
+  "reader.duplicatePagesFailed": "重複頁檢查失敗",
+  "reader.duplicatePagesNone": "沒有發現重複頁",
+  "reader.duplicatePagesSummary": "發現 {{groups}} 組重複頁 · 建議刪除 {{pages}} 頁 · 約 {{size}}",
+  "reader.duplicatePagesKeep": "保留",
+  "reader.duplicatePagesRemove": "建議刪除"
 }

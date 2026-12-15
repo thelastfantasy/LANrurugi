@@ -4551,5 +4551,14 @@
   "reader.quickBookmarkAdded": "Set as the quick bookmark (page {{page}})",
   "reader.quickBookmarkRemoved": "Quick bookmark removed",
   "reader.defaultBookmarkKind": "Default bookmark kind",
-  "reader.defaultBookmarkKindHint": "Which kind the B key writes; the other kind is always available on Alt+B. The kind you used last becomes the next default. A quick bookmark keeps only one per archive (one per Tankoubon), replacing the previous one."
+  "reader.defaultBookmarkKindHint": "Which kind the B key writes; the other kind is always available on Alt+B. The kind you used last becomes the next default. A quick bookmark keeps only one per archive (one per Tankoubon), replacing the previous one.",
+  "reader.duplicatePagesCheck": "Check duplicate pages",
+  "reader.duplicatePagesTitle": "Duplicate pages in this archive",
+  "reader.duplicatePagesHint": "Compares only the pages inside one archive; a page is listed only when its bytes are identical to another page's. This is a suggested keep/delete list — nothing is removed automatically. A Tankoubon checks each member archive on its own.",
+  "reader.duplicatePagesLoading": "Checking duplicate pages…",
+  "reader.duplicatePagesFailed": "Duplicate page check failed",
+  "reader.duplicatePagesNone": "No duplicate pages found",
+  "reader.duplicatePagesSummary": "{{groups}} duplicate groups · {{pages}} pages suggested for removal · about {{size}}",
+  "reader.duplicatePagesKeep": "Keep",
+  "reader.duplicatePagesRemove": "Remove"
 }

@@ -60,6 +60,7 @@ import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
+import { DuplicatePagesModal } from "./DuplicatePagesModal"
 import { MAX_ROW_ASPECT, PageGridCell } from "./PageGridCell"
 import { PageLightbox } from "./PageLightbox"
 import { ChapterActionMenu } from "./shared"
@@ -353,6 +354,7 @@ export function ArchiveOverviewOverlay({
   const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
   const [statsOpen, setStatsOpen] = useState(false)
+  const [duplicatePagesOpen, setDuplicatePagesOpen] = useState(false)
   // Pages this revision changed against the one it replaced, by file content (names and order
   // ignored, so a gallery that renamed everything shows only its real additions).
   const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
@@ -908,6 +910,15 @@ export function ArchiveOverviewOverlay({
                     {isTank ? t("common.deleteTankoubon") : t("common.deleteArchive")}
                   </Button>
                   {!isTank && archive.has_patch && <DeletePatchButton archiveId={archive.arcid} patchPageSet={patchPageSet} />}
+                  {!isBookExtension(archive.extension) && (
+                    <Button
+                      variant="stdbtn"
+                      style={{ width: "auto", minWidth: 110 }}
+                      onClick={() => setDuplicatePagesOpen(true)}
+                    >
+                      <FaClone /> {t("reader.duplicatePagesCheck")}
+                    </Button>
+                  )}
                   {isTank && hasTankSplitCandidates && onOpenTankSplit && (
                     supportsHover ? (
                       <Tooltip
@@ -1440,6 +1451,7 @@ export function ArchiveOverviewOverlay({
             </div>
           )}
           {statsOpen && <StatsModal id={archive.arcid} onClose={() => setStatsOpen(false)} />}
+          {duplicatePagesOpen && <DuplicatePagesModal id={archive.arcid} onClose={() => setDuplicatePagesOpen(false)} />}
         </div>
 
         <br />
