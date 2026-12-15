@@ -185,6 +185,15 @@ export function useTankoubons() {
   })
 }
 
+/** Which Tankoubons an archive belongs to (member archives, not a Tankoubon id). */
+export function useArchiveTankoubons(archiveId: string | null) {
+  return useQuery({
+    queryKey: ["archive-tankoubons", archiveId],
+    queryFn: () => fetchJson<{ tankoubons: string[] }>(`/archives/${archiveId}/tankoubons`),
+    enabled: !!archiveId,
+  })
+}
+
 export function useSettings(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["settings"],

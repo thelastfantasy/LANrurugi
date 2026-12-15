@@ -1235,6 +1235,56 @@ async fn inherit_metadata_to_split_archives(
     }
 }
 
+/// Remaps a Tankoubon's global page marker when one member is replaced by several split volumes.
+/// A page before the member is unchanged, a page inside it follows its original page into the
+/// volume that now holds it, and a page after it shifts by the change in total page count.
+fn map_tank_progress(
+    old_progress: u32,
+    old_total: u32,
+    old_prefix: u32,
+    old_count: u32,
+    new_ids: &[ArchiveId],
+    new_counts: &[u32],
+    page_maps: &[(ArchiveId, HashMap<u32, u32>, Vec<String>)],
+) -> u32 {
+    if old_progress == 0 {
+        return 0;
+    }
+    if old_progress <= old_prefix {
+        return old_progress;
+    }
+    let new_total: u32 = new_counts.iter().sum();
+    let old_end = old_prefix.saturating_add(old_count);
+    if old_progress > old_end {
+        let new_global_total = old_total
+            .saturating_sub(old_count)
+            .saturating_add(new_total)
+            .max(1);
+        let shifted = old_progress as i64 + new_total as i64 - old_count as i64;
+        return shifted.clamp(1, new_global_total as i64) as u32;
+    }
+    let local = old_progress - old_prefix;
+    let mut offset = 0u32;
+    for (index, id) in new_ids.iter().enumerate() {
+        let count = new_counts.get(index).copied().unwrap_or(0);
+        let mapped = page_maps
+            .iter()
+            .filter(|(map_id, _, _)| map_id == id)
+            .find_map(|(_, map, _)| {
+                map.iter()
+                    .find(|(_, original_page)| **original_page == local)
+                    .map(|(new_local, _)| *new_local)
+            });
+        if let Some(mapped_local) = mapped {
+            return old_prefix
+                .saturating_add(offset)
+                .saturating_add(mapped_local.clamp(1, count.max(1)));
+        }
+        offset += count;
+    }
+    old_prefix.saturating_add(local.min(new_total))
+}
+
 async fn run_split_job(
     state: &AppState,
     archive_id: &ArchiveId,
@@ -1494,36 +1544,91 @@ async fn run_split_job(
     )
     .await;
 
-    // Move generated archives into the same Tankoubon(s) as the original after ingest.
+    // Move generated archives into the same Tankoubon(s) as the original after ingest. The split
+    // volumes must take the source member's exact place: appending them at the end used to
+    // reorder the Tankoubon and left its global reading-progress marker pointing at another page.
     let original_tanks: Vec<lanrurugi_core::entities::Grouping> = state
         .repos
         .groupings
         .for_archive(archive_id)
         .await
         .unwrap_or_default();
-    for tank in original_tanks {
-        let mut old_first = None;
-        let updated = state
-            .lifecycle
-            .update_tank(&tank.tankid, |g| {
-                old_first = g.archives.first().cloned();
-                g.archives.retain(|a| a != archive_id);
-                for n in &new_ids {
-                    if !g.archives.contains(n) {
-                        g.archives.push(n.clone());
+    let mut new_counts: Vec<u32> = Vec::with_capacity(new_ids.len());
+    for id in &new_ids {
+        new_counts.push(
+            state
+                .repos
+                .archives
+                .get(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|a| a.pagecount)
+                .unwrap_or(0),
+        );
+    }
+    if !new_ids.is_empty() {
+        for tank in original_tanks {
+            let old_members = tank.archives.clone();
+            let mut old_counts: Vec<u32> = Vec::with_capacity(old_members.len());
+            for member in &old_members {
+                old_counts.push(
+                    state
+                        .repos
+                        .archives
+                        .get(member)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|a| a.pagecount)
+                        .unwrap_or(0),
+                );
+            }
+            let old_total: u32 = old_counts.iter().sum();
+            let old_index = old_members.iter().position(|a| a == archive_id);
+            let old_prefix = old_index.map(|i| old_counts[..i].iter().sum()).unwrap_or(0);
+            let old_count = old_index
+                .map(|i| old_counts[i])
+                .unwrap_or(archive.pagecount);
+            let mut old_first = None;
+            let updated = state
+                .lifecycle
+                .update_tank(&tank.tankid, |g| {
+                    old_first = g.archives.first().cloned();
+                    let Some(index) = g.archives.iter().position(|a| a == archive_id) else {
+                        return;
+                    };
+                    g.progress = map_tank_progress(
+                        g.progress,
+                        old_total,
+                        old_prefix,
+                        old_count,
+                        &new_ids,
+                        &new_counts,
+                        &page_maps_for_ids,
+                    );
+                    g.archives.remove(index);
+                    let mut insert_at = index;
+                    for n in &new_ids {
+                        if g.archives.iter().any(|a| a == n) {
+                            continue;
+                        }
+                        g.archives.insert(insert_at, n.clone());
+                        insert_at += 1;
                     }
-                }
-            })
+                    g.chapter_names.retain(|c| c.id != archive_id.as_str());
+                })
+                .await;
+            let Ok(Some(updated)) = updated else {
+                continue;
+            };
+            crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(
+                state,
+                &updated,
+                old_first.as_ref(),
+            )
             .await;
-        let Ok(Some(updated)) = updated else {
-            continue;
-        };
-        crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(
-            state,
-            &updated,
-            old_first.as_ref(),
-        )
-        .await;
+        }
     }
 
     let wants_delete_original = match delete_original_override {
@@ -2117,5 +2222,55 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+    #[test]
+    fn tank_progress_follows_replaced_member_and_volume_reorder() {
+        let n1 = ArchiveId("N1".into());
+        let n2 = ArchiveId("N2".into());
+        let mut n1_map: HashMap<u32, u32> = HashMap::new();
+        n1_map.insert(1, 1);
+        n1_map.insert(2, 2);
+        let mut n2_map: HashMap<u32, u32> = HashMap::new();
+        n2_map.insert(1, 3);
+        n2_map.insert(2, 4);
+        let maps = vec![
+            (n1.clone(), n1_map, vec!["1".into(), "2".into()]),
+            (n2.clone(), n2_map, vec!["3".into(), "4".into()]),
+        ];
+        // Old tank: A(10 pages) B(4) C(5); B is replaced by N1(2) and N2(2).
+        assert_eq!(
+            map_tank_progress(0, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            0
+        );
+        assert_eq!(
+            map_tank_progress(5, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            5
+        );
+        // B's pages 1..4 now live in N1 pages 1..2 and N2 pages 1..2.
+        assert_eq!(
+            map_tank_progress(11, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            11
+        );
+        assert_eq!(
+            map_tank_progress(12, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            12
+        );
+        assert_eq!(
+            map_tank_progress(13, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            13
+        );
+        assert_eq!(
+            map_tank_progress(14, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            14
+        );
+        assert_eq!(
+            map_tank_progress(15, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            15
+        );
+        // Pages after B shift by the change in member page count.
+        assert_eq!(
+            map_tank_progress(15, 19, 10, 4, &[n1, n2], &[2, 3], &maps),
+            16
+        );
     }
 }

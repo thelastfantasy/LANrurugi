@@ -141,5 +141,8 @@ export function fullTitleOverlayStyle(overlay: FullTitleOverlay): CSSProperties 
     display: "block",
     background: overlay.bg,
     pointerEvents: "none",
+    // A title with no spaces (e.g. a percent-encoded name) must still wrap down inside the
+    // card on hover rather than spilling across the grid.
+    overflowWrap: "anywhere",
   }
 }

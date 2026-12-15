@@ -16,8 +16,11 @@ const AFFECTED_KEYS = [
   "filter-counts",
   "search",
   "search-pages",
+  "search-suggest",
+  "stats",
   "tankoubons",
   "tankoubon",
+  "tankoubon-full",
 ] as const
 
 /** Refetches everything a library change can make stale: another tab's, or a batch run in this one. */

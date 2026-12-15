@@ -41,6 +41,18 @@ function readMemberArchiveId(value: unknown): string | undefined {
   return undefined
 }
 
+function readMemberArchiveTitle(value: unknown): string | undefined {
+  if (value && typeof value === "object" && "title" in value) {
+    const title = (value as { title: unknown }).title
+    return typeof title === "string" && title !== "" ? title : undefined
+  }
+  return undefined
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+}
+
 /** `download_queue.add`/`download_queue.start`'s own `after.url` — shown alongside `target.label`
  * so a bare URL doesn't lose the human-readable name once one's known. */
 function readUrl(value: unknown): string | undefined {
@@ -175,6 +187,7 @@ function metadataChangeSummary(
   t: TFunction,
   before: unknown,
   after: unknown,
+  archiveTitles?: ReadonlyMap<string, string>,
 ): string | undefined {
   if (!after || typeof after !== "object") return undefined
   const a = after as {
@@ -188,23 +201,63 @@ function metadataChangeSummary(
   }
   const b = before && typeof before === "object" ? (before as { title?: unknown; name?: unknown }) : {}
   const parts: string[] = []
+  const oldTitle =
+    typeof b.title === "string"
+      ? b.title
+      : typeof b.name === "string"
+        ? b.name
+        : undefined
+  const newTitle =
+    typeof a.title === "string"
+      ? a.title
+      : typeof a.name === "string"
+        ? a.name
+        : undefined
   const titleChanged =
     (typeof a.title === "string" && typeof b.title === "string" && a.title !== b.title) ||
     (typeof a.name === "string" && typeof b.name === "string" && a.name !== b.name)
-  if (titleChanged) parts.push(t("activity.metadataChangeTitle") ?? "标题")
-  const addedCount = Array.isArray(a.tags_added) ? a.tags_added.length : 0
-  const removedCount = Array.isArray(a.tags_removed) ? a.tags_removed.length : 0
-  if (addedCount > 0) parts.push(t("activity.metadataTagsAdded", { count: addedCount }) ?? `添加了 ${addedCount} 个标签`)
-  if (removedCount > 0) parts.push(t("activity.metadataTagsRemoved", { count: removedCount }) ?? `移除了 ${removedCount} 个标签`)
+  if (titleChanged) {
+    parts.push(
+      t("activity.metadataTitleChanged", {
+        from: oldTitle ?? "",
+        to: newTitle ?? "",
+      }) ?? `标题：${oldTitle ?? ""} → ${newTitle ?? ""}`,
+    )
+  }
+  const addedTags = readStringArray(a.tags_added)
+  const removedTags = readStringArray(a.tags_removed)
+  if (addedTags.length > 0) {
+    parts.push(
+      t("activity.metadataTagsAddedNamed", {
+        count: addedTags.length,
+        tags: addedTags.join(", "),
+      }) ?? `添加了 ${addedTags.length} 个标签：${addedTags.join(", ")}`,
+    )
+  }
+  if (removedTags.length > 0) {
+    parts.push(
+      t("activity.metadataTagsRemovedNamed", {
+        count: removedTags.length,
+        tags: removedTags.join(", "),
+      }) ?? `移除了 ${removedTags.length} 个标签：${removedTags.join(", ")}`,
+    )
+  }
   const membersAdded = Array.isArray(a.members_added) ? a.members_added.length : 0
   const membersRemoved = Array.isArray(a.members_removed) ? a.members_removed.length : 0
   if (membersAdded > 0) parts.push(t("activity.metadataMembersAdded", { count: membersAdded }) ?? `添加了 ${membersAdded} 个成员`)
   if (membersRemoved > 0) parts.push(t("activity.metadataMembersRemoved", { count: membersRemoved }) ?? `移除了 ${membersRemoved} 个成员`)
   const chapterChanges = Array.isArray(a.chapter_names_changed)
-    ? (a.chapter_names_changed as Array<{ id?: unknown; from?: unknown; to?: unknown }>)
+    ? (a.chapter_names_changed as Array<{ id?: unknown; title?: unknown; from?: unknown; to?: unknown }>)
     : []
   if (chapterChanges.length > 0) {
-    const labels = chapterChanges.map((c) => `${String(c.from ?? c.id ?? "")} → ${String(c.to ?? "")}`)
+    const labels = chapterChanges.map((c) => {
+      const id = typeof c.id === "string" ? c.id : undefined
+      const memberTitle =
+        (typeof c.title === "string" && c.title !== "" ? c.title : undefined) ??
+        (id ? archiveTitles?.get(id) : undefined)
+      const prefix = memberTitle ? `${memberTitle}: ` : ""
+      return `${prefix}${String(c.from ?? c.id ?? "")} → ${String(c.to ?? "")}`
+    })
     parts.push(
       t("activity.metadataChaptersChanged", { count: chapterChanges.length, changes: labels.join("; ") }) ??
         `修改了 ${chapterChanges.length} 个章节名：${labels.join("; ")}`,
@@ -300,7 +353,14 @@ const BULK_QUEUE_ACTION_TYPES = new Set(["download_queue.delete", "download_queu
 
 /** What the "操作内容" column shows for one entry: a fixed description for whole-database actions,
  * "A 重命名为 B" for renames, "已删除 X" for deletions, else the target's title, linked if possible. */
-export function OperationDescription({ entry }: { entry: ActivityEntry }) {
+export function OperationDescription({
+  entry,
+  archiveTitles,
+}: {
+  entry: ActivityEntry
+  /** Resolved titles for member archive ids referenced by a Tankoubon history entry. */
+  archiveTitles?: ReadonlyMap<string, string>
+}) {
   const { t } = useTranslation()
 
   if (hasNoTarget(entry.action_type)) {
@@ -406,7 +466,7 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
   }
 
   if (entry.action_type === "archive.metadata_update" || entry.action_type === "tankoubon.metadata_update") {
-    const summary = metadataChangeSummary(t, entry.before, entry.after)
+    const summary = metadataChangeSummary(t, entry.before, entry.after, archiveTitles)
     if (summary) {
       return (
         <>
@@ -501,10 +561,14 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
     entry.action_type === "tankoubon.member_add" ||
     entry.action_type === "tankoubon.member_remove"
   ) {
-    const archiveId = readMemberArchiveId(
-      entry.action_type === "tankoubon.member_add" ? entry.after : entry.before,
-    )
-    if (archiveId) {
+    const payload =
+      entry.action_type === "tankoubon.member_add" ? entry.after : entry.before
+    const archiveId = readMemberArchiveId(payload)
+    const archiveLabel =
+      readMemberArchiveTitle(payload) ??
+      (archiveId ? archiveTitles?.get(archiveId) : undefined) ??
+      archiveId
+    if (archiveLabel) {
       return (
         <>
           <TargetTitle entry={entry} title={title} />
@@ -513,10 +577,10 @@ export function OperationDescription({ entry }: { entry: ActivityEntry }) {
             entry.action_type === "tankoubon.member_add"
               ? "activity.tankoubonMemberAdded"
               : "activity.tankoubonMemberRemoved",
-            { archive: archiveId },
+            { archive: archiveLabel },
           ) ?? (entry.action_type === "tankoubon.member_add"
-            ? `添加了成员 ${archiveId}`
-            : `移除了成员 ${archiveId}`)}
+            ? `添加了成员 ${archiveLabel}`
+            : `移除了成员 ${archiveLabel}`)}
         </>
       )
     }

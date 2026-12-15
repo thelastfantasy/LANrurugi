@@ -7,7 +7,7 @@ import type {
   ArchiveDuplicatePagesReport,
   DuplicatePageInfo,
 } from "@/api/types"
-import { Modal } from "@/components/common-ui/Display"
+import { Disclosure, Modal } from "@/components/common-ui/Display"
 import { Checkbox } from "@/components/common-ui/Form"
 import { confirmDialog } from "@/dialog"
 import { formatBytes } from "@/lib/formatBytes"
@@ -207,18 +207,21 @@ function ReportSection({
 
   return (
     <section className="duplicate-pages-report">
-      <h3 className="ih duplicate-pages-report-title">{report.title}</h3>
-      <p className="duplicate-pages-report-summary">
-        {report.duplicate_group_count === 0
-          ? t("reader.duplicatePagesNone")
-          : t("reader.duplicatePagesSummary", {
-              groups: report.duplicate_group_count,
-              pages: report.extra_page_count,
-              size: formatBytes(report.extra_bytes),
-            })}
-      </p>
-      {report.duplicate_group_count > 0 && (
-        <div className="duplicate-pages-actions">
+      <Disclosure
+        defaultOpen
+        summary={<span className="ih duplicate-pages-report-title">{report.title}</span>}
+      >
+        <p className="duplicate-pages-report-summary">
+          {report.duplicate_group_count === 0
+            ? t("reader.duplicatePagesNone")
+            : t("reader.duplicatePagesSummary", {
+                groups: report.duplicate_group_count,
+                pages: report.extra_page_count,
+                size: formatBytes(report.extra_bytes),
+              })}
+        </p>
+        {report.duplicate_group_count > 0 && (
+          <div className="duplicate-pages-actions">
           <button
             type="button"
             className={`stdbtn${selecting ? " toggled" : ""}`}
@@ -284,7 +287,8 @@ function ReportSection({
             ))}
           </ScrollingRow>
         </div>
-      ))}
+        ))}
+      </Disclosure>
     </section>
   )
 }

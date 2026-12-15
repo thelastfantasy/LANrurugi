@@ -18,6 +18,7 @@ import { CheckboxField } from "@/components/common-ui/Form"
 import { TagInput } from "@/components/Form"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
+import { useDraftField } from "@/hooks/useDraftField"
 import { routes } from "@/lib/routes"
 import { clearAutomaticTags, clearTagsExcept, isProtectedTag, PROTECTED_TAG_NAMESPACES } from "@/lib/tagFormat"
 import { EditShortcutsOverlay, useEditShortcuts } from "@/pages/EditShortcuts"
@@ -79,16 +80,17 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
 
   useDocumentTitle(t("edit.editing1").replace("%1", archive.title))
   const shortcuts = useEditShortcuts(() => void handleSave())
-  const [title, setTitle] = useState(archive.title)
-  const [titleLocked, setTitleLocked] = useState(archive.title_locked ?? false)
+  const [title, setTitle] = useDraftField(archive.title)
+  const [titleLocked, setTitleLocked] = useDraftField(archive.title_locked ?? false)
   // The title as last saved, so a save can tell whether the person changed it.
-  const [savedTitle, setSavedTitle] = useState(archive.title)
-  const [summary, setSummary] = useState(archive.summary ?? "")
-  const [tags, setTags] = useState(archive.tags)
+  const [savedTitleOverride, setSavedTitle] = useState<string | null>(null)
+  const savedTitle = savedTitleOverride ?? archive.title
+  const [summary, setSummary] = useDraftField(archive.summary ?? "")
+  const [tags, setTags] = useDraftField(archive.tags)
   // Which tags a person typed (`manual_tags` on the record) — everything else is plugin output, so
   // "overwrite" and "clear" scope themselves to the automatic ones by excluding these. Local state
   // because editing a tag changes its mark; the save sends the resulting set back.
-  const [manualTags, setManualTags] = useState(archive.manual_tags ?? "")
+  const [manualTags, setManualTags] = useDraftField(archive.manual_tags ?? "")
   // Both default to on: a scrape and the eraser are what people use to redo plugin metadata, and
   // silently dropping hand-typed tags is the surprise this feature exists to prevent.
   const [overwriteAutoOnly, setOverwriteAutoOnly] = useState(true)

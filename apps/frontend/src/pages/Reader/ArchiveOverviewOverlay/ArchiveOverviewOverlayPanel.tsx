@@ -12,6 +12,7 @@ import {
   useArchivePages,
   useArchiveSplitSuggestion,
   useArchiveSplitTree,
+  useArchiveTankoubons,
   useCreateCategory,
   useDeletePatch,
   useDeleteTankoubon,
@@ -435,6 +436,9 @@ export function ArchiveOverviewOverlay({
   const [tankDeleteOpen, setTankDeleteOpen] = useState(false)
   const [archiveDeleteOpen, setArchiveDeleteOpen] = useState(false)
   const splitSuggestion = useArchiveSplitSuggestion(!isTank ? archive.arcid : null)
+  const archiveTanks = useArchiveTankoubons(isTank ? null : archive.arcid)
+  const inTankoubon = (archiveTanks.data?.tankoubons.length ?? 0) > 0
+  const showCreateTankoubon = !inTankoubon && !archiveTanks.isLoading
   const analyzeSplit = useAnalyzeArchiveSplit()
   const executeSplit = useExecuteArchiveSplit()
   const settings = useSettings()
@@ -1145,15 +1149,17 @@ export function ArchiveOverviewOverlay({
                             rowGap: 6,
                           }}
                         >
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                            <input
-                              type="checkbox"
-                              checked={splitCreateTankoubon}
-                              disabled={splitRunning}
-                              onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
-                            />
-                            <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
-                          </label>
+                          {showCreateTankoubon && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={splitCreateTankoubon}
+                                disabled={splitRunning}
+                                onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
+                              />
+                              <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
+                            </label>
+                          )}
                           <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                             <input
                               type="checkbox"
@@ -1194,7 +1200,7 @@ export function ArchiveOverviewOverlay({
                                 .mutateAsync({
                                   id: archive.arcid,
                                   deleteOriginal: splitDeleteOriginal,
-                                  createTankoubon: splitCreateTankoubon,
+                                  createTankoubon: splitCreateTankoubon && !inTankoubon,
                                   ...(splitVolumeTags !== null && { tags: splitVolumeTags }),
                                 })
                                 .then((r) => {

@@ -22,9 +22,11 @@ import {
   useUpdatePreferences,
 } from "@/api/hooks";
 import type { ArchiveMetadata, SavedSearchView, SearchResponse, UserPreferences } from "@/api/types";
+import { invalidateLibraryData } from "@/CrossTabSync";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
+import { postDataChange } from "@/lib/crossTabData";
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive";
 import {
   appliedFilterFrom,
@@ -878,11 +880,14 @@ const { t } = useTranslation();
           (tk) => tk.id === targetTank,
         );
         const merged = [...(existing?.archives ?? []), ...archiveIds];
-        await fetch(`/api/tankoubons/${targetTank}`, {
+        const response = await fetch(`/api/tankoubons/${targetTank}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ archives: merged }),
         });
+        if (!response.ok) throw new Error(await response.text());
+        invalidateLibraryData(queryClient);
+        postDataChange({ changed: [targetTank, ...archiveIds] });
         clearSelection();
         navigate(routes.tankoubonEdit(targetTank));
         return;
@@ -893,11 +898,14 @@ const { t } = useTranslation();
       });
       if (!name?.trim()) return;
       const result = await createTankoubon.mutateAsync(name.trim());
-      await fetch(`/api/tankoubons/${result.tankoubon_id}`, {
+      const response = await fetch(`/api/tankoubons/${result.tankoubon_id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ archives: selectedIds }),
       });
+      if (!response.ok) throw new Error(await response.text());
+      invalidateLibraryData(queryClient);
+      postDataChange({ changed: [result.tankoubon_id, ...selectedIds] });
       clearSelection();
       navigate(routes.tankoubonEdit(result.tankoubon_id));
     } catch {

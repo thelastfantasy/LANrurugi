@@ -1324,12 +1324,33 @@ async fn update_tankoubon(
                 .collect();
             chapter_ids.sort_unstable();
             chapter_ids.dedup();
+            // Record the member archive's own title alongside its id so the activity feed shows
+            // a readable name (and keeps it even if the archive is removed later).
+            let mut member_titles: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for archive in members_added.iter().chain(members_removed.iter()) {
+                if let Ok(Some(record)) = state.repos.archives.get(archive).await {
+                    member_titles.insert(archive.0.clone(), record.title);
+                }
+            }
+            for id in &chapter_ids {
+                if !member_titles.contains_key(*id)
+                    && let Ok(Some(record)) = state
+                        .repos
+                        .archives
+                        .get(&ArchiveId((*id).to_string()))
+                        .await
+                {
+                    member_titles.insert((*id).to_string(), record.title);
+                }
+            }
             let chapter_names_changed: Vec<serde_json::Value> = chapter_ids
                 .into_iter()
                 .filter(|key| old_chapter_map.get(key) != new_chapter_map.get(key))
                 .map(|key| {
                     json!({
                         "id": key,
+                        "title": member_titles.get(key),
                         "from": old_chapter_map.get(key),
                         "to": new_chapter_map.get(key),
                     })
@@ -1371,6 +1392,10 @@ async fn update_tankoubon(
             // Per-member records so the activity feed reads the same whether a member was added
             // one at a time or by the batch drawer's `PUT /tankoubons/{id}`.
             for archive in &members_added {
+                let payload = match member_titles.get(archive.0.as_str()) {
+                    Some(title) => json!({ "archive": archive.0, "title": title }),
+                    None => json!({ "archive": archive.0 }),
+                };
                 record_manual(
                     &state,
                     auth.as_ref().map(|e| &e.0),
@@ -1378,18 +1403,22 @@ async fn update_tankoubon(
                     target.clone(),
                     Outcome::Success,
                     None,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(payload),
                 )
                 .await;
             }
             for archive in &members_removed {
+                let payload = match member_titles.get(archive.0.as_str()) {
+                    Some(title) => json!({ "archive": archive.0, "title": title }),
+                    None => json!({ "archive": archive.0 }),
+                };
                 record_manual(
                     &state,
                     auth.as_ref().map(|e| &e.0),
                     action_types::TANKOUBON_MEMBER_REMOVE,
                     target.clone(),
                     Outcome::Success,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(payload),
                     None,
                 )
                 .await;
@@ -1645,21 +1674,16 @@ async fn add_to_tankoubon(
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((id, archive)): Path<(TankId, ArchiveId)>,
 ) -> Response {
-    if state
-        .repos
-        .archives
-        .get(&archive)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "add_to_tankoubon",
-            format!("{archive} does not exist in the database."),
-        );
-    }
+    let archive_title = match state.repos.archives.get(&archive).await {
+        Ok(Some(record)) => Some(record.title),
+        _ => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "add_to_tankoubon",
+                format!("{archive} does not exist in the database."),
+            );
+        }
+    };
     let mut old_first = None;
     let mut newly_added = false;
     let updated = state
@@ -1694,7 +1718,10 @@ async fn add_to_tankoubon(
                     },
                     Outcome::Success,
                     None,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(match &archive_title {
+                        Some(title) => json!({ "archive": archive.0, "title": title }),
+                        None => json!({ "archive": archive.0 }),
+                    }),
                 )
                 .await;
             }
@@ -1736,6 +1763,14 @@ async fn remove_from_tankoubon(
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((id, archive)): Path<(TankId, ArchiveId)>,
 ) -> Response {
+    let archive_title = state
+        .repos
+        .archives
+        .get(&archive)
+        .await
+        .ok()
+        .flatten()
+        .map(|record| record.title);
     let mut old_first = None;
     let mut was_present = false;
     let updated = state
@@ -1767,7 +1802,10 @@ async fn remove_from_tankoubon(
                         kind: Some("tankoubon".to_string()),
                     },
                     Outcome::Success,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(match &archive_title {
+                        Some(title) => json!({ "archive": archive.0, "title": title }),
+                        None => json!({ "archive": archive.0 }),
+                    }),
                     None,
                 )
                 .await;
