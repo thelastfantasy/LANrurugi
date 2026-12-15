@@ -502,7 +502,7 @@ fs-write = 8
 redis-conn = 2
 
 ["crates/lanrurugi-share/src/import.rs"]
-fs-write = 8
+fs-write = 7
 
 ["crates/lanrurugi-share/src/node_service.rs"]
 fs-write = 2

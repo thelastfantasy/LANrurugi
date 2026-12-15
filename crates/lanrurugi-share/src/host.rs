@@ -81,14 +81,12 @@ pub trait ShareHost: Send + Sync + 'static {
 /// What an import needs from its host: the library to write into and the queue row to report to.
 pub trait ImportHost: Send + Sync {
     /// Catalogues a verified, staged import file under `name`. `blake3_hex` is the file's own
-    /// fingerprint, already checked by the transfer. `overwrite` replaces whichever local archive
-    /// owns the name; otherwise a taken name is refused. `origin` is recorded on a new archive.
+    /// fingerprint, already checked by the transfer. `origin` is recorded on a new archive.
     fn catalogue_import(
         &self,
         staging: PathBuf,
         name: String,
         blake3_hex: String,
-        overwrite: bool,
         origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>>;
     /// Gives an imported archive the sharer's title, summary, chapters and tags.
@@ -143,8 +141,6 @@ pub trait ImportHost: Send + Sync {
 pub enum CatalogueRefusal {
     /// An archive with the same content is already there: the import reuses it.
     SameContent(ArchiveId),
-    /// The filename is taken by a different archive.
-    NameTaken,
     Failed(String),
 }
 
@@ -256,7 +252,6 @@ impl ImportHost for EmptyHost {
         _staging: PathBuf,
         _name: String,
         _blake3_hex: String,
-        _overwrite: bool,
         _origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>> {
         Box::pin(async { Err(CatalogueRefusal::Failed("EmptyHost has no library".into())) })

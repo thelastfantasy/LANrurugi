@@ -558,7 +558,6 @@ async fn helpers_serve_verified_ranges_and_follow_the_share() {
         state: ImportState::Done,
         error: None,
         warnings: Vec::new(),
-        filename_policy: Default::default(),
         paused_until: None,
         created_at: 1,
     };
