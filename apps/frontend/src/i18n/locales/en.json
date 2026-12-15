@@ -176,6 +176,7 @@
   "batch.applyTagRules": "Apply Tag Rules",
   "batch.addTags": "Add tags",
   "batch.addTagsHelp": "These tags are added to every selected archive; tags an archive already has are not added twice.",
+  "batch.addTagsIncludeTankoubonMembers": "Also apply to the archives inside the selected Tankoubons",
   "batch.tagRulesHelp": "Applies the tag rules below to the selected archives (whether or not \"Enable tag rules\" is on in Settings). Edit the rules in Settings.",
   "batch.editTagRules": "Edit tag rules in Settings",
   "batch.tagRulesSummary": "Tag rules applied: {{changed}} of {{total}} archives changed",
@@ -4571,5 +4572,15 @@
   "activity.metadataChaptersChanged": "renamed {{count}} chapters: {{changes}}",
   "activity.metadataPluginsRun": "Ran metadata plugins: {{plugins}}",
   "activity.tankoubonMemberAdded": "added member {{archive}}",
-  "activity.tankoubonMemberRemoved": "removed member {{archive}}"
+  "activity.tankoubonMemberRemoved": "removed member {{archive}}",
+  "reader.duplicatePagesQuickSelect": "Quick select",
+  "reader.duplicatePagesSelectAll": "Select all duplicate pages",
+  "reader.duplicatePagesClearSelection": "Clear selection",
+  "reader.duplicatePagesSelected": "{{pages}} pages selected · {{size}}",
+  "reader.duplicatePagesDeleteOverwrite": "Delete & overwrite archive",
+  "reader.duplicatePagesConfirmDelete": "Delete {{pages}} duplicate pages (about {{size}}) and overwrite this archive? This cannot be undone.",
+  "reader.duplicatePagesDeleting": "Deleting duplicate pages…",
+  "reader.duplicatePagesDone": "Removed {{pages}} duplicate pages; opening the rewritten archive…",
+  "reader.duplicatePagesDeleteFailed": "Could not delete duplicate pages",
+  "reader.duplicatePagesResultPreview": "After deletion: {{pages}} pages · ~{{size}}"
 }

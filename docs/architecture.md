@@ -468,8 +468,9 @@ flowchart TB
     end
 ```
 
-实现：`api::page_relocate`（判定）、`api::revision_carryover`（搬运）、`api::page_identity_jobs`
-（启动后补身份）、`storage::bookmarks`。
+实现：`api::page_relocate`（判定）、`api::archive_replace`（共享的继承/搬运；修订替换由
+`api::revision_carryover` 调用，`api::duplicate_pages` 删除重复页覆盖档案也走同一套）、
+`api::page_identity_jobs`（启动后补身份）、`storage::bookmarks`。
 
 ### 5.8 删除与回收站
 

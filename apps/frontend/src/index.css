@@ -7452,12 +7452,63 @@ div.gt.gt-single > span {
   font-size: 18px;
   opacity: 0.5;
   padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.duplicate-pages-scrollbar {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  /* Each duplicate group scrolls sideways on a phone instead of wrapping into a tall stack. */
+  .duplicate-pages-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .duplicate-pages-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* The custom bar is rendered only when the row really overflows, so a small group has none. */
+  .duplicate-pages-scrollbar {
+    display: block;
+    position: relative;
+    height: 6px;
+    margin-top: 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    overflow: hidden;
+    cursor: pointer;
+  }
+
+  .duplicate-pages-scrollbar > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: 3px;
+    background: color-mix(in srgb, currentColor 35%, transparent);
+  }
 }
 
 .duplicate-pages-card {
   width: 104px;
   margin: 0;
   min-width: 0;
+  flex: 0 0 104px;
+}
+
+.duplicate-pages-card--selectable {
+  cursor: pointer;
+}
+
+.duplicate-pages-card--selectable:hover .duplicate-pages-thumb {
+  border-color: currentColor;
 }
 
 .duplicate-pages-thumb {
@@ -7511,6 +7562,42 @@ div.gt.gt-single > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.duplicate-pages-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+
+.duplicate-pages-actions .stdbtn {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.duplicate-pages-selected {
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.duplicate-pages-preview {
+  font-size: 12px;
+  opacity: 0.9;
+  font-weight: 600;
+}
+
+.duplicate-pages-card--selected .duplicate-pages-thumb {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.duplicate-pages-tagrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 

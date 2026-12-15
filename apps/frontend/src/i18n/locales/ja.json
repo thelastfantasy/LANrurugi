@@ -90,6 +90,7 @@
   "batch.applyTagRules": "タグルールの適用",
   "batch.addTags": "タグを一括追加",
   "batch.addTagsHelp": "選択した各アーカイブにこれらのタグを追加します。すでにあるタグは重複して追加しません。",
+  "batch.addTagsIncludeTankoubonMembers": "選択した単行本内のアーカイブにも適用する",
   "batch.tagRulesHelp": "以下のタグルールを選択したアーカイブに適用します（設定の「タグルールを有効化」に関係なく適用）。ルールは設定で編集します。",
   "batch.editTagRules": "設定でタグルールを編集",
   "batch.tagRulesSummary": "タグルールを適用しました：{{total}} 件中 {{changed}} 件のタグが変わりました",
@@ -4582,5 +4583,15 @@
   "activity.metadataChaptersChanged": "{{count}} 件の章名を変更：{{changes}}",
   "activity.metadataPluginsRun": "メタデータプラグインを実行：{{plugins}}",
   "activity.tankoubonMemberAdded": "メンバー {{archive}} を追加",
-  "activity.tankoubonMemberRemoved": "メンバー {{archive}} を削除"
+  "activity.tankoubonMemberRemoved": "メンバー {{archive}} を削除",
+  "reader.duplicatePagesQuickSelect": "クイック選択",
+  "reader.duplicatePagesSelectAll": "重複ページをすべて選択",
+  "reader.duplicatePagesClearSelection": "選択を解除",
+  "reader.duplicatePagesSelected": "{{pages}} ページ選択中 · {{size}}",
+  "reader.duplicatePagesDeleteOverwrite": "削除してアーカイブを上書き",
+  "reader.duplicatePagesConfirmDelete": "重複ページ {{pages}} ページ（約 {{size}}）を削除し、このアーカイブを上書きしますか？この操作は元に戻せません。",
+  "reader.duplicatePagesDeleting": "重複ページを削除しています…",
+  "reader.duplicatePagesDone": "重複ページ {{pages}} ページを削除しました。書き換え後のアーカイブを開きます…",
+  "reader.duplicatePagesDeleteFailed": "重複ページを削除できませんでした",
+  "reader.duplicatePagesResultPreview": "削除後: {{pages}} ページ · 約 {{size}}"
 }

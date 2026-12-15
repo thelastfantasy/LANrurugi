@@ -31,6 +31,7 @@ import type {
   ArchiveOrigin,
   ArchiveStats,
   BatchStats,
+  DeleteDuplicatePagesResponse,
   RelatedGroup,
   StatsWindow,
 } from "./types"
@@ -700,6 +701,26 @@ export function useDuplicatePages(id: string | null, enabled = true) {
     enabled: id !== null && enabled,
     staleTime: 0,
     retry: false,
+  })
+}
+
+/** Deletes the selected duplicate pages from one archive and overwrites it with a rewritten copy
+ * that carries the old record's metadata and marks over. */
+export function useDeleteDuplicatePages() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (params: { archiveId: string; pages: number[] }) =>
+      sendJson<DeleteDuplicatePagesResponse>(
+        "POST",
+        `/archives/${encodeURIComponent(params.archiveId)}/duplicate-pages/delete`,
+        { pages: params.pages },
+      ),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: ["archive-duplicate-pages"] })
+      void queryClient.invalidateQueries({ queryKey: ["archives"] })
+      void queryClient.invalidateQueries({ queryKey: ["archive", result.previous_archive_id] })
+      void queryClient.invalidateQueries({ queryKey: ["archive", result.archive_id] })
+    },
   })
 }
 

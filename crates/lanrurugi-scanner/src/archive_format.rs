@@ -1332,6 +1332,81 @@ pub fn find_entry_by_suffix(path: &Path, wanted_suffix: &str) -> Result<Option<S
     Ok(None)
 }
 
+/// Rewrites `source` into a new ZIP archive at `target`, leaving out the entries named in
+/// `removed` and keeping every other entry (names, order, stored bytes) intact. Returns the
+/// remaining page names in the same natural order [`list_pages`] uses.
+pub fn rewrite_archive_without(
+    source: &Path,
+    target: &Path,
+    removed: &std::collections::HashSet<String>,
+) -> Result<Vec<String>> {
+    use std::io::Write;
+
+    if is_book(source) {
+        return Err(ArchiveFormatError::UnsupportedExtension(
+            "books do not have pages to rewrite".to_string(),
+        ));
+    }
+    if crate::ugoira::is_ugoira_path(source) {
+        return Err(ArchiveFormatError::Ugoira(
+            "animations are not rewritten page by page".to_string(),
+        ));
+    }
+
+    let out = std::fs::File::create(target)?;
+    let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(out));
+    if zip_random_access_eligible(source) {
+        let file = std::fs::File::open(source)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+        let mut located = Vec::with_capacity(archive.len());
+        for index in 0..archive.len() {
+            let entry = archive
+                .by_index_raw(index)
+                .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+            located.push((entry.header_start(), index, entry.name_raw().to_vec()));
+        }
+        located.sort_by_key(|(start, _, _)| *start);
+        let decoder = NameDecoder::from_names(located.iter().map(|(_, _, raw)| raw.as_slice()));
+        for (_, index, raw) in located {
+            let name = decoder.decode(&raw);
+            if removed.contains(&name) {
+                continue;
+            }
+            let entry = archive
+                .by_index_raw(index)
+                .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+            writer
+                .raw_copy_file(entry)
+                .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+        }
+    } else {
+        let mut archive = RawArchiveReader::open(source)?;
+        let mut names = ArchiveNames::new(source);
+        while let Some(entry) = archive.next_entry()? {
+            if !entry.is_regular_file {
+                archive.skip_data()?;
+                continue;
+            }
+            let name = names.decode(&entry.name_bytes);
+            if removed.contains(&name) {
+                archive.skip_data()?;
+                continue;
+            }
+            let data = archive.read_data_to_vec()?;
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+            writer
+                .start_file(&name, options)
+                .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+            writer.write_all(&data)?;
+        }
+    }
+    writer
+        .finish()
+        .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+    list_pages(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2183,6 +2258,34 @@ mod tests {
             "expected Libarchive error for bogus .rar, got {err:?}"
         );
     }
+    #[test]
+    fn rewrite_archive_without_copies_kept_entries_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("in.zip");
+        let target = dir.path().join("out.zip");
+        {
+            let file = std::fs::File::create(&source).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+            for (name, data) in [
+                ("001.jpg", b"one".as_slice()),
+                ("002.jpg", b"two".as_slice()),
+                ("003.jpg", b"one".as_slice()),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let removed: std::collections::HashSet<String> =
+            ["003.jpg".to_string()].into_iter().collect();
+        let pages = rewrite_archive_without(&source, &target, &removed).unwrap();
+        assert_eq!(pages, vec!["001.jpg", "002.jpg"]);
+        assert_eq!(read_entry(&target, "001.jpg").unwrap(), b"one");
+        assert_eq!(read_entry(&target, "002.jpg").unwrap(), b"two");
+        assert!(read_entry(&target, "003.jpg").is_err());
+    }
+
     #[test]
     fn sniff_extension_reads_the_leading_bytes() {
         assert_eq!(sniff_extension(b"PK\x03\x04rest"), Some("zip"));

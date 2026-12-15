@@ -179,6 +179,7 @@
   "batch.applyTagRules": "应用标签规则",
   "batch.addTags": "批量添加标签",
   "batch.addTagsHelp": "这些标签会追加到每本选中的档案上，档案已有的标签不会重复添加。",
+  "batch.addTagsIncludeTankoubonMembers": "同时应用到选中单行本内的档案",
   "batch.tagRulesHelp": "会把下面这些标签规则套用到选中的档案上（不受设置里「启用标签规则」开关影响）。规则在设置里修改。",
   "batch.editTagRules": "在设置中修改标签规则",
   "batch.tagRulesSummary": "已套用标签规则：{{total}} 本中有 {{changed}} 本的标签发生了变化",
@@ -4582,5 +4583,15 @@
   "activity.metadataChaptersChanged": "修改了 {{count}} 个章节名：{{changes}}",
   "activity.metadataPluginsRun": "已运行元数据插件：{{plugins}}",
   "activity.tankoubonMemberAdded": "添加了成员 {{archive}}",
-  "activity.tankoubonMemberRemoved": "移除了成员 {{archive}}"
+  "activity.tankoubonMemberRemoved": "移除了成员 {{archive}}",
+  "reader.duplicatePagesQuickSelect": "快速选择",
+  "reader.duplicatePagesSelectAll": "选择全部重复页",
+  "reader.duplicatePagesClearSelection": "清除选择",
+  "reader.duplicatePagesSelected": "已选 {{pages}} 页 · {{size}}",
+  "reader.duplicatePagesDeleteOverwrite": "删除并覆盖档案",
+  "reader.duplicatePagesConfirmDelete": "确定删除 {{pages}} 个重复页（约 {{size}}）并覆盖当前档案吗？此操作无法撤销。",
+  "reader.duplicatePagesDeleting": "正在删除重复页…",
+  "reader.duplicatePagesDone": "已删除 {{pages}} 个重复页，正在打开重写后的档案…",
+  "reader.duplicatePagesDeleteFailed": "删除重复页失败",
+  "reader.duplicatePagesResultPreview": "删除后：{{pages}} 页 · 约 {{size}}"
 }

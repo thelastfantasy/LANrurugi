@@ -12,12 +12,8 @@
 //! - **Permanently deleted**: the member and its chapter name are dropped, later pages move down
 //!   by its page count, and a tank whose only member this was is deleted along with it.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
-
 use lanrurugi_core::entities::{Archive, Grouping};
 use lanrurugi_core::ids::ArchiveId;
-use lanrurugi_scanner::fingerprints::FingerprintStore;
 
 use crate::AppState;
 
@@ -167,48 +163,7 @@ async fn page_inside_member(
     new: &ArchiveId,
     local: u32,
 ) -> Option<u32> {
-    let old_archive = state.repos.archives.get(old).await.ok().flatten()?;
-    let new_archive = state.repos.archives.get(new).await.ok().flatten()?;
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let old_id = old.as_str().to_string();
-    let old_file = old_archive.file.clone();
-    let old_blake3 = old_archive.blake3.clone();
-    let (anchor, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
-        let path = Path::new(&old_file);
-        let pages = crate::page_relocate::new_pages(&store, &old_id, path, old_blake3.as_deref());
-        let identity = crate::page_relocate::page_identity(&store, &old_id, path, &pages, local)?;
-        let mut stored = HashMap::new();
-        stored.insert(local, identity);
-        let wanted = BTreeSet::from([local]);
-        let (anchors, names) =
-            crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored);
-        let pictures = crate::page_relocate::neighbour_pictures(&store, &old_id, path, &wanted);
-        Some((anchors.into_iter().next()?, names, pictures))
-    })
-    .await
-    .ok()
-    .flatten()?;
-
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let new_id = new.as_str().to_string();
-    let new_file = new_archive.file.clone();
-    let new_blake3 = new_archive.blake3.clone();
-    tokio::task::spawn_blocking(move || {
-        let path = Path::new(&new_file);
-        let pages = crate::page_relocate::new_pages(&store, &new_id, path, new_blake3.as_deref());
-        let placements = crate::page_relocate::relocate_with(
-            std::slice::from_ref(&anchor),
-            old_names.as_deref(),
-            &old_pictures,
-            &pages,
-            |wanted| crate::page_relocate::hash_new_pages(&store, &new_id, path, &pages, wanted),
-            |wanted| crate::page_relocate::picture_new_pages(&store, &new_id, path, &pages, wanted),
-        );
-        placements.get(&local).map(|placement| placement.page)
-    })
-    .await
-    .ok()
-    .flatten()
+    crate::archive_replace::relocate_page(state, old, new, local).await
 }
 
 /// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
@@ -265,7 +220,7 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
 }
 
 /// `new` in `old`'s slot; when `new` is somehow already a member, `old` just leaves.
-fn swap_member(g: &mut Grouping, old: &ArchiveId, new: &ArchiveId) {
+pub(crate) fn swap_member(g: &mut Grouping, old: &ArchiveId, new: &ArchiveId) {
     if g.archives.contains(new) {
         g.archives.retain(|a| a != old);
         g.chapter_names.retain(|c| c.id != old.as_str());

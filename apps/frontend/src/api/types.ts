@@ -1203,6 +1203,7 @@ export interface ArchiveDuplicatePagesReport {
   duplicate_group_count: number
   extra_page_count: number
   extra_bytes: number
+  total_bytes: number
   groups: DuplicatePageGroup[]
 }
 
@@ -1212,6 +1213,14 @@ export interface ArchiveDuplicatePagesResponse {
   total_groups: number
   total_extra_pages: number
   total_extra_bytes: number
+}
+
+export interface DeleteDuplicatePagesResponse {
+  archive_id: string
+  previous_archive_id: string
+  page_count: number
+  removed_page_count: number
+  removed_pages: number[]
 }
 
 /** Absent on records written before this field existed, which always means `'download'`. */

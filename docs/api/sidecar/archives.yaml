@@ -451,6 +451,9 @@
                       duplicate_group_count: { type: integer }
                       extra_page_count: { type: integer }
                       extra_bytes: { type: integer }
+                      total_bytes:
+                        type: integer
+                        description: Sum of every page's size, for previewing the rewritten archive size.
                       groups:
                         type: array
                         items:
@@ -467,6 +470,58 @@
                 total_extra_bytes: { type: integer }
       "404":
         description: No archive or Tankoubon with this id.
+"/api/archives/{id}/duplicate-pages/delete":
+  post:
+    operationId: deleteDuplicateArchivePages
+    summary: Delete duplicate pages and overwrite an archive
+    description: |
+      LANrurugi only. Removes the selected 1-based duplicate pages from the archive, rewrites the
+      archive file as a zip, and replaces the old archive record with a new one that carries over
+      its metadata, bookmarks, stamps, reading progress, ToC, categories and Tankoubon membership.
+      Every selected page must be in a duplicate group and every group keeps at least one page.
+      Tankoubon ids are refused — call each member archive on its own.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Archive id (not a Tankoubon id).
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [pages]
+            properties:
+              pages:
+                type: array
+                items: { type: integer }
+                description: 1-based page numbers to remove.
+    responses:
+      "200":
+        description: The rewritten archive and the pages removed from it.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operation: { type: string, enum: [delete_duplicate_pages] }
+                success: { type: integer, enum: [1] }
+                archive_id: { type: string }
+                previous_archive_id: { type: string }
+                page_count: { type: integer }
+                removed_page_count: { type: integer }
+                removed_pages:
+                  type: array
+                  items: { type: integer }
+      "400":
+        description: Invalid page selection (not duplicate pages, or an empty group).
+      "404":
+        description: No archive with this id.
+      "409":
+        description: The rewritten archive already exists.
 components:
   schemas:
     DuplicatePage:

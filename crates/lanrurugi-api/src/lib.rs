@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod api_tokens;
+mod archive_replace;
 pub mod archive_split;
 pub mod archives;
 pub mod artist_backfill;

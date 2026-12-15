@@ -1857,6 +1857,25 @@ impl GroupingRepository {
     }
 }
 
+/// Whether `id` is a Tankoubon id rather than an archive id (`TANK_<unix seconds>`).
+pub fn is_tank_id(id: &str) -> bool {
+    id.starts_with("TANK_")
+}
+
+/// The Redis id of a stamp at `page` stamped at `millis` (`STAMPS_<page>_<millis>`).
+pub fn stamp_id(page: u32, millis: u64) -> StampId {
+    StampId(format!("STAMPS_{page}_{millis}"))
+}
+
+/// The millisecond timestamp encoded in a stamp id (`0` when it is not one).
+pub fn stamp_millis(stamp_id: &str) -> u64 {
+    stamp_id
+        .strip_prefix("STAMPS_")
+        .and_then(|rest| rest.rsplit_once('_'))
+        .and_then(|(_, millis)| millis.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Stamps are `STAMPS_<page>_<millisecond-timestamp>` hashes (verified: `Model/Stamp.pm`).
 #[derive(Clone)]
 pub struct StampRepository {
@@ -1951,7 +1970,7 @@ impl StampRepository {
         now_millis: u64,
     ) -> Result<StampId> {
         let mut conn = self.pool.get().await?;
-        let stamp_id = StampId(format!("STAMPS_{page}_{now_millis}"));
+        let stamp_id = stamp_id(page, now_millis);
 
         let fields: Vec<(&str, &str)> = vec![
             ("content", content),
