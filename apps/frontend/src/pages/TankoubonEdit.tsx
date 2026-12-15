@@ -276,7 +276,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const updateTankoubon = useUpdateTankoubon(tankId)
   const deleteTankoubon = useDeleteTankoubon()
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const stats = useStats(2)
+  const stats = useStats(1)
   const timezone = useSettings().data?.timezone ?? ""
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 

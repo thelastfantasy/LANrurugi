@@ -113,7 +113,7 @@ const { t } = useTranslation();
   const preferences = usePreferences({ enabled: loggedIn });
   const updatePreferences = useUpdatePreferences();
   const settings = useSettings();
-  const stats = useStats(2);
+  const stats = useStats(1);
   const queryClient = useQueryClient();
 
   const urlParams = useMemo(

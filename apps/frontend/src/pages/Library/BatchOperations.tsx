@@ -425,7 +425,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const { t } = useTranslation()
   const categories = useCategories()
   const settings = useSettings()
-  const stats = useStats(2)
+  const stats = useStats(1)
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
   const { busy, status, archiveCount } = actions
 

@@ -538,7 +538,7 @@ export function ArchiveOverviewOverlay({
   const updateMetadata = useUpdateArchiveMetadata(archive.arcid)
   // Tag completion for each row's "+": the same `/database/stats` source the edit page's tag field
   // uses, so a value the library already has is one arrow-key away.
-  const tagStats = useStats(2)
+  const tagStats = useStats(1)
   const manualTagSet = useMemo(
     () =>
       new Set(

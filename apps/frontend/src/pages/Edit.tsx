@@ -73,7 +73,7 @@ function EditForm({ archiveId, archive }: { archiveId: string; archive: ArchiveM
   const navigate = useNavigate()
   const plugins = usePlugins("metadata")
   const settings = useSettings()
-  const stats = useStats(2)
+  const stats = useStats(1)
   const updateMetadata = useUpdateArchiveMetadata(archiveId)
   const setTitleLock = useSetTitleLock(archiveId)
   const deleteArchive = useDeleteArchive()
