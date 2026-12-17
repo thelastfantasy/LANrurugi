@@ -320,7 +320,7 @@ impl FingerprintStore {
             .iter()
             .filter(|n| {
                 fp.page(n).is_some_and(|p| {
-                    if p.image_checked {
+                    if p.image_checked && p.image.is_none() {
                         return false;
                     }
                     !(p.phash.as_deref().is_some_and(&current) && p.image.is_some())
@@ -538,6 +538,51 @@ mod tests {
         assert!(bad.image_checked);
         assert!(bad.phash.is_none());
         assert!(stored.page("2.jpg").unwrap().image_checked);
+    }
+
+    #[test]
+    fn stale_picture_format_is_recomputed_after_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_with(dir.path(), "a.zip", &[("1.jpg", "ok")]);
+        let store = FingerprintStore::new(dir.path());
+        let names = vec!["1.jpg".to_string()];
+        let calls = AtomicUsize::new(0);
+        let compute = |_bytes: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(PagePicture {
+                phash: "0000000000000001".to_string(),
+                image: PageImageInfo::empty(),
+            })
+        };
+        store
+            .ensure_picture("abcdef", &archive, &names, |_| true, compute)
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(
+            store
+                .load("abcdef", &archive)
+                .unwrap()
+                .page("1.jpg")
+                .unwrap()
+                .image_checked
+        );
+
+        let second = store
+            .ensure_picture(
+                "abcdef",
+                &archive,
+                &names,
+                |phash| phash == "0000000000000002",
+                compute,
+            )
+            .unwrap();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "a stale hash format must be recomputed even when the page was decoded before"
+        );
+        assert_eq!(second.get("1.jpg").unwrap().phash, "0000000000000001");
     }
 
     #[test]
