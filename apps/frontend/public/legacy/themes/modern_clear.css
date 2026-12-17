@@ -2041,14 +2041,21 @@ div.gt.tag-manual:hover {
 }
 
 
-.reader-marks-osd {
-  --reader-marks-fg: #22303c;
-  --reader-marks-bg: rgba(252, 252, 252, 0.96);
-  --reader-marks-border: rgba(52, 73, 94, 0.28);
-  --reader-marks-line: rgba(52, 73, 94, 0.12);
-  --reader-marks-shadow: rgba(52, 73, 94, 0.25);
-  --reader-marks-control-border: rgba(52, 73, 94, 0.45);
-  --reader-marks-chip-bg: rgba(52, 73, 94, 0.12);
-  --reader-marks-input-bg: rgba(52, 73, 94, 0.06);
-  --reader-marks-input-border: rgba(52, 73, 94, 0.45);
+.reader-marks-osd,
+#reader-chapter-osd,
+#reader-goto-osd,
+.reader-goto-scrubber,
+.reader-goto-preview,
+#reader-help.reader-help-panel,
+.shortcut-sheet,
+.page-peek {
+  --reader-osd-fg: #22303c;
+  --reader-osd-bg: rgba(252, 252, 252, 0.96);
+  --reader-osd-border: rgba(52, 73, 94, 0.28);
+  --reader-osd-line: rgba(52, 73, 94, 0.12);
+  --reader-osd-shadow: rgba(52, 73, 94, 0.25);
+  --reader-osd-control-border: rgba(52, 73, 94, 0.45);
+  --reader-osd-chip-bg: rgba(52, 73, 94, 0.12);
+  --reader-osd-input-bg: rgba(52, 73, 94, 0.06);
+  --reader-osd-input-border: rgba(52, 73, 94, 0.45);
 }

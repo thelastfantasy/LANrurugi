@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -21,6 +22,7 @@ use axum::{Extension, Json, Router};
 use lanrurugi_core::entities::PageIdentity;
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_scanner::archive_format;
+use lanrurugi_scanner::duplicate_cache::StampedJsonCache;
 use lanrurugi_scanner::fingerprints::{FingerprintStore, PageFingerprint};
 use lanrurugi_scanner::page_duplicates::{DuplicateGroup, PictureMatcher};
 #[cfg(test)]
@@ -77,7 +79,7 @@ struct DeleteDuplicatePagesBatchTarget {
 type DuplicatePageJson = DuplicatePage;
 type DuplicateGroupJson = DuplicateGroup;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ArchiveDuplicatePagesJson {
     archive_id: String,
     title: String,
@@ -89,6 +91,56 @@ struct ArchiveDuplicatePagesJson {
     /// archive's approximate size as duplicate pages are selected (`total_bytes - extra_bytes`).
     total_bytes: u64,
     groups: Vec<DuplicateGroupJson>,
+}
+
+/// Bumped when the duplicate grouping algorithm or [`ArchiveDuplicatePagesJson`] shape changes.
+const DUPLICATE_PAGES_CACHE_VERSION: u32 = 1;
+
+/// Per-archive duplicate-page inspection report cache, stored next to the page fingerprints so it
+/// dies with the archive's file identity (length + mtime) and the cache directory.
+struct DuplicatePagesCache {
+    store: StampedJsonCache,
+}
+
+impl DuplicatePagesCache {
+    fn new(cache_dir: &Path) -> Self {
+        Self {
+            store: StampedJsonCache::new(cache_dir, "duplicate-pages"),
+        }
+    }
+
+    fn load(&self, id: &str, archive: &Path, title: &str) -> Option<ArchiveDuplicatePagesJson> {
+        let mut report = self.store.load::<ArchiveDuplicatePagesJson>(
+            id,
+            archive,
+            DUPLICATE_PAGES_CACHE_VERSION,
+        )?;
+        report.title = title.to_string();
+        Some(report)
+    }
+
+    fn save(&self, id: &str, archive: &Path, report: &ArchiveDuplicatePagesJson) {
+        self.store
+            .save(id, archive, DUPLICATE_PAGES_CACHE_VERSION, report);
+    }
+
+    fn remove(&self, id: &str) {
+        self.store.remove(id);
+    }
+
+    fn prune(&self, keep: &HashSet<String>, settle: Duration) -> usize {
+        self.store.prune(keep, settle)
+    }
+}
+
+/// Drops an archive's cached duplicate-page report; absent is fine.
+pub(crate) fn invalidate_cache(cache_dir: &Path, id: &str) {
+    DuplicatePagesCache::new(cache_dir).remove(id);
+}
+
+/// Removes reports of archives no longer in `keep`; mirrors the fingerprint cache's startup prune.
+pub fn prune_cache(cache_dir: &Path, keep: &HashSet<String>, settle: Duration) -> usize {
+    DuplicatePagesCache::new(cache_dir).prune(keep, settle)
 }
 
 async fn get_duplicate_pages(
@@ -134,11 +186,20 @@ async fn get_duplicate_pages(
     }
 
     let store = FingerprintStore::new(&state.library.cache_dir);
+    let cache = DuplicatePagesCache::new(&state.library.cache_dir);
     let inspected = tokio::task::spawn_blocking(move || {
         let mut reports = Vec::with_capacity(targets.len());
         for (archive_id, title, file) in targets {
-            match inspect_archive(&store, &archive_id, &title, Path::new(&file)) {
-                Ok(report) => reports.push(report),
+            let path = Path::new(&file);
+            if let Some(report) = cache.load(&archive_id, path, &title) {
+                reports.push(report);
+                continue;
+            }
+            match inspect_archive(&store, &archive_id, &title, path) {
+                Ok(report) => {
+                    cache.save(&archive_id, path, &report);
+                    reports.push(report);
+                }
                 Err(e) => tracing::warn!(archive = %archive_id, error = %e, "could not check duplicate pages"),
             }
         }
@@ -1156,5 +1217,36 @@ mod tests {
         let indices = vec![1usize, 2];
         let pictures = vec![Some(blank.clone()), Some(blank)];
         assert!(visual_duplicate_indices(&indices, &pictures).is_empty());
+    }
+    #[test]
+    fn duplicate_report_cache_round_trips_and_invalidates_with_file_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let archive = dir.path().join("archive.zip");
+        std::fs::write(&archive, b"abc").unwrap();
+        let cache = DuplicatePagesCache::new(&cache_dir);
+        let report = ArchiveDuplicatePagesJson {
+            archive_id: "abcdef".to_string(),
+            title: "Old".to_string(),
+            page_count: 2,
+            duplicate_group_count: 1,
+            extra_page_count: 1,
+            extra_bytes: 10,
+            total_bytes: 20,
+            groups: vec![dup_group(1, 2)],
+        };
+        cache.save("abcdef", &archive, &report);
+
+        let loaded = cache.load("abcdef", &archive, "New").expect("cache hit");
+        assert_eq!(loaded.title, "New");
+        assert_eq!(loaded.groups, report.groups);
+
+        std::fs::write(&archive, b"abcdef").unwrap();
+        assert!(cache.load("abcdef", &archive, "New").is_none());
+
+        cache.save("abcdef", &archive, &report);
+        let keep = std::collections::HashSet::new();
+        assert_eq!(cache.prune(&keep, std::time::Duration::ZERO), 1);
+        assert!(cache.load("abcdef", &archive, "New").is_none());
     }
 }

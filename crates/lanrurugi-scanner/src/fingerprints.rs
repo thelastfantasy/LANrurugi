@@ -182,7 +182,7 @@ impl FingerprintStore {
 
     /// The stored fingerprints, if they were taken from the archive file as it is now.
     pub fn load(&self, id: &str, archive: &Path) -> Option<ArchiveFingerprints> {
-        let (file_len, mtime_ns) = identity(archive).ok()?;
+        let (file_len, mtime_ns) = archive_stamp(archive).ok()?;
         let raw = std::fs::read(self.path_for(id)).ok()?;
         let stored: ArchiveFingerprints = serde_json::from_slice(&raw).ok()?;
         (stored.v == VERSION && stored.file_len == file_len && stored.mtime_ns == mtime_ns)
@@ -194,7 +194,7 @@ impl FingerprintStore {
         if let Some(stored) = self.load(id, archive) {
             return Ok(stored);
         }
-        let (file_len, mtime_ns) = identity(archive)?;
+        let (file_len, mtime_ns) = archive_stamp(archive)?;
         let pages = archive_format::page_directory(archive)?
             .into_iter()
             .map(|e| PageFingerprint {
@@ -453,8 +453,8 @@ impl FingerprintStore {
     }
 }
 
-/// `(length, mtime in ns)` of the archive file.
-fn identity(archive: &Path) -> Result<(u64, u64)> {
+/// `(length, mtime in ns)` of the archive file; part of the cache stamp for derived reports.
+pub fn archive_stamp(archive: &Path) -> Result<(u64, u64)> {
     let meta = std::fs::metadata(archive)?;
     let mtime = meta
         .modified()?

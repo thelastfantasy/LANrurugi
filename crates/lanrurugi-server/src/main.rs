@@ -785,16 +785,26 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             };
             let keep: std::collections::HashSet<String> =
                 ids.iter().map(|id| id.as_str().to_string()).collect();
-            let removed = tokio::task::spawn_blocking(move || {
-                lanrurugi_scanner::fingerprints::FingerprintStore::new(&cache_dir)
-                    .prune(&keep, std::time::Duration::from_secs(3600))
+            let (removed, removed_reports) = tokio::task::spawn_blocking(move || {
+                let settle = std::time::Duration::from_secs(3600);
+                (
+                    lanrurugi_scanner::fingerprints::FingerprintStore::new(&cache_dir)
+                        .prune(&keep, settle),
+                    lanrurugi_api::duplicate_pages::prune_cache(&cache_dir, &keep, settle),
+                )
             })
             .await
-            .unwrap_or(0);
+            .unwrap_or((0, 0));
             if removed > 0 {
                 tracing::info!(
                     removed,
                     "removed page fingerprints of archives no longer in the library"
+                );
+            }
+            if removed_reports > 0 {
+                tracing::info!(
+                    removed = removed_reports,
+                    "removed duplicate-page reports of archives no longer in the library"
                 );
             }
         });

@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod archive_format;
+pub mod duplicate_cache;
 pub mod events;
 pub mod fingerprints;
 pub mod full_scan;

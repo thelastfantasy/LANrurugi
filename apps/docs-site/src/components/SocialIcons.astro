@@ -76,7 +76,7 @@ const versionLabel = locale === 'zh' ? '文档版本' : 'Documentation version'
         the header's right group is hidden — otherwise the only way to switch versions on a phone
         was an unlabelled <select> sharing a row with the GitHub icon. */}
     <span class="nav-links__version-label">{versionLabel}</span>
-    <select data-lr-version-select data-root={ROOT} data-base={BASE}>
+    <select data-lr-version-select data-root={ROOT} data-base={BASE} data-current={currentVersion}>
       {offered.map((entry) => (
         <option value={entry.version} selected={entry.version === currentVersion}>
           v{entry.version}
@@ -177,7 +177,11 @@ const versionLabel = locale === 'zh' ? '文档版本' : 'Documentation version'
       : window.location.pathname.slice((select.dataset.base ?? '').length).replace(/^\//, '');
     const known = await pages(version, root);
     const target = !known || known.size === 0 || known.has(rest) ? rest : '';
-    window.location.href = `${prefix}v${version}/${target}`;
+    // On the root build the current version lives at the site root, not `/v<current>/`
+    // (that path only 301s back here). Avoid the extra redirect for the common case.
+    const rootBuild = select.dataset.base === select.dataset.root;
+    const atRoot = rootBuild && version === select.dataset.current;
+    window.location.href = atRoot ? `${prefix}${target}` : `${prefix}v${version}/${target}`;
   }
 
   for (const select of document.querySelectorAll<HTMLSelectElement>('[data-lr-version-select]')) {
