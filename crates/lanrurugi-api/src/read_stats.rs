@@ -549,7 +549,8 @@ fn merge_page_sizes(members: &[Value]) -> Value {
 }
 
 /// Each member's facts, and the subject's own: an archive's are its file's; a tankoubon's are its
-/// members' added up, with the earliest addition and the latest change.
+/// members' added up with the latest change, and its own creation as its addition (what the
+/// library's date sort uses), the earliest member's only when that is unknown.
 async fn subject_info(state: &AppState, subject: &Subject, measure: bool) -> (Vec<Value>, Value) {
     let mut members: Vec<Value> = Vec::with_capacity(subject.members.len());
     for chunk in subject.members.chunks(8) {
@@ -568,7 +569,7 @@ async fn subject_info(state: &AppState, subject: &Subject, measure: bool) -> (Ve
     let max = |field: &str| members.iter().filter_map(|i| i[field].as_u64()).max();
     let info = json!({
         "file_size": sum("file_size"),
-        "date_added": min("date_added"),
+        "date_added": subject.added_at.or_else(|| min("date_added")),
         "file_modified": max("file_modified"),
         "replaced_at": max("replaced_at"),
         "last_read": max("last_read"),
@@ -589,6 +590,8 @@ struct Subject {
     kind: &'static str,
     title: String,
     members: Vec<Archive>,
+    /// A tankoubon's own arrival time (`Grouping::added_at`); `None` for an archive.
+    added_at: Option<u64>,
 }
 
 impl Subject {
@@ -649,6 +652,7 @@ async fn subject(state: &AppState, id: &str) -> Option<Subject> {
         Some(Subject {
             id: id.to_string(),
             kind: "tankoubon",
+            added_at: tank.added_at(),
             title: tank.name,
             members,
         })
@@ -665,6 +669,7 @@ async fn subject(state: &AppState, id: &str) -> Option<Subject> {
             kind: "archive",
             title: archive.title.clone(),
             members: vec![archive],
+            added_at: None,
         })
     }
 }
