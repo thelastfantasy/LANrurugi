@@ -10,10 +10,10 @@ index 19940ac..bf8adab 100644
 +    resolver::{DnsResolver, TransportError, set_bind_device},
  };
 diff --git a/src/resolver/transport.rs b/src/resolver/transport.rs
-index bf325fd..354320c 100644
+index f193f96..d17f33a 100644
 --- a/src/resolver/transport.rs
 +++ b/src/resolver/transport.rs
-@@ -10,6 +10,56 @@ use tracing::debug;
+@@ -17,6 +17,56 @@ use tracing::{debug, trace};
  
  use super::{pool::ConnPool, query};
  
@@ -70,29 +70,30 @@ index bf325fd..354320c 100644
  /// A network or transport-level failure while querying a single nameserver.
  ///
  /// The source of [`crate::Error::Transport`]; match on it for the specific cause.
-@@ -105,7 +155,20 @@ pub(super) async fn udp_query(
-         std::net::Ipv4Addr::UNSPECIFIED.into()
-     };
-     let bind_addr = SocketAddr::new(unspecified, 0);
--    let socket = tokio::net::UdpSocket::bind(bind_addr).await?;
-+    let socket = match bind_device_for(addr) {
-+        None => tokio::net::UdpSocket::bind(bind_addr).await?,
-+        Some(device) => {
-+            let socket = socket2::Socket::new(
-+                socket2::Domain::for_address(bind_addr),
-+                socket2::Type::DGRAM,
-+                Some(socket2::Protocol::UDP),
-+            )?;
-+            pin_socket(socket2::SockRef::from(&socket), &device)?;
-+            socket.set_nonblocking(true)?;
-+            socket.bind(&bind_addr.into())?;
-+            tokio::net::UdpSocket::from_std(socket.into())?
-+        }
-+    };
-     socket.send_to(query, addr).await?;
- 
-     let mut buf = vec![0u8; UDP_RECV_BUFFER];
-@@ -177,7 +240,7 @@ pub(super) async fn tcp_query(
+@@ -137,7 +187,21 @@ impl UdpQuery {
+         } else {
+             Ipv4Addr::UNSPECIFIED.into()
+         };
+-        let socket = UdpSocket::bind(SocketAddr::new(unspecified, 0)).await?;
++        let bind_addr = SocketAddr::new(unspecified, 0);
++        let socket = match bind_device_for(addr) {
++            None => UdpSocket::bind(bind_addr).await?,
++            Some(device) => {
++                let socket = socket2::Socket::new(
++                    socket2::Domain::for_address(bind_addr),
++                    socket2::Type::DGRAM,
++                    Some(socket2::Protocol::UDP),
++                )?;
++                pin_socket(socket2::SockRef::from(&socket), &device)?;
++                socket.set_nonblocking(true)?;
++                socket.bind(&bind_addr.into())?;
++                UdpSocket::from_std(socket.into())?
++            }
++        };
+         Ok(Self {
+             socket,
+             addr,
+@@ -264,7 +328,7 @@ pub(super) async fn tcp_query(
          pool.checkin_tcp(addr, stream);
          return Ok(resp);
      }
@@ -101,7 +102,7 @@ index bf325fd..354320c 100644
      let resp = framed_query(&mut stream, query).await?;
      pool.checkin_tcp(addr, stream);
      Ok(resp)
-@@ -210,7 +273,7 @@ pub(super) async fn tls_query(
+@@ -297,7 +361,7 @@ pub(super) async fn tls_query(
      }
  
      let connector = tokio_rustls::TlsConnector::from(tls_config.clone());
@@ -110,7 +111,7 @@ index bf325fd..354320c 100644
      // Use the explicit server name for SNI and validation if given, otherwise
      // validate against the IP the connection was made to.
      let sni = match server_name {
-@@ -245,6 +308,12 @@ pub(super) fn build_https_client(
+@@ -352,6 +416,12 @@ pub(super) fn build_https_client(
      for (host, addr) in resolves {
          builder = builder.resolve(host, *addr);
      }
@@ -124,7 +125,7 @@ index bf325fd..354320c 100644
          .build()
          .map_err(|source| e!(TransportError::BuildClient { source }))
 diff --git a/src/resolver.rs b/src/resolver.rs
-index fc96d02..bd11397 100644
+index 81fb939..6caf91e 100644
 --- a/src/resolver.rs
 +++ b/src/resolver.rs
 @@ -36,7 +36,7 @@ mod query;
