@@ -2441,5 +2441,8 @@
   "settings.tagToolNamespaceOption.source": "來源",
   "settings.tagToolPermanentList": "已永久登記的標籤",
   "settings.tagToolRemoveHint": "刪除永久登記後，如果已有檔案使用該標籤，只取消獨立記錄，不會修改檔案上的標籤。",
-  "settings.tagToolAiAssisted": "AI 輔助已將目前詞彙對應到現有標籤。"
+  "settings.tagToolAiAssisted": "AI 輔助已將目前詞彙對應到現有標籤。",
+  "activity.metadataChaptersChangedCount": "修改了 {{count}} 個章節名",
+  "activity.tankoubonMemberAddedPrefix": "新增了成員 ",
+  "activity.tankoubonMemberRemovedPrefix": "移除了成員 "
 }

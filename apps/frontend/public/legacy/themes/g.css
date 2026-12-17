@@ -1938,3 +1938,16 @@ div.gt.tag-manual:hover {
     color: #DDDBD2;
     border-color: #3E3E3E;
 }
+
+
+.reader-marks-osd {
+  --reader-marks-fg: #f5ece0;
+  --reader-marks-bg: rgba(52, 14, 17, 0.94);
+  --reader-marks-border: rgba(210, 167, 111, 0.35);
+  --reader-marks-line: rgba(210, 167, 111, 0.18);
+  --reader-marks-shadow: rgba(0, 0, 0, 0.45);
+  --reader-marks-control-border: rgba(210, 167, 111, 0.5);
+  --reader-marks-chip-bg: rgba(210, 167, 111, 0.16);
+  --reader-marks-input-bg: rgba(255, 245, 235, 0.08);
+  --reader-marks-input-border: rgba(210, 167, 111, 0.45);
+}

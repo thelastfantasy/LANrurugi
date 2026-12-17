@@ -1,9 +1,13 @@
 import type { TFunction } from "i18next"
+import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 
 import type { ActivityEntry } from "@/api/types"
+import { Tooltip } from "@/components/common-ui/Display"
 import { StarRatingDisplay } from "@/components/common-ui/Form"
+import { NamespacedTagGroups } from "@/components/Display/TagChips"
+import { useIsNarrowViewport } from "@/hooks"
 import { parseRating } from "@/lib/utils/rating"
 import { displayTocName } from "@/lib/utils/tocValidation"
 
@@ -188,89 +192,168 @@ function readRatingTag(value: unknown): string | null | undefined {
   return undefined
 }
 
-/** Short single-line summary of a metadata-update's `after` (title change + tag counts) for the
- * "操作内容" column. `undefined` lets the caller fall back to just the title. */
-function metadataChangeSummary(
-  t: TFunction,
-  before: unknown,
-  after: unknown,
-  archiveTitles?: ReadonlyMap<string, string>,
-): string | undefined {
-  if (!after || typeof after !== "object") return undefined
-  const a = after as {
-    title?: unknown
-    name?: unknown
-    tags_added?: unknown
-    tags_removed?: unknown
-    members_added?: unknown
-    members_removed?: unknown
-    chapter_names_changed?: unknown
+function readMemberTitles(value: unknown): Record<string, string> | undefined {
+  if (!isRecord(value)) return undefined
+  const titles: Record<string, string> = {}
+  for (const [id, title] of Object.entries(value)) {
+    if (typeof title === "string") titles[id] = title
   }
-  const b = before && typeof before === "object" ? (before as { title?: unknown; name?: unknown }) : {}
-  const parts: string[] = []
+  return Object.keys(titles).length > 0 ? titles : undefined
+}
+
+/** One archive title in an activity description. On desktop the archive id lives in a tooltip;
+ *  on phone the title is often truncated to nothing, so the id is shown underneath on its own
+ *  line instead of behind a hard-to-discover long-press tooltip. */
+function MemberTitle({ archiveId, title }: { archiveId: string; title?: string }) {
+  const narrow = useIsNarrowViewport()
+  if (!title) {
+    return (
+      <span className="activity-member-title">
+        <span className="activity-member-hash">{archiveId}</span>
+      </span>
+    )
+  }
+  if (narrow) {
+    return (
+      <span className="activity-member-title">
+        <span className="activity-member-title-text">{title}</span>
+        <span className="activity-member-hash">{archiveId}</span>
+      </span>
+    )
+  }
+  return (
+    <span className="activity-member-title">
+      <Tooltip
+        label={<span className="activity-member-hash">{archiveId}</span>}
+        wrapperStyle={{ display: "inline-flex", maxWidth: "100%" }}
+      >
+        <span className="activity-member-title-text">{title}</span>
+      </Tooltip>
+    </span>
+  )
+}
+
+/** Structured tag/member/title details for a metadata update or a create-with-members request. */
+function MetadataChangeDetails({
+  before,
+  after,
+  archiveTitles,
+}: {
+  before?: unknown
+  after: unknown
+  archiveTitles?: ReadonlyMap<string, string>
+}) {
+  const { t } = useTranslation()
+  if (!isRecord(after)) return null
+  const a = after
+  const b = isRecord(before) ? before : {}
+  const details: ReactNode[] = []
+
   const oldTitle =
-    typeof b.title === "string"
-      ? b.title
-      : typeof b.name === "string"
-        ? b.name
-        : undefined
+    typeof b.title === "string" ? b.title : typeof b.name === "string" ? b.name : undefined
   const newTitle =
-    typeof a.title === "string"
-      ? a.title
-      : typeof a.name === "string"
-        ? a.name
-        : undefined
+    typeof a.title === "string" ? a.title : typeof a.name === "string" ? a.name : undefined
   const titleChanged =
     (typeof a.title === "string" && typeof b.title === "string" && a.title !== b.title) ||
     (typeof a.name === "string" && typeof b.name === "string" && a.name !== b.name)
   if (titleChanged) {
-    parts.push(
-      t("activity.metadataTitleChanged", {
-        from: oldTitle ?? "",
-        to: newTitle ?? "",
-      }) ?? `标题：${oldTitle ?? ""} → ${newTitle ?? ""}`,
+    details.push(
+      <div className="activity-change-line" key="title">
+        <span className="activity-change-label">
+          {t("activity.metadataTitleChanged", { from: oldTitle ?? "", to: newTitle ?? "" }) ??
+            `标题：${oldTitle ?? ""} → ${newTitle ?? ""}`}
+        </span>
+      </div>,
     )
   }
+
+  const memberTitles = readMemberTitles(a.member_titles)
+  const memberTitle = (id: string) => memberTitles?.[id] ?? archiveTitles?.get(id)
   const addedTags = readStringArray(a.tags_added)
   const removedTags = readStringArray(a.tags_removed)
   if (addedTags.length > 0) {
-    parts.push(
-      t("activity.metadataTagsAddedNamed", {
-        count: addedTags.length,
-        tags: addedTags.join(", "),
-      }) ?? `添加了 ${addedTags.length} 个标签：${addedTags.join(", ")}`,
+    details.push(
+      <div className="activity-change-line" key="tags-added">
+        <span className="activity-change-label">
+          {t("activity.metadataTagsAdded", { count: addedTags.length }) ?? `添加了 ${addedTags.length} 个标签`}
+        </span>
+        <NamespacedTagGroups tags={addedTags} />
+      </div>,
     )
   }
   if (removedTags.length > 0) {
-    parts.push(
-      t("activity.metadataTagsRemovedNamed", {
-        count: removedTags.length,
-        tags: removedTags.join(", "),
-      }) ?? `移除了 ${removedTags.length} 个标签：${removedTags.join(", ")}`,
+    details.push(
+      <div className="activity-change-line" key="tags-removed">
+        <span className="activity-change-label">
+          {t("activity.metadataTagsRemoved", { count: removedTags.length }) ??
+            `移除了 ${removedTags.length} 个标签`}
+        </span>
+        <NamespacedTagGroups tags={removedTags} />
+      </div>,
     )
   }
-  const membersAdded = Array.isArray(a.members_added) ? a.members_added.length : 0
-  const membersRemoved = Array.isArray(a.members_removed) ? a.members_removed.length : 0
-  if (membersAdded > 0) parts.push(t("activity.metadataMembersAdded", { count: membersAdded }) ?? `添加了 ${membersAdded} 个成员`)
-  if (membersRemoved > 0) parts.push(t("activity.metadataMembersRemoved", { count: membersRemoved }) ?? `移除了 ${membersRemoved} 个成员`)
+
+  const membersAdded = readStringArray(a.members_added)
+  const membersRemoved = readStringArray(a.members_removed)
+  const memberLine = (ids: string[], key: string, kind: "added" | "removed") => {
+    if (ids.length === 0) return null
+    return (
+      <div className="activity-change-line" key={key}>
+        <span className="activity-change-label">
+          {kind === "added"
+            ? (t("activity.metadataMembersAdded", { count: ids.length }) ?? `添加了 ${ids.length} 个成员`)
+            : (t("activity.metadataMembersRemoved", { count: ids.length }) ?? `移除了 ${ids.length} 个成员`)}
+        </span>
+        <span className="activity-member-list">
+          {ids.map((id) => (
+            <span className="activity-member" key={id}>
+              <MemberTitle archiveId={id} title={memberTitle(id)} />
+            </span>
+          ))}
+        </span>
+      </div>
+    )
+  }
+  const addedMembersLine = memberLine(membersAdded, "members-added", "added")
+  if (addedMembersLine) details.push(addedMembersLine)
+  const removedMembersLine = memberLine(membersRemoved, "members-removed", "removed")
+  if (removedMembersLine) details.push(removedMembersLine)
+
   const chapterChanges = Array.isArray(a.chapter_names_changed)
     ? (a.chapter_names_changed as Array<{ id?: unknown; title?: unknown; from?: unknown; to?: unknown }>)
     : []
   if (chapterChanges.length > 0) {
-    const labels = chapterChanges.map((c) => {
-      const id = typeof c.id === "string" ? c.id : undefined
-      const memberTitle =
-        (typeof c.title === "string" && c.title !== "" ? c.title : undefined) ??
-        (id ? archiveTitles?.get(id) : undefined)
-      const prefix = memberTitle ? `${memberTitle}: ` : ""
-      return `${prefix}${String(c.from ?? c.id ?? "")} → ${String(c.to ?? "")}`
-    })
-    parts.push(
-      t("activity.metadataChaptersChanged", { count: chapterChanges.length, changes: labels.join("; ") }) ??
-        `修改了 ${chapterChanges.length} 个章节名：${labels.join("; ")}`,
+    details.push(
+      <div className="activity-change-line" key="chapters">
+        <span className="activity-change-label">
+          {t("activity.metadataChaptersChangedCount", { count: chapterChanges.length }) ??
+            `修改了 ${chapterChanges.length} 个章节名`}
+        </span>
+        <span className="activity-member-list activity-change-list-stack">
+          {chapterChanges.map((change, index) => {
+            const id = typeof change.id === "string" ? change.id : undefined
+            const title =
+              (typeof change.title === "string" && change.title !== "" ? change.title : undefined) ??
+              (id ? archiveTitles?.get(id) : undefined)
+            const from =
+              typeof change.from === "string" && change.from !== "" ? change.from : "—"
+            const to = typeof change.to === "string" ? change.to : ""
+            return (
+              <span className="activity-change-item" key={`${id ?? "chapter"}-${index}`}>
+                {id && <MemberTitle archiveId={id} title={title} />}
+                <span className="activity-chapter-change">
+                  {from} → {to}
+                </span>
+              </span>
+            )
+          })}
+        </span>
+      </div>,
     )
   }
-  return parts.length > 0 ? parts.join(", ") : undefined
+
+  if (details.length === 0) return null
+  return <div className="activity-metadata-details">{details}</div>
 }
 
 /** `metadata_plugin.autorun`'s per-plugin runs: which plugins ran, their arguments and outcome. */
@@ -320,12 +403,13 @@ function libraryReconcileSummary(t: TFunction, after: unknown): string | undefin
 }
 
 function TargetTitle({ entry, title }: { entry: ActivityEntry; title: string }) {
+  const narrow = useIsNarrowViewport()
   if (isDeletionActionType(entry.action_type)) return <>{title}</>
   const href = targetLink(entry.target.kind, entry.target.id, entry.target.label, entry.after, entry.action_type)
   if (!href) return <>{title}</>
   // `target.exists === false`: keep the real `<Link>`/`href` (hover/copy-link still work), just
   // suppress the click's navigation — a deleted target would only ever 404.
-  return (
+  const link = (
     <Link
       to={href}
       style={{ textDecoration: entry.target.exists === false ? "line-through" : undefined }}
@@ -336,6 +420,28 @@ function TargetTitle({ entry, title }: { entry: ActivityEntry; title: string }) 
     >
       {title}
     </Link>
+  )
+  const targetId =
+    (entry.target.kind === "archive" || entry.target.kind === "tankoubon") && entry.target.id
+      ? entry.target.id
+      : null
+  if (!targetId) return link
+  return (
+    <span className="activity-target-title">
+      {narrow ? (
+        <>
+          {link}
+          <span className="activity-member-hash">{targetId}</span>
+        </>
+      ) : (
+        <Tooltip
+          label={<span className="activity-member-hash">{targetId}</span>}
+          wrapperStyle={{ display: "inline-flex", maxWidth: "100%" }}
+        >
+          {link}
+        </Tooltip>
+      )}
+    </span>
   )
 }
 
@@ -527,14 +633,23 @@ export function OperationDescription({
     )
   }
 
-  if (entry.action_type === "archive.metadata_update" || entry.action_type === "tankoubon.metadata_update") {
-    const summary = metadataChangeSummary(t, entry.before, entry.after, archiveTitles)
-    if (summary) {
+  if (
+    entry.action_type === "archive.metadata_update" ||
+    entry.action_type === "tankoubon.metadata_update" ||
+    entry.action_type === "tankoubon.create"
+  ) {
+    const details =
+      isRecord(entry.after) &&
+      (entry.action_type !== "tankoubon.create" ||
+        Array.isArray(entry.after.members_added) ||
+        Array.isArray(entry.after.tags_added)) ? (
+        <MetadataChangeDetails before={entry.before} after={entry.after} archiveTitles={archiveTitles} />
+      ) : null
+    if (details) {
       return (
         <>
           <TargetTitle entry={entry} title={title} />
-          {" — "}
-          {summary}
+          {details}
         </>
       )
     }
@@ -635,14 +750,19 @@ export function OperationDescription({
         <>
           <TargetTitle entry={entry} title={title} />
           {" — "}
-          {t(
-            entry.action_type === "tankoubon.member_add"
-              ? "activity.tankoubonMemberAdded"
-              : "activity.tankoubonMemberRemoved",
-            { archive: archiveLabel },
-          ) ?? (entry.action_type === "tankoubon.member_add"
-            ? `添加了成员 ${archiveLabel}`
-            : `移除了成员 ${archiveLabel}`)}
+          {entry.action_type === "tankoubon.member_add"
+            ? t("activity.tankoubonMemberAddedPrefix") ?? "添加了成员 "
+            : t("activity.tankoubonMemberRemovedPrefix") ?? "移除了成员 "}
+          {archiveId ? (
+            <MemberTitle
+              archiveId={archiveId}
+              title={
+                readMemberArchiveTitle(payload) ?? archiveTitles?.get(archiveId) ?? undefined
+              }
+            />
+          ) : (
+            archiveLabel
+          )}
         </>
       )
     }

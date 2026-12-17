@@ -24,7 +24,9 @@ type Result<T> = std::result::Result<T, ArchiveFormatError>;
 
 /// Bumped when the page names a file records would come out differently: 3 decodes an archive's
 /// non-UTF-8 names with one encoding for the whole archive, preferring the CJK code pages.
-const VERSION: u32 = 4;
+/// New optional per-page fields (such as `image`) stay on version 3 so older caches are kept and
+/// filled in lazily by `ensure_picture`.
+const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageFingerprint {
@@ -44,6 +46,14 @@ pub struct PageFingerprint {
     /// its picture fingerprint so every image inspection shares one decode and one cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<PageImageInfo>,
+    /// Whether decoding this page for `image` was already attempted. A page that fails to decode
+    /// stays checked with `image: None`, so repeated reads do not decode it again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image_checked: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What a page's image looks like when opened in an image viewer. Every field is optional because
@@ -194,6 +204,7 @@ impl FingerprintStore {
                 sha1: None,
                 phash: None,
                 image: None,
+                image_checked: false,
             })
             .collect();
         let fresh = ArchiveFingerprints {
@@ -308,8 +319,12 @@ impl FingerprintStore {
         let missing: Vec<String> = names
             .iter()
             .filter(|n| {
-                fp.page(n)
-                    .is_some_and(|p| !p.phash.as_deref().is_some_and(&current) || p.image.is_none())
+                fp.page(n).is_some_and(|p| {
+                    if p.image_checked {
+                        return false;
+                    }
+                    !(p.phash.as_deref().is_some_and(&current) && p.image.is_some())
+                })
             })
             .cloned()
             .collect();
@@ -323,10 +338,15 @@ impl FingerprintStore {
                 }
                 Ok(())
             })?;
+            let attempted: std::collections::HashSet<&str> =
+                missing.iter().map(String::as_str).collect();
             for page in &mut fp.pages {
                 if let Some(picture) = computed.get(&page.name) {
                     page.phash = Some(picture.phash.clone());
                     page.image = Some(picture.image.clone());
+                    page.image_checked = true;
+                } else if attempted.contains(page.name.as_str()) {
+                    page.image_checked = true;
                 }
             }
             self.save(id, archive, &fp)?;
@@ -416,6 +436,7 @@ impl FingerprintStore {
                     page.sha1 = page.sha1.take().or_else(|| prev.sha1.clone());
                     page.phash = page.phash.take().or_else(|| prev.phash.clone());
                     page.image = page.image.take().or_else(|| prev.image.clone());
+                    page.image_checked |= prev.image_checked;
                 }
             }
         }
@@ -478,6 +499,45 @@ mod tests {
             .iter()
             .all(|p| p.sha1.is_none() && p.phash.is_none()));
         assert_eq!(store.load("abcdef", &archive), Some(fp));
+    }
+
+    #[test]
+    fn failed_picture_decode_is_remembered_and_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_with(dir.path(), "a.zip", &[("1.jpg", "bad"), ("2.jpg", "ok")]);
+        let store = FingerprintStore::new(dir.path());
+        let names = vec!["1.jpg".to_string(), "2.jpg".to_string()];
+        let calls = AtomicUsize::new(0);
+        let compute = |bytes: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            (bytes == b"ok").then(|| PagePicture {
+                phash: "0000000000000001".to_string(),
+                image: PageImageInfo::empty(),
+            })
+        };
+        let first = store
+            .ensure_picture("abcdef", &archive, &names, |_| true, compute)
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(first.contains_key("2.jpg"));
+        assert!(!first.contains_key("1.jpg"));
+        let second = store
+            .ensure_picture(
+                "abcdef",
+                &archive,
+                &names,
+                |phash| phash == "0000000000000001",
+                compute,
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "both pages are cached");
+        assert!(second.contains_key("2.jpg"));
+        let stored = store.load("abcdef", &archive).unwrap();
+        let bad = stored.page("1.jpg").unwrap();
+        assert!(bad.image_checked);
+        assert!(bad.phash.is_none());
+        assert!(stored.page("2.jpg").unwrap().image_checked);
     }
 
     #[test]

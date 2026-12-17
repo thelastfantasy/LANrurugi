@@ -292,6 +292,10 @@ async fn list_tankoubons(State(state): State<AppState>, Query(q): Query<PagePara
 pub struct CreateTankoubonParams {
     name: String,
     tankid: Option<String>,
+    /// Optional JSON array of archive ids to add while creating a new Tankoubon. Sending this in
+    /// the same request as `name` keeps creation + member population (and the common tags they
+    /// imply) one atomic write and one activity record.
+    archives: Option<String>,
 }
 
 async fn create_or_rename_tankoubon(
@@ -303,6 +307,25 @@ async fn create_or_rename_tankoubon(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+
+    let requested_archives: Option<Vec<ArchiveId>> = match params
+        .archives
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+    {
+        Some(raw) => match serde_json::from_str::<Vec<String>>(raw) {
+            Ok(ids) => Some(ids.into_iter().map(ArchiveId).collect()),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "create_tankoubon",
+                    "archives must be a JSON array of archive ids".to_string(),
+                )
+            }
+        },
+        None => None,
+    };
 
     let (tankid, mut grouping, is_new) = match params.tankid {
         Some(id) => {
@@ -348,10 +371,42 @@ async fn create_or_rename_tankoubon(
         }
     };
 
+    if !is_new && requested_archives.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "create_tankoubon",
+            "archives can only be supplied when creating a new Tankoubon".to_string(),
+        );
+    }
+
     let mut old_name = grouping.name.clone();
     let requested_name = params.name.clone();
+    let mut created_archives: Vec<ArchiveId> = Vec::new();
+    let mut created_member_titles: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut created_tags: Vec<String> = Vec::new();
     let saved = if is_new {
         grouping.name = params.name;
+        if let Some(ids) = requested_archives {
+            let live = live_members(&state, &ids).await;
+            if !live.is_empty() {
+                let tags = common_member_tags(&state, &live).await;
+                grouping.tags = tags.clone();
+                created_tags = tags
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                for id in &live {
+                    if let Ok(Some(record)) = state.repos.archives.get(id).await {
+                        created_member_titles.insert(id.0.clone(), record.title);
+                    }
+                }
+            }
+            grouping.archives = live;
+            created_archives = grouping.archives.clone();
+        }
         state
             .lifecycle
             .put_tank(&grouping)
@@ -378,6 +433,18 @@ async fn create_or_rename_tankoubon(
                 kind: Some("tankoubon".to_string()),
             };
             if is_new {
+                if !created_archives.is_empty() {
+                    sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, None).await;
+                }
+                let creation_payload = if created_archives.is_empty() && created_tags.is_empty() {
+                    None
+                } else {
+                    Some(json!({
+                        "members_added": created_archives,
+                        "member_titles": created_member_titles,
+                        "tags_added": created_tags,
+                    }))
+                };
                 record_manual(
                     &state,
                     auth.as_ref().map(|e| &e.0),
@@ -385,7 +452,7 @@ async fn create_or_rename_tankoubon(
                     target,
                     Outcome::Success,
                     None,
-                    None,
+                    creation_payload,
                 )
                 .await;
             } else if old_name != grouping.name {
@@ -1384,42 +1451,9 @@ async fn update_tankoubon(
                         "tags_removed": tags_removed,
                         "members_added": members_added.clone(),
                         "members_removed": members_removed.clone(),
-                        "chapter_names_changed": chapter_names_changed.clone(),
+                        "member_titles": member_titles,
+                        "chapter_names_changed": chapter_names_changed,
                     })),
-                )
-                .await;
-            }
-            // Per-member records so the activity feed reads the same whether a member was added
-            // one at a time or by the batch drawer's `PUT /tankoubons/{id}`.
-            for archive in &members_added {
-                let payload = match member_titles.get(archive.0.as_str()) {
-                    Some(title) => json!({ "archive": archive.0, "title": title }),
-                    None => json!({ "archive": archive.0 }),
-                };
-                record_manual(
-                    &state,
-                    auth.as_ref().map(|e| &e.0),
-                    action_types::TANKOUBON_MEMBER_ADD,
-                    target.clone(),
-                    Outcome::Success,
-                    None,
-                    Some(payload),
-                )
-                .await;
-            }
-            for archive in &members_removed {
-                let payload = match member_titles.get(archive.0.as_str()) {
-                    Some(title) => json!({ "archive": archive.0, "title": title }),
-                    None => json!({ "archive": archive.0 }),
-                };
-                record_manual(
-                    &state,
-                    auth.as_ref().map(|e| &e.0),
-                    action_types::TANKOUBON_MEMBER_REMOVE,
-                    target.clone(),
-                    Outcome::Success,
-                    Some(payload),
-                    None,
                 )
                 .await;
             }

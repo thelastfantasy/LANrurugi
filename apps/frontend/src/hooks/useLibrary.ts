@@ -6,7 +6,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { fetchJson, sendJson } from "@/api/client";
 import {
   useCategories,
-  useCreateTankoubon,
   useFilterCounts,
   useForgetSearch,
   usePreferences,
@@ -26,6 +25,7 @@ import { invalidateLibraryData } from "@/CrossTabSync";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
+import { createTankoubonFrom } from "@/lib/createTankoubon";
 import { postDataChange } from "@/lib/crossTabData";
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive";
 import {
@@ -103,7 +103,6 @@ const { t } = useTranslation();
   const info = useServerInfo();
   const categories = useCategories();
   const tankoubons = useTankoubons();
-  const createTankoubon = useCreateTankoubon();
   const {
     isAuthenticated: loggedIn,
     usingDefaultPassword,
@@ -897,17 +896,11 @@ const { t } = useTranslation();
         required: true,
       });
       if (!name?.trim()) return;
-      const result = await createTankoubon.mutateAsync(name.trim());
-      const response = await fetch(`/api/tankoubons/${result.tankoubon_id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ archives: selectedIds }),
-      });
-      if (!response.ok) throw new Error(await response.text());
+      const result = await createTankoubonFrom(selectedIds, name.trim(), null);
       invalidateLibraryData(queryClient);
-      postDataChange({ changed: [result.tankoubon_id, ...selectedIds] });
+      postDataChange({ changed: [result.id, ...selectedIds] });
       clearSelection();
-      navigate(routes.tankoubonEdit(result.tankoubon_id));
+      navigate(routes.tankoubonEdit(result.id));
     } catch {
       toast({
         heading: t("hooks.errorCreatingTankoubon") ?? undefined,
@@ -1070,7 +1063,6 @@ const { t } = useTranslation();
     info,
     categories,
     tankoubons,
-    createTankoubon,
     settings,
     stats,
     loggedIn,

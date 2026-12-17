@@ -82,6 +82,43 @@ redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(rec))
 return 1
 "#;
 
+/// Clears the quick bookmark(s) of one or more archives and writes a new one in a single step.
+/// KEYS: bookmarks, updated_at. ARGV: target field, timestamp, target archive id, then prefixes
+/// (`"{archive_id}:"`) whose quick fields are replaced. A full-field scan still happens, but
+/// atomically inside Redis as one invocation, never as a client-side read followed by a delete.
+const SET_QUICK_SCRIPT: &str = r#"
+local removed = 0
+local fields = redis.call('HKEYS', KEYS[1])
+for _, f in ipairs(fields) do
+  if string.sub(f, -2) == ':q' then
+    for i = 4, #ARGV do
+      local prefix = ARGV[i]
+      if string.sub(f, 1, #prefix) == prefix then
+        redis.call('HDEL', KEYS[1], f)
+        removed = removed + 1
+        break
+      end
+    end
+  end
+end
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode({ at = tonumber(ARGV[2]) }))
+redis.call('HSET', KEYS[2], ARGV[3], ARGV[2])
+return removed
+"#;
+
+/// Drops one archive's quick bookmark fields atomically. KEYS: bookmarks. ARGV: prefix.
+const REMOVE_QUICK_SCRIPT: &str = r#"
+local removed = 0
+local fields = redis.call('HKEYS', KEYS[1])
+for _, f in ipairs(fields) do
+  if string.sub(f, 1, #ARGV[1]) == ARGV[1] and string.sub(f, -2) == ':q' then
+    redis.call('HDEL', KEYS[1], f)
+    removed = removed + 1
+  end
+end
+return removed
+"#;
+
 pub use lanrurugi_core::entities::PageIdentity;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -307,7 +344,7 @@ impl BookmarksRepository {
 
     /// Bookmarks a page as the archive's *quick* bookmark. It lives in its own field, so an
     /// ordinary bookmark on the same page is untouched — the caller clears the archive's previous
-    /// quick bookmark (`remove_all_quick_for_archive`) to keep one per archive.
+    /// quick bookmark (`remove_all_quick_for_archive` or [`Self::set_quick`]) to keep one per archive.
     pub async fn add_quick(&self, archive_id: &str, page: u32, bookmarked_at: u64) -> Result<()> {
         self.upsert(
             archive_id,
@@ -318,6 +355,36 @@ impl BookmarksRepository {
         )
         .await?;
         self.touch_updated_at(archive_id, bookmarked_at).await
+    }
+
+    /// Replaces the quick bookmark across `prefixes` (one `"{archive_id}:"` per archive — all
+    /// members for a Tankoubon) and writes `archive_id`'s new quick bookmark in one Lua step, so
+    /// concurrent writes cannot leave two quick fields behind. Returns how many old fields were
+    /// removed. An empty `prefixes` falls back to `archive_id`'s own prefix.
+    pub async fn set_quick(
+        &self,
+        archive_id: &str,
+        page: u32,
+        bookmarked_at: u64,
+        prefixes: &[String],
+    ) -> Result<u32> {
+        let mut conn = self.pool.get().await?;
+        let owned;
+        let prefixes: &[String] = if prefixes.is_empty() {
+            owned = [format!("{archive_id}:")];
+            &owned
+        } else {
+            prefixes
+        };
+        Ok(deadpool_redis::redis::Script::new(SET_QUICK_SCRIPT)
+            .key(HASH_KEY)
+            .key(UPDATED_AT_HASH_KEY)
+            .arg(field(archive_id, page, true))
+            .arg(bookmarked_at.to_string())
+            .arg(archive_id)
+            .arg(prefixes)
+            .invoke_async(&mut conn)
+            .await?)
     }
 
     /// Writes a whole bookmark in one step — a revision carry-over's new field with the new page's
@@ -452,19 +519,16 @@ impl BookmarksRepository {
     }
 
     /// Drops every *quick* bookmark of `archive_id`, leaving its ordinary bookmarks alone. This is
-    /// what keeps one quick bookmark per archive when a new one is written.
+    /// what keeps one quick bookmark per archive when a new one is written. The HKEYS filter and
+    /// HDEL run in one Lua step so concurrent writers cannot interleave.
     pub async fn remove_all_quick_for_archive(&self, archive_id: &str) -> Result<u32> {
         let mut conn = self.pool.get().await?;
         let prefix = format!("{archive_id}:");
-        let fields: Vec<String> = conn.hkeys(HASH_KEY).await?;
-        let mine: Vec<String> = fields
-            .into_iter()
-            .filter(|f| f.starts_with(&prefix) && f.ends_with(":q"))
-            .collect();
-        if !mine.is_empty() {
-            let _: () = conn.hdel(HASH_KEY, &mine).await?;
-        }
-        Ok(mine.len() as u32)
+        Ok(deadpool_redis::redis::Script::new(REMOVE_QUICK_SCRIPT)
+            .key(HASH_KEY)
+            .arg(prefix)
+            .invoke_async(&mut conn)
+            .await?)
     }
 
     /// Whether any pre-031 data is left: a bare-timestamp value or the names Hash.
@@ -584,7 +648,10 @@ mod tests {
     /// wouldn't trigger).
     async fn clear_test_archives(pool: &Pool, archive_ids: &[&str], pages: &[(&str, u32)]) {
         let mut conn = pool.get().await.unwrap();
-        let fields: Vec<String> = pages.iter().map(|(a, p)| field(a, *p, false)).collect();
+        let fields: Vec<String> = pages
+            .iter()
+            .flat_map(|(a, p)| [field(a, *p, false), field(a, *p, true)])
+            .collect();
         let _: () = deadpool_redis::redis::AsyncCommands::hdel(&mut conn, HASH_KEY, fields.clone())
             .await
             .unwrap();
@@ -642,6 +709,53 @@ mod tests {
         );
 
         clear_test_archives(&pool, &["test-quick"], &pages).await;
+    }
+
+    #[tokio::test]
+    async fn set_quick_replaces_old_quick_fields_atomically_across_prefixes() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
+            return;
+        };
+        let repo = BookmarksRepository::new(pool.clone());
+        let archives = ["test-set-quick-a", "test-set-quick-b"];
+        let pages = [
+            ("test-set-quick-a", 1),
+            ("test-set-quick-a", 2),
+            ("test-set-quick-a", 3),
+            ("test-set-quick-b", 1),
+            ("test-set-quick-b", 2),
+        ];
+        clear_test_archives(&pool, &archives, &pages).await;
+        repo.add_quick("test-set-quick-a", 1, 100).await.unwrap();
+        repo.add_quick("test-set-quick-b", 2, 100).await.unwrap();
+        repo.add("test-set-quick-b", 2, 100).await.unwrap();
+
+        let prefixes: Vec<String> = archives.iter().map(|a| format!("{a}:")).collect();
+        let removed = repo
+            .set_quick("test-set-quick-a", 3, 200, &prefixes)
+            .await
+            .unwrap();
+        assert_eq!(removed, 2);
+        assert!(repo
+            .is_quick_bookmarked("test-set-quick-a", 3)
+            .await
+            .unwrap());
+        assert!(!repo
+            .is_quick_bookmarked("test-set-quick-a", 1)
+            .await
+            .unwrap());
+        assert!(!repo
+            .is_quick_bookmarked("test-set-quick-b", 2)
+            .await
+            .unwrap());
+        let b_bookmarks = repo.list_for_archive("test-set-quick-b").await.unwrap();
+        assert_eq!(b_bookmarks.len(), 1, "ordinary bookmark survives");
+        assert!(!b_bookmarks[0].quick);
+        let updated = repo.latest_bookmark_per_archive().await.unwrap();
+        assert_eq!(updated.get("test-set-quick-a").copied(), Some(200));
+
+        clear_test_archives(&pool, &archives, &pages).await;
     }
 
     #[tokio::test]

@@ -84,6 +84,7 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
     let builtin = match selected {
         "SOURCE_ONLY" => "has:source",
         "NO_SOURCE_ONLY" => "-has:source",
+        "DUPLICATE_ONLY" => "has:duplicate-pages",
         _ => "",
     };
     let is_builtin = matches!(
@@ -94,6 +95,7 @@ pub(crate) fn library_search_path(query: Option<&str>, prefs: &LibraryPrefs) -> 
             | "TANKOUBON_ONLY"
             | "SOURCE_ONLY"
             | "NO_SOURCE_ONLY"
+            | "DUPLICATE_ONLY"
     );
     let filter = [applied.as_str(), builtin]
         .into_iter()
@@ -236,6 +238,10 @@ mod tests {
         assert_eq!(
             library_search_path(Some("c=TANKOUBON_ONLY"), &defaults),
             "/search?sortby=date_added&order=desc&start=0&tankonly=true"
+        );
+        assert_eq!(
+            library_search_path(Some("c=DUPLICATE_ONLY"), &defaults),
+            "/search?filter=has%3Aduplicate-pages&sortby=date_added&order=desc&start=0"
         );
         // A saved search's pinned layout rides in the address bar; it overrides the cookie for
         // this request without the account's preferences being touched.

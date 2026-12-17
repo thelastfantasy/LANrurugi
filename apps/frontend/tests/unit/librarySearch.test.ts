@@ -38,6 +38,9 @@ describe("initialLibrarySearchPath", () => {
     expect(initialLibrarySearchPath("?c=TANKOUBON_ONLY")).toBe(
       "/search?sortby=date_added&order=desc&start=0&tankonly=true",
     )
+    expect(initialLibrarySearchPath("?c=DUPLICATE_ONLY")).toBe(
+      "/search?filter=has%3Aduplicate-pages&sortby=date_added&order=desc&start=0",
+    )
     // A saved search's pinned layout travels in the address bar and wins over the cache for that
     // view only.
     withStorage({ hidecompleted: "false", grouptanks: "true" })

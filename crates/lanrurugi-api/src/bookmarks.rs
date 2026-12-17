@@ -731,6 +731,20 @@ async fn add_bookmark(
     Path((archive_id, page)): Path<(ArchiveId, u32)>,
     Query(params): Query<AddBookmarkParams>,
 ) -> Response {
+    add_bookmark_with_prefixes(state, auth, archive_id, page, params.quick, Vec::new()).await
+}
+
+/// Shared body of the archive and Tankoubon quick-bookmark routes. `quick_prefixes` is only read
+/// for `quick = true`: an empty vector means this archive alone; Tankoubon passes every member's
+/// prefix so one atomic Lua call clears them all.
+async fn add_bookmark_with_prefixes(
+    state: AppState,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    archive_id: ArchiveId,
+    page: u32,
+    quick: bool,
+    quick_prefixes: Vec<String>,
+) -> Response {
     let Some(archive) = state.repos.archives.get(&archive_id).await.ok().flatten() else {
         return not_found("add_bookmark", format!("{archive_id} does not exist."));
     };
@@ -743,25 +757,14 @@ async fn add_bookmark(
         label: Some(archive.title.clone()),
         kind: Some("archive".to_string()),
     };
-    // `quick=true` is the "resume here" write: one per archive. It sits in its own field, so it
-    // never disturbs ordinary bookmarks — only the previous quick one is cleared.
-    if params.quick
-        && let Err(e) = state
-            .bookmarks
-            .remove_all_quick_for_archive(archive_id.as_str())
-            .await
-    {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "add_bookmark",
-            e.to_string(),
-        );
-    }
-    let written = if params.quick {
+    // `quick=true` is the "resume here" write: one per archive (or per Tankoubon across all its
+    // members). Clearing the old quick fields and writing the new one happen in one Lua call.
+    let written = if quick {
         state
             .bookmarks
-            .add_quick(archive_id.as_str(), page, now)
+            .set_quick(archive_id.as_str(), page, now, &quick_prefixes)
             .await
+            .map(|_| ())
     } else {
         state.bookmarks.add(archive_id.as_str(), page, now).await
     };
@@ -771,9 +774,7 @@ async fn add_bookmark(
                 &state,
                 &archive,
                 page,
-                crate::page_relocate::AnchorTarget::Bookmark {
-                    quick: params.quick,
-                },
+                crate::page_relocate::AnchorTarget::Bookmark { quick },
             );
             record_manual(
                 &state,
@@ -782,7 +783,7 @@ async fn add_bookmark(
                 target,
                 Outcome::Success,
                 None,
-                Some(json!({ "page": page, "quick": params.quick })),
+                Some(json!({ "page": page, "quick": quick })),
             )
             .await;
             ok(
@@ -790,7 +791,7 @@ async fn add_bookmark(
                 [
                     ("archive_id", json!(archive_id)),
                     ("page", json!(page)),
-                    ("quick", json!(params.quick)),
+                    ("quick", json!(quick)),
                 ],
             )
         }
@@ -804,7 +805,7 @@ async fn add_bookmark(
                     reason: e.to_string(),
                 },
                 None,
-                Some(json!({ "page": page, "quick": params.quick })),
+                Some(json!({ "page": page, "quick": quick })),
             )
             .await;
             error(
@@ -909,9 +910,8 @@ async fn add_tank_bookmark(
             Err(r) => return r,
         };
     // A Tankoubon's quick bookmark is one across the whole book, so every member's *quick*
-    // bookmark has to be cleared, not just the volume this page resolves into (that volume's
-    // ordinary bookmarks stay; `add_bookmark`'s own branch then clears it again — a no-op).
-    if params.quick {
+    // bookmark is replaced in one atomic Lua step, not one member at a time.
+    let prefixes = if params.quick {
         let grouping = match state.repos.groupings.get(&tank_id).await {
             Ok(Some(g)) => g,
             Ok(None) => {
@@ -928,27 +928,11 @@ async fn add_tank_bookmark(
                 )
             }
         };
-        for member in &grouping.archives {
-            if let Err(e) = state
-                .bookmarks
-                .remove_all_quick_for_archive(member.as_str())
-                .await
-            {
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "add_bookmark",
-                    e.to_string(),
-                );
-            }
-        }
-    }
-    add_bookmark(
-        State(state),
-        auth,
-        Path((archive_id, local_page)),
-        Query(params),
-    )
-    .await
+        grouping.archives.iter().map(|m| format!("{m}:")).collect()
+    } else {
+        Vec::new()
+    };
+    add_bookmark_with_prefixes(state, auth, archive_id, local_page, params.quick, prefixes).await
 }
 
 /// `DELETE /tankoubons/{id}/bookmarks/{page}` — same resolve-then-delegate shape as

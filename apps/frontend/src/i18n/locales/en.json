@@ -4658,5 +4658,8 @@
   "settings.tagToolNamespaceOption.source": "Source",
   "settings.tagToolPermanentList": "Permanently registered tags",
   "settings.tagToolRemoveHint": "Removing a permanent registration only drops the standalone registry entry; tags already used by archives are left untouched.",
-  "settings.tagToolAiAssisted": "AI matched your query against the existing tags."
+  "settings.tagToolAiAssisted": "AI matched your query against the existing tags.",
+  "activity.metadataChaptersChangedCount": "Renamed {{count}} chapter(s)",
+  "activity.tankoubonMemberAddedPrefix": "Added member ",
+  "activity.tankoubonMemberRemovedPrefix": "Removed member "
 }

@@ -18,6 +18,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use lanrurugi_core::entities::PageIdentity;
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_scanner::archive_format;
 use lanrurugi_scanner::fingerprints::{FingerprintStore, PageFingerprint};
@@ -443,6 +444,9 @@ async fn delete_duplicate_pages_for_archive(
             "no pages would be removed".to_string(),
         ));
     }
+    // Hold the content lock across the existence check, placement and ingestion: checking before
+    // taking it lets a concurrent rewrite of the same remaining pages overwrite the winner.
+    let _content_guard = lanrurugi_scanner::pipeline::content_lock(new_id.as_str()).await;
     if matches!(state.repos.archives.get(&new_id).await, Ok(Some(_))) {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
         return Err((
@@ -469,7 +473,6 @@ async fn delete_duplicate_pages_for_archive(
         new_id.as_str(),
         extension,
     );
-    let _content_guard = lanrurugi_scanner::pipeline::content_lock(new_id.as_str()).await;
     let copy_options = lanrurugi_core::io::CopyOptions {
         strict_verify: crate::settings::read_ingest_strict_verify(state).await,
     };
@@ -526,14 +529,19 @@ async fn delete_duplicate_pages_for_archive(
             true
         }
         Ok(IngestOutcome::Rejected { .. }) => {
-            let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
+            if !matches!(state.repos.archives.get(&new_id).await, Ok(Some(_))) {
+                let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
+            }
             return Err((
                 StatusCode::CONFLICT,
                 "an archive with the remaining pages already exists".to_string(),
             ));
         }
         Ok(_) => false,
-        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        Err(e) => {
+            let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+        }
     };
     if !ingested_ok {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
@@ -562,7 +570,14 @@ async fn delete_duplicate_pages_for_archive(
         Some(1),
     );
     let new_pagecount = new_pages.len() as u32;
-    let mapping = ExactPages::new(plan.old_to_new_page.clone(), &new_pages);
+    let marked_new_pages: Vec<u32> = replacement
+        .marked_pages()
+        .into_iter()
+        .filter_map(|old_page| plan.old_to_new_page.get(&old_page).copied())
+        .collect();
+    let new_identities = rewritten_page_identities(state, &new_id, marked_new_pages).await;
+    let mapping =
+        ExactPages::with_identities(plan.old_to_new_page.clone(), &new_pages, new_identities);
     // Copies the record's metadata, moves reading statistics, and carries bookmarks, stamps,
     // chapters, category membership and origin through the same code revision replacement uses.
     let _ = replacement
@@ -1000,6 +1015,40 @@ fn plan_removal(
         removed_names,
         old_to_new_page,
     })
+}
+
+/// The new file's page identities for the pages a carried mark lands on. A same-picture rewrite
+/// keeps the image content but replaces the file (and maybe resolution/name), so an old page's
+/// identity cannot simply be renamed onto the new page.
+async fn rewritten_page_identities(
+    state: &crate::AppState,
+    id: &ArchiveId,
+    wanted: Vec<u32>,
+) -> HashMap<u32, PageIdentity> {
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(Some(archive)) = state.repos.archives.get(id).await else {
+        return HashMap::new();
+    };
+    let cache_dir = state.library.cache_dir.clone();
+    let id_str = id.as_str().to_string();
+    let path = Path::new(&archive.file).to_path_buf();
+    let blake3 = archive.blake3.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = FingerprintStore::new(&cache_dir);
+        let pages = crate::page_relocate::new_pages(&store, &id_str, &path, blake3.as_deref());
+        wanted
+            .into_iter()
+            .filter_map(|page| {
+                let identity =
+                    crate::page_relocate::page_identity(&store, &id_str, &path, &pages, page)?;
+                Some((page, identity))
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

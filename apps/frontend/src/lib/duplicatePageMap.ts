@@ -7,11 +7,19 @@ export function mapDuplicatePageAfterRemoval(
   groups: readonly DuplicatePageGroup[],
   removedPages: readonly number[],
 ): number {
-  const group = groups.find((entry) =>
-    entry.duplicates.some((duplicate) => duplicate.page === page),
-  )
-  const target = group ? group.keep.page : page
-  const removedBefore = removedPages.filter((removed) => removed > 0 && removed < target).length
+  const removed = new Set(removedPages)
+  let target = page
+  if (removed.has(page)) {
+    const group = groups.find(
+      (entry) =>
+        entry.keep.page === page || entry.duplicates.some((duplicate) => duplicate.page === page),
+    )
+    if (group) {
+      const pages = [group.keep.page, ...group.duplicates.map((duplicate) => duplicate.page)]
+      target = pages.find((candidate) => !removed.has(candidate)) ?? group.keep.page
+    }
+  }
+  const removedBefore = removedPages.filter((removedPage) => removedPage > 0 && removedPage < target).length
   return Math.max(1, target - removedBefore)
 }
 

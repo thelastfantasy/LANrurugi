@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaFloppyDisk, FaMagnifyingGlass, FaWandMagicSparkles, FaXmark } from "react-icons/fa6"
-import { Link } from "react-router-dom"
 
 import { fetchJson, sendJson } from "@/api/client"
 import { queryClient } from "@/api/queryClient"
 import { BottomSheet, Modal, Tooltip } from "@/components/common-ui/Display"
 import { Select } from "@/components/common-ui/Form"
 import { Button } from "@/components/common-ui/Form/Button"
+import { TagChip } from "@/components/Display/TagChips"
 import { PHONE_QUERY, useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
-import { buildSearchToken, displayNamespace } from "@/lib/tagFormat"
+import { displayNamespace } from "@/lib/tagFormat"
 import { FONT_SIZE_SM, Z_OVERLAY_ABOVE_LEGACY_MODAL, Z_TOOLTIP_ABOVE_OVERLAYS } from "@/theme"
 
 
@@ -128,14 +128,6 @@ function TagToolContent() {
   }, [])
 
   const ready = namespace.trim().length > 0 && query.trim().length > 0
-  const searchPath = (tag: string) => {
-    const colon = tag.indexOf(":")
-    const token =
-      colon > 0
-        ? buildSearchToken(tag.slice(0, colon), tag.slice(colon + 1).replace(/^"|"$/g, ""))
-        : tag
-    return `/?q=${encodeURIComponent(token)}`
-  }
 
   function removeButton(tag: string) {
     const button = (
@@ -328,11 +320,12 @@ function TagToolContent() {
             </div>
             <div className="tag-tool-flow">
               <div className="tag-tool-item">
-                <div className="gt gt-single tag-manual">
-                  <Link to={searchPath(generated.tag)} title={t("settings.tagToolLinkHint")}>
-                    {generated.value}
-                  </Link>
-                </div>
+                <TagChip
+                  tag={generated.tag}
+                  value={generated.value}
+                  manual
+                  title={`${generated.tag} — ${t("settings.tagToolLinkHint")}`}
+                />
               </div>
             </div>
           </div>
@@ -359,11 +352,12 @@ function TagToolContent() {
           <div className="tag-tool-flow">
             {matches.map((match) => (
               <div key={match.tag} className="tag-tool-item">
-                <div className={`gt gt-single${match.permanent ? " tag-manual" : ""}`}>
-                  <Link to={searchPath(match.tag)} title={t("settings.tagToolLinkHint")}>
-                    {match.value}
-                  </Link>
-                </div>
+                <TagChip
+                  tag={match.tag}
+                  value={match.value}
+                  manual={match.permanent}
+                  title={`${match.tag} — ${t("settings.tagToolLinkHint")}`}
+                />
                 {match.weight > 0 && <span className="tag-tool-weight">({match.weight})</span>}
                 {match.permanent && (
                   <>
@@ -389,11 +383,12 @@ function TagToolContent() {
               <div className="tag-tool-flow">
                 {entries.map((entry) => (
                   <div key={entry.tag} className="tag-tool-item">
-                    <div className={`gt gt-single${entry.source === "manual" ? " tag-manual" : ""}`}>
-                      <Link to={searchPath(entry.tag)} title={`${entry.tag} — ${t("settings.tagToolLinkHint")}`}>
-                        {entry.value}
-                      </Link>
-                    </div>
+                    <TagChip
+                      tag={entry.tag}
+                      value={entry.value}
+                      manual={entry.source === "manual"}
+                      title={`${entry.tag} — ${t("settings.tagToolLinkHint")}`}
+                    />
                     <span className="tag-tool-badge">
                       {entry.source === "llm" ? t("settings.tagToolGenerated") : t("settings.tagToolManual")}
                     </span>

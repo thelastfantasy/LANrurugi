@@ -5,6 +5,7 @@
 - **档案 / 单行本相关的读写（含 metadata 及其它由 API 发起的写操作）必须留下活动记录**，并在统计面板的时间线里看得到。活动写入是抽象实现自身的一部分（例如替换/成员替换抽象里完成记录），不能依赖每个调用点自觉补一行 `record_manual`。
   - 抽象返回/写入活动时带上足够的面板展示信息：目标 id/name/kind、before/after 关键计数或标题，以及触发的 reason。
   - 新增一条写路径或新抽象时，先确认它写出的 activity 能在对应统计面板的 `UpdateHistory` 过滤器里出现；漏记视为功能未完成。
+  - **一次 API 请求就是一个活动单位**：同一个请求改动同一目标的多个字段（标签、标题、成员、章节名）只记一条活动，payload 带上完整 before/after；不要为内部步骤再各写一条 `member_add`/`metadata_update`。需要批量创建带成员的单行本时，创建接口一次收齐成员，不在前端创建后再补一次成员更新；只有独立的成员增删接口才记单成员事件。
 - 文档随实现更新：流程/数据结构变更同提交更新 `docs/architecture.md`；本规则适用于此后所有功能开发。
 - 重复图像 / 档案检测的共享底层只有两处，新功能不得再自建副本：
   - **页面视觉指纹与距离**：`lanrurugi_scanner::picture::Picture`（encode/decode、`distance`、`visual_distance`、`informative_hashes`）是唯一的页面图像身份类型；hash 计算走 `lanrurugi_imgcompare::alignment::{hash_page, hash_page_normalized, hash_bits}`。`lanrurugi_anchoring` 重导出 `Picture` 供换版定位/重复页 API 使用，`duplicates::deep`、`duplicates::cover`、`duplicates::detect`、`page_duplicates` 都经它比较/编码/取样，不要再写 `Pic` 之类的局部镜像类型或第二套距离公式。

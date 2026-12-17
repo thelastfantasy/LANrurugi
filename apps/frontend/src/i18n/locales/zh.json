@@ -4669,5 +4669,8 @@
   "settings.tagToolNamespaceOption.source": "来源",
   "settings.tagToolPermanentList": "已永久登记的标签",
   "settings.tagToolRemoveHint": "删除永久登记后，如果已有档案使用该标签，只取消独立记录，不会修改档案上的标签。",
-  "settings.tagToolAiAssisted": "AI 辅助已把当前词汇匹配到现有标签。"
+  "settings.tagToolAiAssisted": "AI 辅助已把当前词汇匹配到现有标签。",
+  "activity.metadataChaptersChangedCount": "修改了 {{count}} 个章节名",
+  "activity.tankoubonMemberAddedPrefix": "添加了成员 ",
+  "activity.tankoubonMemberRemovedPrefix": "移除了成员 "
 }

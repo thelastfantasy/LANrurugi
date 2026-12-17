@@ -45,7 +45,9 @@ function collectMemberIds(entries: ActivityEntry[]): string[] {
         ? entry.after
         : entry.action_type === "tankoubon.member_remove"
           ? entry.before
-          : entry.action_type === "tankoubon.metadata_update" || entry.action_type === "tankoubon.member_replace"
+          : entry.action_type === "tankoubon.metadata_update" ||
+              entry.action_type === "tankoubon.member_replace" ||
+              entry.action_type === "tankoubon.create"
             ? entry.after
             : null
     if (!payload || typeof payload !== "object") continue

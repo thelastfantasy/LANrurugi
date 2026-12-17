@@ -47,10 +47,19 @@ pub(crate) trait PageMapping: Send + Sync {
 pub(crate) struct ExactPages {
     old_to_new: HashMap<u32, u32>,
     new_names: HashMap<u32, String>,
+    new_identities: HashMap<u32, PageIdentity>,
 }
 
 impl ExactPages {
     pub(crate) fn new(old_to_new: HashMap<u32, u32>, new_pages: &[String]) -> Self {
+        Self::with_identities(old_to_new, new_pages, HashMap::new())
+    }
+
+    pub(crate) fn with_identities(
+        old_to_new: HashMap<u32, u32>,
+        new_pages: &[String],
+        new_identities: HashMap<u32, PageIdentity>,
+    ) -> Self {
         let new_names = new_pages
             .iter()
             .enumerate()
@@ -59,6 +68,7 @@ impl ExactPages {
         Self {
             old_to_new,
             new_names,
+            new_identities,
         }
     }
 }
@@ -70,6 +80,9 @@ impl PageMapping for ExactPages {
 
     fn anchor(&self, old_page: u32, old: Option<&PageIdentity>) -> Option<PageIdentity> {
         let new_page = self.map(old_page)?;
+        if let Some(identity) = self.new_identities.get(&new_page) {
+            return Some(identity.clone());
+        }
         let old = old?;
         let mut updated = old.clone();
         if let Some(name) = self.new_names.get(&new_page) {
@@ -477,6 +490,16 @@ impl Replacement {
             "carried bookmarks, stamps and chapters across a replacement"
         );
         Some(report)
+    }
+
+    /// Old page numbers that currently carry a bookmark, stamp or ToC entry. A rewrite uses this
+    /// to compute the new page identities only for pages that need anchors.
+    pub(crate) fn marked_pages(&self) -> Vec<u32> {
+        let mut pages = std::collections::BTreeSet::new();
+        pages.extend(self.bookmarks.iter().map(|bookmark| bookmark.page));
+        pages.extend(self.stamps.iter().filter_map(Stamp::page));
+        pages.extend(self.toc.iter().map(|entry| entry.page));
+        pages.into_iter().collect()
     }
 
     /// Revision replacement: find every marked page again in the new revision's file.

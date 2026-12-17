@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next"
 import type { ReactNode } from "react"
+import { Fragment } from "react"
 import { useTranslation } from "react-i18next"
 import { FaCircleInfo, FaCircleUp } from "react-icons/fa6"
 
@@ -10,7 +11,7 @@ import { FormatBadge, StatusIcon, useArchiveUpdate } from "@/components/Display"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 
-import { matchReasonText } from "./matchReason"
+import { type MatchReasonMember, matchReasonText, memberParts } from "./matchReason"
 
 /** One thing worth showing under a title. `label` is the plain-text form: tooltips and the
  * overflow list are built from it, so a mark reads the same however it is reached. */
@@ -18,6 +19,55 @@ interface Mark {
   key: string
   label: string
   node: ReactNode
+  /** Rich tooltip body when the plain label is not enough (e.g. one member per line). */
+  tooltip?: ReactNode
+}
+
+/** The member-match explanation: a heading, then one matched volume per line. */
+function MatchReasonTooltip({ members, t }: { members: MatchReasonMember[]; t: TFunction }) {
+  return (
+    <div style={{ textAlign: "start" }}>
+      <div>{t("library.tankMatchedThroughMembersHeading")}</div>
+      <ul style={{ margin: "4px 0 0", paddingInlineStart: "1.2em" }}>
+        {members.map((member, index) => {
+          const { lead, rest } = memberParts(member)
+          return (
+            <li key={member.arcid ?? `${member.name}-${index}`} style={{ listStyle: "disc" }}>
+              <strong>{lead}</strong>
+              {rest ? ` — ${rest}` : null}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+/** Reasons as tooltip content: grouped plain bullets plus any rich blocks, in their original order. */
+function reasonsTooltip(reasons: Mark[]): ReactNode {
+  const blocks: ReactNode[] = []
+  let plain: Mark[] = []
+  const flushPlain = () => {
+    if (!plain.length) return
+    blocks.push(
+      <ul key={`plain-${plain[0].key}`} style={{ margin: 0, paddingInlineStart: 16, textAlign: "start" }}>
+        {plain.map((reason) => (
+          <li key={reason.key}>{reason.label}</li>
+        ))}
+      </ul>,
+    )
+    plain = []
+  }
+  for (const reason of reasons) {
+    if (reason.tooltip) {
+      flushPlain()
+      blocks.push(<Fragment key={reason.key}>{reason.tooltip}</Fragment>)
+    } else {
+      plain.push(reason)
+    }
+  }
+  flushPlain()
+  return blocks.length === 1 ? blocks[0] : <div style={{ display: "grid", gap: 4, textAlign: "start" }}>{blocks}</div>
 }
 
 /** The row's own height. It is always rendered, even with no marks: `div.id1` is an inline-block,
@@ -114,6 +164,7 @@ export function archiveMarks(
     reasons.push({
       key: "match",
       label: matchReasonText(archive.match_reason.members, t),
+      tooltip: <MatchReasonTooltip members={archive.match_reason.members} t={t} />,
       node: <FaCircleInfo size="1em" aria-hidden="true" />,
     })
   }
@@ -163,13 +214,7 @@ export function ArchiveMarks({ archive }: { archive: ArchiveMetadata }) {
         node: (
           <Tooltip
             openOnTap
-            label={
-              <ul style={{ margin: 0, paddingInlineStart: 16, textAlign: "start" }}>
-                {reasons.map((reason) => (
-                  <li key={reason.key}>{reason.label}</li>
-                ))}
-              </ul>
-            }
+            label={reasonsTooltip(reasons)}
             wrapperStyle={{ display: "inline-flex", alignItems: "center", whiteSpace: "nowrap", lineHeight: 1 }}
           >
             <span
@@ -242,7 +287,12 @@ export function ArchiveMarksInline({ archive }: { archive: ArchiveMetadata }) {
         </span>
       ))}
       {reasons.map((mark) => (
-        <Tooltip key={mark.key} openOnTap label={mark.label} wrapperStyle={{ display: "inline-flex", alignItems: "center", lineHeight: 1 }}>
+        <Tooltip
+          key={mark.key}
+          openOnTap
+          label={mark.tooltip ?? mark.label}
+          wrapperStyle={{ display: "inline-flex", alignItems: "center", lineHeight: 1 }}
+        >
           <span className="archive-mark archive-mark-info" tabIndex={0} role="img" aria-label={mark.label}>
             {mark.node}
           </span>

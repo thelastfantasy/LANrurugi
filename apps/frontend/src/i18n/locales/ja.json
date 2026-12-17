@@ -4669,5 +4669,8 @@
   "settings.tagToolNamespaceOption.source": "出典",
   "settings.tagToolPermanentList": "永久登録されたタグ",
   "settings.tagToolRemoveHint": "永久登録を解除しても、既にアーカイブで使われているタグはアーカイブ側から消えません。",
-  "settings.tagToolAiAssisted": "AI が既存のタグから一致するものを探しました。"
+  "settings.tagToolAiAssisted": "AI が既存のタグから一致するものを探しました。",
+  "activity.metadataChaptersChangedCount": "{{count}} 件の章名を変更",
+  "activity.tankoubonMemberAddedPrefix": "メンバーを追加: ",
+  "activity.tankoubonMemberRemovedPrefix": "メンバーを削除: "
 }

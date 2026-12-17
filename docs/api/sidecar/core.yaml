@@ -2556,6 +2556,11 @@
               tankid:
                 type: string
                 description: ID of an existing Tankoubon, if you want to change its name.
+              archives:
+                type: string
+                description: JSON array of archive IDs to add as members while creating a new Tankoubon
+                  (new Tankoubons only; rejected with an existing tankid). Creating with members records
+                  a single `tankoubon.create` activity.
         multipart/form-data:
           schema:
             type: object
@@ -2568,6 +2573,11 @@
               tankid:
                 type: string
                 description: ID of an existing Tankoubon, if you want to change its name.
+              archives:
+                type: string
+                description: JSON array of archive IDs to add as members while creating a new Tankoubon
+                  (new Tankoubons only; rejected with an existing tankid). Creating with members records
+                  a single `tankoubon.create` activity.
     responses:
       '200':
         description: Success response

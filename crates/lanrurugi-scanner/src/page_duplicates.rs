@@ -354,6 +354,7 @@ mod tests {
             sha1: None,
             phash: None,
             image: None,
+            image_checked: false,
         }
     }
 
