@@ -147,6 +147,7 @@ async fn search_entry_json(
     // follow-on design — the library-grid patch badge) goes here instead, same pattern
     // `archive_count` above already established for a LANrurugi-only addition.
     obj.insert("has_patch".into(), json!(a.has_patch));
+    obj.insert("has_duplicate_pages".into(), json!(a.has_duplicate_pages));
     // Only when set, so an ordinary card carries nothing extra.
     if a.title_locked {
         obj.insert("title_locked".into(), json!(true));
@@ -289,7 +290,6 @@ pub struct SearchQuery {
     order: Option<String>,
     newonly: Option<bool>,
     untaggedonly: Option<bool>,
-    uncategorized: Option<bool>,
     hidecompleted: Option<bool>,
     groupby_tanks: Option<bool>,
     tankonly: Option<bool>,
@@ -331,6 +331,17 @@ pub(crate) async fn guest_has_any_visible_archive(
         }
     }
     Ok(false)
+}
+
+/// Guest visitors have no reading progress of their own, so the options that depend on it —
+/// hiding read archives and the last-read sort orders — are dropped rather than answered from the
+/// account's progress.
+fn scrub_guest_search_params(params: &mut SearchParams) {
+    params.hidecompleted = false;
+    if matches!(params.sortby.as_deref(), Some("lastread" | "lastread_all")) {
+        params.sortby = Some("date_added".to_string());
+        params.order_desc = true;
+    }
 }
 
 /// 007-guest-restricted-access: the union of archive ids across every `visible_to_guest: true`
@@ -432,7 +443,6 @@ pub(crate) async fn matching_dynamic_categories(
             order: None,
             newonly: None,
             untaggedonly: None,
-            uncategorized: None,
             hidecompleted: None,
             groupby_tanks: Some(id.starts_with("TANK_")),
             tankonly: None,
@@ -493,7 +503,6 @@ async fn build_params(
         order_desc: q.order.as_deref() == Some("desc"),
         newonly: q.newonly.unwrap_or(false),
         untaggedonly: q.untaggedonly.unwrap_or(false),
-        uncategorized: q.uncategorized.unwrap_or(false),
         hidecompleted: q.hidecompleted.unwrap_or(false),
         groupby_tanks: q.groupby_tanks.unwrap_or(true),
         tankonly: q.tankonly.unwrap_or(false),
@@ -601,6 +610,7 @@ async fn search_archives_with_mode(
         auth.map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -761,6 +771,7 @@ async fn search_archive_ids(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -812,7 +823,6 @@ pub struct SuggestQuery {
     order: Option<String>,
     newonly: Option<bool>,
     untaggedonly: Option<bool>,
-    uncategorized: Option<bool>,
     hidecompleted: Option<bool>,
     groupby_tanks: Option<bool>,
     tankonly: Option<bool>,
@@ -851,7 +861,6 @@ async fn search_suggest(
         start: None,
         newonly: q.newonly,
         untaggedonly: q.untaggedonly,
-        uncategorized: q.uncategorized,
         hidecompleted: q.hidecompleted,
         groupby_tanks: q.groupby_tanks,
         tankonly: q.tankonly,
@@ -870,6 +879,7 @@ async fn search_suggest(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -940,7 +950,6 @@ pub struct RandomQuery {
     count: Option<usize>,
     newonly: Option<bool>,
     untaggedonly: Option<bool>,
-    uncategorized: Option<bool>,
     hidecompleted: Option<bool>,
     groupby_tanks: Option<bool>,
     tankonly: Option<bool>,
@@ -959,7 +968,6 @@ async fn search_random(
         order: None,
         newonly: q.newonly,
         untaggedonly: q.untaggedonly,
-        uncategorized: q.uncategorized,
         hidecompleted: q.hidecompleted,
         groupby_tanks: q.groupby_tanks,
         tankonly: q.tankonly,
@@ -983,6 +991,7 @@ async fn search_random(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
     ) {
+        scrub_guest_search_params(&mut params);
         params.restrict_to_archive_ids = match guest_visible_archive_ids(&state).await {
             Ok(ids) => Some(ids),
             Err(e) => {
@@ -1046,6 +1055,31 @@ async fn discard_search_cache() -> Response {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn guest_searches_drop_reading_progress_options() {
+        let mut last_read = SearchParams {
+            sortby: Some("lastread_all".to_string()),
+            order_desc: false,
+            hidecompleted: true,
+            ..SearchParams::default()
+        };
+        scrub_guest_search_params(&mut last_read);
+        assert_eq!(last_read.sortby.as_deref(), Some("date_added"));
+        assert!(last_read.order_desc);
+        assert!(!last_read.hidecompleted);
+
+        let mut title = SearchParams {
+            sortby: Some("title".to_string()),
+            order_desc: false,
+            hidecompleted: true,
+            ..SearchParams::default()
+        };
+        scrub_guest_search_params(&mut title);
+        assert_eq!(title.sortby.as_deref(), Some("title"));
+        assert!(!title.order_desc);
+        assert!(!title.hidecompleted);
+    }
     use super::*;
 
     /// Pins the one shape `SuggestQuery` cannot take: `#[serde(flatten)]`-ing `SearchQuery` into it.

@@ -4,6 +4,7 @@ Instructions for coding agents working in this repository. `CLAUDE.md` holds the
 context; the rules every agent must follow live in `docs/dev/`, read the relevant one before that
 kind of change:
 
+- `docs/dev/abstraction.md` — 共享流程要抽象化，发现已有抽象就扩展并复用；档案/单行本读写必须由抽象本身留下活动记录。
 - `docs/dev/architecture.md` — keeping `docs/architecture.md` (processes, storage, data structures,
   main flows) in step with the code; read `docs/architecture.md` to orient.
 - `docs/dev/commits.md` — commit message format. Messages become the release notes the app shows,

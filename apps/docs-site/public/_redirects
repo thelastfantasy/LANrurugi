@@ -1,0 +1,6 @@
+/api/minion /api/jobs/ 301
+/api/minion/ /api/jobs/ 301
+/api/minion/* /api/jobs/:splat 301
+/en/api/minion /en/api/jobs/ 301
+/en/api/minion/ /en/api/jobs/ 301
+/en/api/minion/* /en/api/jobs/:splat 301

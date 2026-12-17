@@ -103,6 +103,7 @@ async fn an_archive_transfers_verified_and_revocation_stops_renewal() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -337,6 +338,7 @@ fn archive_record(id: &str, file: &std::path::Path, size: u64) -> Archive {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -558,7 +560,6 @@ async fn helpers_serve_verified_ranges_and_follow_the_share() {
         state: ImportState::Done,
         error: None,
         warnings: Vec::new(),
-        filename_policy: Default::default(),
         paused_until: None,
         created_at: 1,
     };

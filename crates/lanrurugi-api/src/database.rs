@@ -1,7 +1,7 @@
 //! `database` endpoint group. Shapes verified against `~/LANraragi/tools/openapi.yaml` and
 //! `Utils/Database.pm::clean_database`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -80,6 +80,7 @@ async fn stats(
             )
         }
     };
+    let mut guest_visible: Option<HashSet<String>> = None;
     // 007-guest-restricted-access: this endpoint has no `route_policy.csv` deny rule for
     // `guest_visitor` (a guest genuinely benefits from a tag cloud to browse with), but without
     // this scope filter it aggregated tags off *every* archive regardless of visibility — leaking
@@ -88,12 +89,16 @@ async fn stats(
     // `search_archives`'s own `restrict_to_archive_ids` correctly excludes them there. Confirmed
     // live, 2026-08-27: a guest saw out-of-scope tags (e.g. from test-only archives never marked
     // visible) rendered in the tag cloud, each returning zero search results when clicked.
-    if matches!(
+    let is_guest = matches!(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
-    ) {
+    );
+    if is_guest {
         match crate::search::guest_visible_archive_ids(&state).await {
-            Ok(allowed) => archives.retain(|a| allowed.contains(&a.id)),
+            Ok(allowed) => {
+                archives.retain(|a| allowed.contains(&a.id));
+                guest_visible = Some(allowed.iter().map(|id| id.as_str().to_string()).collect());
+            }
             Err(e) => {
                 return error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -126,10 +131,37 @@ async fn stats(
 
     let mut counts: HashMap<String, i64> = HashMap::new();
     for archive in &archives {
-        for tag in archive.tags.as_string().split(',') {
-            let tag = tag.trim();
-            if !tag.is_empty() {
-                *counts.entry(tag.to_string()).or_insert(0) += 1;
+        accumulate_tag_counts(&mut counts, &archive.tags.as_string());
+    }
+    let groupings = match state.repos.groupings.list_all().await {
+        Ok(g) => g,
+        Err(e) => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "serve_tag_stats",
+                e.to_string(),
+            )
+        }
+    };
+    for grouping in &groupings {
+        // A Tankoubon's own tags are a first-class part of the library's tag vocabulary, not a
+        // derived copy of its members' tags. Guests only count tanks they may actually see.
+        if let Some(allowed) = &guest_visible
+            && !allowed.contains(grouping.tankid.as_str())
+        {
+            continue;
+        }
+        accumulate_tag_counts(&mut counts, &grouping.tags);
+    }
+
+    let mut manual_tags: HashSet<String> = HashSet::new();
+    if !is_guest {
+        let registry =
+            lanrurugi_storage::tag_registry::TagRegistryRepository::new(state.redis.config.clone());
+        if let Ok(tags) = registry.list().await {
+            for entry in tags {
+                manual_tags.insert(entry.tag.clone());
+                counts.entry(entry.tag).or_insert(0);
             }
         }
     }
@@ -137,7 +169,9 @@ async fn stats(
     let min_weight = params.minweight.unwrap_or(1);
     let result: Vec<_> = counts
         .into_iter()
-        .filter(|(_, weight)| *weight >= min_weight)
+        .filter(|(tag, weight)| {
+            *weight >= min_weight || (min_weight <= 1 && manual_tags.contains(tag))
+        })
         .filter_map(|(tag, weight)| {
             let (namespace, text) = match tag.split_once(':') {
                 Some((ns, t)) => (Some(ns.to_string()), t.to_string()),
@@ -153,6 +187,40 @@ async fn stats(
         .collect();
 
     axum::Json(result).into_response()
+}
+
+/// Every tag carried by an archive or Tankoubon, with its usage count (the un-shortened library
+/// scan `stats` and the tag tool both build on).
+pub(crate) async fn all_tag_counts(state: &AppState) -> Result<HashMap<String, i64>, String> {
+    let archives = state
+        .repos
+        .archives
+        .list_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut counts = HashMap::new();
+    for archive in &archives {
+        accumulate_tag_counts(&mut counts, &archive.tags.as_string());
+    }
+    let groupings = state
+        .repos
+        .groupings
+        .list_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    for grouping in &groupings {
+        accumulate_tag_counts(&mut counts, &grouping.tags);
+    }
+    Ok(counts)
+}
+
+fn accumulate_tag_counts(counts: &mut HashMap<String, i64>, tags: &str) {
+    for tag in tags.split(',') {
+        let tag = tag.trim();
+        if !tag.is_empty() {
+            *counts.entry(tag.to_string()).or_insert(0) += 1;
+        }
+    }
 }
 
 // The `Err` type is axum's `Response` — the shape this module's own error helper produces
@@ -1433,5 +1501,14 @@ mod tests {
         assert_eq!(unlinked_by(&cleared), 1);
         let refused: Result<Option<String>, String> = Err("redis unreachable".to_string());
         assert_eq!(unlinked_by(&refused), 0);
+    }
+
+    #[test]
+    fn tag_counts_include_tankoubon_tags() {
+        let mut counts = HashMap::new();
+        accumulate_tag_counts(&mut counts, "artist:yagami hiroki, artist:八神ひろき");
+        accumulate_tag_counts(&mut counts, "artist:yagami hiroki");
+        assert_eq!(counts.get("artist:yagami hiroki"), Some(&2));
+        assert_eq!(counts.get("artist:八神ひろき"), Some(&1));
     }
 }

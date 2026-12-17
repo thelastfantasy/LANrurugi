@@ -40,6 +40,14 @@ where
     }
 }
 
+/// Removes a file if it exists, treating `NotFound` as success.
+pub async fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match tokio::fs::remove_file(path).await {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::in_dir;

@@ -10,7 +10,10 @@ use lanrurugi_scanner::fingerprints::FingerprintStore;
 
 /// What [`anchor_later`] records an anchor on.
 pub(crate) enum AnchorTarget {
-    Bookmark,
+    /// The bookmark of this kind (ordinary and quick live in separate fields).
+    Bookmark {
+        quick: bool,
+    },
     Stamp(lanrurugi_core::ids::StampId),
     /// A ToC entry, matched by name: a chapter code is unique within an archive, so it survives a
     /// move to another page between the click and the background write.
@@ -43,9 +46,9 @@ pub(crate) fn anchor_later(
         .flatten();
         let Some(anchor) = anchor else { return };
         let written = match &target {
-            AnchorTarget::Bookmark => state
+            AnchorTarget::Bookmark { quick } => state
                 .bookmarks
-                .set_anchor(&id, page, &anchor)
+                .set_anchor(&id, page, *quick, &anchor)
                 .await
                 .map_err(|e| e.to_string()),
             AnchorTarget::Stamp(stamp_id) => state

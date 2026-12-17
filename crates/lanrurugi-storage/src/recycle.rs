@@ -70,6 +70,9 @@ pub struct RecycleSnapshot {
     pub toc: Vec<TocEntry>,
     #[serde(default)]
     pub has_patch: bool,
+    /// The archive's `has_duplicate_pages` flag, so a restored record keeps its badge.
+    #[serde(default)]
+    pub has_duplicate_pages: bool,
     /// The archive's `title_locked`, so a restored title stays protected.
     #[serde(default)]
     pub title_locked: bool,
@@ -596,6 +599,7 @@ mod tests {
                 thumbhash: None,
                 toc: vec![],
                 has_patch: false,
+                has_duplicate_pages: false,
                 title_locked: false,
                 blake3: None,
                 primary_source: None,
@@ -637,6 +641,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

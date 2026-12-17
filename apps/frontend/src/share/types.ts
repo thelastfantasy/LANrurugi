@@ -134,12 +134,7 @@ export interface ImportPreview {
   already_present: string[]
   /** Whether the sharer lets other instances help deliver; absent means no (older instances). */
   allow_helpers?: boolean
-  /** Archive ids whose filename a local archive already owns (content is new, name is not). */
-  filename_conflicts?: string[]
 }
-
-/** What an import does with an archive whose filename another local archive owns. */
-export type FilenamePolicy = "rename" | "skip" | "overwrite"
 
 /// This instance's sharing engine: the protocol epoch and the transport generation underneath it.
 /// Two instances must match on every field before an import between them can work.

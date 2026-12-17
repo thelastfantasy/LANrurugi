@@ -16,7 +16,7 @@ import { toast } from "@/toast"
 
 import { formatShareCode, parseShareRef, type ShareRef, toTextForm } from "./code"
 import { detectQr } from "./qr"
-import type { ArchiveEntry, FilenamePolicy, ImportPreview } from "./types"
+import type { ArchiveEntry, ImportPreview } from "./types"
 
 /** Live scanning needs a secure context; plain-HTTP home instances fall back to a photo. */
 export function liveScanAvailable(): boolean {
@@ -165,8 +165,6 @@ export function ImportShareModal({ onClose }: { onClose: () => void }) {
   const [category, setCategory] = useState("")
   const [helpDeliver, setHelpDeliver] = useState(false)
   const [inheritCategories, setInheritCategories] = useState(false)
-  // Only meaningful when the preview reports name conflicts; rename is the never-blocking default.
-  const [filenamePolicy, setFilenamePolicy] = useState<FilenamePolicy>("rename")
   /** A view-only ordering; the import itself follows the sharer's manifest order. */
   const [sort, setSort] = useState<{ key: "title" | "size"; desc: boolean } | null>(null)
   /** Archives left out of the import; empty means the whole share, the default. */
@@ -186,7 +184,6 @@ export function ImportShareModal({ onClose }: { onClose: () => void }) {
       category?: string
       help_deliver?: boolean
       inherit_categories?: boolean
-      filename_policy?: FilenamePolicy
       archives?: string[]
     }) =>
       sendJson<{ import_id: string }>("POST", "/shares/imports", body),
@@ -443,25 +440,6 @@ export function ImportShareModal({ onClose }: { onClose: () => void }) {
               </CheckboxField>
               <span className="share-form-hint">{t("share.import.inheritCategoriesHint")}</span>
             </div>
-            <div className="share-form">
-              <span>{t("share.import.filenamePolicy")}</span>
-              <Select
-                popupZIndex={Z_OVERLAY_ABOVE_LEGACY_MODAL}
-                value={filenamePolicy}
-                onValueChange={(v) => setFilenamePolicy(v as FilenamePolicy)}
-                align="start"
-                items={[
-                  { value: "rename", label: t("share.import.filenamePolicyRename") },
-                  { value: "skip", label: t("share.import.filenamePolicySkip") },
-                  { value: "overwrite", label: t("share.import.filenamePolicyOverwrite") },
-                ]}
-              />
-              <span className="share-form-hint">
-                {preview.filename_conflicts && preview.filename_conflicts.length > 0
-                  ? t("share.import.filenameConflictCount", { count: preview.filename_conflicts.length })
-                  : t(`share.import.filenamePolicyHint.${filenamePolicy}`)}
-              </span>
-            </div>
             {preview.allow_helpers === true && (
               <div className="share-form">
                 <CheckboxField checked={helpDeliver} onCheckedChange={setHelpDeliver}>
@@ -488,8 +466,6 @@ export function ImportShareModal({ onClose }: { onClose: () => void }) {
                     // Only ever asked for when the sharer allows helpers (the box is hidden otherwise).
                     help_deliver: preview.allow_helpers === true && helpDeliver,
                     inherit_categories: inheritCategories,
-                    // What to do when a local archive already owns an imported filename.
-                    filename_policy: filenamePolicy,
                     // Omitted when everything is chosen, so the whole share is imported as before.
                     archives: chosen.length === items.length ? undefined : chosen.map((a) => a.archive_id),
                   })

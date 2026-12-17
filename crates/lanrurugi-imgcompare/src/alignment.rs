@@ -19,7 +19,7 @@ use image_hasher::{HasherConfig, ImageHash};
 /// "same page" match would silently pair up two genuinely different pages, which is worse for this
 /// feature's own purpose (quality comparison between truly corresponding pages) than occasionally
 /// failing to align a real match and falling back to the caller's own "ask the user" path.
-const MAX_HAMMING_DISTANCE: u32 = 6;
+pub const MAX_HAMMING_DISTANCE: u32 = 6;
 
 /// Cost credited to a page pair [`align_sequences_with_rescue`]'s own `rescue` callback confirmed,
 /// after the primary Hamming check rejected it — deliberately equal to (not below)
@@ -52,8 +52,9 @@ pub fn rescued_match_distance() -> u32 {
 
 /// How far the alignment path is allowed to stray from the diagonal — generous enough to absorb a
 /// handful of inserted/removed pages (title pages, blank pages, differing front-matter) without
-/// blowing up the search space; two versions differing by more than this many pages' worth of
-/// drift are unusual enough that a full match likely isn't the right model anyway.
+/// blowing up the search space. The effective half-width is widened by the difference in page
+/// counts so the path can always reach `(n, m)` (a version with a long tail of extra pages would
+/// otherwise have no reachable end cell at all).
 const BAND_WIDTH: i64 = 20;
 
 /// Beyond [`MAX_HAMMING_DISTANCE`], how far a pair may still be apart and count as the same page
@@ -110,6 +111,14 @@ pub fn distinct_matches(
 
 pub fn hash_page(image: &DynamicImage) -> ImageHash {
     HasherConfig::new().to_hasher().hash_image(image)
+}
+
+/// The 64-bit perceptual hash of `image` as the 8-byte form stored in marks and fingerprints.
+pub fn hash_bits(image: &DynamicImage) -> [u8; 8] {
+    let hash = hash_page(image);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(hash.as_bytes());
+    out
 }
 
 /// [`hash_page`] of the page's content box with its levels equalized: margins, crop and a scan's
@@ -250,6 +259,53 @@ pub fn align_sequences_with_rescue(
     align_with_rescue(a.len(), b.len(), |i, j| a[i].dist(&b[j]), rescue)
 }
 
+/// The longest order-preserving pairing between two sequences using the same page-match rule as
+/// [`align_with_rescue`] (within [`MAX_HAMMING_DISTANCE`], or a [`distinct_matches`] stand-out),
+/// but over the whole matrix rather than a band, for callers where a chapter may sit anywhere in
+/// an anthology (the deep duplicate scan). A pair that cannot match (`None`) never pairs.
+pub fn align_max_matches(
+    n: usize,
+    m: usize,
+    dist: impl Fn(usize, usize) -> Option<u32> + Copy,
+) -> Vec<(usize, usize)> {
+    if n == 0 || m == 0 {
+        return Vec::new();
+    }
+    let distinct: std::collections::HashSet<(usize, usize)> =
+        distinct_matches(n, m, dist, |_, _| true)
+            .into_iter()
+            .collect();
+    let same = |i: usize, j: usize| {
+        dist(i, j).is_some_and(|d| d <= MAX_HAMMING_DISTANCE) || distinct.contains(&(i, j))
+    };
+    let width = m + 1;
+    let mut best = vec![0u32; (n + 1) * width];
+    for i in 1..=n {
+        for j in 1..=m {
+            best[i * width + j] = if same(i - 1, j - 1) {
+                best[(i - 1) * width + j - 1] + 1
+            } else {
+                best[(i - 1) * width + j].max(best[i * width + j - 1])
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(best[n * width + m] as usize);
+    let (mut i, mut j) = (n, m);
+    while i > 0 && j > 0 {
+        if same(i - 1, j - 1) && best[i * width + j] == best[(i - 1) * width + j - 1] + 1 {
+            out.push((i - 1, j - 1));
+            i -= 1;
+            j -= 1;
+        } else if best[(i - 1) * width + j] >= best[i * width + (j - 1)] {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// [`align_sequences_with_rescue`] over any page distance: `dist(i, j)` between page `i` of one
 /// side and `j` of the other (a caller holding two hashes per page passes the nearer of the two).
 pub fn align_with_rescue(
@@ -262,9 +318,13 @@ pub fn align_with_rescue(
         return Vec::new();
     }
 
+    // The equal page-count band plus enough slack to absorb a net difference in lengths; without
+    // the slack a pair like 907 vs 845 pages cannot reach any `(n, j)` cell and silently aligns
+    // nothing.
+    let band = BAND_WIDTH + (n as i64 - m as i64).abs();
     let band_index = |i: i64, j: i64| -> Option<usize> {
-        let offset = j - i + BAND_WIDTH;
-        if (0..2 * BAND_WIDTH + 1).contains(&offset) {
+        let offset = j - i + band;
+        if (0..2 * band + 1).contains(&offset) {
             Some(offset as usize)
         } else {
             None
@@ -330,7 +390,7 @@ pub fn align_with_rescue(
     // version, except the diagonal transition also allows a `rescued` pair through at its own
     // (capped) distance when the raw Hamming distance alone would have rejected it.
     let skip_penalty = MAX_HAMMING_DISTANCE + 1;
-    let band_size = (2 * BAND_WIDTH + 1) as usize;
+    let band_size = (2 * band + 1) as usize;
     const UNREACHABLE: u32 = u32::MAX;
     let mut cost = vec![vec![UNREACHABLE; band_size]; n + 1];
     // 0 = diagonal (match), 1 = skip in a (move down), 2 = skip in b (move right).
@@ -609,6 +669,23 @@ mod tests {
         // hash — must NOT be forced into a match just because they're both the only candidate.
         let pairs = align_sequences(&a_hashes, &b_hashes);
         assert!(pairs.is_empty(), "got {pairs:?}");
+    }
+
+    #[test]
+    fn align_sequences_reaches_the_end_when_page_counts_differ_by_more_than_the_band() {
+        // A version with a long extra tail (or absent volume ending): the page-count difference
+        // (28) exceeds the base band width, so the DP's endpoints must stay reachable.
+        let a_pages: Vec<_> = (1..=40).map(noise_page).collect();
+        let b_pages: Vec<_> = a_pages[..12].to_vec();
+        let a_hashes: Vec<_> = a_pages.iter().map(hash_page).collect();
+        let b_hashes: Vec<_> = b_pages.iter().map(hash_page).collect();
+
+        let pairs = align_sequences(&a_hashes, &b_hashes);
+        assert_eq!(pairs.len(), 12, "got {pairs:?}");
+        for (k, pair) in pairs.iter().enumerate() {
+            assert_eq!(pair.a_index, k);
+            assert_eq!(pair.b_index, k);
+        }
     }
 
     #[test]

@@ -31,6 +31,17 @@ export const K_BEHAVIOR = {
  * `BACK_TOP` scroll incrementally to the edge first, mirroring `j`'s forward behavior. */
 export type KBehavior = (typeof K_BEHAVIOR)[keyof typeof K_BEHAVIOR];
 
+/** Which bookmark write `b` performs. `NORMAL` adds one of many; `QUICK` keeps only the current
+ * page's bookmark, dropping every other in the book. Whichever is not the primary is still
+ * reachable through `Alt+B`, so this setting changes the default, never removes a path. Writing
+ * either kind makes it the next default (see the reader's `toggleBookmark`). */
+export const BOOKMARK_KIND = {
+  NORMAL: "normal",
+  QUICK: "quick",
+} as const;
+
+export type BookmarkKind = (typeof BOOKMARK_KIND)[keyof typeof BOOKMARK_KIND];
+
 /** What clicking (or tapping) a page side does. `TURN` (the default, and what every click did
  * before this became configurable) turns immediately, `KEYS` reuses `j`/`k` (so `kBehavior`
  * applies), `SCROLL` always scrolls one step and turns only at the edge. */
@@ -71,6 +82,8 @@ export interface ReaderSettings {
   kBehavior: KBehavior;
   clickAction: ClickAction;
   keyRepeat: KeyRepeat;
+  /** `b`'s own write; `Alt+B` always does the other one. */
+  bookmarkKind: BookmarkKind;
 }
 
 const DEFAULTS: ReaderSettings = {
@@ -92,6 +105,7 @@ const DEFAULTS: ReaderSettings = {
   kBehavior: K_BEHAVIOR.BACK_BOTTOM,
   clickAction: CLICK_ACTION.TURN,
   keyRepeat: KEY_REPEAT.MERGE,
+  bookmarkKind: BOOKMARK_KIND.NORMAL,
 };
 
 function readBool(key: string, fallback: boolean): boolean {
@@ -153,6 +167,10 @@ function readFromLocalStorage(): ReaderSettings {
         ? (raw as ClickAction)
         : DEFAULTS.clickAction;
     })(),
+    bookmarkKind:
+      localStorage.getItem("bookmarkKind") === BOOKMARK_KIND.QUICK
+        ? BOOKMARK_KIND.QUICK
+        : DEFAULTS.bookmarkKind,
   };
 }
 
@@ -218,6 +236,9 @@ function writeToLocalStorage(partial: Partial<ReaderSettings>) {
   }
   if (partial.keyRepeat !== undefined) {
     localStorage.setItem("keyRepeat", partial.keyRepeat);
+  }
+  if (partial.bookmarkKind !== undefined) {
+    localStorage.setItem("bookmarkKind", partial.bookmarkKind);
   }
 }
 

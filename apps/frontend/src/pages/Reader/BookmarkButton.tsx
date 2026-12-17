@@ -1,156 +1,194 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { FaPen, FaTrashCan } from "react-icons/fa6"
+import { FaListUl, FaPen } from "react-icons/fa6"
 
-import { useAddBookmark, useRemoveBookmark, useSetBookmarkName } from "@/api/hooks"
+import { useSetBookmarkName } from "@/api/hooks"
 import {
   BottomSheet,
   BubbleActionItem,
   BubbleActionMenu,
   Popover,
-  SheetGrid,
-  SheetTile,
 } from "@/components/common-ui/Display"
 import { IconButton, Input } from "@/components/common-ui/Form"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
+import { BOOKMARK_KIND, type BookmarkKind } from "@/hooks/useReaderSettings"
 import { FONT_SIZE_MD, Z_DIALOG } from "@/theme"
 import { toast } from "@/toast"
 
+import { QuickBookmarkBolt } from "./BookmarkGlyph"
+
 const MAX_BOOKMARK_NAME_LENGTH = 200
 
-/** Bookmarked state shows a menu (rename/delete) instead of click-to-remove; the `B` shortcut
- * still adds/removes directly via `Reader.tsx`'s `toggleBookmark()`, unaffected. */
+/** The toolbar's bookmark control. Clicking runs the reader's configured default kind; a menu
+ * (a caret beside the icon on touch devices) offers both kinds explicitly plus the whole-book
+ * management panel, and — on a bookmarked page — rename and delete. */
 export function BookmarkButton({
   archiveId,
   page,
   bookmarked,
   name,
+  quick,
+  normalBookmarked,
+  quickBookmarked,
+  kind,
   loggedIn,
   onRequireLogin,
   onEditName,
+  onToggle,
+  onOpenMarks,
 }: {
   archiveId: string
   page: number
   bookmarked: boolean
   /** Pre-fills the rename popover's input. */
   name?: string | null
+  /** This page holds the book's quick bookmark rather than an ordinary one. */
+  quick?: boolean
+  /** Whether this page holds an ordinary bookmark — drives the menu's own glyph. */
+  normalBookmarked?: boolean
+  /** Whether this page holds the quick bookmark — drives the menu's own glyph. */
+  quickBookmarked?: boolean
+  /** The kind this button writes when clicked — the last kind used, so the icon is also the
+   * "what will I get" answer without opening the menu. */
+  kind?: BookmarkKind
   loggedIn: boolean
   onRequireLogin: () => void
   /** Hands renaming to the caller (a sheet on touch devices) instead of this button's popover. */
   onEditName?: (page: number, name: string | null) => void
+  /** `quick` omitted = the kind chosen in the reader options; true/false = exactly that kind. */
+  onToggle: (quick?: boolean) => void
+  onOpenMarks?: () => void
 }) {
   const { t } = useTranslation()
-  const addBookmark = useAddBookmark()
-  const removeBookmark = useRemoveBookmark()
   // The page renaming started on: the reader may scroll to another while the field is open.
   const [renaming, setRenaming] = useState<number | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
 
-  function handleAdd() {
+  function handleToggle(quickKind?: boolean) {
     if (!loggedIn) {
       onRequireLogin()
       return
     }
-    addBookmark.mutate({ archiveId, page })
+    onToggle(quickKind)
   }
 
-  if (!bookmarked) {
-    return (
-      <IconButton
-        variant="ghost-btn"
-        icon={<i className="far fa-bookmark fa-2x" />}
-        aria-label={t("reader.toggleBookmark") ?? ""}
-        title={t("reader.toggleBookmark") ?? undefined}
-        className="toggle-bookmark"
-        size={32}
-        style={{ marginRight: 13, borderRadius: "50%" }}
-        onClick={handleAdd}
-      />
+  const quickDefault = kind === BOOKMARK_KIND.QUICK
+  // The menu's glyphs answer "is this kind here", which the trigger alone cannot: it only knows
+  // the kind it writes. Callers that hand both flags in get an exact answer; the fallback keeps
+  // the old behaviour for callers that only know the button's own kind.
+  const hasNormal = normalBookmarked ?? (bookmarked && quick !== true)
+  const hasQuick = quickBookmarked ?? (bookmarked && quick === true)
+  // Which glyph answers "what does a press write"; the colour answers "is it already here".
+  const icon =
+    bookmarked && quick ? (
+      <QuickBookmarkBolt set className="fa-2x" />
+    ) : quickDefault ? (
+      <QuickBookmarkBolt set={false} className="fa-2x" />
+    ) : bookmarked ? (
+      <i className="fas fa-bookmark fa-2x" />
+    ) : (
+      <i className="far fa-bookmark fa-2x" />
     )
-  }
 
-  const bookmarkedIcon = (
+  const toggleButton = (
     <IconButton
       variant="ghost-btn"
-      icon={<i className="fas fa-bookmark fa-2x" />}
+      icon={icon}
       aria-label={t("reader.toggleBookmark") ?? ""}
-      title={t("reader.toggleBookmark") ?? undefined}
+      title={
+        (quickDefault ? t("reader.quickBookmark") : t("reader.toggleBookmark")) ?? undefined
+      }
       className="toggle-bookmark"
       size={32}
-      style={{ borderRadius: "50%" }}
-      onClick={onEditName ? () => setMenuOpen(true) : undefined}
+      onClick={() => handleToggle()}
     />
   )
 
-  // Touch devices: the same two actions as a sheet, like the toolbar's other menus there.
-  if (onEditName) {
-    return (
-      <span style={{ display: "inline-block", marginRight: 13 }}>
-        {bookmarkedIcon}
-        <BottomSheet
-          open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          cancelLabel={t("common.cancel")}
-        >
-          <div style={{ paddingTop: 10 }}>
-            <SheetGrid>
-              <SheetTile
-                icon="fa-pen"
-                onClick={() => {
-                  setMenuOpen(false)
-                  onEditName(page, name ?? null)
-                }}
-              >
-                {t("bookmarks.editName")}
-              </SheetTile>
-              <SheetTile
-                icon="fa-trash"
-                danger
-                onClick={() => {
-                  setMenuOpen(false)
-                  removeBookmark.mutate({ archiveId, page })
-                }}
-              >
-                {t("common.delete")}
-              </SheetTile>
-            </SheetGrid>
-          </div>
-        </BottomSheet>
-      </span>
-    )
-  }
+  // Whole-book management is offered wherever a menu exists; on desktop it hangs off the
+  // bookmarked-state menu, so an unbookmarked page does not grow a second control for it.
+  const marksItem = onOpenMarks ? (
+    <BubbleActionItem
+      icon={<FaListUl />}
+      label={t("reader.marksPanelTitle")}
+      onClick={() => {
+        setMenuOpen(false)
+        onOpenMarks()
+      }}
+    />
+  ) : null
+
+  // One shape on every device: the icon toggles the kind the last press used, the caret opens the
+  // full menu. Splitting the two is what keeps "what will this press write" readable at a glance
+  // without hiding the other kind behind a long-press or a second click.
+  const menuItems = (
+    <>
+      <BubbleActionItem
+        icon={<i className={hasNormal ? "fas fa-bookmark" : "far fa-bookmark"} />}
+        label={t("reader.normalBookmark")}
+        onClick={() => {
+          setMenuOpen(false)
+          handleToggle(false)
+        }}
+      />
+      <BubbleActionItem
+        icon={<QuickBookmarkBolt set={hasQuick} />}
+        label={t("reader.quickBookmark")}
+        onClick={() => {
+          setMenuOpen(false)
+          handleToggle(true)
+        }}
+      />
+      {/* A quick bookmark has no name of its own — the badge is its label — so only an ordinary
+          bookmark can be renamed here. */}
+      {bookmarked && !quickDefault ? (
+        <>
+          <BubbleActionItem
+            icon={<FaPen />}
+            label={t("bookmarks.editName")}
+            onClick={() => {
+              setMenuOpen(false)
+              if (onEditName) onEditName(page, name ?? null)
+              else setRenaming(page)
+            }}
+          />
+        </>
+      ) : null}
+      {marksItem}
+    </>
+  )
 
   return (
-    <span style={{ position: "relative", display: "inline-block", marginRight: 13 }}>
+    <span className="reader-bookmark-split" style={{ marginRight: 13 }}>
+      {toggleButton}
       <BubbleActionMenu
         open={menuOpen}
         onOpenChange={setMenuOpen}
-        trigger={bookmarkedIcon}
+        trigger={
+          <IconButton
+            variant="ghost-btn"
+            icon={<i className="fas fa-caret-down" />}
+            aria-label={t("reader.bookmarkKinds") ?? ""}
+            title={t("reader.bookmarkKinds") ?? undefined}
+            className="toggle-bookmark-caret"
+            size={26}
+            // Full container height: the caret segment is a real half of the control, not an
+            // icon floating inside it (reported 2026-12-14).
+            style={{ height: "auto", minWidth: 22 }}
+          />
+        }
       >
-        <BubbleActionItem
-          icon={<FaPen />}
-          label={t("bookmarks.editName")}
-          onClick={() => {
-            setMenuOpen(false)
-            setRenaming(page)
-          }}
-        />
-        <BubbleActionItem
-          icon={<FaTrashCan />}
-          label={t("common.delete")}
-          onClick={() => {
-            setMenuOpen(false)
-            removeBookmark.mutate({ archiveId, page })
-          }}
-        />
+        {menuItems}
       </BubbleActionMenu>
-      <RenamePopover
-        archiveId={archiveId}
-        page={renaming ?? page}
-        name={name ?? null}
-        open={renaming !== null}
-        onOpenChange={(open) => setRenaming(open ? page : null)}
-      />
+      {onEditName ? null : (
+        <RenamePopover
+          archiveId={archiveId}
+          page={renaming ?? page}
+          name={name ?? null}
+          quick={quickDefault}
+          open={renaming !== null}
+          onOpenChange={(open) => setRenaming(open ? page : null)}
+        />
+      )}
     </span>
   )
 }
@@ -160,12 +198,14 @@ function RenamePopover({
   archiveId,
   page,
   name,
+  quick,
   open,
   onOpenChange,
 }: {
   archiveId: string
   page: number
   name: string | null
+  quick: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -177,7 +217,7 @@ function RenamePopover({
   function save() {
     const trimmed = draft.trim()
     setName.mutate(
-      { archiveId, page, name: trimmed.length > 0 ? trimmed : null },
+      { archiveId, page, name: trimmed.length > 0 ? trimmed : null, quick },
       { onSuccess: () => onOpenChange(false) },
     )
   }

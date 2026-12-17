@@ -24,6 +24,7 @@ import { Button, IconButton, IconButtonWithTooltip } from "@/components/common-u
 import { AiSkeleton, FormatBadge } from "@/components/Display"
 import { TagInput } from "@/components/Form"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
+import { useDraftField } from "@/hooks/useDraftField"
 import { routes } from "@/lib/routes"
 import { EditShortcutsOverlay, useEditShortcuts } from "@/pages/EditShortcuts"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
@@ -275,14 +276,14 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const updateTankoubon = useUpdateTankoubon(tankId)
   const deleteTankoubon = useDeleteTankoubon()
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const stats = useStats(2)
+  const stats = useStats(1)
   const timezone = useSettings().data?.timezone ?? ""
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
 
-  const [name, setName] = useState(tankoubon.name)
-  const [summary, setSummary] = useState(tankoubon.summary)
-  const [tags, setTags] = useState(tankoubon.tags)
-  const [archives, setArchives] = useState(tankoubon.archives)
+  const [name, setName] = useDraftField(tankoubon.name)
+  const [summary, setSummary] = useDraftField(tankoubon.summary)
+  const [tags, setTags] = useDraftField(tankoubon.tags)
+  const [archives, setArchives] = useDraftField(tankoubon.archives)
   const [newArchiveId, setNewArchiveId] = useState("")
   const [archiveSearchOpen, setArchiveSearchOpen] = useState(false)
   const aiRename = useAiRenameTankoubon()
@@ -292,11 +293,11 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
   const hasLlmKey = llmStatus.data?.configured ?? false
   const [aiOverlayOpen, setAiOverlayOpen] = useState(false)
   const [aiSuggestions, setAiSuggestions] = useState<TankoubonAiRenameResponse | null>(null)
-  const initChapters: Record<string, string> = {}
+  const serverChapters: Record<string, string> = {}
   for (const c of tankoubon.chapter_names ?? []) {
-    initChapters[c.id] = c.name
+    serverChapters[c.id] = c.name
   }
-  const [chapterNames, setChapterNames] = useState<Record<string, string>>(initChapters)
+  const [chapterNames, setChapterNames] = useDraftField<Record<string, string>>(serverChapters)
 
   const [debouncedQuery, setDebouncedQuery] = useState("")
   useEffect(() => {

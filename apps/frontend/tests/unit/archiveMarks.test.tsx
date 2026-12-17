@@ -34,6 +34,7 @@ describe("archiveMarks", () => {
     )
     expect(direct.map((mark) => mark.key)).toEqual(["new", "format", "patch"])
     expect(reasons.map((mark) => mark.key)).toEqual(["update", "match", "duplicates"])
+    expect(reasons.find((mark) => mark.key === "match")?.tooltip).toBeTruthy()
   })
 
   it("marks a damaged file first and a Tankoubon with its own badge", () => {

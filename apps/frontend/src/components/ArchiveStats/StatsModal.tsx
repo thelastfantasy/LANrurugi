@@ -14,6 +14,7 @@ import { toast } from "@/toast"
 import { ArchiveInfoList, infoFields } from "./ArchiveInfo"
 import { exportLabels, formatDwell, identityLabel, saveBlob } from "./format"
 import { OriginSection } from "./OriginSection"
+import { UpdateHistory } from "./UpdateHistory"
 
 /** Pages listed in each "most" list. */
 const TOP_PAGES = 10
@@ -270,6 +271,8 @@ export function StatsModal({ id, onClose }: { id: string; onClose: () => void })
 
       <h3 style={{ margin: "12px 0 4px", fontSize: "1em" }}>{t("origin.title")}</h3>
       <OriginSection id={id} />
+
+      <UpdateHistory id={id} />
 
       {!isTankoubonId(id) && (
         <>

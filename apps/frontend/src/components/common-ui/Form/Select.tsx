@@ -103,7 +103,7 @@ export function Select<Value extends string>({
       >
         {/* Render the selected item's own label, not just its value text: a caller that puts a glyph
             in `label` (the diagnostics state filter) otherwise loses it as soon as the popup closes. */}
-        <BaseSelect.Value>
+        <BaseSelect.Value className="common-select-value">
           {(value: Value | null) => {
             const selected = items.find((item) => item.value === value)
             return selected ? selected.label : (placeholder ?? String(value ?? ""))
@@ -135,9 +135,10 @@ export function Select<Value extends string>({
               // A caller's item label can be arbitrarily long; without a cap the popup grows past
               // the viewport, and on mobile that makes the page itself scroll sideways.
               maxWidth: "min(28rem, calc(100vw - 2rem))",
-              // Wrapped items need a width to wrap against; otherwise the popup shrinks to the
-              // longest unwrapped run and the extra lines never happen.
-              ...(wrapItems ? { width: "min(28rem, calc(100vw - 2rem))" } : {}),
+              // Wrapped items shrink to their longest entry and only wrap once they reach the
+              // max width above — a fixed width left short chapter names with a wide empty gutter
+              // on the right.
+              ...(wrapItems ? { width: "fit-content" } : {}),
               // Base UI sets `--anchor-width` to the trigger's width on the positioner.
               ...(popupMatchesTrigger ? { minWidth: "var(--anchor-width)" } : {}),
               overflowY: "auto",

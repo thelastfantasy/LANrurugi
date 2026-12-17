@@ -80,6 +80,9 @@ interface Entry {
   bookmarked_at: number;
   stamp_count: number;
   name: string | null;
+  /** The book's one "quick bookmark"; rendered with its own badge so it reads apart from the
+   * ordinary ones beside it. */
+  quick: boolean;
   local_page?: number;
   local_pagecount?: number;
   archive_index?: number;
@@ -142,6 +145,7 @@ export function BookmarkHoverGrid({
           bookmarked_at: b.bookmarked_at,
           stamp_count: b.stamp_count,
           name: b.name,
+          quick: b.quick,
           local_page: b.local_page,
           local_pagecount: b.local_pagecount,
           archive_index: b.archive_index,
@@ -151,7 +155,8 @@ export function BookmarkHoverGrid({
     : singleBookmarkedPages;
   const removeBookmark = useRemoveBookmark();
   const setName = useSetBookmarkName();
-  const [pendingDelete, setPendingDelete] = useState<number | null>(null);
+  // (page, kind): the same page can carry an ordinary and a quick bookmark at once.
+  const [pendingDelete, setPendingDelete] = useState<{ page: number; quick: boolean } | null>(null);
   // Touch devices rename in a sheet above the keyboard rather than the prompt dialog.
   const [nameEdit, setNameEdit] = useState<{ page: number; name: string | null } | null>(null);
   const [pageOrder] = useHoverGridPageOrder();
@@ -166,6 +171,7 @@ export function BookmarkHoverGrid({
             bookmarked_at: 0,
             stamp_count: 0,
             name: null,
+            quick: false,
           }))),
     pageOrder,
   );
@@ -411,6 +417,17 @@ export function BookmarkHoverGrid({
                         display: "block",
                       }}
                     />
+                    {entry?.quick && (
+                      <Tooltip
+                        label={t("reader.quickBookmark")}
+                        anchor="cursor"
+                        wrapperStyle={{ position: "absolute", top: 0, left: 0, display: "block" }}
+                      >
+                        <span className="bookmark-quick-badge">
+                          <i className="fas fa-bolt" aria-hidden="true" />
+                        </span>
+                      </Tooltip>
+                    )}
                     {entry?.name && (
                       // Overlaid on the thumbnail (own `position: relative` wrapper above, not the
                       // outer `<a>`) instead of a caption line — a fixed-height row across the grid.
@@ -495,7 +512,12 @@ export function BookmarkHoverGrid({
                           if (result === null) return;
                           const trimmed = result.trim().slice(0, MAX_BOOKMARK_NAME_LEN);
                           setName.mutate(
-                            { archiveId, page, name: trimmed.length > 0 ? trimmed : null },
+                            {
+                              archiveId,
+                              page,
+                              name: trimmed.length > 0 ? trimmed : null,
+                              quick: entry?.quick === true,
+                            },
                             {
                               onError: (err) => {
                                 toast({
@@ -520,7 +542,7 @@ export function BookmarkHoverGrid({
                       icon={<FaTrashCan size={supportsHover ? 11 : 16} />}
                       size={supportsHover ? 20 : 30}
                       title={t("common.delete") ?? undefined}
-                      onClick={() => setPendingDelete(page)}
+                      onClick={() => setPendingDelete({ page, quick: entry?.quick === true })}
                       style={{
                         borderRadius: "50%",
                         background: "rgba(0,0,0,0.55)",
@@ -589,20 +611,20 @@ export function BookmarkHoverGrid({
               <Confirm
                 danger
                 message={t("bookmarks.confirmRemoveBookmark", {
-                  page: pendingDelete,
+                  page: pendingDelete.page,
                   title: archiveTitle,
                 })}
                 confirmLabel={t("common.delete") ?? undefined}
                 onCancel={() => setPendingDelete(null)}
                 onConfirm={() => {
                   removeBookmark.mutate(
-                    { archiveId, page: pendingDelete },
+                    { archiveId, page: pendingDelete.page, quick: pendingDelete.quick },
                     {
                       onSuccess: () => {
                         toast({
                           heading:
                             t("bookmarks.bookmarkRemoved", {
-                              page: pendingDelete,
+                              page: pendingDelete.page,
                               title: archiveTitle,
                             }) ?? undefined,
                           icon: "success",

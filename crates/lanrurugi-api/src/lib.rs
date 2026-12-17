@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod api_tokens;
+mod archive_replace;
 pub mod archive_split;
 pub mod archives;
 pub mod artist_backfill;
@@ -24,6 +25,7 @@ pub mod download_manager;
 pub mod download_queue;
 pub mod download_sources;
 pub mod download_url;
+pub mod duplicate_pages;
 pub mod duplicates;
 pub mod embed_worker_client;
 pub mod font_pattern;
@@ -93,6 +95,7 @@ pub mod stats;
 pub mod storage_warnings;
 pub mod subscriptions;
 pub mod tag_rules;
+mod tag_tool;
 pub mod tankoubon_grouping;
 pub mod tankoubon_zip;
 pub mod tankoubons;
@@ -157,6 +160,7 @@ pub fn router() -> Router<AppState> {
         .merge(version_chains::router())
         .merge(missing_volumes::router())
         .merge(tag_rules::router())
+        .merge(tag_tool::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())
@@ -169,6 +173,7 @@ pub fn router() -> Router<AppState> {
         .merge(snapshots::router())
         .merge(download_queue::router())
         .merge(subscriptions::api::router())
+        .merge(duplicate_pages::router())
         .merge(duplicates::router())
         .merge(jobs::router())
         .merge(settings::router())

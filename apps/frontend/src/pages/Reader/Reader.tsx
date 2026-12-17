@@ -5,7 +5,7 @@ import { FaBookmark, FaFlag, FaListUl } from "react-icons/fa6";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { unreadableArchiveCode } from "@/api/apiError";
-import { ApiError } from "@/api/client";
+import { ApiError, fetchJson } from "@/api/client";
 import { startDownload } from "@/api/download";
 import {
   fetchRandomArchiveId,
@@ -28,7 +28,12 @@ import {
   useUpdateSettings,
   useUpdateTankoubonProgress,
 } from "@/api/hooks";
-import type { TocEntry } from "@/api/types";
+import type {
+  ArchiveFilesResponse,
+  ArchiveMetadata,
+  TankoubonFullResponse,
+  TocEntry,
+} from "@/api/types";
 import {
   BottomSheet,
   Menu,
@@ -67,6 +72,7 @@ import {
   computeSpread,
 } from "@/hooks/useReaderNavigation";
 import {
+  BOOKMARK_KIND,
   CLICK_ACTION,
   FIT_MODE,
   J_SCROLL_UNIT,
@@ -80,6 +86,7 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
+import { mapDuplicatePageAfterRemoval, mapTankPageAfterDuplicateBatch } from "@/lib/duplicatePageMap";
 import { coalesceSends, postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
@@ -108,7 +115,11 @@ import { invalidateCachedPage } from "@/translation/localCache";
 import { TRANSLATION_TARGET_LANGUAGES } from "@/translation/settings";
 import { useTranslationSettings } from "@/translation/useTranslationSettings";
 
-import { ArchiveOverviewOverlay, type PinnedPage } from "./ArchiveOverviewOverlay";
+import {
+  ArchiveOverviewOverlay,
+  type DuplicatePagesReplacement,
+  type PinnedPage,
+} from "./ArchiveOverviewOverlay";
 import { BookmarkButton, BookmarkNameSheet } from "./BookmarkButton";
 import {
   type ArchiveNavState,
@@ -122,7 +133,9 @@ import {
   storeFitAction,
 } from "./FitMenuButton";
 import { MarkerLayer } from "./MarkerLayer";
+import { MarksPanel } from "./MarksPanel";
 import { ReaderMagnifier } from "./ReaderMagnifier";
+import { ReaderSkeleton } from "./ReaderSkeleton";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { TankoubonSplitModal } from "./TankoubonSplitModal";
 import { TitleLockIcon } from "./TitleLockIcon";
@@ -301,7 +314,14 @@ function wipeDuration(renderedHeight: number): number {
   return Math.min(WIPE_MAX_MS, Math.max(WIPE_MIN_MS, Math.round(renderedHeight / WIPE_SPEED_PX_PER_MS)));
 }
 
-type OverlayKind = "archive" | "settings" | "help" | "chapters" | "goto" | null;
+type OverlayKind =
+  | "archive"
+  | "settings"
+  | "help"
+  | "chapters"
+  | "goto"
+  | "marks"
+  | null;
 
 interface WakeLockSentinelLike {
   release(): Promise<void>;
@@ -415,6 +435,57 @@ function TapSidesDemo() {
  * (`App.tsx` keys it by id) and must not turn it off; a page reload still does. */
 const magnifierSession = { on: false };
 
+/** Opens the page's raw original in a new tab without stealing focus from the reader. */
+function openFullsizeInBackground(url: string | undefined) {
+  if (!url) return;
+  const tab = window.open(url, "_blank");
+  if (tab) {
+    tab.opener = null;
+    tab.blur();
+    window.focus();
+  }
+}
+
+/** Library-wide caches stale after a duplicate-page rewrite swapped one archive for another.
+ *  The replaced archive's own key is dropped rather than refetched: it no longer exists server-side,
+ *  and its queries may still be observed for a tick while a Tankoubon's member list settles. */
+function invalidateAfterArchiveReplacement(
+  queryClient: ReturnType<typeof useQueryClient>,
+  previousId: string,
+  extraKeys: string[] = [],
+): void {
+  void queryClient.removeQueries({ queryKey: ["archive", previousId] });
+  void queryClient.removeQueries({ queryKey: ["archive-pages", previousId] });
+  void queryClient.removeQueries({ queryKey: ["archive-page-dimensions", previousId] });
+  void queryClient.removeQueries({ queryKey: ["bookmarks", "archive", previousId] });
+  void queryClient.removeQueries({ queryKey: ["stamped-pages", previousId] });
+  void queryClient.removeQueries({ queryKey: ["stamps", previousId] });
+  const keys = [
+    "archives",
+    "search",
+    "search-pages",
+    "search-suggest",
+    "filter-counts",
+    "stats",
+    "stats-timeline",
+    "stats-bucket",
+    "stats-overview",
+    "tankoubons",
+    "tankoubon",
+    "archive-tankoubons",
+    "activity",
+    "activity-facets",
+    "archive-duplicate-pages",
+    "bookmarks",
+    "stamps",
+    "stamped-pages",
+    ...extraKeys,
+  ];
+  for (const key of keys) {
+    void queryClient.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 export function Reader() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -486,12 +557,16 @@ export function Reader() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
-  // Opening a tank checks its volumes' sites, so the overview (and the library card) can say which
-  // ones have a newer revision. Cached for an hour, and shared with `TankMemberUpdates`.
-  useArchiveUpdates(
-    isTank ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? []) : [],
-    isTank && loggedIn,
-  );
+  // Opening a reader page checks the source site (asking for the full revision chain, which fills
+  // histories imported without one), so the overview (and the library card) can say which volumes
+  // have a newer revision or version history. Cached for an hour, and shared with the overview
+  // components.
+  const updateCheckIds = isTank
+    ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? [])
+    : archiveId
+      ? [archiveId]
+      : [];
+  useArchiveUpdates(updateCheckIds, loggedIn, true);
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
@@ -529,6 +604,8 @@ export function Reader() {
   const startPage = Number(params.get("p")) || null;
   const startWithOverview = params.get("overview") === "1";
   const [pageOverride, setPageOverride] = useState<number | null>(startPage);
+  const [replacingArchive, setReplacingArchive] = useState(false);
+  const [replacementVersion, setReplacementVersion] = useState(0);
   const localReaderProgress =
     archiveId && usesLocalReaderProgress(loggedIn, settings.data)
       ? Number(localStorage.getItem(`${archiveId}-reader`))
@@ -1765,7 +1842,7 @@ export function Reader() {
   }, [spread.left, spread.right, pageStreamUrl, pages.data, readerSettings.infiniteScroll, infiniteLoadView?.centre]);
 
   useEffect(() => {
-    if (!archiveId || totalPages === 0 || pageOverride === null) return;
+    if (!archiveId || totalPages === 0 || pageOverride === null || replacingArchive) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {
@@ -1774,7 +1851,7 @@ export function Reader() {
       updateProgress.mutate({ page: currentPage, pages: totalPages });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archiveId, currentPage, totalPages, pageOverride === null]);
+  }, [archiveId, currentPage, totalPages, pageOverride === null, replacingArchive]);
 
   // 035: reading statistics, reported apart from progress — every reader counts, guests included
   // (the server drops a guest's events unless the setting is on), and it never moves progress.
@@ -1802,12 +1879,21 @@ export function Reader() {
     };
   }, [readTracker]);
   useEffect(() => {
-    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null) return;
+    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null || replacingArchive)
+      return;
     // A tankoubon's page belongs to one of its members, which is what gets counted.
     const target = isTank ? tankReading.getArchiveForPage(currentPage) : { arcId: archiveId, localPage: currentPage };
     if (target) readTracker.show(target.arcId, target.localPage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readTracker, archiveId, isTank, currentPage, totalPages, pageOverride === null]);
+  }, [
+    readTracker,
+    archiveId,
+    isTank,
+    currentPage,
+    totalPages,
+    pageOverride === null,
+    replacingArchive,
+  ]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;
@@ -2222,6 +2308,79 @@ export function Reader() {
   }, [archiveTransition]);
 
   const queryClient = useQueryClient();
+
+  /** Switches the reader to the archive a duplicate-page rewrite produced without a full page
+   *  load. A Tankoubon keeps its route id, so its new member pages are written into the cache and
+   *  the reader stays mounted; a single archive is prefetched and navigated to inside the SPA with
+   *  the overview reopened. */
+  async function handleArchiveReplaced(
+    input: DuplicatePagesReplacement | DuplicatePagesReplacement[],
+  ) {
+    if (!archiveId) return;
+    const replacements = Array.isArray(input) ? input : [input];
+    if (replacements.length === 0) return;
+    const oldChapters = tankReading.chapters;
+    const tankReplacements = replacements.map((entry) => ({
+      oldArchiveId: entry.response.previous_archive_id,
+      groups: entry.report.groups,
+      removedPages: entry.removedPages,
+      newPageCount: entry.response.page_count,
+    }));
+    setReplacingArchive(true);
+    try {
+      if (isTank) {
+        const mappedPage = mapTankPageAfterDuplicateBatch(currentPage, oldChapters, tankReplacements);
+        const [fullData, filesResponses] = await Promise.all([
+          fetchJson<TankoubonFullResponse>(
+            `/tankoubons/${encodeURIComponent(archiveId)}/full?page=-1`,
+          ),
+          Promise.all(
+            replacements.map((entry) =>
+              fetchJson<ArchiveFilesResponse>(
+                `/archives/${encodeURIComponent(entry.response.archive_id)}/files`,
+              ),
+            ),
+          ),
+        ]);
+        replacements.forEach((entry, index) => {
+          queryClient.setQueryData(["archive-pages", entry.response.archive_id], filesResponses[index]);
+        });
+        queryClient.setQueryData(["tankoubon-full", archiveId], fullData);
+        setPageOverride(mappedPage);
+        setPinnedPages((pins) =>
+          pins.map((pin) => ({
+            ...pin,
+            page: mapTankPageAfterDuplicateBatch(pin.page, oldChapters, tankReplacements),
+          })),
+        );
+        setReplacementVersion((version) => version + 1);
+        for (const entry of replacements) {
+          invalidateAfterArchiveReplacement(queryClient, entry.response.previous_archive_id);
+        }
+        return;
+      }
+
+      const { response: result, report, removedPages } = replacements[0];
+      const mappedPage = mapDuplicatePageAfterRemoval(currentPage, report.groups, removedPages);
+      const [metadata, pagesData] = await Promise.all([
+        fetchJson<ArchiveMetadata>(`/archives/${encodeURIComponent(result.archive_id)}/metadata`),
+        fetchJson<ArchiveFilesResponse>(
+          `/archives/${encodeURIComponent(result.archive_id)}/files`,
+        ),
+      ]);
+      queryClient.setQueryData(["archive", result.archive_id], metadata);
+      queryClient.setQueryData(["archive-pages", result.archive_id], pagesData);
+      invalidateAfterArchiveReplacement(queryClient, result.previous_archive_id, [
+        "tankoubon-full",
+      ]);
+      navigate(`${routes.reader(result.archive_id)}?p=${mappedPage}&overview=1`, {
+        replace: true,
+      });
+    } finally {
+      setReplacingArchive(false);
+    }
+  }
+
   useEffect(() => {
     if (!archiveId) return;
     void queryClient.prefetchQuery({
@@ -2866,10 +3025,19 @@ export function Reader() {
     };
   }, []);
 
-  const currentBookmark = (bookmarks.data ?? []).find((b) => b.page === currentPage);
+  const pageBookmarks = (bookmarks.data ?? []).filter((b) => b.page === currentPage);
+  const quickBookmark = pageBookmarks.find((b) => b.quick);
+  const normalBookmark = pageBookmarks.find((b) => !b.quick);
+  // The two kinds are separate records: the toolbar mirrors whichever kind a press would write,
+  // and each one is toggled on its own without touching the other.
+  const currentBookmark = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK ? quickBookmark : normalBookmark;
   const isPageBookmarked = currentBookmark !== undefined;
 
-  async function toggleBookmark({ announce = false }: { announce?: boolean } = {}) {
+  async function toggleBookmark({
+    announce = false,
+    quick = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+    setDefault = false,
+  }: { announce?: boolean; quick?: boolean; setDefault?: boolean } = {}) {
     if (!loggedIn) {
       const template = t("reader.aHrefUrlLogin") ?? "";
       toast({
@@ -2881,17 +3049,38 @@ export function Reader() {
       return;
     }
     if (!archiveId) return;
+    // Each kind is its own record, so a press toggles only its own: ordinary and quick bookmarks
+    // can sit on the same page, and removing one leaves the other alone.
+    const held = quick ? quickBookmark : normalBookmark;
     try {
-      if (isPageBookmarked) {
-        await removeBookmark.mutateAsync({ archiveId, page: currentPage });
+      if (held) {
+        await removeBookmark.mutateAsync({ archiveId, page: currentPage, quick });
         if (announce) {
-          toast({ heading: t("reader.bookmarkRemoved", { page: currentPage }) ?? undefined, icon: "info" })
+          toast({
+            heading:
+              (quick
+                ? t("reader.quickBookmarkRemoved", { page: currentPage })
+                : t("reader.bookmarkRemoved", { page: currentPage })) ?? undefined,
+            icon: "info",
+          })
         }
       } else {
-        await addBookmark.mutateAsync({ archiveId, page: currentPage });
+        await addBookmark.mutateAsync({ archiveId, page: currentPage, quick });
         if (announce) {
-          toast({ heading: t("reader.bookmarkAdded", { page: currentPage }) ?? undefined, icon: "success" })
+          toast({
+            heading: quick
+              ? t("reader.quickBookmarkAdded", { page: currentPage }) ?? undefined
+              : t("reader.bookmarkAdded", { page: currentPage }) ?? undefined,
+            icon: "success",
+          })
         }
+      }
+      // Picking a kind explicitly from the dropdown makes it the default; the shortcuts never do,
+      // or `b` would follow `Alt+B` and the two keys would end up writing the same kind.
+      if (setDefault) {
+        updateReaderSettings({
+          bookmarkKind: quick ? BOOKMARK_KIND.QUICK : BOOKMARK_KIND.NORMAL,
+        });
       }
     } catch (err) {
       // A failed write used to reject into nothing (`void toggleBookmark()`): in headless reading
@@ -2920,7 +3109,19 @@ export function Reader() {
 
       // With Ctrl/Cmd/Alt held the key belongs to the browser or the OS (Ctrl+K search, Ctrl+F,
       // Alt+←), not to the reader. Ctrl/Cmd+P is the one combination the reader claims.
-      const claimed = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p";
+      // Firefox opens its menu bar on a bare Alt press and then routes Alt+B to the Bookmarks
+      // menu, so the bare-Alt keydown is swallowed here; that keeps Alt+B on the reader.
+      if (e.key === "Alt" && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        return;
+      }
+      // Alt+B is the shortcut for the *other* bookmark kind, so it has to be claimed here: the
+      // blanket "modifier means browser" rule below would otherwise swallow it.
+      const altBookmark =
+        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "b";
+      if (altBookmark) e.preventDefault();
+      const claimed =
+        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p") || altBookmark;
       if ((e.ctrlKey || e.metaKey || e.altKey) && !claimed) return;
 
       // The chapter OSD owns the keyboard while it is open: arrows/space must not fall through to
@@ -2983,8 +3184,18 @@ export function Reader() {
         }
       }
       if (overlay !== null) {
-        const toggleKey = { archive: "q", settings: "o", help: "?", goto: "g" }[overlay];
-        if (e.key !== "Escape" && e.key !== toggleKey) return;
+        const toggleKey =
+          overlay === "settings"
+            ? null
+            : {
+                archive: "q",
+                help: "?",
+                goto: "g",
+                marks: "B",
+              }[overlay];
+        const closesSettings =
+          overlay === "settings" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p";
+        if (e.key !== "Escape" && e.key !== toggleKey && !closesSettings) return;
       } else if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
         // Any other modal (a confirm, the split panel) owns the keyboard, Escape included.
         return;
@@ -3087,9 +3298,22 @@ export function Reader() {
           }
           return;
         case "b":
+        case "B":
+          // Shift+B is the whole-book view; `b` writes the kind chosen in the reader options and
+          // `Alt+B` always writes the other one, so picking a default never costs the other path.
+          if (e.shiftKey) {
+            e.preventDefault();
+            setOverlay((prev) => (prev === "marks" ? null : "marks"));
+            return;
+          }
           // Headless hides the toolbar, so the bookmark icon's own state change is the only
           // feedback there would be — the toast is what makes the shortcut answer at all.
-          void toggleBookmark({ announce: headless });
+          void toggleBookmark({
+            announce: headless,
+            quick: altBookmark
+              ? readerSettings.bookmarkKind !== BOOKMARK_KIND.QUICK
+              : readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+          });
           return;
         case "f":
           toggleFullScreen();
@@ -3133,7 +3357,10 @@ export function Reader() {
           toggleAutoNextPage();
           return;
         case "o":
-          setOverlay((prev) => (prev === "settings" ? null : "settings"));
+        case "O":
+          // Plain O opens this page's original full-size image in a background tab; the reader
+          // options live on Ctrl/Cmd+P (and the toolbar gear).
+          openFullsizeInBackground(originalPageUrlsRef.current.left);
           return;
         case "p":
           // Ctrl/Cmd+P is the options panel (the browser's print dialog is not what a reader
@@ -3188,6 +3415,12 @@ export function Reader() {
     navState,
     autoNextActive,
     isPageBookmarked,
+    // The bookmark shortcut picks its kind from these; without them the listener kept the kind
+    // that was current when it was last bound, so `Alt+B` then `b` wrote the same kind twice and
+    // the toolbar icon appeared not to follow the menu.
+    readerSettings.bookmarkKind,
+    normalBookmark,
+    quickBookmark,
     archiveId,
     loggedIn,
     markerPlacementMode,
@@ -3539,15 +3772,7 @@ export function Reader() {
   ]);
 
   if (metadata.isLoading || pages.isLoading || (pageOverride === null && totalPages > 0 && !metadata.isError && !pages.isError)) {
-    return (
-      <div className="loading">
-        <div className="loading-overlay">
-          <p className="loading-spinner">
-            <i className="fas fa-fan fa-spin"></i>
-          </p>
-        </div>
-      </div>
-    );
+    return <ReaderSkeleton />;
   }
 
   if (metadata.isError || pages.isError || !pages.data || !metadata.data) {
@@ -3901,7 +4126,7 @@ export function Reader() {
               <span className="reader-help-keys">
                 <Key>O</Key>
               </span>
-              <span>{t("reader.oShowAdvancedReaderOptions")}</span>
+              <span>{t("reader.oOpenFullsizeImage")}</span>
             </li>
             <li>
               <span className="reader-help-keys">
@@ -4151,7 +4376,21 @@ export function Reader() {
             page={currentPage}
             bookmarked={isPageBookmarked}
             name={currentBookmark?.name}
+            quick={currentBookmark?.quick === true}
+            normalBookmarked={normalBookmark !== undefined}
+            quickBookmarked={quickBookmark !== undefined}
+            kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
+            onToggle={(kind) =>
+              void toggleBookmark({
+                announce: headless,
+                quick:
+                  kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+                // `kind` is only passed by the dropdown items; the main icon uses the default.
+                setDefault: kind !== undefined,
+              })
+            }
+            onOpenMarks={() => setOverlay("marks")}
             onEditName={
               supportsHover
                 ? undefined
@@ -4406,7 +4645,13 @@ export function Reader() {
       : currentPage;
   const toolbarChapter = chapterForPage(toolbarPage);
   // The bookmark button acts on that same page, so it has to show that page's bookmark.
-  const toolbarBookmark = (bookmarks.data ?? []).find((b) => b.page === toolbarPage);
+  // The toolbar follows the configured default kind, so "the" bookmark on that page is the one of
+  // that kind — the other one may exist alongside it.
+  const toolbarQuick = readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK;
+  const toolbarPageBookmarks = (bookmarks.data ?? []).filter(
+    (b) => b.page === toolbarPage,
+  );
+  const toolbarBookmark = toolbarPageBookmarks.find((b) => b.quick === toolbarQuick);
   // The phone counterpart to headless reading's bottom-left chapter line: which chapter this page
   // belongs to, plus legacy's flag on the chapter's own first page. A caption, not a control.
   const toolbarChapterLabel = toolbarChapter && (
@@ -4518,7 +4763,21 @@ export function Reader() {
             page={toolbarPage}
             bookmarked={toolbarBookmark !== undefined}
             name={toolbarBookmark?.name}
+            quick={toolbarBookmark?.quick === true}
+            normalBookmarked={toolbarPageBookmarks.some((b) => !b.quick)}
+            quickBookmarked={toolbarPageBookmarks.some((b) => b.quick)}
+            kind={readerSettings.bookmarkKind}
             loggedIn={loggedIn}
+            onToggle={(kind) =>
+              void toggleBookmark({
+                announce: headless,
+                quick:
+                  kind ?? readerSettings.bookmarkKind === BOOKMARK_KIND.QUICK,
+                // `kind` is only passed by the dropdown items; the main icon uses the default.
+                setDefault: kind !== undefined,
+              })
+            }
+            onOpenMarks={() => setOverlay("marks")}
             onEditName={
               supportsHover
                 ? undefined
@@ -5334,6 +5593,8 @@ export function Reader() {
             headless={headless}
             pinnedPages={pinnedPages}
             onPinnedPagesChange={setPinnedPages}
+            onArchiveReplaced={handleArchiveReplaced}
+            replacementVersion={replacementVersion}
             onShare={
               archiveId
                 ? () => {
@@ -5385,6 +5646,15 @@ export function Reader() {
           </>
         )}
 
+        {overlay === "marks" && (
+          <MarksPanel
+            archiveId={archiveId}
+            isTank={isTank}
+            chapters={tankReading.chapters}
+            onJump={selectPage}
+            onClose={() => setOverlay(null)}
+          />
+        )}
         {overlay === "goto" && (
           <>
             <div

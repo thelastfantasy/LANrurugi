@@ -92,6 +92,7 @@ p, guest_visitor, /api/search, GET, allow
 p, guest_visitor, /api/search/ids, GET, allow
 p, guest_visitor, /api/search/suggest, GET, allow
 p, guest_visitor, /api/search/random, GET, allow
+p, guest_visitor, /api/preferences/saved-searches/shared, GET, allow
 p, guest_visitor, /api/archives/:id/metadata, GET, allow
 p, guest_visitor, /api/archives/:id/files, GET, allow
 p, guest_visitor, /api/archives/:id/page, GET, allow
@@ -347,3 +348,13 @@ p, token_guest, /api/archives/:id/related, *, deny
 p, token_guest, /api/stats/archives, *, deny
 p, token_guest, /api/stats/export, *, deny
 p, token_guest, /api/stats/guests, *, deny
+
+# Within-archive duplicate page check is an admin/management tool, not part of the read-only API.
+p, token_guest, /api/archives/:id/duplicate-pages, GET, deny
+p, token_guest, /api/archives/:id/duplicate-pages/delete, POST, deny
+p, token_guest, /api/archives/:id/duplicate-pages/delete-batch, POST, deny
+p, token_guest, /api/archives/:id/duplicate-pages/delete-batch/stream, GET, deny
+
+# Tag tool is an administrator settings-page tool (session-only; token roles never reach it).
+p, token_admin, /api/tags/tool/*, *, deny
+p, token_guest, /api/tags/tool/*, *, deny

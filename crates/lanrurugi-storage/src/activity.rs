@@ -51,6 +51,8 @@ pub mod action_types {
     pub const ARCHIVE_DELETE: &str = "archive.delete";
     pub const ARCHIVE_RENAME: &str = "archive.rename";
     pub const ARCHIVE_METADATA_UPDATE: &str = "archive.metadata_update";
+    /// Duplicate pages were removed from an archive, rewriting it under a new content id.
+    pub const ARCHIVE_DUPLICATE_PAGES_DELETE: &str = "archive.duplicate_pages_delete";
     /// A `PUT /archives/{id}/metadata` call whose only real effect was adding/changing/removing
     /// the `rating:` tag (title/summary unchanged, no other tag touched) — the Library page's
     /// right-click star widget's own write path (`useLibrary.ts::updateRating`). Split out from
@@ -151,6 +153,8 @@ pub mod action_types {
     pub const TANKOUBON_DELETE: &str = "tankoubon.delete";
     pub const TANKOUBON_MEMBER_ADD: &str = "tankoubon.member_add";
     pub const TANKOUBON_MEMBER_REMOVE: &str = "tankoubon.member_remove";
+    /// A Tankoubon member archive was replaced in place by a rewritten or newer archive.
+    pub const TANKOUBON_MEMBER_REPLACE: &str = "tankoubon.member_replace";
     /// `PUT /tankoubons/{id}` (`tankoubons.rs::update_tankoubon`) — name/summary/tags/chapter
     /// names/member-list edits, the Tankoubon equivalent of `ARCHIVE_METADATA_UPDATE`. This
     /// endpoint recorded no activity at all until this constant existed — a real, pre-existing
@@ -533,6 +537,12 @@ fn by_outcome_key(outcome_key: &str) -> String {
     format!("LANRURUGI_ACTIVITY_BY_OUTCOME_{outcome_key}")
 }
 
+/// Per-resource index: one sorted set per `(kind, id)` a record targets, so the stats modal can
+/// ask for "everything that happened to this archive/tankoubon" without scanning the whole log.
+pub fn target_index_key(kind: &str, id: &str) -> String {
+    format!("LANRURUGI_ACTIVITY_BY_TARGET_{kind}_{id}")
+}
+
 fn outcome_index_key(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Success => "success",
@@ -597,6 +607,9 @@ pub struct ActivityFilter {
     /// offers exactly these two checkboxes, so this is almost always `[]` (no filter), `["success"]`,
     /// `["failure"]`, or both (equivalent to no filter, but a legal query all the same).
     pub outcome_keys: Vec<String>,
+    /// Optional single resource target (from [`target_index_key`]) — every entry naming this
+    /// `(kind, id)` matches.
+    pub target_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -661,6 +674,12 @@ fn archived_entry_matches(filter: &ActivityFilter, entry: &ActivityEntry) -> boo
                 .outcome_keys
                 .iter()
                 .any(|k| k == outcome_index_key(&entry.outcome)))
+        && filter.target_key.as_ref().is_none_or(|wanted| {
+            match (entry.target.kind.as_deref(), entry.target.id.as_deref()) {
+                (Some(kind), Some(id)) => &target_index_key(kind, id) == wanted,
+                _ => false,
+            }
+        })
 }
 
 /// Calls `visit` with each archived entry `filter` matches and that sorts before `before`, month
@@ -1151,6 +1170,11 @@ impl ActivityRepository {
                 entry.timestamp,
             )
             .await?;
+        if let (Some(kind), Some(id)) = (entry.target.kind.as_deref(), entry.target.id.as_deref()) {
+            let _: () = conn
+                .zadd(target_index_key(kind, id), &entry.id, entry.timestamp)
+                .await?;
+        }
 
         if let Some(secs) = ttl_secs {
             let ttl = secs.max(1);
@@ -1233,11 +1257,13 @@ impl ActivityRepository {
             &mut temp_keys,
         )
         .await?;
+        let target_side = filter.target_key.clone();
 
-        let active_dimensions: Vec<String> = [actor_side, action_type_side, outcome_side]
-            .into_iter()
-            .flatten()
-            .collect();
+        let active_dimensions: Vec<String> =
+            [actor_side, action_type_side, outcome_side, target_side]
+                .into_iter()
+                .flatten()
+                .collect();
 
         let base_key = match active_dimensions.as_slice() {
             [] => ORDER_KEY.to_string(),
@@ -1361,6 +1387,17 @@ impl ActivityRepository {
                     entry.timestamp,
                 )
                 .await?;
+            if let (Some(kind), Some(target_id)) =
+                (entry.target.kind.as_deref(), entry.target.id.as_deref())
+            {
+                let _: () = conn
+                    .zadd(
+                        target_index_key(kind, target_id),
+                        &entry.id,
+                        entry.timestamp,
+                    )
+                    .await?;
+            }
             backfilled += 1;
         }
         Ok(backfilled)
@@ -1420,6 +1457,11 @@ impl ActivityRepository {
         let _: () = conn
             .zrem(by_outcome_key(outcome_index_key(&entry.outcome)), id)
             .await?;
+        if let (Some(kind), Some(target_id)) =
+            (entry.target.kind.as_deref(), entry.target.id.as_deref())
+        {
+            let _: () = conn.zrem(target_index_key(kind, target_id), id).await?;
+        }
         Ok(Some(entry))
     }
 
@@ -1540,6 +1582,11 @@ async fn delete_records(conn: &mut deadpool_redis::Connection, ids: &[String]) -
                 .ignore();
             pipe.zrem(by_outcome_key(outcome_index_key(&entry.outcome)), id)
                 .ignore();
+            if let (Some(kind), Some(target_id)) =
+                (entry.target.kind.as_deref(), entry.target.id.as_deref())
+            {
+                pipe.zrem(target_index_key(kind, target_id), id).ignore();
+            }
         }
     }
     let _: () = pipe.query_async(conn).await?;

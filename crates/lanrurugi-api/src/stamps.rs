@@ -251,7 +251,7 @@ async fn add_stamp(
                                 &state,
                                 &archive,
                                 index,
-                                crate::page_relocate::AnchorTarget::Bookmark,
+                                crate::page_relocate::AnchorTarget::Bookmark { quick: false },
                             );
                             record_manual(
                                 &state,
@@ -461,6 +461,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

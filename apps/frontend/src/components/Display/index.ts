@@ -38,6 +38,8 @@ export * from "./ShortId"
 
 export * from "./TagCloud"
 
+export * from "./TagChips"
+
 export * from "./TagTable"
 
 export * from "./WindowedList"

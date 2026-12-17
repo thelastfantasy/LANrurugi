@@ -85,6 +85,11 @@ pub struct Archive {
     /// (`watcher::is_watched_archive_path` explicitly excludes them).
     #[serde(default)]
     pub has_patch: bool,
+    /// Whether a duplicate-page scan found at least one group of duplicate pages for this
+    /// archive that has not yet been removed. Written by the duplicate-page inspection and
+    /// cleared/updated after a rewrite; searched by `has:duplicate-pages`.
+    #[serde(default)]
+    pub has_duplicate_pages: bool,
     /// BLAKE3 of the whole file, lowercase hex (027). `None` for archives catalogued before it
     /// existed, until the backfill job fills it in. Saving a record never clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -820,6 +825,7 @@ mod tag_list_tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

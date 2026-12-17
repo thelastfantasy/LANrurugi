@@ -20,8 +20,10 @@ export async function createTankoubonFrom(
   name: string,
   ai: { rename: boolean } | null,
 ): Promise<CreatedTankoubon> {
-  const { tankoubon_id: id } = await sendForm<{ tankoubon_id: string }>("PUT", "/tankoubons", { name })
-  await sendJson("PUT", `/tankoubons/${id}`, { archives: archiveIds })
+  const { tankoubon_id: id } = await sendForm<{ tankoubon_id: string }>("PUT", "/tankoubons", {
+    name,
+    archives: JSON.stringify(archiveIds),
+  })
   let finalName = name
   let aiError: unknown
   if (ai) {

@@ -105,6 +105,7 @@ async fn test_app() -> Option<axum::Router> {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),

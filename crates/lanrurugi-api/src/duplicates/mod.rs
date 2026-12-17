@@ -951,12 +951,27 @@ async fn member_texts(
 async fn pending_index(State(state): State<AppState>) -> Response {
     let groups_revision = GROUPS_REVISION.load(Ordering::Relaxed);
     let decisions_revision = DECISIONS_REVISION.load(Ordering::Relaxed);
-    if let Ok(cached) = PENDING_INDEX.lock()
-        && let Some(hit) = cached.as_ref()
-        && hit.groups_revision == groups_revision
-        && hit.decisions_revision == decisions_revision
-    {
-        return axum::Json(hit.payload.clone()).into_response();
+    let cached_payload = match PENDING_INDEX.lock() {
+        Ok(cached) => cached
+            .as_ref()
+            .filter(|hit| {
+                hit.groups_revision == groups_revision
+                    && hit.decisions_revision == decisions_revision
+            })
+            .map(|hit| hit.payload.clone()),
+        Err(_) => None,
+    };
+    if let Some(mut payload) = cached_payload {
+        let archives = payload
+            .get("by_archive")
+            .and_then(serde_json::Value::as_object)
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        let by_tankoubon = tankoubons_holding(&state, archives).await;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("by_tankoubon".to_string(), by_tankoubon);
+        }
+        return axum::Json(payload).into_response();
     }
 
     let groups = load_groups(&state).await;
@@ -987,18 +1002,25 @@ async fn pending_index(State(state): State<AppState>) -> Response {
         }
     }
     let by_tankoubon = tankoubons_holding(&state, by_archive.keys().cloned().collect()).await;
-    let payload = json!({
+    // `by_tankoubon` depends on Tankoubon membership, not only on the duplicate groups and their
+    // decisions, so the cached payload leaves it empty and every response fills it from the
+    // grouping reverse index.
+    let cached_payload = json!({
         "revision": groups_revision,
         "by_archive": by_archive,
-        "by_tankoubon": by_tankoubon,
+        "by_tankoubon": {},
         "groups": by_group,
     });
     if let Ok(mut cached) = PENDING_INDEX.lock() {
         *cached = Some(PendingIndex {
             groups_revision,
             decisions_revision,
-            payload: payload.clone(),
+            payload: cached_payload.clone(),
         });
+    }
+    let mut payload = cached_payload;
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("by_tankoubon".to_string(), by_tankoubon);
     }
     axum::Json(payload).into_response()
 }

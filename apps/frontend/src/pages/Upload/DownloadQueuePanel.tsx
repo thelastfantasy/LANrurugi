@@ -1,7 +1,16 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useTranslation } from "react-i18next"
 import { FaCircleExclamation, FaDownload, FaRss } from "react-icons/fa6"
-import { useSearchParams } from "react-router-dom"
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom"
 
 import { fetchJson, sendJson } from "@/api/client"
 import {
@@ -20,7 +29,7 @@ import { CollapsibleSection } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { midnightDaysAgo } from "@/lib/timeRange"
 import { FONT_SIZE_XS } from "@/theme"
-import type { LocalFolder } from "@/upload/uploadManager"
+import { useUploads } from "@/upload/uploadManager"
 import { useUploadFolders } from "@/upload/useUploadFolders"
 
 import { FolderUploadRow } from "./FolderUploadRow"
@@ -28,7 +37,17 @@ import { type PendingUpload, PendingUploadRow } from "./PendingUploadRow"
 import { QueueItemRow } from "./QueueItemRow"
 import { completedBefore, groupPickSets, QUEUE_ERROR_CATEGORY_LABEL } from "./queuePickSets"
 import { isMovable } from "./queueRowActions"
-import { ShareImportRow } from "./ShareImportRow"
+import {
+  migrateQueueViewState,
+  queueViewKeyFor,
+  type QueueViewState,
+  readQueueViewState,
+  writeQueueGroupOpen,
+  writeQueuePageScroll,
+  writeQueueScrollPosition,
+  writeShareImportExpanded,
+} from "./queueViewState"
+import { shareImportExpandedByDefault,ShareImportRow } from "./ShareImportRow"
 
 /** 017: every share import is one row under its own group. */
 const SHARE_IMPORT_NAMESPACE = "share_import"
@@ -58,22 +77,162 @@ export function tabByGroupFromUrl(params: URLSearchParams): Record<string, Queue
   return group && (tab === "manual" || tab === "subscription") ? { [group]: tab } : {}
 }
 
+/** One queue group's capped scroll area. Its scroll position is saved per browser history entry
+ * (via React Router's location key) and restored only when that entry is reached with POP
+ * (browser back/forward), so opening the page again from a link starts at the top. */
+function QueueGroupScroll({
+  namespace,
+  storageKey,
+  restore,
+  children,
+}: {
+  namespace: string
+  storageKey: string
+  restore: boolean
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) return
+    if (!restore) return
+    const saved = readQueueViewState(storageKey).scroll[namespace]
+    if (saved === undefined || saved <= 0) return
+    // Share-import details and images can still be arriving when this mounts; wait for the list
+    // to grow tall enough that the saved offset is reachable (give up after a few seconds).
+    const started = performance.now()
+    let frame = 0
+    let done = false
+    const tick = () => {
+      if (done) return
+      const max = element.scrollHeight - element.clientHeight
+      if (max >= saved || performance.now() - started > 3000) {
+        element.scrollTop = Math.min(saved, Math.max(0, max))
+        done = true
+        return
+      }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => {
+      done = true
+      cancelAnimationFrame(frame)
+    }
+  }, [namespace, storageKey, restore])
+  return (
+    <div
+      ref={ref}
+      className="queue-items-scroll"
+      style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
+      onScroll={(event) =>
+        writeQueueScrollPosition(storageKey, namespace, event.currentTarget.scrollTop)
+      }
+    >
+      {children}
+    </div>
+  )
+}
+
 /** Right-column panel: the persistent queue, grouped by `plugin_namespace`, with bulk
  * Select All / Invert Selection / Start / Clear Completed / Delete actions. */
 export function DownloadQueuePanel({
   downloadPlugins,
   metadataPlugins,
-  pendingUploads = [],
-  folderUploads = [],
 }: {
   downloadPlugins: PluginInfo[] | undefined
   metadataPlugins: PluginInfo[] | undefined
-  /** Files still uploading or waiting to, shown at the top of the "from your computer" group. */
-  pendingUploads?: PendingUpload[]
-  /** This tab's dropped folders (`uploadManager`); their records come from the server. */
-  folderUploads?: LocalFolder[]
 }) {
   const { t } = useTranslation()
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const queueViewKey = queueViewKeyFor(location.key)
+  // A reload is a POP too, but the user asked for restoration only on browser back/forward.
+  const isReload =
+    navigationType === "POP" &&
+    typeof performance !== "undefined" &&
+    performance.getEntriesByType?.("navigation")[0]?.entryType === "navigation" &&
+    (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).type === "reload"
+  const restoreOnMount = navigationType === "POP" && !isReload
+  const [savedAtMount] = useState<QueueViewState | null>(() =>
+    restoreOnMount ? readQueueViewState(queueViewKey) : null,
+  )
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(
+    () => savedAtMount?.openGroups ?? {},
+  )
+  const [shareExpanded, setShareExpanded] = useState<Record<string, boolean>>(
+    () => savedAtMount?.shareExpanded ?? {},
+  )
+  const previousKeyRef = useRef(location.key)
+  // A URL-only update (`replace`, e.g. switching a group tab) mints a new location key without
+  // remounting this panel. Carry the saved view state to that key so a later back button still
+  // finds it.
+  useLayoutEffect(() => {
+    const previousLocationKey = previousKeyRef.current
+    if (previousLocationKey === location.key) return
+    previousKeyRef.current = location.key
+    migrateQueueViewState(queueViewKeyFor(previousLocationKey), queueViewKey)
+  }, [location.key, queueViewKey])
+  const setGroupOpen = useCallback(
+    (namespace: string, open: boolean) => {
+      setOpenGroups((prev) => ({ ...prev, [namespace]: open }))
+      writeQueueGroupOpen(queueViewKey, namespace, open)
+    },
+    [queueViewKey],
+  )
+  const setShareRowExpanded = useCallback(
+    (itemId: string, expanded: boolean) => {
+      setShareExpanded((prev) => ({ ...prev, [itemId]: expanded }))
+      writeShareImportExpanded(queueViewKey, itemId, expanded)
+    },
+    [queueViewKey],
+  )
+  // Window scroll for this page: save while scrolling, restore after back/forward once the
+  // (asynchronously rendered) page is tall enough to accept the saved offset.
+  useEffect(() => {
+    let restoreFrame = 0
+    let restoring = false
+    let stopped = false
+    const onScroll = () => {
+      if (!restoring) writeQueuePageScroll(queueViewKey, window.scrollY)
+    }
+    const attach = () => window.addEventListener("scroll", onScroll, { passive: true })
+    const finishRestore = () => {
+      restoring = false
+      attach()
+      writeQueuePageScroll(queueViewKey, window.scrollY)
+    }
+    if (restoreOnMount) {
+      const target = savedAtMount?.pageScroll ?? 0
+      if (target > 0) {
+        restoring = true
+        const started = performance.now()
+        const tick = () => {
+          if (stopped) return
+          const max = document.documentElement.scrollHeight - window.innerHeight
+          if (max >= target || performance.now() - started > 3000) {
+            window.scrollTo(0, Math.min(target, Math.max(0, max)))
+            finishRestore()
+            return
+          }
+          restoreFrame = requestAnimationFrame(tick)
+        }
+        restoreFrame = requestAnimationFrame(tick)
+      } else {
+        attach()
+      }
+    } else {
+      attach()
+    }
+    return () => {
+      stopped = true
+      cancelAnimationFrame(restoreFrame)
+      window.removeEventListener("scroll", onScroll)
+    }
+  }, [queueViewKey, restoreOnMount, savedAtMount])
+  // Subscribed here (not in UploadPage) so upload-byte flushes re-render only the queue, never
+  // the whole upload form around it.
+  const pendingUploads = useUploads((s) => s.pending)
+  const folderUploads = useUploads((s) => s.folders)
   const queue = useDownloadQueue()
   const jobs = useJobs()
   const settings = useSettings()
@@ -123,6 +282,20 @@ export function DownloadQueuePanel({
   const folderById = useMemo(
     () => new Map((uploadFolders.data ?? []).map((f) => [f.id, f])),
     [uploadFolders.data],
+  )
+  const pendingByFolder = useMemo(() => {
+    const map = new Map<string, PendingUpload[]>()
+    for (const upload of pendingUploads) {
+      if (upload.folder === null || !folderById.has(upload.folder)) continue
+      const list = map.get(upload.folder) ?? []
+      list.push(upload)
+      map.set(upload.folder, list)
+    }
+    return map
+  }, [pendingUploads, folderById])
+  const pendingLoose = useMemo(
+    () => pendingUploads.filter((u) => u.folder === null || !folderById.has(u.folder)),
+    [pendingUploads, folderById],
   )
 
   const grouped = useMemo(() => {
@@ -496,9 +669,11 @@ export function DownloadQueuePanel({
             const transferringCount = groupItems.filter((it) => it.transferring === true).length
             const shown = tabs ? (tab === "manual" ? manual : fromSubscriptions) : groupItems
             const movable = shown.filter(isMovable)
+            // A findIndex per row made the neighbours map O(n²) across a large queue.
+            const movableIndex = new Map(movable.map((it, index) => [it.id, index]))
             const neighboursOf = (id: string) => {
-              const at = movable.findIndex((it) => it.id === id)
-              return at < 0 ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
+              const at = movableIndex.get(id)
+              return at === undefined ? {} : { prev: movable[at - 1]?.id, next: movable[at + 1]?.id }
             }
             const selectedInGroup = groupItems.filter((it) => effectiveSelected.has(it.id)).map((it) => it.id)
             // 1 = the next waiting download to get a free slot; the line runs in queue order. A row
@@ -517,7 +692,13 @@ export function DownloadQueuePanel({
             )
             const renderRow = (item: DownloadQueueItem) =>
               item.origin === "share_import" ? (
-                <ShareImportRow key={item.id} item={item} job={item.job_id ? jobById.get(item.job_id) : undefined} />
+                <ShareImportRow
+                  key={item.id}
+                  item={item}
+                  job={item.job_id ? jobById.get(item.job_id) : undefined}
+                  expanded={shareExpanded[item.id] ?? shareImportExpandedByDefault(item)}
+                  onExpandedChange={(expanded) => setShareRowExpanded(item.id, expanded)}
+                />
               ) : (
                 <QueueItemRow
                   key={item.id}
@@ -631,18 +812,14 @@ export function DownloadQueuePanel({
                   </span>
                 }
                 caretStyle="right-down"
-                defaultOpen
+                open={openGroups[namespace] ?? true}
+                onOpenChange={(open) => setGroupOpen(namespace, open)}
               >
                 {/* Every group is capped: a cap chosen by row count let a 20-row group grow past
                     the 70vh the 131-row group beside it scrolls inside. `min(70vh, 1000px)` keeps
                     it usable on a short window, and `overflow-y: auto` means a group that fits
                     gets no scrollbar at all. */}
-                <div
-                  // `queue-items-scroll` is the thin scrollbar (index.css) — a full-width native
-                  // one inside a grouped list is visually heavy next to the theme's own controls.
-                  className="queue-items-scroll"
-                  style={{ maxHeight: "min(1000px, 70vh)", overflowY: "auto" }}
-                >
+                <QueueGroupScroll namespace={namespace} storageKey={queueViewKey} restore={restoreOnMount}>
                   {isLocalUpload &&
                     folderIds.map((id) => {
                       const folder = folderById.get(id)
@@ -654,22 +831,20 @@ export function DownloadQueuePanel({
                         <div key={id} className="folder-upload-group">
                           {folder && <FolderUploadRow folder={folder} />}
                           <div className="folder-upload-members">
-                            {pendingUploads
-                              .filter((upload) => upload.folder === id)
-                              .map((upload) => (
-                                <PendingUploadRow key={upload.key} upload={upload} />
-                              ))}
+                            {(pendingByFolder.get(id) ?? []).map((upload) => (
+                              <PendingUploadRow key={upload.key} upload={upload} />
+                            ))}
                             {members.map(renderRow)}
                           </div>
                         </div>
                       )
                     })}
                   {isLocalUpload &&
-                    pendingUploads
-                      .filter((upload) => upload.folder === null || !folderById.has(upload.folder))
-                      .map((upload) => <PendingUploadRow key={upload.key} upload={upload} />)}
+                    pendingLoose.map((upload) => (
+                      <PendingUploadRow key={upload.key} upload={upload} />
+                    ))}
                   {shown.filter((item) => !inFolders.has(item.id)).map(renderRow)}
-                </div>
+                </QueueGroupScroll>
               </CollapsibleSection>
             )
           })}

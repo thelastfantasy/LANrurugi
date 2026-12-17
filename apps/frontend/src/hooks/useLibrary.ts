@@ -6,7 +6,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { fetchJson, sendJson } from "@/api/client";
 import {
   useCategories,
-  useCreateTankoubon,
   useFilterCounts,
   useForgetSearch,
   usePreferences,
@@ -22,13 +21,18 @@ import {
   useUpdatePreferences,
 } from "@/api/hooks";
 import type { ArchiveMetadata, SavedSearchView, SearchResponse, UserPreferences } from "@/api/types";
+import { invalidateLibraryData } from "@/CrossTabSync";
 import { confirmDialog, promptDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
+import { createTankoubonFrom } from "@/lib/createTankoubon";
+import { postDataChange } from "@/lib/crossTabData";
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive";
 import {
   appliedFilterFrom,
   builtinFilterFor,
+  layoutOverrideFrom,
+  type LibraryLayoutOverride,
   librarySearchContext,
   librarySearchOptions,
   orderFrom,
@@ -37,6 +41,7 @@ import {
   storedGroupbyTanks,
   storedHideCompleted,
   syncLibraryCookie,
+  writeLayoutOverride,
 } from "@/lib/librarySearch";
 import { routes } from "@/lib/routes";
 import { cleanSearchQuery } from "@/lib/searchQuery";
@@ -98,7 +103,6 @@ const { t } = useTranslation();
   const info = useServerInfo();
   const categories = useCategories();
   const tankoubons = useTankoubons();
-  const createTankoubon = useCreateTankoubon();
   const {
     isAuthenticated: loggedIn,
     usingDefaultPassword,
@@ -108,19 +112,39 @@ const { t } = useTranslation();
   const preferences = usePreferences({ enabled: loggedIn });
   const updatePreferences = useUpdatePreferences();
   const settings = useSettings();
-  const stats = useStats(2);
+  const stats = useStats(1);
   const queryClient = useQueryClient();
 
   const urlParams = useMemo(
     () => new URLSearchParams(location.search),
     [location.search],
   );
+  // A saved search's pinned layout lives in the address bar only while that saved search is the
+  // view on screen — never in `/preferences` or `localStorage` — so the home link dropping the
+  // query restores the account's own switch positions.
+  const rawLayoutOverride = useMemo(() => layoutOverrideFrom(urlParams), [urlParams]);
+  // Guests have no reading progress, so a pinned "hide read" never applies to them (the server
+  // ignores it as well); drop it before it can reach the search or the next navigation.
+  const layoutOverride = useMemo(() => {
+    if (loggedIn || rawLayoutOverride.hide_read === undefined) return rawLayoutOverride;
+    const next = { ...rawLayoutOverride };
+    delete next.hide_read;
+    return next;
+  }, [loggedIn, rawLayoutOverride]);
 
   const [filterInputOverride, setFilterInputOverride] = useState<string | null>(
     null,
   );
   const appliedFilter = appliedFilterFrom(urlParams);
   const filterInput = filterInputOverride ?? appliedFilter;
+  // The address bar is the truth once a navigation lands (the home link, back/forward, a tag link):
+  // a draft typed for the previous query must not stay in the box after a different query applies.
+  const previousAppliedFilter = useRef(appliedFilter);
+  useEffect(() => {
+    if (previousAppliedFilter.current === appliedFilter) return;
+    previousAppliedFilter.current = appliedFilter;
+    setFilterInputOverride(null);
+  }, [appliedFilter]);
   useDocumentTitle(appliedFilter || undefined);
 
   function buildSearch(overrides: {
@@ -129,26 +153,53 @@ const { t } = useTranslation();
     order?: "asc" | "desc";
     appliedFilter?: string;
     selectedCategory?: string;
+    layoutOverride?: LibraryLayoutOverride | null;
   }): string {
     const nextPage = overrides.page ?? page;
     const nextSortby = overrides.sortby ?? sortby;
     const nextOrder = effectiveSortDir(nextSortby, overrides.order ?? order);
     const nextFilter = overrides.appliedFilter ?? appliedFilter;
     const nextCategory = overrides.selectedCategory ?? selectedCategory;
+    const nextLayout =
+      overrides.layoutOverride !== undefined ? overrides.layoutOverride : layoutOverride;
     const params = new URLSearchParams();
     if (nextPage !== 0) params.set("p", String(nextPage + 1));
-    if (nextSortby !== DEFAULT_INDEX_SORT) params.set("sort", nextSortby);
-    if (nextOrder !== DEFAULT_INDEX_ORDER) params.set("sortdir", nextOrder);
+    // A sort that is the browser default is normally left out so the address bar stays tidy. It
+    // must still be spelled out when the page already carries one (so paging keeps it) or when a
+    // saved search pins it and the account's own sort differs — that pin is not saved anywhere.
+    const savedSort = preferences.data?.library_sortby ?? DEFAULT_INDEX_SORT;
+    const savedOrder = preferences.data?.library_sortdir ?? DEFAULT_INDEX_ORDER;
+    if (
+      nextSortby !== DEFAULT_INDEX_SORT ||
+      urlParams.has("sort") ||
+      nextSortby !== savedSort
+    ) {
+      params.set("sort", nextSortby);
+    }
+    if (
+      nextOrder !== DEFAULT_INDEX_ORDER ||
+      urlParams.has("sortdir") ||
+      nextOrder !== savedOrder
+    ) {
+      params.set("sortdir", nextOrder);
+    }
     if (nextFilter) params.set("q", nextFilter);
     if (nextCategory) params.set("c", nextCategory);
+    writeLayoutOverride(params, nextLayout);
     return params.toString();
   }
 
   const selectedCategory = urlParams.get("c") ?? "";
   const [autocompleteOpen, setAutocompleteOpen] = useState(false);
 
-  const sortby = sortbyFrom(urlParams, preferences.data?.library_sortby);
-  const order = orderFrom(urlParams, preferences.data?.library_sortdir);
+  const requestedSortby = sortbyFrom(urlParams, preferences.data?.library_sortby);
+  // The last-read orders describe the account's progress, which a guest does not have.
+  const guestReadSort =
+    !loggedIn && (requestedSortby === "lastread" || requestedSortby === "lastread_all");
+  const sortby = guestReadSort ? DEFAULT_INDEX_SORT : requestedSortby;
+  const order = guestReadSort
+    ? DEFAULT_INDEX_ORDER
+    : orderFrom(urlParams, preferences.data?.library_sortdir);
   // Every field being changed must go through a single call, since `buildSearch()` reads
   // un-overridden fields from stale closure values — two separate calls would clobber each other.
   /** The account's recent searches, from the server so one account has one history rather than one
@@ -209,26 +260,32 @@ const { t } = useTranslation();
     order?: "asc" | "desc";
     appliedFilter?: string;
     selectedCategory?: string;
+    layoutOverride?: LibraryLayoutOverride | null;
+    /** `false` for a sort a saved search pins for this view only — it must not overwrite the
+     *  account's saved sort or this browser's cache. */
+    persistSort?: boolean;
   }) {
     const nextSortby = overrides.sortby ?? sortby;
     // Switching fields resets to that field's own natural direction: relevance has no reverse,
     // dates are newest-first, title/tag namespaces are A→Z.
     const nextOrder = nextSortDir(order, overrides.sortby, overrides.order);
-    if (overrides.sortby !== undefined) {
-      localStorage.setItem(INDEX_SORT_KEY, overrides.sortby);
-    }
-    if (overrides.order !== undefined || overrides.sortby !== undefined) {
-      localStorage.setItem(INDEX_ORDER_KEY, nextOrder);
-      syncLibraryCookie();
-    }
-    if (
-      loggedIn &&
-      (overrides.sortby !== undefined || overrides.order !== undefined)
-    ) {
-      updatePreferences.mutate({
-        library_sortby: nextSortby,
-        library_sortdir: nextOrder,
-      });
+    if (overrides.persistSort !== false) {
+      if (overrides.sortby !== undefined) {
+        localStorage.setItem(INDEX_SORT_KEY, overrides.sortby);
+      }
+      if (overrides.order !== undefined || overrides.sortby !== undefined) {
+        localStorage.setItem(INDEX_ORDER_KEY, nextOrder);
+        syncLibraryCookie();
+      }
+      if (
+        loggedIn &&
+        (overrides.sortby !== undefined || overrides.order !== undefined)
+      ) {
+        updatePreferences.mutate({
+          library_sortby: nextSortby,
+          library_sortdir: nextOrder,
+        });
+      }
     }
     // Only a genuinely *applied* filter is history-worthy — paging, sorting and category clicks
     // all route through here without carrying an `appliedFilter`.
@@ -246,21 +303,30 @@ const { t } = useTranslation();
   // `localStorage` is only this browser's cache of it, read once for the first paint (a brand-new
   // device paints the defaults for a frame, then adopts the account's answer). Guests have no
   // account to store against, so for them `localStorage` stays the only home.
-  const [viewMode, setViewModeState] = useState<"thumbnail" | "compact">(() =>
+  const [viewModeState, setViewModeState] = useState<"thumbnail" | "compact">(() =>
     localStorage.getItem(INDEX_VIEW_MODE_KEY) === "0" ? "compact" : "thumbnail",
   );
-  const [cropThumbs, setCropThumbsState] = useState(
+  const [cropThumbsState, setCropThumbsState] = useState(
     () => localStorage.getItem(CROP_THUMBS_KEY) !== "false",
   );
-  const [hideCompleted, setHideCompletedState] = useState(storedHideCompleted);
-  const [groupbyTanks, setGroupbyTanksState] = useState(storedGroupbyTanks);
-  const [columns, setColumnsState] = useState(() => {
+  const [hideCompletedState, setHideCompletedState] = useState(storedHideCompleted);
+  const [groupbyTanksState, setGroupbyTanksState] = useState(storedGroupbyTanks);
+  const [columnsState, setColumnsState] = useState(() => {
     const stored = localStorage.getItem(COLUMN_COUNT_KEY);
     const parsed = stored ? Number.parseInt(stored, 10) : NaN;
     return Number.isFinite(parsed) && parsed > 0
       ? parsed
       : DEFAULT_COLUMN_COUNT;
   });
+  // The switches the page is showing: an address-bar pin from a saved search wins for this view,
+  // otherwise the account/browser state stands.
+  const viewMode = layoutOverride.mode ?? viewModeState;
+  const cropThumbs = layoutOverride.crop ?? cropThumbsState;
+  // Guests have no reading progress; the hidden-read switch is theirs to ignore even if this
+  // browser's cache still carries the account's old value.
+  const hideCompleted = loggedIn ? (layoutOverride.hide_read ?? hideCompletedState) : false;
+  const groupbyTanks = layoutOverride.group_tanks ?? groupbyTanksState;
+  const columns = layoutOverride.columns ?? columnsState;
 
   /** Writes all five switches at once: the DOM-facing state, this browser's cache, and — for an
    *  account — one `/preferences` request rather than one per switch. */
@@ -295,6 +361,29 @@ const { t } = useTranslation();
       fields.library_group_tanks = layout.group_tanks
     }
     if (layout.hide_read !== undefined || layout.group_tanks !== undefined) syncLibraryCookie()
+    if (persist) {
+      // A manual flip is the account's new default: drop the address-bar pin for whichever
+      // fields the user just set so the change is visible and not masked by the saved search.
+      const remaining: LibraryLayoutOverride = {};
+      let changed = false;
+      if (layout.mode !== undefined && layoutOverride.mode !== undefined) changed = true;
+      else if (layoutOverride.mode !== undefined) remaining.mode = layoutOverride.mode;
+      if (layout.columns !== undefined && layoutOverride.columns !== undefined) changed = true;
+      else if (layoutOverride.columns !== undefined) remaining.columns = layoutOverride.columns;
+      if (layout.crop !== undefined && layoutOverride.crop !== undefined) changed = true;
+      else if (layoutOverride.crop !== undefined) remaining.crop = layoutOverride.crop;
+      if (layout.hide_read !== undefined && layoutOverride.hide_read !== undefined) changed = true;
+      else if (layoutOverride.hide_read !== undefined) remaining.hide_read = layoutOverride.hide_read;
+      if (layout.group_tanks !== undefined && layoutOverride.group_tanks !== undefined) changed = true;
+      else if (layoutOverride.group_tanks !== undefined) {
+        remaining.group_tanks = layoutOverride.group_tanks;
+      }
+      if (changed) {
+        const params = new URLSearchParams(location.search);
+        writeLayoutOverride(params, remaining);
+        navigate({ search: params.toString() }, { replace: true });
+      }
+    }
     if (persist && loggedIn && Object.keys(fields).length > 0) updatePreferences.mutate(fields)
   }
 
@@ -555,17 +644,30 @@ const { t } = useTranslation();
   function applyRecentFilter(filter: string, category?: string, view?: SavedSearchView) {
     setFilterInputOverride(filter);
     setAutocompleteOpen(false);
+    // Guests have no reading progress, so the reading-progress parts of a pinned view are dropped
+    // even if an older/shared record still carries them.
+    let allowedView = view;
+    if (!loggedIn && view) {
+      allowedView = { ...view };
+      delete allowedView.hide_read;
+      if (allowedView.sortby === "lastread" || allowedView.sortby === "lastread_all") {
+        delete allowedView.sortby;
+        delete allowedView.sortdir;
+      }
+    }
     // A saved search that pins a category switches to it in the same navigation; without one the
     // category the user is browsing is cleared instead — the badge stands for the saved query
-    // itself, not for whatever filter happened to be on screen. Pinned layout fields are applied
-    // before the navigation so the results and the view mode change together.
-    if (view) applyLayout(view, true);
+    // itself, not for whatever filter happened to be on screen. Pinned layout and sort fields ride
+    // in the address bar (from `view`) and are not written to the account or the browser cache, so
+    // returning home shows the account's own switches again.
     navigateSearch({
       appliedFilter: filter,
       page: 0,
       selectedCategory: category ?? "",
-      sortby: view?.sortby,
-      order: view?.sortdir,
+      sortby: allowedView?.sortby,
+      order: allowedView?.sortdir,
+      layoutOverride: allowedView ?? null,
+      persistSort: false,
     });
   }
 
@@ -777,11 +879,14 @@ const { t } = useTranslation();
           (tk) => tk.id === targetTank,
         );
         const merged = [...(existing?.archives ?? []), ...archiveIds];
-        await fetch(`/api/tankoubons/${targetTank}`, {
+        const response = await fetch(`/api/tankoubons/${targetTank}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ archives: merged }),
         });
+        if (!response.ok) throw new Error(await response.text());
+        invalidateLibraryData(queryClient);
+        postDataChange({ changed: [targetTank, ...archiveIds] });
         clearSelection();
         navigate(routes.tankoubonEdit(targetTank));
         return;
@@ -791,14 +896,11 @@ const { t } = useTranslation();
         required: true,
       });
       if (!name?.trim()) return;
-      const result = await createTankoubon.mutateAsync(name.trim());
-      await fetch(`/api/tankoubons/${result.tankoubon_id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ archives: selectedIds }),
-      });
+      const result = await createTankoubonFrom(selectedIds, name.trim(), null);
+      invalidateLibraryData(queryClient);
+      postDataChange({ changed: [result.id, ...selectedIds] });
       clearSelection();
-      navigate(routes.tankoubonEdit(result.tankoubon_id));
+      navigate(routes.tankoubonEdit(result.id));
     } catch {
       toast({
         heading: t("hooks.errorCreatingTankoubon") ?? undefined,
@@ -961,7 +1063,6 @@ const { t } = useTranslation();
     info,
     categories,
     tankoubons,
-    createTankoubon,
     settings,
     stats,
     loggedIn,

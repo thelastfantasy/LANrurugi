@@ -38,6 +38,9 @@ struct CanonicalizeSourceResult {
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// `check_revisions` with `with_history` walks a site's whole revision chain, pausing between
+/// bursts, so a short chain easily outlives the default call timeout.
+const CHECK_REVISIONS_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PoolError {
@@ -391,6 +394,17 @@ impl Worker {
         method: &str,
         args: serde_json::Value,
     ) -> Result<Response> {
+        self.call_with_timeout(plugin, method, args, DEFAULT_TIMEOUT)
+            .await
+    }
+
+    async fn call_with_timeout(
+        &mut self,
+        plugin: &str,
+        method: &str,
+        args: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<Response> {
         let request_id = Uuid::new_v4().to_string();
         let request = Request {
             request_id: request_id.clone(),
@@ -406,12 +420,12 @@ impl Worker {
         line.push('\n');
         self.stdin.lock().await.write_all(line.as_bytes()).await?;
 
-        match tokio::time::timeout(DEFAULT_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(_)) => Err(PoolError::WorkerGone),
             Err(_) => {
                 self.pending.lock().await.remove(&request_id);
-                Err(PoolError::Timeout(DEFAULT_TIMEOUT))
+                Err(PoolError::Timeout(timeout))
             }
         }
     }
@@ -762,9 +776,14 @@ impl PluginPool {
         // P7/FR-012: a template leftover (`metadata/chaika` declaring `trabant`) must not be
         // silently adopted under whichever name the caller happened to use. Compared with the file
         // name, not the `type/` path, which no declaration carries; said once per plugin per
-        // process, since it is re-checked on every reload of the declaration.
+        // process, since it is re-checked on every reload of the declaration. Only `custom/`
+        // (uploaded and wizard-made) plugins are checked: the bundled ones keep their historical
+        // names on purpose, since `login_from` refers to them by that name.
         let file_name = namespace.rsplit('/').next().unwrap_or(namespace);
-        if info.namespace != file_name && first_mismatch(namespace, &info.namespace) {
+        if namespace.starts_with("custom/")
+            && info.namespace != file_name
+            && first_mismatch(namespace, &info.namespace)
+        {
             tracing::warn!(
                 requested = namespace,
                 declared = %info.namespace,
@@ -954,7 +973,14 @@ impl PluginPool {
         if with_history {
             args["with_history"] = serde_json::Value::Bool(true);
         }
-        let value = self.execute(namespace, "check_revisions", args).await?;
+        let timeout = if with_history {
+            CHECK_REVISIONS_TIMEOUT
+        } else {
+            DEFAULT_TIMEOUT
+        };
+        let value = self
+            .execute_with_timeout(namespace, "check_revisions", args, timeout)
+            .await?;
         if value.is_null() {
             return Ok(None);
         }
@@ -973,6 +999,17 @@ impl PluginPool {
         namespace: &str,
         method: &str,
         args: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.execute_with_timeout(namespace, method, args, DEFAULT_TIMEOUT)
+            .await
+    }
+
+    async fn execute_with_timeout(
+        &self,
+        namespace: &str,
+        method: &str,
+        args: serde_json::Value,
+        timeout: Duration,
     ) -> Result<serde_json::Value> {
         if !is_safe_namespace(namespace) {
             return Err(PoolError::NotFound(namespace.to_string()));
@@ -1015,7 +1052,9 @@ impl PluginPool {
         }
 
         let worker = slot.worker.as_mut().expect("just spawned or present");
-        let result = worker.call(namespace, method, args).await;
+        let result = worker
+            .call_with_timeout(namespace, method, args, timeout)
+            .await;
         slot.idle_since = Some(std::time::Instant::now());
 
         // Failure isolation: drop this plugin's worker on any error so the next call gets a

@@ -12,6 +12,7 @@ import {
   useArchivePages,
   useArchiveSplitSuggestion,
   useArchiveSplitTree,
+  useArchiveTankoubons,
   useCreateCategory,
   useDeletePatch,
   useDeleteTankoubon,
@@ -60,6 +61,7 @@ import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
+import { DuplicatePagesModal, type DuplicatePagesReplaced } from "./DuplicatePagesModal"
 import { MAX_ROW_ASPECT, PageGridCell } from "./PageGridCell"
 import { PageLightbox } from "./PageLightbox"
 import { ChapterActionMenu } from "./shared"
@@ -287,6 +289,8 @@ export function ArchiveOverviewOverlay({
   pinnedPages,
   onPinnedPagesChange,
   showPageLabels = false,
+  onArchiveReplaced,
+  replacementVersion = 0,
 }: {
   archive: ArchiveMetadata
   categories: CategoryMetadata[] | undefined
@@ -319,6 +323,11 @@ export function ArchiveOverviewOverlay({
   onPinnedPagesChange: (update: (pins: PinnedPage[]) => PinnedPage[]) => void
   /** Tab in the reader: every thumbnail shows its file name and the chapter it belongs to. */
   showPageLabels?: boolean
+  /** Called after a duplicate-page rewrite succeeds; the reader switches to the new archive in
+   *  place (or navigates within the SPA) instead of reloading the page. */
+  onArchiveReplaced?: DuplicatePagesReplaced
+  /** Bumped after an in-place member replacement so the thumbnail grid refetches. */
+  replacementVersion?: number
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -353,6 +362,7 @@ export function ArchiveOverviewOverlay({
   const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
   const [statsOpen, setStatsOpen] = useState(false)
+  const [duplicatePagesOpen, setDuplicatePagesOpen] = useState(false)
   // Pages this revision changed against the one it replaced, by file content (names and order
   // ignored, so a gallery that renamed everything shows only its real additions).
   const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
@@ -433,6 +443,9 @@ export function ArchiveOverviewOverlay({
   const [tankDeleteOpen, setTankDeleteOpen] = useState(false)
   const [archiveDeleteOpen, setArchiveDeleteOpen] = useState(false)
   const splitSuggestion = useArchiveSplitSuggestion(!isTank ? archive.arcid : null)
+  const archiveTanks = useArchiveTankoubons(isTank ? null : archive.arcid)
+  const inTankoubon = (archiveTanks.data?.tankoubons.length ?? 0) > 0
+  const showCreateTankoubon = !inTankoubon && !archiveTanks.isLoading
   const analyzeSplit = useAnalyzeArchiveSplit()
   const executeSplit = useExecuteArchiveSplit()
   const settings = useSettings()
@@ -532,7 +545,7 @@ export function ArchiveOverviewOverlay({
   const updateMetadata = useUpdateArchiveMetadata(archive.arcid)
   // Tag completion for each row's "+": the same `/database/stats` source the edit page's tag field
   // uses, so a value the library already has is one arrow-key away.
-  const tagStats = useStats(2)
+  const tagStats = useStats(1)
   const manualTagSet = useMemo(
     () =>
       new Set(
@@ -727,7 +740,11 @@ export function ArchiveOverviewOverlay({
     loadedEnd,
     loadUp,
     loadDown,
-  } = usePaginatedOverview(archive.arcid, scrollAnchor ?? (autoFocus ? (currentPage || 1) : 1))
+  } = usePaginatedOverview(
+    archive.arcid,
+    scrollAnchor ?? (autoFocus || replacementVersion > 0 ? (currentPage || 1) : 1),
+    replacementVersion,
+  )
   const pageCount = archive.pagecount
 
   const singlePagesForPatch = useArchivePages(isTank ? null : archive.arcid)
@@ -908,6 +925,15 @@ export function ArchiveOverviewOverlay({
                     {isTank ? t("common.deleteTankoubon") : t("common.deleteArchive")}
                   </Button>
                   {!isTank && archive.has_patch && <DeletePatchButton archiveId={archive.arcid} patchPageSet={patchPageSet} />}
+                  {!isBookExtension(archive.extension) && (
+                    <Button
+                      variant="stdbtn"
+                      style={{ width: "auto", minWidth: 110 }}
+                      onClick={() => setDuplicatePagesOpen(true)}
+                    >
+                      <FaClone /> {t("reader.duplicatePagesCheck")}
+                    </Button>
+                  )}
                   {isTank && hasTankSplitCandidates && onOpenTankSplit && (
                     supportsHover ? (
                       <Tooltip
@@ -1134,15 +1160,17 @@ export function ArchiveOverviewOverlay({
                             rowGap: 6,
                           }}
                         >
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                            <input
-                              type="checkbox"
-                              checked={splitCreateTankoubon}
-                              disabled={splitRunning}
-                              onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
-                            />
-                            <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
-                          </label>
+                          {showCreateTankoubon && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={splitCreateTankoubon}
+                                disabled={splitRunning}
+                                onChange={(e) => setSplitCreateTankoubon(e.target.checked)}
+                              />
+                              <span>{t("reader.splitCreateTankoubonCheckbox")}</span>
+                            </label>
+                          )}
                           <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                             <input
                               type="checkbox"
@@ -1183,7 +1211,7 @@ export function ArchiveOverviewOverlay({
                                 .mutateAsync({
                                   id: archive.arcid,
                                   deleteOriginal: splitDeleteOriginal,
-                                  createTankoubon: splitCreateTankoubon,
+                                  createTankoubon: splitCreateTankoubon && !inTankoubon,
                                   ...(splitVolumeTags !== null && { tags: splitVolumeTags }),
                                 })
                                 .then((r) => {
@@ -1440,6 +1468,13 @@ export function ArchiveOverviewOverlay({
             </div>
           )}
           {statsOpen && <StatsModal id={archive.arcid} onClose={() => setStatsOpen(false)} />}
+          {duplicatePagesOpen && (
+            <DuplicatePagesModal
+              id={archive.arcid}
+              onClose={() => setDuplicatePagesOpen(false)}
+              onReplaced={onArchiveReplaced}
+            />
+          )}
         </div>
 
         <br />

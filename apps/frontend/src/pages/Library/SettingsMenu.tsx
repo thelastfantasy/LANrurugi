@@ -14,6 +14,7 @@ export function SettingsMenu({
   setHideCompleted,
   groupbyTanks,
   setGroupbyTanks,
+  loggedIn = true,
 }: {
   viewMode: "thumbnail" | "compact"
   setViewMode: (v: "thumbnail" | "compact") => void
@@ -23,6 +24,8 @@ export function SettingsMenu({
   setHideCompleted: (v: boolean) => void
   groupbyTanks: boolean
   setGroupbyTanks: (v: boolean) => void
+  /** Guests cannot track reading progress, so hiding read archives is meaningless to them. */
+  loggedIn?: boolean
 }) {
   const { t } = useTranslation()
 
@@ -70,11 +73,13 @@ export function SettingsMenu({
             {t("library.cropThumbnails")}
           </CheckboxField>
         </PopupMenuItem>
-        <PopupMenuItem>
-          <CheckboxField fill checked={hideCompleted} onCheckedChange={setHideCompleted} size="inherit">
-            {t("library.hideCompletedArchives")}
-          </CheckboxField>
-        </PopupMenuItem>
+        {loggedIn && (
+          <PopupMenuItem>
+            <CheckboxField fill checked={hideCompleted} onCheckedChange={setHideCompleted} size="inherit">
+              {t("library.hideCompletedArchives")}
+            </CheckboxField>
+          </PopupMenuItem>
+        )}
         <PopupMenuItem>
           <CheckboxField fill checked={groupbyTanks} onCheckedChange={setGroupbyTanks} size="inherit">
             {t("library.groupTankoubons")}

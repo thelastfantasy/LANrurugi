@@ -403,3 +403,8 @@ pub const SEARCH_COMMAS_MARKER_KEY: &str = "LANRURUGI_SEARCH_COMMAS_V1";
 
 /// Config DB: set once every existing archive's origin has been backfilled (035).
 pub const ORIGIN_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ORIGIN_BACKFILL_035";
+
+/// Config DB: user-registered permanent tags with no archive association. Hash: field is the
+/// full `namespace:value` tag, value is a serialized `ManualTag`. No TTL; archive deletion never
+/// touches this key.
+pub const MANUAL_TAGS_KEY: &str = "LANRURUGI_MANUAL_TAGS";

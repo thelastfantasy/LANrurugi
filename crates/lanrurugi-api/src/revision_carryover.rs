@@ -6,342 +6,30 @@
 //! those are carried across, each page found again by [`crate::page_relocate`] (content, then a
 //! unique name, then the page number when the count is unchanged). A page none of these find is
 //! dropped, along with whatever was on it, and counted in the returned report.
+//!
+//! The capture/apply machinery lives in [`crate::archive_replace`] so a page rewrite that already
+//! knows its old→new page map (`duplicate_pages`) inherits marks through the same code.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use lanrurugi_core::ids::ArchiveId;
 
-use lanrurugi_core::entities::Stamp;
-use lanrurugi_core::ids::{ArchiveId, StampId};
-use lanrurugi_scanner::fingerprints::FingerprintStore;
-use lanrurugi_storage::bookmarks::{Bookmark, PageIdentity};
-
-use crate::page_relocate::{self, PageAnchor, RelocationReport};
+use crate::page_relocate::RelocationReport;
 use crate::AppState;
 
 /// Everything to carry, read from the old revision before it is deleted.
-pub(crate) struct Carryover {
-    old_id: ArchiveId,
-    progress: u32,
-    bookmarks: Vec<Bookmark>,
-    stamps: Vec<Stamp>,
-    categories: Vec<String>,
-    /// The old revision's table of contents: chapters the reader added, with the page each was on.
-    toc: Vec<lanrurugi_core::entities::TocEntry>,
-    /// One per old page something above sits on.
-    anchors: Vec<PageAnchor>,
-    /// The old revision's page names, when it could be listed.
-    old_names: Option<Vec<String>>,
-    /// The old revision's pictures around the marks, read before the old file is deleted.
-    old_pictures: HashMap<u32, page_relocate::Picture>,
-    origin: Option<lanrurugi_core::origin::ArchiveOrigin>,
-    /// It has reading statistics (035), which move to the new revision.
-    has_stats: bool,
-}
+pub(crate) type Carryover = crate::archive_replace::Replacement;
 
 /// Reads what `old_id` carries. `None` when there is nothing to carry, or the record is gone.
 pub(crate) async fn capture(state: &AppState, old_id: &ArchiveId) -> Option<Carryover> {
-    let archive = state.repos.archives.get(old_id).await.ok().flatten()?;
-    let bookmarks = state
-        .bookmarks
-        .list_for_archive(old_id.as_str())
-        .await
-        .unwrap_or_default();
-    let mut stamps = Vec::new();
-    for stamp_id in &archive.stamp_ids {
-        if let Ok(Some(stamp)) = state.repos.stamps.get(stamp_id).await {
-            stamps.push(stamp);
-        }
-    }
-    let toc = archive.toc.clone();
-    let categories: Vec<String> = state
-        .repos
-        .categories
-        .for_archive(old_id)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| !c.is_dynamic())
-        .map(|c| c.catid.to_string())
-        .collect();
-    let has_stats = crate::read_stats::repo(state)
-        .exists(old_id.as_str())
-        .await
-        .unwrap_or(false);
-    if bookmarks.is_empty()
-        && stamps.is_empty()
-        && toc.is_empty()
-        && categories.is_empty()
-        && archive.lastreadpage == 0
-        && archive.origin.is_none()
-        && !has_stats
-    {
-        return None;
-    }
-
-    let wanted: BTreeSet<u32> = bookmarks
-        .iter()
-        .map(|b| b.page)
-        .chain(stamps.iter().filter_map(Stamp::page))
-        .chain(toc.iter().map(|entry| entry.page))
-        .chain((archive.lastreadpage > 0).then_some(archive.lastreadpage))
-        .collect();
-    let stored: HashMap<u32, PageIdentity> = bookmarks
-        .iter()
-        .filter_map(|b| Some((b.page, b.anchor.clone()?)))
-        .chain(
-            stamps
-                .iter()
-                .filter_map(|s| Some((s.page()?, s.anchor.clone()?))),
-        )
-        .chain(
-            toc.iter()
-                .filter_map(|entry| Some((entry.page, entry.anchor.clone()?))),
-        )
-        .collect();
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let id = old_id.as_str().to_string();
-    let file = archive.file.clone();
-    let (anchors, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
-        let path = Path::new(&file);
-        let (anchors, names) = page_relocate::old_anchors(&store, &id, path, &wanted, &stored);
-        let pictures = page_relocate::neighbour_pictures(&store, &id, path, &wanted);
-        (anchors, names, pictures)
-    })
-    .await
-    .unwrap_or_default();
-
-    Some(Carryover {
-        old_id: old_id.clone(),
-        progress: archive.lastreadpage,
-        bookmarks,
-        stamps,
-        categories,
-        toc,
-        anchors,
-        old_names,
-        old_pictures,
-        origin: archive.origin.clone(),
-        has_stats,
-    })
+    crate::archive_replace::Replacement::capture_revision(state, old_id).await
 }
 
-/// Puts what `plan` carried onto `new_id` and reports what moved. Call after the old revision is
-/// deleted: a stamp keeps its own key's timestamp, which could otherwise collide with the old one's
-/// key.
+/// Puts what was captured onto `new_id` through the relocation cascade and reports what moved.
 pub(crate) async fn apply(
     state: &AppState,
     plan: Carryover,
     new_id: &ArchiveId,
 ) -> Option<RelocationReport> {
-    let Ok(Some(new_archive)) = state.repos.archives.get(new_id).await else {
-        return None;
-    };
-    if let Some(old_origin) = &plan.origin {
-        let _ = state
-            .lifecycle
-            .update_archive(new_id, |a| {
-                a.origin = Some(match &a.origin {
-                    Some(newer) => old_origin.replaced_by(newer),
-                    None => old_origin.clone(),
-                });
-            })
-            .await;
-    }
-    if plan.has_stats
-        && let Err(e) = crate::read_stats::repo(state)
-            .move_to(plan.old_id.as_str(), new_id.as_str())
-            .await
-    {
-        tracing::warn!(old = %plan.old_id, new = %new_id, error = %e, "failed to move reading statistics to the new revision");
-    }
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let id = new_id.as_str().to_string();
-    let file = new_archive.file.clone();
-    let blake3 = new_archive.blake3.clone();
-    let anchors = plan.anchors.clone();
-    let old_names = plan.old_names.clone();
-    let old_pictures = plan.old_pictures.clone();
-    let marked_pages: Vec<u32> = plan
-        .bookmarks
-        .iter()
-        .map(|b| b.page)
-        .chain(plan.stamps.iter().filter_map(Stamp::page))
-        .chain(plan.toc.iter().map(|entry| entry.page))
-        .collect();
-    let (placements, new_anchors) = tokio::task::spawn_blocking(move || {
-        let path = Path::new(&file);
-        let pages = page_relocate::new_pages(&store, &id, path, blake3.as_deref());
-        let placements = page_relocate::relocate_with(
-            &anchors,
-            old_names.as_deref(),
-            &old_pictures,
-            &pages,
-            |wanted| page_relocate::hash_new_pages(&store, &id, path, &pages, wanted),
-            |wanted| page_relocate::picture_new_pages(&store, &id, path, &pages, wanted),
-        );
-        // The identity each carried bookmark or stamp gets on its new page (#435 acceptance 14).
-        // A page found by content has the old page's very bytes, so its size, SHA-1 and picture
-        // carry over under the new name; any other tier reads the new page.
-        let by_old_page: HashMap<u32, &PageAnchor> = anchors.iter().map(|a| (a.page, a)).collect();
-        let new_anchors: HashMap<u32, PageIdentity> = marked_pages
-            .iter()
-            .filter_map(|old| Some((by_old_page.get(old).copied(), placements.get(old)?)))
-            .filter_map(|(old, p)| {
-                let identity = match old {
-                    Some(old) if p.tier == page_relocate::Tier::Content => {
-                        page_relocate::carried_identity(old, &pages, p.page)?
-                    }
-                    _ => page_relocate::page_identity(&store, &id, path, &pages, p.page)?,
-                };
-                Some((p.page, identity))
-            })
-            .collect();
-        (placements, new_anchors)
-    })
-    .await
-    .unwrap_or_default();
-    let target = |old_page: u32| placements.get(&old_page).copied();
-
-    let mut report = RelocationReport::default();
-
-    let mut placed: HashSet<u32> = HashSet::new();
-    for bookmark in &plan.bookmarks {
-        let placement = target(bookmark.page);
-        report.record(placement);
-        let Some(placement) = placement else {
-            continue;
-        };
-        // Two bookmarks that land on one page become one; the first name found is kept.
-        if !placed.insert(placement.page) {
-            continue;
-        }
-        if let Err(e) = state
-            .bookmarks
-            .put(
-                new_id.as_str(),
-                placement.page,
-                bookmark.bookmarked_at,
-                bookmark.name.as_deref(),
-                new_anchors.get(&placement.page),
-            )
-            .await
-        {
-            tracing::warn!(%new_id, error = %e, "could not carry a bookmark across a revision");
-        }
-    }
-
-    for stamp in &plan.stamps {
-        let placement = stamp.page().and_then(target);
-        report.record(placement);
-        let Some(page) = placement.map(|p| p.page) else {
-            continue;
-        };
-        let mut millis = stamp_millis(&stamp.stamp_id).unwrap_or(0);
-        // Keeps the original time in the key, nudged forward only if another stamp already holds it.
-        while let Ok(Some(_)) = state
-            .repos
-            .stamps
-            .get(&StampId(format!("STAMPS_{page}_{millis}")))
-            .await
-        {
-            millis += 1;
-        }
-        match state
-            .repos
-            .stamps
-            .create(
-                new_id,
-                page,
-                &stamp.content,
-                &stamp.position,
-                &stamp.icon,
-                &stamp.rect,
-                millis,
-            )
-            .await
-        {
-            Ok(stamp_id) => {
-                if let Some(anchor) = new_anchors.get(&page)
-                    && let Err(e) = state.repos.stamps.set_anchor(&stamp_id, anchor).await
-                {
-                    tracing::warn!(%new_id, error = %e, "could not record a carried stamp's page");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(%new_id, error = %e, "could not carry a stamp across a revision")
-            }
-        }
-    }
-
-    if !plan.toc.is_empty() {
-        let mut carried: Vec<lanrurugi_core::entities::TocEntry> = plan
-            .toc
-            .iter()
-            .filter_map(|entry| {
-                let placement = target(entry.page)?;
-                Some(lanrurugi_core::entities::TocEntry {
-                    page: placement.page,
-                    name: entry.name.clone(),
-                    anchor: new_anchors.get(&placement.page).cloned(),
-                })
-            })
-            .collect();
-        // A book's own outline (013) names real pages too; keep what the new file supplied unless a
-        // carried chapter already names it.
-        let carried_names: HashSet<String> = carried.iter().map(|e| e.name.clone()).collect();
-        carried.extend(
-            new_archive
-                .toc
-                .iter()
-                .filter(|e| !carried_names.contains(&e.name))
-                .cloned(),
-        );
-        carried.sort_by_key(|e| e.page);
-        carried.dedup_by_key(|e| e.page);
-        if let Err(e) = state
-            .lifecycle
-            .update_archive(new_id, |archive| archive.toc = carried.clone())
-            .await
-        {
-            tracing::warn!(%new_id, error = %e, "could not carry the table of contents across a revision");
-        }
-    }
-
-    if plan.progress > 0 && new_archive.lastreadpage == 0 {
-        let placement = target(plan.progress);
-        report.record(placement);
-        if let Some(placement) = placement
-            && let Err(e) = state
-                .repos
-                .archives
-                .set_progress(new_id, placement.page, None, now_secs())
-                .await
-        {
-            tracing::warn!(%new_id, error = %e, "could not carry the reading position across a revision");
-        }
-    }
-
-    for catid in &plan.categories {
-        if let Err(e) =
-            crate::categories::add_archive_to_category(state, catid, new_id.as_str()).await
-        {
-            tracing::warn!(%new_id, catid, error = ?e, "could not carry a category across a revision");
-        }
-    }
-
-    tracing::info!(
-        old = %plan.old_id,
-        new = %new_id,
-        moved = report.moved,
-        dropped = report.dropped,
-        by_content = report.by_tier.content,
-        by_name = report.by_tier.name,
-        by_page = report.by_tier.page,
-        categories = plan.categories.len(),
-        chapters = plan.toc.len(),
-        "carried bookmarks, stamps and chapters across a revision"
-    );
-    Some(report)
+    plan.apply_relocated(state, new_id).await
 }
 
 /// Marks, once, the archives that replaced an older revision before `replaced_at` existed, from
@@ -380,21 +68,17 @@ pub async fn backfill_replaced_at(state: &AppState) {
     }
 }
 
-/// The millisecond timestamp in a `STAMPS_<page>_<ms>` key.
-fn stamp_millis(stamp_id: &StampId) -> Option<u64> {
-    stamp_id.as_str().rsplit('_').next()?.parse().ok()
-}
-
-fn now_secs() -> u64 {
-    lanrurugi_core::clock::now_secs() as u64
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use lanrurugi_core::ids::StampId;
+
     use super::*;
 
     #[test]
     fn stamp_keys_keep_their_time() {
+        use crate::archive_replace::stamp_millis;
         assert_eq!(
             stamp_millis(&StampId("STAMPS_12_1700000000123".into())),
             Some(1700000000123)
@@ -435,6 +119,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -513,6 +198,12 @@ mod tests {
             .set_name(old_id.as_str(), 2, Some("named"))
             .await
             .unwrap();
+        // A quick bookmark on the same page stays a second mark after the move.
+        state
+            .bookmarks
+            .add_quick(old_id.as_str(), 2, 150)
+            .await
+            .unwrap();
         let stamp = state
             .repos
             .stamps
@@ -536,26 +227,33 @@ mod tests {
             .list_for_archive(new_id.as_str())
             .await
             .unwrap();
-        carried.sort_by_key(|b| b.page);
-        let pages: Vec<(u32, Option<String>)> =
-            carried.iter().map(|b| (b.page, b.name.clone())).collect();
+        carried.sort_by_key(|b| (b.page, b.quick));
+        let pages: Vec<(u32, bool, Option<String>)> = carried
+            .iter()
+            .map(|b| (b.page, b.quick, b.name.clone()))
+            .collect();
         assert_eq!(
             pages,
-            vec![(3, Some("named".to_string())), (4, None)],
-            "02 by bytes -> 3; 03 by bytes -> 4 (x.jpg); 04 and 05 gone and the count changed: dropped"
+            vec![
+                (3, false, Some("named".to_string())),
+                (3, true, None),
+                (4, false, None),
+            ],
+            "02 by bytes -> 3 (both kinds kept); 03 by bytes -> 4 (x.jpg); 04 and 05 gone and the count changed: dropped"
         );
         // The carried bookmark records the *new* page it sits on.
-        let anchor = carried[1]
-            .anchor
-            .as_ref()
+        let anchor = carried
+            .iter()
+            .find(|b| b.page == 4)
+            .and_then(|b| b.anchor.as_ref())
             .expect("an anchor on the new page");
         assert_eq!(anchor.name, "x.jpg");
         assert_eq!(anchor.size, Some(1));
         assert!(anchor.sha1.is_some());
         assert_eq!(
             (report.moved, report.dropped, report.by_tier.content),
-            (4, 2, 4),
-            "two bookmarks, the stamp and the position moved by content; two bookmarks dropped"
+            (5, 2, 5),
+            "three bookmarks, the stamp and the position moved by content; two bookmarks dropped"
         );
         let new = state.repos.archives.get(&new_id).await.unwrap().unwrap();
         assert_eq!(

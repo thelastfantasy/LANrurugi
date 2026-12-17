@@ -108,6 +108,7 @@ const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]
     { value: "share", hint: "origin.kind.share_import" },
     { value: "scan", hint: "origin.kind.scan" },
     { value: "split", hint: "origin.kind.split" },
+    { value: "deduplicated", hint: "origin.kind.deduplicated" },
   ],
 }
 
@@ -415,6 +416,19 @@ export interface QuickFilter {
   hint?: string
 }
 
+/** Quick filters that describe the account's reading progress — guests have none, so these are
+ *  not offered to them. */
+export function isProgressQuickFilter(token: string): boolean {
+  return (
+    token === "is:reading" ||
+    token === "is:read" ||
+    token === "is:unread" ||
+    token === "is:completed" ||
+    token === "is:incomplete" ||
+    token.startsWith("read:")
+  )
+}
+
 export const QUICK_FILTERS: readonly QuickFilter[] = [
   // `is:` — reading state, in the order a reader moves through it. The hints spell out the exact
   // boundary each token uses, because the neighbouring ones differ by a threshold or by whether a
@@ -441,6 +455,7 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   { token: "has:bookmark", hint: "library.quickFilterHintHasBookmark" },
   { token: "has:stamp", hint: "library.quickFilterHintHasStamp" },
   { token: "has:category", hint: "library.quickFilterHintHasCategory" },
+  { token: "has:duplicate-pages", hint: "library.quickFilterHintHasDuplicatePages" },
   { token: "has:split-suggestion", hint: "library.quickFilterHintHasSplitSuggestion" },
   { token: "has:chapters", hint: "library.quickFilterHintHasChapters" },
   { token: "has:source", hint: "library.quickFilterHintHasSource" },

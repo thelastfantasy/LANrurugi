@@ -12,6 +12,8 @@ pub enum OriginKind {
     ShareImport,
     Scan,
     Split,
+    /// Rewritten from another archive by removing duplicate pages (same file, new record).
+    Deduplicated,
 }
 
 /// A later revision that replaced this archive's file.
@@ -75,6 +77,20 @@ impl ArchiveOrigin {
         }
     }
 
+    /// A record produced by cleaning duplicate pages out of `previous`: it is a new source of its
+    /// own, keeping the previous origin's download details as context for where the content came
+    /// from, but starting a fresh `at` and update list.
+    pub fn deduplicated_from(previous: Option<&ArchiveOrigin>, at: u64) -> ArchiveOrigin {
+        let mut origin = previous
+            .cloned()
+            .unwrap_or_else(|| ArchiveOrigin::new(OriginKind::Deduplicated, at));
+        origin.kind = OriginKind::Deduplicated;
+        origin.at = at;
+        origin.backfilled = false;
+        origin.updates.clear();
+        origin
+    }
+
     /// This origin, carried onto the revision `newer` came in as.
     pub fn replaced_by(&self, newer: &ArchiveOrigin) -> ArchiveOrigin {
         let mut carried = self.clone();
@@ -103,6 +119,31 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ArchiveOrigin>(&json).unwrap(),
             origin
+        );
+    }
+
+    #[test]
+    fn deduplicated_starts_a_fresh_origin_but_keeps_source_details() {
+        let mut previous = ArchiveOrigin::new(OriginKind::Download, 1);
+        previous.url = Some("example.org/g/1".into());
+        previous.plugin = Some("download/ehentai".into());
+        previous.updates.push(OriginUpdate {
+            at: 2,
+            kind: OriginKind::Scan,
+            url: None,
+        });
+        let deduplicated = ArchiveOrigin::deduplicated_from(Some(&previous), 10);
+        assert_eq!(deduplicated.kind, OriginKind::Deduplicated);
+        assert_eq!(deduplicated.at, 10);
+        assert_eq!(deduplicated.url.as_deref(), Some("example.org/g/1"));
+        assert_eq!(deduplicated.plugin.as_deref(), Some("download/ehentai"));
+        assert!(deduplicated.updates.is_empty());
+        assert!(!deduplicated.backfilled);
+        let json = serde_json::to_string(&deduplicated).unwrap();
+        assert!(json.contains(r#""kind":"deduplicated""#));
+        assert_eq!(
+            ArchiveOrigin::deduplicated_from(None, 10),
+            ArchiveOrigin::new(OriginKind::Deduplicated, 10)
         );
     }
 

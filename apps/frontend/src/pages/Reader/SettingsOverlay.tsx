@@ -7,6 +7,8 @@ import { RadioGroup, RadioItem } from "@/components/common-ui/Form/Radio";
 import { Switch } from "@/components/common-ui/Form/Switch";
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport";
 import {
+  BOOKMARK_KIND,
+  type BookmarkKind,
   CLICK_ACTION,
   type ClickAction,
   FIT_MODE,
@@ -20,6 +22,8 @@ import {
   type ReaderSettings,
 } from "@/hooks/useReaderSettings";
 import { ensureLink, FONT_SIZE_MD, FONT_SIZE_XS, removeLink } from "@/theme";
+
+import { QuickBookmarkBolt } from "./BookmarkGlyph";
 
 const CONFIG_CSS_ID = "reader-config-css";
 
@@ -521,6 +525,33 @@ export function SettingsOverlay({
               </RadioItem>
               <RadioItem value={CLICK_ACTION.SCROLL}>
                 {t("reader.clickActionScroll")}
+              </RadioItem>
+            </RadioGroup>
+          </SettingSection>
+
+          <SettingSection
+            title={t("reader.defaultBookmarkKind") ?? ""}
+            description={t("reader.defaultBookmarkKindHint") ?? undefined}
+          >
+            <RadioGroup<BookmarkKind>
+              value={settings.bookmarkKind}
+              onValueChange={(v) => update({ bookmarkKind: v })}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                fontSize: FONT_SIZE_MD,
+              }}
+            >
+              <RadioItem value={BOOKMARK_KIND.NORMAL}>
+                {/* The glyph is the same one the toolbar shows for this kind, so the two options
+                    are recognisable without re-reading the labels. */}
+                <i className="far fa-bookmark" />
+                {t("reader.normalBookmark")}
+              </RadioItem>
+              <RadioItem value={BOOKMARK_KIND.QUICK}>
+                <QuickBookmarkBolt set={false} />
+                {t("reader.quickBookmark")}
               </RadioItem>
             </RadioGroup>
           </SettingSection>

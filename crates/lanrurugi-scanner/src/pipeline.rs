@@ -672,6 +672,7 @@ async fn catalogue_new_archive(
         replaced_at: None,
         corrupted_pages: Vec::new(),
         has_patch,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: Some(blake3.to_string()),
         primary_source: None,

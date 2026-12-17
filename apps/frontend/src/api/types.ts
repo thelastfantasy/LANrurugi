@@ -40,6 +40,7 @@ export interface ArchiveMetadata {
   manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
+  has_duplicate_pages?: boolean
   /** LANrurugi-only: automatic sources (plugins, batch scraping, a download's or share's metadata)
    *  leave a locked title alone; a hand edit still changes it. Absent on a synthetic Tankoubon. */
   title_locked?: boolean
@@ -282,6 +283,14 @@ export interface NamedBadgeStyle {
   style: BadgeStyle
 }
 
+/** The read-only slice of `/preferences` a guest visitor may fetch: shared badges only. */
+export interface SharedSavedSearches {
+  saved_searches?: SavedSearch[]
+  saved_search_order?: "manual" | "frequency"
+  saved_search_uses?: Record<string, number>
+  badge_styles?: NamedBadgeStyle[]
+}
+
 /** A colour a saved-search badge can take; each has a value per theme. Empty is the theme's own. */
 export const SAVED_SEARCH_COLOURS = ["dynamic", "", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"] as const
 
@@ -314,6 +323,9 @@ export interface SavedSearch {
   view?: SavedSearchView
   /** The user's own colours over the preset; anything unset comes from it. */
   style?: BadgeStyle
+  /** Whether a guest visitor sees this badge on the library's search bar. Guests can run shared
+   *  searches, never edit or save one. */
+  visible_to_guest?: boolean
 }
 
 /** A saved-search badge's own look: `#rrggbb` colours for off and on, and a corner radius in px. */
@@ -1170,6 +1182,90 @@ export interface ArchiveSplitTreeResponse {
   entries: ArchiveEntryInfo[]
 }
 
+/** Why a duplicate-page group was formed: identical bytes, or the same picture at another
+ * resolution/encoding. */
+export type DuplicatePageReason = "identical_bytes" | "same_picture"
+
+/** One page in a duplicate group (see `GET /archives/{id}/duplicate-pages`). */
+export interface DuplicatePageInfo {
+  page: number
+  name: string
+  size: number
+  crc32?: number | null
+  sha1: string
+  width?: number
+  height?: number
+  format?: string
+  color_space?: string
+  bit_depth?: number
+  sharpness?: number
+  noise?: number
+  contrast?: number
+  dpi_x?: number
+  dpi_y?: number
+  scan_like?: boolean
+}
+
+export interface DuplicatePageGroup {
+  reason: DuplicatePageReason
+  /** The first occurrence in page order — the page the check suggests keeping. */
+  keep: DuplicatePageInfo
+  duplicates: DuplicatePageInfo[]
+}
+
+export interface ArchiveDuplicatePagesReport {
+  archive_id: string
+  title: string
+  page_count: number
+  duplicate_group_count: number
+  extra_page_count: number
+  extra_bytes: number
+  total_bytes: number
+  groups: DuplicatePageGroup[]
+}
+
+/** `GET /archives/{id}/duplicate-pages` — for a TANK_ id each member archive is checked on its own. */
+export interface ArchiveDuplicatePagesResponse {
+  archives: ArchiveDuplicatePagesReport[]
+  total_groups: number
+  total_extra_pages: number
+  total_extra_bytes: number
+  /** A batch delete is still running on the server for this archive or Tankoubon. */
+  running?: boolean
+  /** The background job handling the running batch, for resuming its progress after a reload. */
+  running_job_id?: string | null
+}
+
+export interface DeleteDuplicatePagesResponse {
+  archive_id: string
+  previous_archive_id: string
+  page_count: number
+  removed_page_count: number
+  removed_pages: number[]
+}
+
+export interface DeleteDuplicatePagesBatchEvent {
+  progress: number
+  stage:
+    | "started"
+    | "inspecting"
+    | "rewriting"
+    | "ingesting"
+    | "finishing"
+    | "archive_done"
+    | "archive_failed"
+    | "finished"
+  done?: number
+  total?: number
+  archive_id?: string
+  title?: string
+  new_archive_id?: string
+  error?: string
+  success?: boolean
+  results?: DeleteDuplicatePagesResponse[]
+  errors?: { archive_id: string; error: string }[]
+}
+
 /** Absent on records written before this field existed, which always means `'download'`. */
 export type QueueItemOrigin = "download" | "local_upload" | "share_import"
 
@@ -1292,6 +1388,9 @@ export interface ArchiveUpdate {
   /** The gallery has earlier or later revisions on record; one that never had any is treated as
    *  not updatable unless the site reports a newer one. */
   versioned?: boolean
+  /** The reader asked for the revision chain; it is being walked in the background and its popover
+   *  should show a loading state until `/archives/{id}/revisions` has it. */
+  history_pending?: boolean
   /** A tankoubon card asks about its members in one request: each answer that had a checkable
    *  source, tagged with the member's id. */
   members?: (ArchiveUpdate & { id: string })[]
@@ -1598,6 +1697,9 @@ export interface BookmarkedPageResponse {
   stamp_count: number
   /** Optional user-given name; `null` if never named. */
   name: string | null
+  /** The archive's one "quick bookmark" (written by the `PUT` route, which replaces the previous
+   * one) rather than one of several ordinary bookmarks. */
+  quick: boolean
 }
 
 /** `GET /tankoubons/{id}/bookmarks` — every bookmark across every member archive, translated
@@ -1616,6 +1718,8 @@ export interface TankBookmarkedPageResponse {
   stamp_count: number
   /** Optional user-given name; `null` if never named. */
   name: string | null
+  /** See `BookmarkedPageResponse.quick`. */
+  quick: boolean
 }
 
 /** Structured, persisted operator activity records, distinct from the unstructured request log. */
@@ -1767,6 +1871,9 @@ export interface ActivityFilter {
   actionTypes?: string[]
   /** `"success"` | `"failure"`, OR'd together. */
   outcomes?: string[]
+  /** Restrict to entries naming one resource (e.g. `archive`/`tankoubon` + its id). */
+  targetKind?: string
+  targetId?: string
   /** Read the on-disk archive (`/activity/archived`) instead of the live list. */
   archived?: boolean
 }
@@ -2398,7 +2505,7 @@ export interface RestoreAllDeletionsResponse {
 }
 
 /** How an archive came into the library (035). */
-export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split"
+export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split" | "deduplicated"
 
 export interface ArchiveOrigin {
   kind: OriginKind

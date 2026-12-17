@@ -8,6 +8,7 @@ import { useMenuPalette } from "@/hooks/useMenuPalette"
 import {
   buildDateRangeToken,
   type DateRangeNamespace,
+  isProgressQuickFilter,
   QUICK_FILTERS,
   type QuickFilter,
   quickFilterActive,
@@ -121,6 +122,7 @@ export function SearchPanel({
   filter,
   onToggleToken,
   onInsertToken,
+  loggedIn = true,
 }: {
   suggestions: SearchSuggestion[]
   /** Previously applied filters, most recent first — the panel's own "history" rows, shown before
@@ -133,6 +135,7 @@ export function SearchPanel({
   /** Appends a token to the current filter — used by the date-range row, the only control here
    *  that isn't an `Autocomplete.Item` (rows dispatch through the input's `onValueChange`). */
   onInsertToken: (token: string) => void
+  loggedIn?: boolean
 }) {
   const { t } = useTranslation()
   // Only for the sticky footer's own opaque background/border below — the fields themselves keep
@@ -266,7 +269,7 @@ export function SearchPanel({
       <div style={{ borderTop: `1px solid ${palette.border}`, paddingTop: 2 }}>
         <SectionLabel>{t("library.searchPanelQuickFilters")}</SectionLabel>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 12px 6px" }}>
-          {QUICK_FILTERS.map((chip) => {
+          {(loggedIn ? QUICK_FILTERS : QUICK_FILTERS.filter((chip) => !isProgressQuickFilter(chip.token))).map((chip) => {
             const on = quickFilterActive(filter, chip)
             // A chip that inserts a placeholder says what to do next rather than just naming the
             // token: "add bookmark:"" " is not advice anyone can act on.

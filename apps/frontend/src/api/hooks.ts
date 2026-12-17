@@ -31,6 +31,7 @@ import type {
   ArchiveOrigin,
   ArchiveStats,
   BatchStats,
+  DeleteDuplicatePagesResponse,
   RelatedGroup,
   StatsWindow,
 } from "./types"
@@ -43,6 +44,7 @@ import type {
   AddToQueueResponse,
   ApiToken,
   ApiTokenCreateResponse,
+  ArchiveDuplicatePagesResponse,
   ArchiveFilesResponse,
   ArchiveMetadata,
   ArchiveSplitTreeResponse,
@@ -107,6 +109,7 @@ import type {
   ServerInfo,
   Settings,
   SettingsUpdate,
+  SharedSavedSearches,
   ShinobuStatus,
   StampedPagesResponse,
   StampsByPageResponse,
@@ -182,6 +185,15 @@ export function useTankoubons() {
   })
 }
 
+/** Which Tankoubons an archive belongs to (member archives, not a Tankoubon id). */
+export function useArchiveTankoubons(archiveId: string | null) {
+  return useQuery({
+    queryKey: ["archive-tankoubons", archiveId],
+    queryFn: () => fetchJson<{ tankoubons: string[] }>(`/archives/${archiveId}/tankoubons`),
+    enabled: !!archiveId,
+  })
+}
+
 export function useSettings(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["settings"],
@@ -225,6 +237,15 @@ export function usePreferences(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["preferences"],
     queryFn: () => fetchJson<UserPreferences>("/preferences"),
+    enabled: options?.enabled,
+  })
+}
+
+/** The saved searches the account marked visible to guests; the only preference slice a guest reads. */
+export function useSharedSavedSearches(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ["shared-saved-searches"],
+    queryFn: () => fetchJson<SharedSavedSearches>("/preferences/saved-searches/shared"),
     enabled: options?.enabled,
   })
 }
@@ -675,6 +696,64 @@ export function useArchiveSplitSuggestion(id: string | null) {
       fetchJson<{ suggestion: ArchiveSplitSuggestion | null; running?: boolean }>(`/archives/${id}/split-suggestion`),
     enabled: id !== null,
     retry: false,
+  })
+}
+
+/** Within-archive duplicate page check; runs on demand (`enabled`), never cached across opens. */
+export function useDuplicatePages(id: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ["archive-duplicate-pages", id],
+    queryFn: () => {
+      if (id === null) throw new Error("duplicate pages need an archive id")
+      return fetchJson<ArchiveDuplicatePagesResponse>(`/archives/${encodeURIComponent(id)}/duplicate-pages`)
+    },
+    enabled: id !== null && enabled,
+    staleTime: 0,
+    retry: false,
+  })
+}
+
+/** Deletes the selected duplicate pages from one archive and overwrites it with a rewritten copy
+ * that carries the old record's metadata and marks over. */
+export function useDeleteDuplicatePages() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (params: { archiveId: string; pages: number[] }) =>
+      sendJson<DeleteDuplicatePagesResponse>(
+        "POST",
+        `/archives/${encodeURIComponent(params.archiveId)}/duplicate-pages/delete`,
+        { pages: params.pages },
+      ),
+    onSuccess: () => {
+      // The reader owns switching the open archive/tankoubon to `result.archive_id` and
+      // invalidating its own active queries; only invalidate library-wide data here so the old,
+      // now-deleted archive's active queries are not refetched before the switch.
+      void queryClient.invalidateQueries({ queryKey: ["archive-duplicate-pages"] })
+      void queryClient.invalidateQueries({ queryKey: ["archives"] })
+      void queryClient.invalidateQueries({ queryKey: ["search"] })
+      void queryClient.invalidateQueries({ queryKey: ["filter-counts"] })
+      void queryClient.invalidateQueries({ queryKey: ["stats"] })
+      void queryClient.invalidateQueries({ queryKey: ["tankoubons"] })
+      void queryClient.invalidateQueries({ queryKey: ["tankoubon"] })
+      void queryClient.invalidateQueries({ queryKey: ["activity"] })
+    },
+  })
+}
+
+/** Starts the server-side batch that deletes duplicate pages from several member archives of a
+ * Tankoubon (or one archive) and reports progress over `/archives/{id}/duplicate-pages/delete-batch/stream`.
+ * The POST only acknowledges the job; the job keeps running if this tab closes or reloads. */
+export function useDeleteDuplicatePagesBatch() {
+  return useMutation({
+    mutationFn: (params: {
+      id: string
+      archives: { archive_id: string; pages: number[] }[]
+    }) =>
+      sendJson<{ job_id: string; success: number }>(
+        "POST",
+        `/archives/${encodeURIComponent(params.id)}/duplicate-pages/delete-batch`,
+        { archives: params.archives },
+      ),
   })
 }
 
@@ -2056,13 +2135,22 @@ export function useInfiniteBookmarks(sort: BookmarkSort, q?: string, enabled = t
 export function useAddBookmark() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page }: { archiveId: string; page: number }) =>
-      sendJson(
-        "POST",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}`
-          : `/archives/${archiveId}/bookmarks/${page}`,
-      ),
+    /** `quick` keeps only this page's bookmark (the server clears the rest first) — see the
+     * route's own docs. Omitted, this is the ordinary many-bookmarks-per-archive write. */
+    mutationFn: ({
+      archiveId,
+      page,
+      quick = false,
+    }: {
+      archiveId: string
+      page: number
+      quick?: boolean
+    }) => {
+      const path = isTankoubonId(archiveId)
+        ? `/tankoubons/${archiveId}/bookmarks/${page}`
+        : `/archives/${archiveId}/bookmarks/${page}`
+      return sendJson("POST", quick ? `${path}?quick=true` : path)
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),
   })
 }
@@ -2071,12 +2159,22 @@ export function useAddBookmark() {
 export function useRemoveBookmark() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page }: { archiveId: string; page: number }) =>
+    mutationFn: ({
+      archiveId,
+      page,
+      quick,
+    }: {
+      archiveId: string
+      page: number
+      quick?: boolean
+    }) =>
       sendJson(
         "DELETE",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}`
-          : `/archives/${archiveId}/bookmarks/${page}`,
+        `${
+          isTankoubonId(archiveId)
+            ? `/tankoubons/${archiveId}/bookmarks/${page}`
+            : `/archives/${archiveId}/bookmarks/${page}`
+        }${quick ? "?quick=true" : ""}`,
       ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),
   })
@@ -2086,12 +2184,24 @@ export function useRemoveBookmark() {
 export function useSetBookmarkName() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ archiveId, page, name }: { archiveId: string; page: number; name: string | null }) =>
+    mutationFn: ({
+      archiveId,
+      page,
+      name,
+      quick,
+    }: {
+      archiveId: string
+      page: number
+      name: string | null
+      quick?: boolean
+    }) =>
       sendJson(
         "PUT",
-        isTankoubonId(archiveId)
-          ? `/tankoubons/${archiveId}/bookmarks/${page}/name`
-          : `/archives/${archiveId}/bookmarks/${page}/name`,
+        `${
+          isTankoubonId(archiveId)
+            ? `/tankoubons/${archiveId}/bookmarks/${page}/name`
+            : `/archives/${archiveId}/bookmarks/${page}/name`
+        }${quick ? "?quick=true" : ""}`,
         { name },
       ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["bookmarks"] }),
@@ -2454,22 +2564,36 @@ type DownloadQueueDelta =
 /** SSE byte progress, keyed by job ID. Must stay OUTSIDE the `["jobs"]` query cache: writing
  * progress into it bumps `dataUpdatedAt` and starves the real `/jobs` poll for the whole download. */
 const jobProgressOverrides = new Map<string, { downloaded_bytes: number; total_bytes?: number }>()
-const jobProgressListeners = new Set<() => void>()
+/** One listener set per job: a progress event for job A must not re-render every other active row. */
+const jobProgressListeners = new Map<string, Set<() => void>>()
 
 function setJobProgressOverride(jobId: string, downloaded_bytes: number, total_bytes?: number) {
   jobProgressOverrides.set(jobId, { downloaded_bytes, total_bytes })
-  for (const listener of jobProgressListeners) listener()
+  const listeners = jobProgressListeners.get(jobId)
+  if (listeners) for (const listener of listeners) listener()
+}
+
+function subscribeJobProgress(jobId: string | undefined, onStoreChange: () => void) {
+  if (!jobId) return () => undefined
+  let listeners = jobProgressListeners.get(jobId)
+  if (!listeners) {
+    listeners = new Set()
+    jobProgressListeners.set(jobId, listeners)
+  }
+  listeners.add(onStoreChange)
+  return () => {
+    listeners.delete(onStoreChange)
+    if (listeners.size === 0) jobProgressListeners.delete(jobId)
+  }
 }
 
 /** Latest SSE-pushed progress for one job; merged over `useJobs()`'s polled values at call site. */
 export function useJobProgressOverride(jobId: string | undefined) {
-  return useSyncExternalStore(
-    (onStoreChange) => {
-      jobProgressListeners.add(onStoreChange)
-      return () => jobProgressListeners.delete(onStoreChange)
-    },
-    () => (jobId ? jobProgressOverrides.get(jobId) : undefined),
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => subscribeJobProgress(jobId, onStoreChange),
+    [jobId],
   )
+  return useSyncExternalStore(subscribe, () => (jobId ? jobProgressOverrides.get(jobId) : undefined))
 }
 
 /** The server's queue order (`queue_order` in `download_queue.rs`). */
@@ -2494,12 +2618,65 @@ export function useDownloadQueue() {
 
   useEffect(() => {
     const source = new EventSource("/api/download_queue/stream")
+    // Bulk adds and state transitions arrive as many separate deltas. Applying each one directly
+    // made a 300-URL paste re-render the whole queue 300 times; coalescing per frame paints once.
+    type QueueMutation =
+      | { kind: "update"; patch: Record<string, unknown> & { id: string } }
+      | { kind: "add"; item: DownloadQueueItem }
+      | { kind: "remove"; id: string }
+    const pendingMutations: QueueMutation[] = []
+    let mutationFrame: number | null = null
+    const flushMutations = () => {
+      mutationFrame = null
+      if (pendingMutations.length === 0) return
+      const mutations = pendingMutations.splice(0)
+      queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => {
+        if (!old) return old
+        let items = old.items
+        for (const mutation of mutations) {
+          switch (mutation.kind) {
+            case "update":
+              items = items.map((it) => (it.id === mutation.patch.id ? { ...it, ...mutation.patch } : it))
+              break
+            case "add":
+              items = items.some((it) => it.id === mutation.item.id)
+                ? items.map((it) => (it.id === mutation.item.id ? mutation.item : it))
+                : [...items, mutation.item]
+              break
+            case "remove":
+              items = items.filter((it) => it.id !== mutation.id)
+              break
+          }
+        }
+        return { ...old, items }
+      })
+    }
+    const scheduleMutations = () => {
+      if (mutationFrame === null) mutationFrame = requestAnimationFrame(flushMutations)
+    }
+    const pendingProgress = new Map<string, { downloaded_bytes: number; total_bytes?: number }>()
+    let progressFrame: number | null = null
+    const flushProgress = () => {
+      progressFrame = null
+      for (const [jobId, progress] of pendingProgress) {
+        setJobProgressOverride(jobId, progress.downloaded_bytes, progress.total_bytes)
+      }
+      pendingProgress.clear()
+    }
+    const cancelFrames = () => {
+      if (mutationFrame !== null) cancelAnimationFrame(mutationFrame)
+      if (progressFrame !== null) cancelAnimationFrame(progressFrame)
+      mutationFrame = null
+      progressFrame = null
+    }
     source.addEventListener("full", (e) => {
       const data = JSON.parse((e as MessageEvent<string>).data) as {
         type: "full"
         items: DownloadQueueItem[]
       }
       if (data.type !== "full") return
+      pendingMutations.length = 0
+      cancelFrames()
       queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => ({
         ...(old ?? { recordsTotal: 0, recordsFiltered: 0 }),
         items: data.items,
@@ -2511,7 +2688,11 @@ export function useDownloadQueue() {
       } & DownloadQueueDelta
       if (data.type !== "delta") return
       if (data.kind === "progress") {
-        setJobProgressOverride(data.job_id, data.downloaded_bytes, data.total_bytes ?? undefined)
+        pendingProgress.set(data.job_id, {
+          downloaded_bytes: data.downloaded_bytes,
+          total_bytes: data.total_bytes ?? undefined,
+        })
+        if (progressFrame === null) progressFrame = requestAnimationFrame(flushProgress)
         return
       }
       if (data.kind === "share_import") {
@@ -2521,29 +2702,25 @@ export function useDownloadQueue() {
         )
         return
       }
-      queryClient.setQueryData(["download-queue"], (old: DownloadQueueListResponse | undefined) => {
-        if (!old) return old
-        let items = old.items
-        switch (data.kind) {
-          case "update": {
-            const { type: _type, kind: _kind, ...patch } = data
-            items = items.map((it) => (it.id === patch.id ? { ...it, ...patch } : it))
-            break
-          }
-          case "add":
-            // Replace (never duplicate) if `full` already raced this delta in.
-            items = items.some((it) => it.id === data.item.id)
-              ? items.map((it) => (it.id === data.item.id ? data.item : it))
-              : [...items, data.item]
-            break
-          case "remove":
-            items = items.filter((it) => it.id !== data.id)
-            break
+      switch (data.kind) {
+        case "update": {
+          const { type: _type, kind: _kind, ...patch } = data
+          pendingMutations.push({ kind: "update", patch })
+          break
         }
-        return { ...old, items }
-      })
+        case "add":
+          pendingMutations.push({ kind: "add", item: data.item })
+          break
+        case "remove":
+          pendingMutations.push({ kind: "remove", id: data.id })
+          break
+      }
+      scheduleMutations()
     })
-    return () => source.close()
+    return () => {
+      cancelFrames()
+      source.close()
+    }
   }, [queryClient])
 
   return query
@@ -2569,20 +2746,37 @@ export function useAddToQueue() {
 
 /** Whether the source site has a newer revision of these archives. Asked once per page of ids and
  *  kept for an hour, matching the server's own cache; archives with nothing to check are absent. */
-export function useArchiveUpdates(ids: string[], enabled = true) {
+export function useArchiveUpdates(ids: string[], enabled = true, withHistory = false) {
+  const queryClient = useQueryClient()
   const unique = [...new Set(ids)].sort()
   return useQuery({
-    queryKey: ["archive-updates", unique.join(",")],
+    queryKey: ["archive-updates", withHistory ? "history" : "plain", unique.join(",")],
     queryFn: () =>
-      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", { ids: unique }).then(
-        (r) => r.updates,
-      ),
+      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", {
+        ids: unique,
+        ...(withHistory ? { with_history: true } : {}),
+      }).then((r) => {
+        if (withHistory && Object.values(r.updates).every((u) => !u.history_pending && !u.members?.some((m) => m.history_pending))) {
+          // The background chain walk may have filled the archive's version chain; the history
+          // popover reads `archive-revisions`.
+          void queryClient.invalidateQueries({ queryKey: ["archive-revisions"] })
+        }
+        return r.updates
+      }),
     enabled: enabled && unique.length > 0,
     // An answer with nothing in it is kept only a minute: a server just started can answer empty
     // while its plugins are still loading, and an hour of that hid the overview's update line
     // until a reload.
     staleTime: (query) =>
       query.state.data && Object.keys(query.state.data).length === 0 ? 60 * 1000 : 60 * 60 * 1000,
+    refetchInterval: withHistory
+      ? (query) => {
+          const updates = query.state.data
+          if (!updates) return false
+          const pending = Object.values(updates).some((u) => u.history_pending || u.members?.some((m) => m.history_pending))
+          return pending ? 3000 : false
+        }
+      : false,
     retry: false,
   })
 }
@@ -2896,6 +3090,10 @@ export function useActivity(filter: ActivityFilter) {
         params.set("action_type", filter.actionTypes.join(","))
       }
       if (filter.outcomes && filter.outcomes.length > 0) params.set("outcome", filter.outcomes.join(","))
+      if (filter.targetKind && filter.targetId) {
+        params.set("target_kind", filter.targetKind)
+        params.set("target_id", filter.targetId)
+      }
       const path = filter.archived ? "/activity/archived" : "/activity"
       return fetchJson<ActivityPage>(`${path}?${params.toString()}`)
     },

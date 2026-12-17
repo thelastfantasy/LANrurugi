@@ -86,7 +86,6 @@ struct Asked {
     id: String,
     title: String,
     source: String,
-    chain: Option<Vec<(String, String)>>,
 }
 
 async fn run(state: &AppState, job_id: &str, ids: Vec<String>, cancel: &CancellationToken) {
@@ -140,7 +139,6 @@ async fn run(state: &AppState, job_id: &str, ids: Vec<String>, cancel: &Cancella
                     id: id.clone(),
                     title: archive.title.clone(),
                     source,
-                    chain,
                 },
             )),
             None => {
@@ -185,7 +183,9 @@ async fn run(state: &AppState, job_id: &str, ids: Vec<String>, cancel: &Cancella
                     continue;
                 }
             };
-            // The update check reuses what was learned, without the chains it never needs.
+            // The update check reuses what was learned, without the chains it never needs; the
+            // reader's history-aware check can reuse the full answers.
+            remember(&namespace, &answers, true);
             let slim: Vec<_> = answers
                 .iter()
                 .cloned()
@@ -194,7 +194,7 @@ async fn run(state: &AppState, job_id: &str, ids: Vec<String>, cancel: &Cancella
                     a
                 })
                 .collect();
-            remember(&namespace, &slim);
+            remember(&namespace, &slim, false);
             let by_source: HashMap<&str, _> =
                 answers.iter().map(|a| (a.source.as_str(), a)).collect();
             for (index, a) in chunk {
@@ -263,25 +263,58 @@ async fn store_chain(
             _ => json!({ "status": "none" }),
         };
     }
-    let mut merged = asked.chain.clone().unwrap_or_default();
+    match merge_reported_history(state, &asked.id, &reported).await {
+        Ok(ChainMerge::Present { revisions }) => {
+            json!({ "status": "present", "revisions": revisions })
+        }
+        Ok(ChainMerge::Filled { revisions, added }) => {
+            json!({ "status": "filled", "revisions": revisions, "added": added })
+        }
+        Err(e) => json!({ "status": "error", "error": e }),
+    }
+}
+
+/// What merging a site-reported chain did to the library's stored one.
+pub(crate) enum ChainMerge {
+    /// The library already recorded every reported revision.
+    Present { revisions: usize },
+    /// At least one reported revision was added (and the stored chain rewritten).
+    Filled { revisions: usize, added: usize },
+}
+
+/// Stores any reported revisions the archive's stored chain lacks. The stored chain keeps its
+/// own order and entries; reported ones are appended. Shared by the batch "check version chains"
+/// job and the reader's on-demand update check (where `with_history` asks the plugin for it).
+pub(crate) async fn merge_reported_history(
+    state: &AppState,
+    archive_id: &str,
+    reported: &[(String, String)],
+) -> Result<ChainMerge, String> {
+    let id = ArchiveId(archive_id.to_string());
+    let mut merged = state
+        .repos
+        .archives
+        .version_history(&id)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let before = merged.len();
     for entry in reported {
         if !merged.iter().any(|(s, _)| *s == entry.0) {
-            merged.push(entry);
+            merged.push(entry.clone());
         }
     }
     if merged.len() == before {
-        return json!({ "status": "present", "revisions": before });
+        return Ok(ChainMerge::Present { revisions: before });
     }
-    match state
+    state
         .repos
         .archives
-        .set_version_history(&ArchiveId(asked.id.clone()), &merged)
+        .set_version_history(&id, &merged)
         .await
-    {
-        Ok(()) => {
-            json!({ "status": "filled", "revisions": merged.len(), "added": merged.len() - before })
-        }
-        Err(e) => json!({ "status": "error", "error": e.to_string() }),
-    }
+        .map_err(|e| e.to_string())?;
+    Ok(ChainMerge::Filled {
+        revisions: merged.len(),
+        added: merged.len() - before,
+    })
 }
