@@ -1115,6 +1115,14 @@ pub(crate) async fn discover_namespaces(plugins_dir: &std::path::Path) -> Vec<St
             if path.extension().and_then(|e| e.to_str()) != Some("ts") {
                 continue;
             }
+            // Type declarations (`legacy-globals.d.ts`) share the extension but export no plugin.
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".d.ts"))
+            {
+                continue;
+            }
             let Ok(relative) = path.strip_prefix(plugins_dir) else {
                 continue;
             };
@@ -5072,6 +5080,18 @@ pub(crate) mod tests {
     use lanrurugi_plugin::protocol::PluginParameter;
     use lanrurugi_storage::keys::CONFIG_KEY;
     use lanrurugi_storage::plugin_options::DomainRuleOverride;
+
+    #[tokio::test]
+    async fn type_declaration_files_are_not_plugins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("download")).unwrap();
+        std::fs::write(dir.path().join("download/sample.ts"), "").unwrap();
+        std::fs::write(dir.path().join("legacy-globals.d.ts"), "").unwrap();
+        assert_eq!(
+            discover_namespaces(dir.path()).await,
+            vec!["download/sample"]
+        );
+    }
 
     #[test]
     fn only_the_skip_code_counts_as_declining() {

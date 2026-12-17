@@ -776,9 +776,14 @@ impl PluginPool {
         // P7/FR-012: a template leftover (`metadata/chaika` declaring `trabant`) must not be
         // silently adopted under whichever name the caller happened to use. Compared with the file
         // name, not the `type/` path, which no declaration carries; said once per plugin per
-        // process, since it is re-checked on every reload of the declaration.
+        // process, since it is re-checked on every reload of the declaration. Only `custom/`
+        // (uploaded and wizard-made) plugins are checked: the bundled ones keep their historical
+        // names on purpose, since `login_from` refers to them by that name.
         let file_name = namespace.rsplit('/').next().unwrap_or(namespace);
-        if info.namespace != file_name && first_mismatch(namespace, &info.namespace) {
+        if namespace.starts_with("custom/")
+            && info.namespace != file_name
+            && first_mismatch(namespace, &info.namespace)
+        {
             tracing::warn!(
                 requested = namespace,
                 declared = %info.namespace,
