@@ -16,12 +16,12 @@ permissions:
 jobs:
   zizmor:
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, X64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: zizmor
       # whole repo, not just workflows/ -- dependabot.yml is audited too
@@ -31,7 +31,7 @@ jobs:
     # Fails if a pinned SHA drifts from its version comment, or is younger
     # than the cooldown in .pinact.yaml.
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, X64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +48,8 @@ jobs:
           curl -fsSL -O "$base/pinact_${PINACT_VERSION}_checksums.txt"
           grep ' pinact_linux_amd64.tar.gz$' "pinact_${PINACT_VERSION}_checksums.txt" | sha256sum -c -
           tar xzf pinact_linux_amd64.tar.gz pinact
-          install -m755 pinact /usr/local/bin/pinact
+          install -m755 pinact "$RUNNER_TEMP/pinact"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: pinact run --check --verify-comment --verify-min-age
         env:
           GITHUB_TOKEN: ${{ github.token }}

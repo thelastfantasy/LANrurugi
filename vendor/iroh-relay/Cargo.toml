@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.91"
 name = "iroh-relay"
-version = "1.5.0"
+version = "1.7.0"
 authors = ["n0 team"]
 build = "build.rs"
 autolib = false
@@ -64,9 +64,9 @@ allowed_external_types = [
 [features]
 default = [
     "metrics",
-    "tls-ring",
+    "tls-ring-ml-kem",
 ]
-metrics = ["iroh-metrics/metrics"]
+metrics = ["iroh-metrics?/metrics"]
 platform-verifier = ["dep:rustls-platform-verifier"]
 server = [
     "metrics",
@@ -88,13 +88,16 @@ server = [
     "dep:tracing-subscriber",
     "noq/platform-verifier",
     "noq/runtime-tokio",
+    "dep:iroh-metrics",
     "iroh-metrics/service",
-    "tls-ring",
+    "platform-verifier",
+    "tls-ring-ml-kem",
 ]
 test-utils = []
 tls-aws-lc-rs = [
     "noq/aws-lc-rs",
     "rustls/aws-lc-rs",
+    "rustls/prefer-post-quantum",
     "tokio-rustls/aws-lc-rs",
     "tokio-websockets/aws_lc_rs",
     "iroh-dns/tls-aws-lc-rs",
@@ -105,6 +108,10 @@ tls-ring = [
     "tokio-rustls/ring",
     "tokio-websockets/ring",
     "iroh-dns/tls-ring",
+]
+tls-ring-ml-kem = [
+    "tls-ring",
+    "noq/ring-ml-kem",
 ]
 
 [lib]
@@ -119,6 +126,10 @@ path = "src/lib.rs"
 name = "iroh-relay"
 path = "src/main.rs"
 required-features = ["server"]
+
+[[test]]
+name = "accept_emfile"
+path = "tests/accept_emfile.rs"
 
 [[test]]
 name = "relay_axum"
@@ -182,7 +193,7 @@ features = [
 version = "0.1.1"
 
 [dependencies.iroh-base]
-version = "1.5.0"
+version = "1.7.0"
 features = [
     "key",
     "relay",
@@ -190,10 +201,11 @@ features = [
 default-features = false
 
 [dependencies.iroh-dns]
-version = "1.5.0"
+version = "1.7.0"
 
 [dependencies.iroh-metrics]
 version = "1.0.2"
+optional = true
 default-features = false
 
 [dependencies.lru]
@@ -206,12 +218,12 @@ version = "1.0.0"
 version = "0.3"
 
 [dependencies.noq]
-version = "1.5.0"
+version = "1.7.0"
 features = ["rustls"]
 default-features = false
 
 [dependencies.noq-proto]
-version = "1.5.0"
+version = "1.7.0"
 default-features = false
 
 [dependencies.num_enum]
@@ -224,7 +236,7 @@ version = "2.3"
 version = "1"
 
 [dependencies.postcard]
-version = "1"
+version = "1.1"
 features = [
     "alloc",
     "use-std",
@@ -309,7 +321,7 @@ features = ["logging"]
 default-features = false
 
 [dependencies.tokio-rustls-acme]
-version = "0.10"
+version = "0.11"
 optional = true
 
 [dependencies.tokio-util]

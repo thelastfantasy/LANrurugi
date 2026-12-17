@@ -32,6 +32,10 @@ yet fully-featured DNS resolver. It does not perform recursive resolution.
 
 It does not perform DNSSEC validation.
 
+The resolver limits name decoding to 32,768 label reads and compression-pointer
+hops combined per response. A heavily compressed response can exceed this
+limit even when it is valid DNS. The resolver reports it as malformed.
+
 ## Usage
 
 ```rust,no_run
@@ -88,7 +92,11 @@ Plain DNS over UDP and TCP is always available. The encrypted transports are
 feature-gated:
 
 - `transport-tls`: DNS-over-TLS, via rustls.
-- `transport-https`: DNS-over-HTTPS, via reqwest with rustls.
+- `transport-https`: DNS-over-HTTPS, via reqwest with rustls. Offers HTTP/2
+  and falls back to HTTP/1.1.
+- `transport-https-http1` / `transport-https-http2`: DNS-over-HTTPS over only
+  that HTTP version. `transport-https` enables both. Some providers, Quad9
+  among them, no longer serve DoH over HTTP/1.1.
 - `tls-ring` / `tls-aws-lc-rs`: the rustls crypto provider used to build the
   default TLS client config when none is supplied on the builder.
 

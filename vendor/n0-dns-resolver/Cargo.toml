@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.91"
 name = "n0-dns-resolver"
-version = "0.1.1"
+version = "0.1.2"
 authors = ["n0 team"]
 build = "build.rs"
 autolib = false
@@ -71,9 +71,19 @@ default = [
 tls-aws-lc-rs = ["rustls?/aws-lc-rs"]
 tls-ring = ["rustls?/ring"]
 transport-https = [
+    "transport-https-http1",
+    "transport-https-http2",
+]
+transport-https-http1 = [
     "dep:reqwest",
     "dep:rustls",
     "dep:webpki-roots",
+]
+transport-https-http2 = [
+    "dep:reqwest",
+    "dep:rustls",
+    "dep:webpki-roots",
+    "reqwest/http2",
 ]
 transport-tls = [
     "dep:rustls",
@@ -141,7 +151,7 @@ optional = true
 default-features = false
 
 [dependencies.simple-dns]
-version = "0.13"
+version = "0.13.1"
 
 [dependencies.tokio]
 version = "1"
