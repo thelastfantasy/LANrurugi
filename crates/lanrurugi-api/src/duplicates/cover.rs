@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 
 use deadpool_redis::redis::AsyncCommands;
-use image::DynamicImage;
 
 /// Redis hash (config DB): archive id → `v2:<16 hex chars>:<cover file stamp>`.
 pub const COVER_HASH_KEY: &str = "LANRURUGI_DUP_COVER_HASH";
@@ -75,16 +74,7 @@ async fn hash_one(ctx: &crate::job_worker::JobContext, id: &str) -> Option<([u8;
     .await
     .ok()?
     .ok()?;
-    Some((hash_image(&image), stamp))
-}
-
-pub(crate) fn hash_image(image: &DynamicImage) -> [u8; 8] {
-    let hash = lanrurugi_imgcompare::alignment::hash_page(image);
-    let mut out = [0u8; 8];
-    for (slot, byte) in out.iter_mut().zip(hash.as_bytes()) {
-        *slot = *byte;
-    }
-    out
+    Some((lanrurugi_imgcompare::alignment::hash_bits(&image), stamp))
 }
 
 /// Hamming distance over two 64-bit perceptual hashes.

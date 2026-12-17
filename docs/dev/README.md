@@ -3,6 +3,7 @@
 给开发者看的项目规范。对外的文档站源码在本目录其他位置，不包括这里。
 
 - [项目架构（docs/architecture.md）的维护规则](architecture.md)
+- [抽象与复用：共享流程与活动记录必须在抽象里](abstraction.md)
 - [修改已存储的记录](data-writes.md)
 - [外部资源访问规范：资源只经所属模块访问](resource-access.md)
 - [档案与单行本的生命周期：只经书库修改](library-lifecycle.md)

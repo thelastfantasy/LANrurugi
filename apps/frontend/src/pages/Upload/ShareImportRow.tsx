@@ -92,13 +92,33 @@ function ArchiveProgress({ archive }: { archive: ImportArchive }) {
 
 const IN_FLIGHT = new Set(["starting", "downloading", "waiting"])
 
+/** A freshly rendered row is open while its import runs, since per-archive progress is what one
+ * is watching then (#289). */
+export function shareImportExpandedByDefault(item: Pick<DownloadQueueItem, "state">): boolean {
+  return IN_FLIGHT.has(item.state)
+}
+
 /** One share import as a single queue row (017 FR-019): collapsed it is as tall as a download's
  * row; expanded it lists every archive in a bounded, scrolling area. */
-export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: JobRecord | undefined }) {
+export function ShareImportRow({
+  item,
+  job,
+  expanded: expandedProp,
+  onExpandedChange,
+}: {
+  item: DownloadQueueItem
+  job: JobRecord | undefined
+  /** Controlled by the queue panel so the state can follow the browser history entry. */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
+}) {
   const { t } = useTranslation()
-  // Open while the import runs, since per-archive progress is what one is watching then (#289).
-  // Only the initial value follows the state: once mounted, the caret is the user's alone.
-  const [expanded, setExpanded] = useState(() => IN_FLIGHT.has(item.state))
+  const [localExpanded, setLocalExpanded] = useState(() => IN_FLIGHT.has(item.state))
+  const expanded = expandedProp ?? localExpanded
+  const setExpanded = (next: boolean) => {
+    if (onExpandedChange) onExpandedChange(next)
+    else setLocalExpanded(next)
+  }
   const start = useStartQueueItem()
   const stop = useStopQueueItem()
   const del = useDeleteQueueItem()
@@ -194,7 +214,7 @@ export function ShareImportRow({ item, job }: { item: DownloadQueueItem; job: Jo
           className="favtag-btn"
           aria-expanded={expanded}
           title={t("share.importRow.toggle")}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => setExpanded(!expanded)}
         >
           <i className={`fa fa-caret-${expanded ? "down" : "right"}`} aria-hidden="true"></i>
         </button>

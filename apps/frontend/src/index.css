@@ -7440,6 +7440,59 @@ div.gt.gt-single > span {
   background: color-mix(in srgb, currentColor 4%, transparent);
 }
 
+.duplicate-pages-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.duplicate-pages-group-label {
+  opacity: 0.85;
+}
+
+.duplicate-pages-batch-actions {
+  margin: 8px 0 12px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.duplicate-pages-archive-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  width: 100%;
+  font-size: 12px;
+}
+
+.duplicate-pages-archive-check-label {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.duplicate-pages-batch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.duplicate-pages-batch-progress {
+  display: block;
+  width: 100%;
+  flex: 0 0 100%;
+  margin: 2px 0;
+}
+
 .duplicate-pages-row {
   display: flex;
   flex-wrap: wrap;
@@ -7448,7 +7501,12 @@ div.gt.gt-single > span {
 }
 
 .duplicate-pages-arrow {
-  align-self: center;
+  /* Centre on the thumbnail (132px + its 1px border on each side), not on the whole card. */
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 134px;
   font-size: 18px;
   opacity: 0.5;
   padding: 0 2px;
@@ -7497,10 +7555,10 @@ div.gt.gt-single > span {
 }
 
 .duplicate-pages-card {
-  width: 104px;
+  width: 136px;
   margin: 0;
   min-width: 0;
-  flex: 0 0 104px;
+  flex: 0 0 136px;
 }
 
 .duplicate-pages-card--selectable {
@@ -7557,6 +7615,26 @@ div.gt.gt-single > span {
   opacity: 0.85;
 }
 
+.duplicate-pages-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  opacity: 0.72;
+}
+
+.duplicate-pages-meta-item {
+  white-space: nowrap;
+}
+
+.duplicate-pages-reason {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
 .duplicate-pages-name {
   opacity: 0.6;
   overflow: hidden;
@@ -7590,8 +7668,9 @@ div.gt.gt-single > span {
 }
 
 .duplicate-pages-card--selected .duplicate-pages-thumb {
+  /* Draw the ring inside the card box so a selected card doesn't eat the gap to its neighbour. */
   outline: 2px solid currentColor;
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
 .duplicate-pages-tagrow {
@@ -7676,4 +7755,322 @@ div.gt.gt-single > span {
   opacity: 0.65;
   font-size: 13px;
   margin: 4px 0;
+}
+
+/* Additive: first-paint reader skeleton (ReaderSkeleton.tsx), replacing the full-screen spinner
+   while metadata/page lists load. Uses the existing `.skeleton-bar` pulse and layout neutral
+   dimensions so the real toolbar/page take over without a jump. */
+.reader-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 100vh;
+  padding: 16px;
+  color: inherit;
+}
+.reader-skeleton-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(100%, 720px);
+  font-size: 14px;
+}
+.reader-skeleton-bar .skeleton-bar {
+  width: 6em;
+  height: 1em;
+  display: inline-block;
+}
+.reader-skeleton-bar .skeleton-bar:nth-child(2) {
+  width: 10em;
+}
+.reader-skeleton-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(92vw, 560px);
+  max-height: 70vh;
+  aspect-ratio: 3 / 4;
+}
+.reader-skeleton-page-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  opacity: 0.12;
+  animation: reader-skeleton-pulse 1.4s ease-in-out infinite;
+}
+@keyframes reader-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.18;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-skeleton-page-bar {
+    animation: none;
+  }
+}
+/* Additive: status line while the duplicate-page rewrite is prefetching the replacement reader
+   state (DuplicatePagesModal.tsx). */
+.duplicate-pages-replacing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.duplicate-pages-replacing-bar {
+  display: inline-block;
+  width: 12em;
+  height: 0.9em;
+}
+
+/* Tag tool dialog (Settings). Replaces legacy .stdbtn's 150px min-width with compact, uniform
+   controls; the phone sheet stretches every control to the same touch-friendly size. */
+.tag-tool-desc {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.tag-tool-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tag-tool-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+}
+.tag-tool-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tag-tool-field--namespace {
+  flex: 0 1 230px;
+}
+.tag-tool-field--query {
+  flex: 1 1 240px;
+}
+.tag-tool-field .stdinput,
+.tag-tool-field [role="combobox"] {
+  margin: 0 !important;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+}
+.tag-tool-field--query .stdinput {
+  flex: 1;
+  min-width: 0;
+}
+.tag-tool-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 104px);
+  gap: 8px;
+}
+.tag-tool-btn {
+  min-width: 0 !important;
+  height: 28px !important;
+  padding: 0 8px !important;
+  box-sizing: border-box;
+  white-space: nowrap;
+  font-size: 13px !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.tag-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 6px 0;
+}
+.tag-tool-caption {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: bold;
+  line-height: 1.2;
+}
+.tag-tool-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.tag-tool-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.tag-tool-item .gt {
+  float: none;
+  margin: 0;
+  max-width: 100%;
+}
+.tag-tool-weight {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.65;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.tag-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.tag-tool-section-title {
+  margin: 12px 0 4px;
+  font-weight: bold;
+}
+.tag-tool-actions .tag-tool-btn {
+  width: 100%;
+}
+.tag-tool-remove-btn {
+  margin: 0 !important;
+  padding: 0 !important;
+  flex: 0 0 auto;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+.tag-tool-remove-btn:hover,
+.tag-tool-remove-btn:focus-visible {
+  opacity: 1;
+}
+.tag-tool-form--sheet .tag-tool-desc {
+  margin-bottom: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tag-tool-form--sheet .tag-tool-form {
+  gap: 12px;
+}
+.tag-tool-form--sheet .tag-tool-fields {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.tag-tool-form--sheet .tag-tool-field {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.tag-tool-form--sheet .tag-tool-field--namespace,
+.tag-tool-form--sheet .tag-tool-field--query {
+  flex: 0 0 auto;
+}
+.tag-tool-form--sheet .tag-tool-field > span,
+.tag-tool-form--sheet .tag-tool-field > label {
+  font-size: 13px;
+  line-height: 1.2;
+  font-weight: bold;
+}
+.tag-tool-form--sheet .tag-tool-field .stdinput,
+.tag-tool-form--sheet .tag-tool-field [role="combobox"] {
+  flex: 0 0 auto !important;
+  width: 100%;
+  height: 48px;
+  padding: 0 10px;
+  font-size: 16px;
+  border-radius: 6px;
+}
+.tag-tool-form--sheet .tag-tool-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tag-tool-form--sheet .tag-tool-btn {
+  width: 100% !important;
+  height: 44px !important;
+  min-width: 0 !important;
+  font-size: 14px !important;
+  border-radius: 6px;
+  padding: 0 4px !important;
+  gap: 4px;
+}
+.tag-tool-form--sheet .tag-tool-btn svg {
+  flex: 0 0 auto;
+}
+.tag-tool-form--sheet .tag-tool-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 8px 0;
+}
+.tag-tool-form--sheet .tag-tool-caption {
+  font-size: 13px;
+  line-height: 1.2;
+}
+.tag-tool-form--sheet .tag-tool-flow {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.tag-tool-form--sheet .tag-tool-item {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  min-height: 24px;
+}
+.tag-tool-form--sheet .tag-tool-item .gt {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.tag-tool-form--sheet .tag-tool-item .gt a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-tool-form--sheet .tag-tool-weight {
+  font-size: 11px;
+  height: 17px;
+}
+.tag-tool-form--sheet .tag-tool-badge {
+  font-size: 10px;
+  height: 17px;
+  padding: 0 5px;
+  box-sizing: border-box;
+}
+.tag-tool-form--sheet .tag-tool-section-title {
+  margin: 14px 0 2px;
 }

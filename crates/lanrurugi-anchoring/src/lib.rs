@@ -20,33 +20,11 @@ use lanrurugi_scanner::fingerprints::FingerprintStore;
 use lanrurugi_scanner::patch::EffectivePage;
 use serde::Serialize;
 
-/// The 64-bit perceptual hash of a picture, as the byte array anchors store.
 fn hash_image(image: &image::DynamicImage) -> [u8; 8] {
-    let hash = lanrurugi_imgcompare::alignment::hash_page(image);
-    let mut out = [0u8; 8];
-    for (slot, byte) in out.iter_mut().zip(hash.as_bytes()) {
-        *slot = *byte;
-    }
-    out
+    lanrurugi_imgcompare::alignment::hash_bits(image)
 }
 
-pub type PageHash = [u8; 20];
-
-/// What a page looks like, independent of its encoding and resolution: a still's 64-bit perceptual
-/// hash (and, from 034, the same hash of its normalized content box), or an animation's frame
-/// count with the hashes of frames sampled at fixed fractions of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Picture {
-    Still {
-        plain: [u8; 8],
-        /// `None` for a hash recorded before 034; it is then compared by `plain` alone.
-        normalized: Option<[u8; 8]>,
-    },
-    Animated {
-        frames: u32,
-        samples: Vec<[u8; 8]>,
-    },
-}
+pub use lanrurugi_scanner::picture::Picture;
 
 /// Where in an animation its sample frames are taken: four moments spread across it. Frames up to
 /// the last sample must all be decoded, which is why longer animations are skipped below.
@@ -54,103 +32,11 @@ const ANIMATION_SAMPLES: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
 /// Longer animations are not sampled at all (they get no picture and go by name or page number).
 const ANIMATION_MAX_FRAMES: usize = 300;
 
-impl Picture {
-    /// Hamming distance; for animations the worst of the samples, so every sampled moment has to
-    /// agree. `None` when the two cannot be the same page: a still against an animation, or two
-    /// animations with different frame counts.
-    pub fn distance(&self, other: &Picture) -> Option<u32> {
-        let bits = |a: &[u8; 8], b: &[u8; 8]| -> u32 {
-            a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
-        };
-        match (self, other) {
-            // The nearer of the two hashes: the plain one is best between near-identical
-            // versions, the normalized one between differently cropped or scanned ones.
-            (
-                Picture::Still {
-                    plain: a,
-                    normalized: na,
-                },
-                Picture::Still {
-                    plain: b,
-                    normalized: nb,
-                },
-            ) => {
-                let plain = bits(a, b);
-                Some(match (na, nb) {
-                    (Some(x), Some(y)) => plain.min(bits(x, y)),
-                    _ => plain,
-                })
-            }
-            (
-                Picture::Animated {
-                    frames: fa,
-                    samples: sa,
-                },
-                Picture::Animated {
-                    frames: fb,
-                    samples: sb,
-                },
-            ) if fa == fb && sa.len() == sb.len() => {
-                sa.iter().zip(sb).map(|(a, b)| bits(a, b)).max()
-            }
-            _ => None,
-        }
-    }
-
-    /// Text form kept in the fingerprints and in a mark's identity: 16 hex digits for a still
-    /// (`<plain>/<normalized>` from 034), `a<frames>:<hex>,<hex>,…` for an animation.
-    pub fn encode(&self) -> String {
-        match self {
-            Picture::Still {
-                plain,
-                normalized: None,
-            } => to_hex(plain),
-            Picture::Still {
-                plain,
-                normalized: Some(normalized),
-            } => format!("{}/{}", to_hex(plain), to_hex(normalized)),
-            Picture::Animated { frames, samples } => format!(
-                "a{frames}:{}",
-                samples
-                    .iter()
-                    .map(|h| to_hex(h))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-        }
-    }
-
-    /// An animation is `a<frames>:<samples>`; a still is bare hex, which may itself start with `a`,
-    /// so the colon, not the letter, tells them apart.
-    pub fn decode(raw: &str) -> Option<Picture> {
-        match raw.strip_prefix('a').filter(|_| raw.contains(':')) {
-            None => {
-                let (plain, normalized) = match raw.split_once('/') {
-                    Some((plain, normalized)) => (plain, Some(from_hex(normalized)?)),
-                    None => (raw, None),
-                };
-                Some(Picture::Still {
-                    plain: from_hex(plain)?,
-                    normalized,
-                })
-            }
-            Some(rest) => {
-                let (frames, samples) = rest.split_once(':')?;
-                Some(Picture::Animated {
-                    frames: frames.parse().ok()?,
-                    samples: samples
-                        .split(',')
-                        .map(from_hex)
-                        .collect::<Option<Vec<_>>>()?,
-                })
-            }
-        }
-    }
-}
+pub type PageHash = [u8; 20];
 
 /// Hamming distance (of 64 bits) within which two pictures count as the same page — the bound
 /// `lanrurugi-imgcompare`'s own page alignment uses.
-const PICTURE_MAX_DISTANCE: u32 = 6;
+const PICTURE_MAX_DISTANCE: u32 = lanrurugi_imgcompare::alignment::MAX_HAMMING_DISTANCE;
 /// How much closer the best picture match must be than any other page for it to count: blank
 /// pages and near-identical panels sit a few bits apart, and those must not be told apart by noise.
 const PICTURE_MARGIN: u32 = 4;
@@ -495,17 +381,24 @@ fn distinct_match(
 /// gets no picture at all and is left to the name and page-number tiers. A still is decoded small: the hash looks at
 /// an 8×8 summary, so full resolution only costs time.
 pub fn picture_hash(bytes: &[u8]) -> Option<Picture> {
+    picture_and_image(bytes).map(|(picture, _)| picture)
+}
+
+fn picture_and_image(bytes: &[u8]) -> Option<(Picture, Option<image::DynamicImage>)> {
     use lanrurugi_scanner::animation;
     if let Some((frames, sampled)) =
         animation::sample_frames(bytes, &ANIMATION_SAMPLES, ANIMATION_MAX_FRAMES)
     {
-        return Some(Picture::Animated {
-            frames: frames as u32,
-            samples: sampled
-                .into_iter()
-                .map(|f| hash_image(&image::DynamicImage::ImageRgba8(f)))
-                .collect(),
-        });
+        return Some((
+            Picture::Animated {
+                frames: frames as u32,
+                samples: sampled
+                    .into_iter()
+                    .map(|f| hash_image(&image::DynamicImage::ImageRgba8(f)))
+                    .collect(),
+            },
+            None,
+        ));
     }
     if animation::is_animated_bytes(bytes) {
         return None;
@@ -516,10 +409,410 @@ pub fn picture_hash(bytes: &[u8]) -> Option<Picture> {
     for (slot, byte) in normalized_bytes.iter_mut().zip(normalized.as_bytes()) {
         *slot = *byte;
     }
-    Some(Picture::Still {
-        plain: hash_image(&image),
-        normalized: Some(normalized_bytes),
+    Some((
+        Picture::Still {
+            plain: hash_image(&image),
+            normalized: Some(normalized_bytes),
+        },
+        Some(image),
+    ))
+}
+
+/// A page's picture fingerprint and its display facts (resolution, format, colour space,
+/// sharpness/noise/contrast, DPI and whether it looks like a low-saturation scan), decoded once so
+/// fingerprints and details share a cache.
+pub fn picture_details(bytes: &[u8]) -> Option<lanrurugi_scanner::fingerprints::PagePicture> {
+    use lanrurugi_scanner::fingerprints::{PageImageInfo, PagePicture};
+    lanrurugi_scanner::image_decode::register_image_decoders();
+    let header = image_header(bytes);
+    let (picture, image) = picture_and_image(bytes)?;
+    let mut info = PageImageInfo {
+        width: header.width,
+        height: header.height,
+        format: header.format,
+        color_space: header.color_space,
+        bit_depth: header.bit_depth,
+        sharpness: None,
+        noise: None,
+        contrast: None,
+        dpi_x: header.dpi_x,
+        dpi_y: header.dpi_y,
+        scan_like: None,
+    };
+    if let Some(image) = image {
+        // The Laplacian variance depends on resolution; normalizing to a common thumbnail makes
+        // the score comparable between a 4000px scan and its 2000px re-encode.
+        let thumbnail = image.thumbnail(512, 512);
+        let luma = thumbnail.to_luma8();
+        let (sharpness, noise, contrast) = luma_metrics(&luma);
+        info.sharpness = Some(sharpness);
+        info.noise = Some(noise);
+        info.contrast = Some(contrast);
+        info.scan_like = Some(is_scan_like(&image));
+    }
+    Some(PagePicture {
+        phash: picture.encode(),
+        image: info,
     })
+}
+
+/// Resolution-normalized sharpness, noise and contrast for a page thumbnail.
+fn luma_metrics(gray: &image::GrayImage) -> (u32, u32, u32) {
+    let (width, height) = gray.dimensions();
+    let to_u32 = |value: f64| -> u32 {
+        if value.is_finite() {
+            value.round().clamp(0.0, u32::MAX as f64) as u32
+        } else {
+            0
+        }
+    };
+    let count = (width as f64) * (height as f64);
+    if width < 3 || height < 3 || count <= 0.0 {
+        return (0, 0, 0);
+    }
+    let mut sum = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    for pixel in gray.pixels() {
+        let v = pixel[0] as f64;
+        sum += v;
+        sum_sq += v * v;
+    }
+    let mean = sum / count;
+    let contrast = (sum_sq / count - mean * mean).max(0.0).sqrt();
+    let mut laplacian = Vec::with_capacity(((width - 2) * (height - 2)) as usize);
+    let mut lap_sum = 0.0_f64;
+    let mut lap_sq = 0.0_f64;
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let center = gray.get_pixel(x, y)[0] as f64;
+            let value = -4.0 * center
+                + gray.get_pixel(x - 1, y)[0] as f64
+                + gray.get_pixel(x + 1, y)[0] as f64
+                + gray.get_pixel(x, y - 1)[0] as f64
+                + gray.get_pixel(x, y + 1)[0] as f64;
+            laplacian.push(value);
+            lap_sum += value;
+            lap_sq += value * value;
+        }
+    }
+    let n = laplacian.len() as f64;
+    let sharpness = if n > 0.0 {
+        (lap_sq / n - (lap_sum / n).powi(2)).max(0.0)
+    } else {
+        0.0
+    };
+    let mut abs = laplacian;
+    for value in &mut abs {
+        *value = value.abs();
+    }
+    abs.sort_by(|a, b| a.total_cmp(b));
+    let median = if abs.is_empty() {
+        0.0
+    } else {
+        abs[abs.len() / 2]
+    };
+    // MAD-to-sigma factor for Gaussian noise.
+    let noise = median * 1.4826;
+    (to_u32(sharpness), to_u32(noise), to_u32(contrast))
+}
+
+/// A low-chroma picture (black-and-white or a tinted paper scan): the 95th percentile of the
+/// per-pixel RGB channel spread stays below 28/255 on a 128px thumbnail.
+fn is_scan_like(image: &image::DynamicImage) -> bool {
+    let thumb = image.thumbnail(128, 128).to_rgb8();
+    let mut spreads: Vec<u8> = Vec::with_capacity((thumb.width() * thumb.height()) as usize);
+    for pixel in thumb.pixels() {
+        let max = pixel[0].max(pixel[1]).max(pixel[2]);
+        let min = pixel[0].min(pixel[1]).min(pixel[2]);
+        spreads.push(max - min);
+    }
+    if spreads.is_empty() {
+        return true;
+    }
+    spreads.sort_unstable();
+    let p95 = spreads[(spreads.len() - 1) * 95 / 100];
+    p95 <= 28
+}
+
+struct ImageHeader {
+    width: Option<u32>,
+    height: Option<u32>,
+    format: Option<String>,
+    color_space: Option<String>,
+    bit_depth: Option<u8>,
+    dpi_x: Option<u32>,
+    dpi_y: Option<u32>,
+}
+
+fn image_header(bytes: &[u8]) -> ImageHeader {
+    use image::{ColorType, ImageDecoder, ImageFormat, ImageReader};
+    let empty = |format: Option<String>| ImageHeader {
+        width: None,
+        height: None,
+        format,
+        color_space: None,
+        bit_depth: None,
+        dpi_x: None,
+        dpi_y: None,
+    };
+    let Ok(reader) = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else {
+        return empty(None);
+    };
+    let format = reader.format().map(|f| match f {
+        ImageFormat::Jpeg => "JPEG".to_string(),
+        ImageFormat::Png => "PNG".to_string(),
+        ImageFormat::Gif => "GIF".to_string(),
+        ImageFormat::WebP => "WebP".to_string(),
+        ImageFormat::Bmp => "BMP".to_string(),
+        ImageFormat::Tiff => "TIFF".to_string(),
+        ImageFormat::Avif => "AVIF".to_string(),
+        ImageFormat::OpenExr => "OpenEXR".to_string(),
+        ImageFormat::Qoi => "QOI".to_string(),
+        ImageFormat::Tga => "TGA".to_string(),
+        ImageFormat::Dds => "DDS".to_string(),
+        ImageFormat::Ico => "ICO".to_string(),
+        ImageFormat::Hdr => "HDR".to_string(),
+        ImageFormat::Farbfeld => "Farbfeld".to_string(),
+        ImageFormat::Pnm => "PNM".to_string(),
+        other => other
+            .extensions_str()
+            .first()
+            .map(|ext| ext.to_ascii_uppercase())
+            .unwrap_or_else(|| format!("{other:?}").to_ascii_uppercase()),
+    });
+    let Ok(mut decoder) = reader.into_decoder() else {
+        return empty(format);
+    };
+    let (width, height) = decoder.dimensions();
+    let color = decoder.color_type();
+    let (color_space, bit_depth) = match color {
+        ColorType::L8 => ("grayscale", 8),
+        ColorType::La8 => ("grayscale_alpha", 8),
+        ColorType::Rgb8 => ("rgb", 8),
+        ColorType::Rgba8 => ("rgba", 8),
+        ColorType::L16 => ("grayscale", 16),
+        ColorType::La16 => ("grayscale_alpha", 16),
+        ColorType::Rgb16 => ("rgb", 16),
+        ColorType::Rgba16 => ("rgba", 16),
+        ColorType::Rgb32F => ("rgb", 32),
+        ColorType::Rgba32F => ("rgba", 32),
+        _ => ("unknown", 8),
+    };
+    let exif = decoder.exif_metadata().ok().flatten();
+    let dpi = exif
+        .as_deref()
+        .and_then(exif_dpi)
+        .or_else(|| jpeg_dpi(bytes))
+        .or_else(|| png_dpi(bytes));
+    let (dpi_x, dpi_y) = match dpi {
+        Some((x, y)) => (Some(x), Some(y)),
+        None => (None, None),
+    };
+    ImageHeader {
+        width: Some(width),
+        height: Some(height),
+        format,
+        color_space: Some(color_space.to_string()),
+        bit_depth: Some(bit_depth),
+        dpi_x,
+        dpi_y,
+    }
+}
+
+fn jpeg_dpi(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut index = 2usize;
+    while index + 4 <= bytes.len() {
+        if bytes[index] != 0xFF {
+            break;
+        }
+        let mut marker_index = index + 1;
+        while marker_index < bytes.len() && bytes[marker_index] == 0xFF {
+            marker_index += 1;
+        }
+        if marker_index >= bytes.len() {
+            break;
+        }
+        let marker = bytes[marker_index];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            index = marker_index + 1;
+            continue;
+        }
+        if marker_index + 2 >= bytes.len() {
+            break;
+        }
+        let length =
+            u16::from_be_bytes([bytes[marker_index + 1], bytes[marker_index + 2]]) as usize;
+        if length < 2 {
+            break;
+        }
+        let start = marker_index + 3;
+        let end = (marker_index + 1 + length).min(bytes.len());
+        if start > end {
+            break;
+        }
+        let segment = &bytes[start..end];
+        if marker == 0xE0 && segment.starts_with(b"JFIF\0") && segment.len() >= 12 {
+            let units = segment[7];
+            let x = u16::from_be_bytes([segment[8], segment[9]]) as u32;
+            let y = u16::from_be_bytes([segment[10], segment[11]]) as u32;
+            let convert = |value: u32| -> Option<u32> {
+                match units {
+                    1 => Some(value),
+                    2 => Some((value as f64 * 2.54).round() as u32),
+                    _ => None,
+                }
+            };
+            return convert(x).zip(convert(y));
+        }
+        index = marker_index + 1 + length;
+    }
+    None
+}
+
+fn png_dpi(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return None;
+    }
+    let mut index = 8usize;
+    while index + 12 <= bytes.len() {
+        let length = u32::from_be_bytes(bytes[index..index + 4].try_into().ok()?) as usize;
+        let kind = &bytes[index + 4..index + 8];
+        let data_start = index + 8;
+        let data_end = data_start.checked_add(length)?;
+        if data_end + 4 > bytes.len() {
+            break;
+        }
+        if kind == b"pHYs" && length >= 9 {
+            let x_ppm = u32::from_be_bytes(bytes[data_start..data_start + 4].try_into().ok()?);
+            let y_ppm = u32::from_be_bytes(bytes[data_start + 4..data_start + 8].try_into().ok()?);
+            let unit = bytes[data_start + 8];
+            if unit == 1 {
+                let convert = |value: u32| ((value as f64) * 0.0254).round() as u32;
+                let x = convert(x_ppm);
+                let y = convert(y_ppm);
+                if x > 0 && y > 0 {
+                    return Some((x, y));
+                }
+            }
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        index = data_end + 4;
+    }
+    None
+}
+
+fn exif_dpi(raw: &[u8]) -> Option<(u32, u32)> {
+    let raw = raw.strip_prefix(b"Exif\0\0").unwrap_or(raw);
+    if raw.len() < 8 {
+        return None;
+    }
+    let little = match (raw[0], raw[1]) {
+        (b'I', b'I') => true,
+        (b'M', b'M') => false,
+        _ => return None,
+    };
+    let u16_at = |offset: usize| -> Option<u16> {
+        let bytes: [u8; 2] = raw.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let u32_at = |offset: usize| -> Option<u32> {
+        let bytes: [u8; 4] = raw.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    if u16_at(2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    let mut x = None;
+    let mut y = None;
+    let mut unit = 2u32;
+    for index in 0..count {
+        let entry = ifd + 2 + index * 12;
+        let tag = u16_at(entry)?;
+        let kind = u16_at(entry + 2)?;
+        let count = u32_at(entry + 4)?;
+        let value_offset = entry + 8;
+        match tag {
+            0x011A => x = exif_rational(raw, little, kind, count, value_offset),
+            0x011B => y = exif_rational(raw, little, kind, count, value_offset),
+            0x0128 => {
+                if let Some(value) = match kind {
+                    3 => u16_at(value_offset).map(|v| v as u32),
+                    4 => u32_at(value_offset),
+                    _ => None,
+                } {
+                    unit = value;
+                }
+            }
+            _ => {}
+        }
+    }
+    let x = x?;
+    let y = y?;
+    if x <= 0.0 || y <= 0.0 {
+        return None;
+    }
+    let (x, y) = if unit == 3 {
+        (x * 2.54, y * 2.54)
+    } else {
+        (x, y)
+    };
+    let x = (x.round() as u32).max(1);
+    let y = (y.round() as u32).max(1);
+    Some((x, y))
+}
+
+fn exif_rational(
+    raw: &[u8],
+    little: bool,
+    kind: u16,
+    count: u32,
+    value_offset: usize,
+) -> Option<f64> {
+    let u16_at = |offset: usize| -> Option<u16> {
+        let bytes: [u8; 2] = raw.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let u32_at = |offset: usize| -> Option<u32> {
+        let bytes: [u8; 4] = raw.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    match kind {
+        5 if count >= 1 => {
+            let offset = u32_at(value_offset)? as usize;
+            let numerator = u32_at(offset)? as f64;
+            let denominator = u32_at(offset + 4)? as f64;
+            (denominator > 0.0).then_some(numerator / denominator)
+        }
+        4 if count == 1 => Some(u32_at(value_offset)? as f64),
+        3 if count == 1 => Some(u16_at(value_offset)? as f64),
+        _ => None,
+    }
 }
 
 /// Whether a stored picture text is in the current form: a still recorded before 034 lacks its

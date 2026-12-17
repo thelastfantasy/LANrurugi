@@ -29,6 +29,7 @@ import { SecuritySection } from "./SecuritySection"
 import { SharingSection } from "./SharingSection"
 import { SubscriptionsSection } from "./SubscriptionsSection"
 import { TagsThumbnailsSection } from "./TagsThumbnailsSection"
+import { TagToolButton } from "./TagToolDialog"
 import { TranslationSection } from "./TranslationSection"
 import { useTranslationSectionState } from "./useTranslationSectionState"
 import { VersionDialog } from "./VersionDialog"
@@ -431,6 +432,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
           {/* Renders nothing when the deployment switched the wizard off — see its own docs. */}
           <WizardRerunButton />
           <DiagnosticsButton />
+          <TagToolButton />
         </div>
         <br />
         <Button id="return" onClick={() => navigate(routes.library())}>
@@ -441,7 +443,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
 
         <hr style={{ margin: "12px 0" }} />
         <div className="flex flex-wrap items-center justify-center gap-1.5">
-          <LanguageSelector variant="stdbtn" />
+          <LanguageSelector variant="stdbtn" style={{ marginTop: 4 }} />
           <Button id="logout" onClick={() => void handleLogout()}>
             {t("settings.logout")}
           </Button>
@@ -656,6 +658,7 @@ function SettingsForm({ settings }: { settings: SettingsType }) {
               onStatus={setStatus}
             />
           </SectionErrorBoundary>
+
 
           <SectionErrorBoundary as="li" section="translation">
             <TranslationSection state={translation} dispatch={dispatchTranslation} />

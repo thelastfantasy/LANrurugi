@@ -61,7 +61,7 @@ import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
 import { toast } from "@/toast"
 
-import { DuplicatePagesModal } from "./DuplicatePagesModal"
+import { DuplicatePagesModal, type DuplicatePagesReplaced } from "./DuplicatePagesModal"
 import { MAX_ROW_ASPECT, PageGridCell } from "./PageGridCell"
 import { PageLightbox } from "./PageLightbox"
 import { ChapterActionMenu } from "./shared"
@@ -289,6 +289,8 @@ export function ArchiveOverviewOverlay({
   pinnedPages,
   onPinnedPagesChange,
   showPageLabels = false,
+  onArchiveReplaced,
+  replacementVersion = 0,
 }: {
   archive: ArchiveMetadata
   categories: CategoryMetadata[] | undefined
@@ -321,6 +323,11 @@ export function ArchiveOverviewOverlay({
   onPinnedPagesChange: (update: (pins: PinnedPage[]) => PinnedPage[]) => void
   /** Tab in the reader: every thumbnail shows its file name and the chapter it belongs to. */
   showPageLabels?: boolean
+  /** Called after a duplicate-page rewrite succeeds; the reader switches to the new archive in
+   *  place (or navigates within the SPA) instead of reloading the page. */
+  onArchiveReplaced?: DuplicatePagesReplaced
+  /** Bumped after an in-place member replacement so the thumbnail grid refetches. */
+  replacementVersion?: number
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -733,7 +740,11 @@ export function ArchiveOverviewOverlay({
     loadedEnd,
     loadUp,
     loadDown,
-  } = usePaginatedOverview(archive.arcid, scrollAnchor ?? (autoFocus ? (currentPage || 1) : 1))
+  } = usePaginatedOverview(
+    archive.arcid,
+    scrollAnchor ?? (autoFocus || replacementVersion > 0 ? (currentPage || 1) : 1),
+    replacementVersion,
+  )
   const pageCount = archive.pagecount
 
   const singlePagesForPatch = useArchivePages(isTank ? null : archive.arcid)
@@ -1457,7 +1468,13 @@ export function ArchiveOverviewOverlay({
             </div>
           )}
           {statsOpen && <StatsModal id={archive.arcid} onClose={() => setStatsOpen(false)} />}
-          {duplicatePagesOpen && <DuplicatePagesModal id={archive.arcid} onClose={() => setDuplicatePagesOpen(false)} />}
+          {duplicatePagesOpen && (
+            <DuplicatePagesModal
+              id={archive.arcid}
+              onClose={() => setDuplicatePagesOpen(false)}
+              onReplaced={onArchiveReplaced}
+            />
+          )}
         </div>
 
         <br />

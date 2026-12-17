@@ -3,6 +3,7 @@
 // (`crates/lanrurugi-server/src/initial_search.rs`), from the address bar plus the cookie below.
 
 import {
+  DUPLICATE_ONLY,
   NEW_ONLY,
   NO_SOURCE_ONLY,
   PAGE_SIZE,
@@ -143,7 +144,8 @@ export function isBuiltinSelector(selectedCategory: string): boolean {
     selectedCategory === TANKOUBON_ONLY ||
     selectedCategory === UNCATEGORIZED_ONLY ||
     selectedCategory === SOURCE_ONLY ||
-    selectedCategory === NO_SOURCE_ONLY
+    selectedCategory === NO_SOURCE_ONLY ||
+    selectedCategory === DUPLICATE_ONLY
   )
 }
 
@@ -154,7 +156,9 @@ export function builtinFilterFor(selectedCategory: string): string {
     ? "has:source"
     : selectedCategory === NO_SOURCE_ONLY
       ? "-has:source"
-      : ""
+      : selectedCategory === DUPLICATE_ONLY
+        ? "has:duplicate-pages"
+        : ""
 }
 
 /** The filters every search-shaped request shares — the applied search *and* the autocomplete's

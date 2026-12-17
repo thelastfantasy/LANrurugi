@@ -20,6 +20,7 @@ const BATCH_SIZE = 60
 export function usePaginatedOverview(
   archiveId: string,
   anchorPage: number,
+  refreshToken = 0,
 ) {
   const [loadedPages, setLoadedPages] = useState<Map<number, PageMeta>>(new Map())
   const [total, setTotal] = useState(0)
@@ -67,7 +68,8 @@ export function usePaginatedOverview(
       setLoadedEnd(0)
     })
     void fetchRange(from, BATCH_SIZE)
-  }, [archiveId, anchorPage, fetchRange])
+    // `refreshToken` bumps after the archive behind this id was rewritten in place.
+  }, [archiveId, anchorPage, refreshToken, fetchRange])
 
   // Debounced: a jump into view can trigger loadUp/loadDown from dozens of placeholders in the
   // same frame; without this it'd fire one fetch per placeholder instead of one total.

@@ -157,6 +157,7 @@ flowchart LR
 | `LANRURUGI_DIAGNOSTIC_*` | 2 | Hash / Zset | 诊断事件与问题（018），每个问题最多保留 20 条 | `storage::diagnostics` |
 | `LANRURUGI_RECOMMEND_VECTOR_<档案ID>` | 2 | String | 推荐向量：标题的原始 `f32` 小端字节（384 维 = 1536 B）+ 标题字节，供推荐请求全库排序；不再有每档案 Top-N 表（每本 150 条曾占 83 MiB，而请求本来就要重算，见 5.11 例外） | `api::recommend*` |
 | `LANRURUGI_DUP_*` | 2 | 多种 | 重复档案扫描结果、封面哈希、判定 | `api::duplicates` |
+| `LANRURUGI_MANUAL_TAGS` | 2 | Hash | 永久登记的标签（无关联档案也保留）：字段为 `namespace:value`，值为 `{tag,namespace,value,created_at,source}`（`manual`/`llm`）；不被档案删除清理，`/database/stats` 合并给自动完成 | `storage::tag_registry` |
 | `LANRURUGI_READSTAT:<档案ID>` / `…:<YYYY-MM-DD>` | 2 | Hash | 阅读统计（035）：按读者（`s:<登录设备>` / `t:<令牌>` / `g:<访客编号>` / `g:other`）的打开次数 `v:` 与停留毫秒 `a:`，按页的进入次数 `p:` 与停留 `d:`；全部时间一份不过期，按设置时区的日期一份 35 天过期。每档案最多区分 50 个访客；只经 `POST /archives/{id}/read-events` 写，不碰进度 | `storage::read_stats`、`api::read_stats` |
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
@@ -230,10 +231,10 @@ Rust 结构 `lanrurugi_core::entities::Archive`，读写在 `storage::repository
 | `isnew`、`progress`、`lastreadtime`、`progress_pages` | 阅读状态（`progress` 是接着读的那一页） |
 | `furthest_page` | 读到过的最远一页：只升不降，进度设为 0（标记为未读）时清掉；已读、读完、阅读百分比都按它（缺省时按 `progress`） |
 | `stamps` | 本档案的图章键列表（JSON 数组） |
-| `thumbhash`、`has_patch`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、损坏页、修复失败标记（`is:damaged`） |
+| `thumbhash`、`has_patch`、`has_duplicate_pages`、`corrupted_pages`、`heal_failed_at` | 缩略图、补丁、已发现重复页（`has:duplicate-pages`，检测到重复组但尚未删除覆盖时为 true）、损坏页、修复失败标记（`is:damaged`） |
 | `blake3`、`primary_source` | 整文件指纹、主来源 |
 | `replaced_at` | 最近一次覆盖旧版本的时间（`is:updated`，031） |
-| `origin` | 来源（035，JSON）：上传 / 插件下载 / 订阅 / 分享导入 / 扫描 / 拆分，及各自的细节（原文件名、链接、插件、订阅名快照、匹配时间等）；入库时写一次，覆盖更新只在 `updates` 里追加。上线前的档案由启动后的一次性回填补上（`backfilled: true`）：依次查下载队列、分享导入记录、活动记录里的入库 / 覆盖更新 / 拆分生成记录，都查不到的留空 |
+| `origin` | 来源（035，JSON）：上传 / 插件下载 / 订阅 / 分享导入 / 扫描 / 拆分 / 删除重复页重写生成（`deduplicated`），及各自的细节（原文件名、链接、插件、订阅名快照、匹配时间等）；入库时写一次，覆盖更新只在 `updates` 里追加；重复页重写会保留旧细节但以 `deduplicated` 作为新的起点。上线前的档案由启动后的一次性回填补上（`backfilled: true`）：依次查下载队列、分享导入记录、活动记录里的入库 / 覆盖更新 / 拆分生成记录，都查不到的留空 |
 
 **改已有记录必须走 `update` / `update_then`**（按记录加锁、重读、只写改了的字段）；`create_or_replace`
 只用于新记录或有意的整体替换。整体写入时，"没有值"的 `blake3` / `thumbhash` / `primary_source` /
@@ -362,19 +363,25 @@ sequenceDiagram
   （`api::visibility`）。任何提前退出都会经 `PendingGuard` 公开，重启时也会把残留的隐藏档案全部公开。
 - **同内容同 ID**：ID 是内容哈希，重复下载同一个文件不会多出一本。
 - 每个阶段的耗时记在队列行的 `phases` 里（029），队列页能看到排队、传输、入库各花了多久。
-- **检查站点上的新版本**（`POST /archives/check_updates`，`api::revision_check`）：只在打开概览、
-  翻到一页书库结果时按需问，不定时、不存储。每个档案按**自己的** `source:` 查：版本链里比它新的版本
-  已在库（特意保留的旧版）就直接答「新版已在库」、不问站点；否则交给声明了 `check_revisions` 能力的
-  下载插件（SDK 2.4.0 `checkRevisions`，E-Hentai 一次 `gdata` 查 25 个）。答案在内存里缓存 1 小时、失败
-  5 分钟；查不到是 `unknown`，界面上什么都不显示，从不当成「已是最新」。新版被删或进回收站后，旧版自动
-  接替为要检查的那一版。点「下载新版本」只是把它加进下载队列，后面照常走上面的覆盖流程。
+- **检查站点上的新版本**（`POST /archives/check_updates`，`api::revision_check`）：按需问，不定时。
+  每个档案按**自己的** `source:` 查：版本链里比它新的版本已在库（特意保留的旧版）就直接答「新版已在库」、
+  不问站点；否则交给声明了 `check_revisions` 能力的下载插件（SDK 2.4.0 `checkRevisions`，E-Hentai 一次
+  `gdata` 查 25 个）。书库页只问有没有新版（缓存 1 小时、失败 5 分钟、查不到是 `unknown`，界面不把它当
+  「已是最新」）；阅读页打开档案时请求带 `with_history`：后端先只做一次快速更新检查并立刻返回
+  （站点报告 `has_other_revisions` 时 `versioned` 即为真，界面立刻显示更新组件），若本地还没有完整链，再在
+  后台任务里让插件走完整版本链（不受 HTTP 请求断开影响，插件默认 30 秒超时放宽到 180 秒），经与
+  「检查版本链」任务相同的 `version_chains::merge_reported_history` 写进
+  `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>`；请求期间该条目带 `history_pending: true`，前端每 3 秒轮询
+  检查结果、历史弹窗每 2 秒轮询 `/revisions`，拿到链后自动收起加载状态。已有完整链时不重复走站点。
+  没有版本链（本地与站点都无历史）的档案，阅读页不显示更新组件。新版被删或进回收站后，旧版自动接替为要检查
+  的那一版。点「下载新版本」只是把它加进下载队列，后面照常走上面的覆盖流程。
 - **自动更新**（`api::auto_update`，`LANRURUGI_AUTO_UPDATES`）：每分钟一轮，到点的档案走上面的检查，
   有新版就入队并开始下载，写活动记录 `auto_update.start`；之后每轮看那一行队列是否结束，结束时写 `auto_update.finish`。
   手动开启、修改、关闭分别写 `auto_update.set` / `auto_update.off`（前后的检查时间）。
 - **检查版本链**（`api::version_chains`，批量处理抽屉）：后台任务，按来源把档案分给声明了
   `check_revisions` 的下载插件，带 `with_history` 问站点有没有其他版本和完整版本链；本地没有或不全的
-  版本链补进 `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>`，每批之间停 5 秒。更新检查也用插件报告的
-  `has_other_revisions`：本地版本链和站点都说没有其他版本的档案，阅读页不显示更新组件。
+  版本链经 `version_chains::merge_reported_history` 补进 `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>`，
+  每批之间停 5 秒。阅读页的后台版本链补全（`with_history`）复用同一个合并函数。
   每条自动更新保留最近 10 条历史（检查结果、开始下载、成功 / 失败及原因 / 取消），连续相同的检查结果合为一条并计数。成功后新版接替旧版，自动更新
   随之转到新版（`carry`）。
 - **回收站里有同一个文件**：入库后若回收站还有同 ID（且整文件哈希一致）的条目，下载直接把旧记录合并进来
@@ -428,7 +435,7 @@ flowchart LR
 各自增删、从不核对，曾让 64 本档案在默认搜索中永久消失，036 起删除（首次启动时备份并报告）。
 
 `is:` 系列在 `engine.rs` 的 `state_filter`，例如 `is:damaged` 读 `heal_failed_at`、`is:updated` 读
-`replaced_at`。`origin:upload|download|subscription|share|scan|split` 在 `origin_filter`，读 `origin` 的
+`replaced_at`。`origin:upload|download|subscription|share|scan|split|deduplicated` 在 `origin_filter`，读 `origin` 的
 `kind`；来源留空的旧档案哪个值都不匹配。只有空格分隔条件，逗号是普通字符，只有 `origin:` 在自己的值里把它读成
 列表（`origin:download,upload` 表示任一种）。逗号原来也是分隔符，已存的动态分类条件和搜索历史在启动时由
 `upgrade_search_commas` 一次性改成空格（先整库快照，引号内和 `origin:` 列表不动，完成标记
@@ -470,7 +477,8 @@ flowchart TB
 
 实现：`api::page_relocate`（判定）、`api::archive_replace`（共享的继承/搬运；修订替换由
 `api::revision_carryover` 调用，`api::duplicate_pages` 删除重复页覆盖档案也走同一套）、
-`api::page_identity_jobs`（启动后补身份）、`storage::bookmarks`。
+`api::page_identity_jobs`（启动后补身份）、`storage::bookmarks`。档案内重复页检查（`api::duplicate_pages`）先按字节（大小/CRC/SHA-1）找出完全相同页，再对其余页用 031 指纹的感知哈希（普通/等化归一化取较近，距离 ≤2）找不同分辨率或压缩的同一页；页面视觉指纹类型与距离统一在 `lanrurugi_scanner::picture::Picture`，哈希计算在 `lanrurugi_imgcompare::alignment`。手动比较与深扫的页序列对齐也共用 `lanrurugi_imgcompare::alignment` 的阈值/`distinct_matches`（手动比较 `align_with_rescue`，深扫全长对齐 `align_max_matches`）。每组记录判定理由（`identical_bytes` / `same_picture`），并附分辨率、格式、色域/位深、清晰度/噪点/对比度、DPI 与扫描件标记；`same_picture` 组按图像质量（像素数 × 清晰度、噪点惩罚）推荐保留页，同分取页序前者。删除重复页后，阅读器不整页重载：
+单档案预取新记录与页后替换当前历史记录并带 `overview=1` 重开概览，单行本保持路由、把新成员页写入缓存并刷新概览。
 
 ### 5.8 删除与回收站
 

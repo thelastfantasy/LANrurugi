@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { CategoryMetadata } from "@/api/types"
@@ -7,6 +7,7 @@ import { StatusIcon } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks/useIsNarrowViewport"
 import {
   CATEGORY_BUTTON_CAP,
+  DUPLICATE_ONLY,
   NEW_ONLY,
   NO_SOURCE_ONLY,
   SOURCE_ONLY,
@@ -43,6 +44,7 @@ export function CategoryBar({
   // theme; `layoutKey` starts the count over when the width or the categories change.
   const [fit, setFit] = useState<{ key: string; cap: number } | null>(null)
   const [width, setWidth] = useState(0)
+  const [measureTick, setMeasureTick] = useState(0)
   // Not the selection: picking a category from the overflow adds a chip, and the resize observer
   // shrinks the bar again if that wraps, without the full list flashing back for a frame.
   const layoutKey = `${width}|${sortedCategories.map((c) => c.id).join(",")}`
@@ -50,36 +52,47 @@ export function CategoryBar({
   const visible = sortedCategories.slice(0, cap)
   const overflow = sortedCategories.slice(cap)
 
-  // The measuring runs from the resize observer and then frame by frame, reading the newest render
-  // through this ref: each dropped category is one more layout to check.
-  const latest = useRef({ narrow, cap, layoutKey, total: sortedCategories.length })
-  useLayoutEffect(() => {
-    latest.current = { narrow, cap, layoutKey, total: sortedCategories.length }
-  })
+  // Drop categories one at a time until the bar fits PHONE_ROWS, every step synchronously inside
+  // useLayoutEffect: scheduling this across frames made the bar visibly reflow from four rows to
+  // two on every page load.
   useLayoutEffect(() => {
     const el = containerRef.current
     if (!el) return
-    let frame = 0
-    const measure = () => {
-      setWidth(Math.round(el.clientWidth))
-      const { narrow, cap, layoutKey, total } = latest.current
-      if (!narrow || cap === 0) return
-      const tops = new Set<number>()
-      for (const child of el.children) {
-        if (child instanceof HTMLElement && child.offsetParent !== null) tops.add(child.offsetTop)
-      }
-      if (tops.size <= PHONE_ROWS) return
-      setFit({ key: layoutKey, cap: Math.min(cap, total) - 1 })
-      frame = requestAnimationFrame(measure)
+    const nextWidth = Math.round(el.clientWidth)
+    if (nextWidth !== width) {
+      setWidth(nextWidth)
+      return
     }
+    if (!narrow || cap === 0 || sortedCategories.length === 0) return
+    const tops = new Set<number>()
+    for (const child of el.children) {
+      if (child instanceof HTMLElement && child.offsetParent !== null) tops.add(child.offsetTop)
+    }
+    if (tops.size > PHONE_ROWS) {
+      setFit({ key: layoutKey, cap: Math.min(cap, sortedCategories.length) - 1 })
+    }
+  }, [narrow, cap, width, layoutKey, sortedCategories.length, measureTick])
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
     const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(measure)
+      setWidth(Math.round(el.clientWidth))
+      setMeasureTick((n) => n + 1)
     })
     observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // Button widths depend on the icon/text fonts; before they load the bar can fit in fewer rows than
+  // it does once they arrive, so measure again when the fonts are ready.
+  useEffect(() => {
+    let cancelled = false
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) setMeasureTick((n) => n + 1)
+    })
     return () => {
-      observer.disconnect()
-      cancelAnimationFrame(frame)
+      cancelled = true
     }
   }, [])
 
@@ -125,6 +138,15 @@ export function CategoryBar({
         onClick={() => onToggleCategory(NO_SOURCE_ONLY)}
       >
         <i className="fas fa-link-slash" aria-hidden="true" /> {t("library.withoutSource")}
+      </button>
+      <button
+        type="button"
+        className={`favtag-btn${selectedCategory === DUPLICATE_ONLY ? " toggled" : ""}`}
+        aria-pressed={selectedCategory === DUPLICATE_ONLY}
+        title={t("library.hasDuplicatePagesHint") ?? undefined}
+        onClick={() => onToggleCategory(DUPLICATE_ONLY)}
+      >
+        <i className="fas fa-clone" aria-hidden="true" /> {t("library.hasDuplicatePages")}
       </button>
       {hasTankoubons && (
         <button

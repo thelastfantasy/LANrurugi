@@ -1340,6 +1340,20 @@ pub fn rewrite_archive_without(
     target: &Path,
     removed: &std::collections::HashSet<String>,
 ) -> Result<Vec<String>> {
+    rewrite_archive_without_with_progress(source, target, removed, |_, _| {})
+}
+
+/// [`rewrite_archive_without`] with a progress callback called as each kept entry is written,
+/// passing the number of entries written and the total number of kept entries.
+pub fn rewrite_archive_without_with_progress<F>(
+    source: &Path,
+    target: &Path,
+    removed: &std::collections::HashSet<String>,
+    mut on_progress: F,
+) -> Result<Vec<String>>
+where
+    F: FnMut(usize, usize),
+{
     use std::io::Write;
 
     if is_book(source) {
@@ -1368,21 +1382,43 @@ pub fn rewrite_archive_without(
         }
         located.sort_by_key(|(start, _, _)| *start);
         let decoder = NameDecoder::from_names(located.iter().map(|(_, _, raw)| raw.as_slice()));
-        for (_, index, raw) in located {
-            let name = decoder.decode(&raw);
-            if removed.contains(&name) {
-                continue;
-            }
+        let kept: Vec<(usize, String)> = located
+            .into_iter()
+            .filter_map(|(_, index, raw)| {
+                let name = decoder.decode(&raw);
+                (!removed.contains(&name)).then_some((index, name))
+            })
+            .collect();
+        let total = kept.len();
+        for (written, (index, _name)) in kept.into_iter().enumerate() {
             let entry = archive
                 .by_index_raw(index)
                 .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
             writer
                 .raw_copy_file(entry)
                 .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
+            on_progress(written + 1, total);
         }
     } else {
+        // Headers have to be walked to know how many entries survive; that is cheap compared to
+        // decompressing every kept entry below, and lets the callback report a real total.
+        let mut total = 0usize;
+        {
+            let mut archive = RawArchiveReader::open(source)?;
+            let mut names = ArchiveNames::new(source);
+            while let Some(entry) = archive.next_entry()? {
+                if entry.is_regular_file {
+                    let name = names.decode(&entry.name_bytes);
+                    if !removed.contains(&name) {
+                        total += 1;
+                    }
+                }
+                archive.skip_data()?;
+            }
+        }
         let mut archive = RawArchiveReader::open(source)?;
         let mut names = ArchiveNames::new(source);
+        let mut written = 0usize;
         while let Some(entry) = archive.next_entry()? {
             if !entry.is_regular_file {
                 archive.skip_data()?;
@@ -1399,6 +1435,8 @@ pub fn rewrite_archive_without(
                 .start_file(&name, options)
                 .map_err(|e| ArchiveFormatError::Libarchive(e.to_string()))?;
             writer.write_all(&data)?;
+            written += 1;
+            on_progress(written, total);
         }
     }
     writer

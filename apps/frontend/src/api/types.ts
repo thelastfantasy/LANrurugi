@@ -40,6 +40,7 @@ export interface ArchiveMetadata {
   manual_tags?: string
   /** Whether a sidecar `.patch.zip` exists; not present on a synthetic Tankoubon entry. */
   has_patch?: boolean
+  has_duplicate_pages?: boolean
   /** LANrurugi-only: automatic sources (plugins, batch scraping, a download's or share's metadata)
    *  leave a locked title alone; a hand edit still changes it. Absent on a synthetic Tankoubon. */
   title_locked?: boolean
@@ -1181,16 +1182,32 @@ export interface ArchiveSplitTreeResponse {
   entries: ArchiveEntryInfo[]
 }
 
-/** One page in an exact byte-duplicate set (see `GET /archives/{id}/duplicate-pages`). */
+/** Why a duplicate-page group was formed: identical bytes, or the same picture at another
+ * resolution/encoding. */
+export type DuplicatePageReason = "identical_bytes" | "same_picture"
+
+/** One page in a duplicate group (see `GET /archives/{id}/duplicate-pages`). */
 export interface DuplicatePageInfo {
   page: number
   name: string
   size: number
   crc32?: number | null
   sha1: string
+  width?: number
+  height?: number
+  format?: string
+  color_space?: string
+  bit_depth?: number
+  sharpness?: number
+  noise?: number
+  contrast?: number
+  dpi_x?: number
+  dpi_y?: number
+  scan_like?: boolean
 }
 
 export interface DuplicatePageGroup {
+  reason: DuplicatePageReason
   /** The first occurrence in page order — the page the check suggests keeping. */
   keep: DuplicatePageInfo
   duplicates: DuplicatePageInfo[]
@@ -1213,6 +1230,10 @@ export interface ArchiveDuplicatePagesResponse {
   total_groups: number
   total_extra_pages: number
   total_extra_bytes: number
+  /** A batch delete is still running on the server for this archive or Tankoubon. */
+  running?: boolean
+  /** The background job handling the running batch, for resuming its progress after a reload. */
+  running_job_id?: string | null
 }
 
 export interface DeleteDuplicatePagesResponse {
@@ -1221,6 +1242,28 @@ export interface DeleteDuplicatePagesResponse {
   page_count: number
   removed_page_count: number
   removed_pages: number[]
+}
+
+export interface DeleteDuplicatePagesBatchEvent {
+  progress: number
+  stage:
+    | "started"
+    | "inspecting"
+    | "rewriting"
+    | "ingesting"
+    | "finishing"
+    | "archive_done"
+    | "archive_failed"
+    | "finished"
+  done?: number
+  total?: number
+  archive_id?: string
+  title?: string
+  new_archive_id?: string
+  error?: string
+  success?: boolean
+  results?: DeleteDuplicatePagesResponse[]
+  errors?: { archive_id: string; error: string }[]
 }
 
 /** Absent on records written before this field existed, which always means `'download'`. */
@@ -1345,6 +1388,9 @@ export interface ArchiveUpdate {
   /** The gallery has earlier or later revisions on record; one that never had any is treated as
    *  not updatable unless the site reports a newer one. */
   versioned?: boolean
+  /** The reader asked for the revision chain; it is being walked in the background and its popover
+   *  should show a loading state until `/archives/{id}/revisions` has it. */
+  history_pending?: boolean
   /** A tankoubon card asks about its members in one request: each answer that had a checkable
    *  source, tagged with the member's id. */
   members?: (ArchiveUpdate & { id: string })[]
@@ -2459,7 +2505,7 @@ export interface RestoreAllDeletionsResponse {
 }
 
 /** How an archive came into the library (035). */
-export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split"
+export type OriginKind = "upload" | "download" | "subscription" | "share_import" | "scan" | "split" | "deduplicated"
 
 export interface ArchiveOrigin {
   kind: OriginKind

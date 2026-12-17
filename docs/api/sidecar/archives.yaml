@@ -419,7 +419,8 @@
     summary: Check an archive for duplicate pages
     description: |
       LANrurugi only. Compares only the pages inside the archive itself (never across archives)
-      and reports exact byte-duplicate groups: a group's `keep` is its first page in page order,
+      and reports duplicate groups: byte-identical pages and pages with the same picture even when
+      only the resolution or encoding differs. A group's `keep` is its first page in page order,
       the rest are suggested for removal. No page is removed by this endpoint. When `id` is a
       Tankoubon id (`TANK_...`), every member archive is checked on its own; non-archive book
       files and missing members are skipped.
@@ -459,6 +460,10 @@
                         items:
                           type: object
                           properties:
+                            reason:
+                              type: string
+                              enum: [identical_bytes, same_picture]
+                              description: Why the group was formed — identical bytes, or the same picture at another resolution or encoding.
                             keep:
                               $ref: "#/components/schemas/DuplicatePage"
                             duplicates:
@@ -468,6 +473,12 @@
                 total_groups: { type: integer }
                 total_extra_pages: { type: integer }
                 total_extra_bytes: { type: integer }
+                running:
+                  type: boolean
+                  description: A batch duplicate-page delete is running for this archive or Tankoubon. Follow `/archives/{id}/duplicate-pages/delete-batch/stream` for progress.
+                running_job_id:
+                  type: [string, "null"]
+                  description: The background job id of the running batch, for resuming its progress after a reload.
       "404":
         description: No archive or Tankoubon with this id.
 "/api/archives/{id}/duplicate-pages/delete":
@@ -522,6 +533,86 @@
         description: No archive with this id.
       "409":
         description: The rewritten archive already exists.
+"/api/archives/{id}/duplicate-pages/delete-batch":
+  post:
+    operationId: deleteDuplicateArchivePagesBatch
+    summary: Delete duplicate pages from several archives as one background job
+    description: |
+      LANrurugi only. Starts a background job that removes the selected 1-based duplicate pages
+      from each target archive, one archive after another, using the same rewrite-and-replace
+      rules as the single-archive endpoint. The job keeps running if the page is refreshed or
+      closed. Progress is reported by the SSE stream below. `id` is the archive id for a single
+      archive, or the Tankoubon id for a Tankoubon batch; every target must be a member of that
+      Tankoubon. A batch for the same `id` may not run concurrently (409). Progress and the final
+      report are also kept in the background job registry.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Archive id or Tankoubon id (`TANK_...`).
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [archives]
+            properties:
+              archives:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  required: [archive_id, pages]
+                  properties:
+                    archive_id: { type: string }
+                    pages:
+                      type: array
+                      items: { type: integer }
+                      description: 1-based duplicate page numbers to remove from this archive.
+    responses:
+      "200":
+        description: Job accepted. Follow the stream for progress and results.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job_id: { type: string }
+                success: { type: integer, enum: [1] }
+      "400":
+        description: Empty batch, duplicate archive target, empty page selection, or a target that is not a member of the Tankoubon.
+      "409":
+        description: A batch for this archive or Tankoubon is already running.
+"/api/archives/{id}/duplicate-pages/delete-batch/stream":
+  get:
+    operationId: streamDuplicateArchivePagesBatch
+    summary: Follow a duplicate-page batch delete over SSE
+    description: |
+      LANrurugi only. Sends JSON event frames for the active batch on this `id`. Frames carry
+      `progress` (monotonic 0..1), `stage` (`started`, `inspecting`, `rewriting`, `ingesting`,
+      `finishing`, `archive_done`, `archive_failed`, `finished`), optional `done`/`total` counts,
+      and the current target's `archive_id`/`title` while it is being processed; `archive_done`
+      adds `new_archive_id`, `archive_failed` adds `error`, and `finished` carries `success`,
+      `results` and `errors`. Reconnecting while the batch is still running resumes the live
+      stream; after it ends the endpoint returns 404.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    responses:
+      "200":
+        description: SSE stream of batch progress frames.
+        content:
+          text/event-stream:
+            schema:
+              type: string
+      "404":
+        description: No batch is currently running for this id.
 components:
   schemas:
     DuplicatePage:
@@ -532,3 +623,29 @@ components:
         size: { type: integer }
         crc32: { type: integer, nullable: true }
         sha1: { type: string, description: Lowercase hex SHA-1 of the page's bytes }
+        width: { type: integer, description: Decoded pixel width, when the page is a readable image }
+        height: { type: integer, description: Decoded pixel height, when the page is a readable image }
+        format: { type: string, description: Image format name, e.g. JPEG or PNG }
+        color_space:
+          type: string
+          enum: [rgb, rgba, grayscale, grayscale_alpha, cmyk]
+          description: Image colour space read from the decoder.
+        bit_depth: { type: integer, description: Bits per channel }
+        sharpness:
+          type: integer
+          description: Resolution-normalized sharpness score (Laplacian variance of a 512px thumbnail); higher is crisper. Relative quality hint, not an absolute metric.
+        noise:
+          type: integer
+          description: Estimated noise (MAD-based sigma) of a 512px luma thumbnail; lower is cleaner.
+        contrast:
+          type: integer
+          description: Luma standard deviation of a 512px thumbnail.
+        dpi_x:
+          type: integer
+          description: Horizontal DPI read from EXIF, JFIF or PNG pHYs metadata, when present.
+        dpi_y:
+          type: integer
+          description: Vertical DPI read from EXIF, JFIF or PNG pHYs metadata, when present.
+        scan_like:
+          type: boolean
+          description: Whether the page's colours are low-saturation enough to look like a monochrome/tinted scan.

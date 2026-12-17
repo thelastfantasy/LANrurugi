@@ -10,6 +10,7 @@ import { OperationDescription } from "@/pages/Activity/OperationDescription"
 /** Entry types that describe an archive's own history (stats modal timeline). */
 const ARCHIVE_HISTORY_TYPES = [
   "archive.metadata_update",
+  "archive.duplicate_pages_delete",
   "archive.rename",
   "archive.rating_update",
   "archive.toc_add",
@@ -31,6 +32,7 @@ const TANKOUBON_HISTORY_TYPES = [
   "tankoubon.rating_update",
   "tankoubon.member_add",
   "tankoubon.member_remove",
+  "tankoubon.member_replace",
 ]
 
 /** Archive ids mentioned by a Tankoubon history entry, so member names can be shown instead of
@@ -43,7 +45,7 @@ function collectMemberIds(entries: ActivityEntry[]): string[] {
         ? entry.after
         : entry.action_type === "tankoubon.member_remove"
           ? entry.before
-          : entry.action_type === "tankoubon.metadata_update"
+          : entry.action_type === "tankoubon.metadata_update" || entry.action_type === "tankoubon.member_replace"
             ? entry.after
             : null
     if (!payload || typeof payload !== "object") continue

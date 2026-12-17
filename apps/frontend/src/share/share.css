@@ -966,7 +966,7 @@ div.ido.share-closed p:last-child {
 .share-list-code code {
   font-size: 0.95em;
 }
-.share-list-number {
+.share-table .share-list-number {
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

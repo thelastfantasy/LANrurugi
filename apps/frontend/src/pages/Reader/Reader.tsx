@@ -5,7 +5,7 @@ import { FaBookmark, FaFlag, FaListUl } from "react-icons/fa6";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { unreadableArchiveCode } from "@/api/apiError";
-import { ApiError } from "@/api/client";
+import { ApiError, fetchJson } from "@/api/client";
 import { startDownload } from "@/api/download";
 import {
   fetchRandomArchiveId,
@@ -28,7 +28,12 @@ import {
   useUpdateSettings,
   useUpdateTankoubonProgress,
 } from "@/api/hooks";
-import type { TocEntry } from "@/api/types";
+import type {
+  ArchiveFilesResponse,
+  ArchiveMetadata,
+  TankoubonFullResponse,
+  TocEntry,
+} from "@/api/types";
 import {
   BottomSheet,
   Menu,
@@ -81,6 +86,7 @@ import { useSupportsHover } from "@/hooks/useSupportsHover";
 import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
+import { mapDuplicatePageAfterRemoval, mapTankPageAfterDuplicateBatch } from "@/lib/duplicatePageMap";
 import { coalesceSends, postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
@@ -109,7 +115,11 @@ import { invalidateCachedPage } from "@/translation/localCache";
 import { TRANSLATION_TARGET_LANGUAGES } from "@/translation/settings";
 import { useTranslationSettings } from "@/translation/useTranslationSettings";
 
-import { ArchiveOverviewOverlay, type PinnedPage } from "./ArchiveOverviewOverlay";
+import {
+  ArchiveOverviewOverlay,
+  type DuplicatePagesReplacement,
+  type PinnedPage,
+} from "./ArchiveOverviewOverlay";
 import { BookmarkButton, BookmarkNameSheet } from "./BookmarkButton";
 import {
   type ArchiveNavState,
@@ -125,6 +135,7 @@ import {
 import { MarkerLayer } from "./MarkerLayer";
 import { MarksPanel } from "./MarksPanel";
 import { ReaderMagnifier } from "./ReaderMagnifier";
+import { ReaderSkeleton } from "./ReaderSkeleton";
 import { SettingsOverlay } from "./SettingsOverlay";
 import { TankoubonSplitModal } from "./TankoubonSplitModal";
 import { TitleLockIcon } from "./TitleLockIcon";
@@ -435,6 +446,46 @@ function openFullsizeInBackground(url: string | undefined) {
   }
 }
 
+/** Library-wide caches stale after a duplicate-page rewrite swapped one archive for another.
+ *  The replaced archive's own key is dropped rather than refetched: it no longer exists server-side,
+ *  and its queries may still be observed for a tick while a Tankoubon's member list settles. */
+function invalidateAfterArchiveReplacement(
+  queryClient: ReturnType<typeof useQueryClient>,
+  previousId: string,
+  extraKeys: string[] = [],
+): void {
+  void queryClient.removeQueries({ queryKey: ["archive", previousId] });
+  void queryClient.removeQueries({ queryKey: ["archive-pages", previousId] });
+  void queryClient.removeQueries({ queryKey: ["archive-page-dimensions", previousId] });
+  void queryClient.removeQueries({ queryKey: ["bookmarks", "archive", previousId] });
+  void queryClient.removeQueries({ queryKey: ["stamped-pages", previousId] });
+  void queryClient.removeQueries({ queryKey: ["stamps", previousId] });
+  const keys = [
+    "archives",
+    "search",
+    "search-pages",
+    "search-suggest",
+    "filter-counts",
+    "stats",
+    "stats-timeline",
+    "stats-bucket",
+    "stats-overview",
+    "tankoubons",
+    "tankoubon",
+    "archive-tankoubons",
+    "activity",
+    "activity-facets",
+    "archive-duplicate-pages",
+    "bookmarks",
+    "stamps",
+    "stamped-pages",
+    ...extraKeys,
+  ];
+  for (const key of keys) {
+    void queryClient.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 export function Reader() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -506,12 +557,16 @@ export function Reader() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
-  // Opening a tank checks its volumes' sites, so the overview (and the library card) can say which
-  // ones have a newer revision. Cached for an hour, and shared with `TankMemberUpdates`.
-  useArchiveUpdates(
-    isTank ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? []) : [],
-    isTank && loggedIn,
-  );
+  // Opening a reader page checks the source site (asking for the full revision chain, which fills
+  // histories imported without one), so the overview (and the library card) can say which volumes
+  // have a newer revision or version history. Cached for an hour, and shared with the overview
+  // components.
+  const updateCheckIds = isTank
+    ? (tankFull.data?.result.full_data.map((m) => m.arcid) ?? [])
+    : archiveId
+      ? [archiveId]
+      : [];
+  useArchiveUpdates(updateCheckIds, loggedIn, true);
   const categories = useCategories();
   const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
@@ -549,6 +604,8 @@ export function Reader() {
   const startPage = Number(params.get("p")) || null;
   const startWithOverview = params.get("overview") === "1";
   const [pageOverride, setPageOverride] = useState<number | null>(startPage);
+  const [replacingArchive, setReplacingArchive] = useState(false);
+  const [replacementVersion, setReplacementVersion] = useState(0);
   const localReaderProgress =
     archiveId && usesLocalReaderProgress(loggedIn, settings.data)
       ? Number(localStorage.getItem(`${archiveId}-reader`))
@@ -1785,7 +1842,7 @@ export function Reader() {
   }, [spread.left, spread.right, pageStreamUrl, pages.data, readerSettings.infiniteScroll, infiniteLoadView?.centre]);
 
   useEffect(() => {
-    if (!archiveId || totalPages === 0 || pageOverride === null) return;
+    if (!archiveId || totalPages === 0 || pageOverride === null || replacingArchive) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {
@@ -1794,7 +1851,7 @@ export function Reader() {
       updateProgress.mutate({ page: currentPage, pages: totalPages });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archiveId, currentPage, totalPages, pageOverride === null]);
+  }, [archiveId, currentPage, totalPages, pageOverride === null, replacingArchive]);
 
   // 035: reading statistics, reported apart from progress — every reader counts, guests included
   // (the server drops a guest's events unless the setting is on), and it never moves progress.
@@ -1822,12 +1879,21 @@ export function Reader() {
     };
   }, [readTracker]);
   useEffect(() => {
-    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null) return;
+    if (!readTracker || !archiveId || totalPages === 0 || pageOverride === null || replacingArchive)
+      return;
     // A tankoubon's page belongs to one of its members, which is what gets counted.
     const target = isTank ? tankReading.getArchiveForPage(currentPage) : { arcId: archiveId, localPage: currentPage };
     if (target) readTracker.show(target.arcId, target.localPage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readTracker, archiveId, isTank, currentPage, totalPages, pageOverride === null]);
+  }, [
+    readTracker,
+    archiveId,
+    isTank,
+    currentPage,
+    totalPages,
+    pageOverride === null,
+    replacingArchive,
+  ]);
 
   useEffect(() => {
     if (!archiveId || isTank || totalPages === 0 || !newBadgeMode) return;
@@ -2242,6 +2308,79 @@ export function Reader() {
   }, [archiveTransition]);
 
   const queryClient = useQueryClient();
+
+  /** Switches the reader to the archive a duplicate-page rewrite produced without a full page
+   *  load. A Tankoubon keeps its route id, so its new member pages are written into the cache and
+   *  the reader stays mounted; a single archive is prefetched and navigated to inside the SPA with
+   *  the overview reopened. */
+  async function handleArchiveReplaced(
+    input: DuplicatePagesReplacement | DuplicatePagesReplacement[],
+  ) {
+    if (!archiveId) return;
+    const replacements = Array.isArray(input) ? input : [input];
+    if (replacements.length === 0) return;
+    const oldChapters = tankReading.chapters;
+    const tankReplacements = replacements.map((entry) => ({
+      oldArchiveId: entry.response.previous_archive_id,
+      groups: entry.report.groups,
+      removedPages: entry.removedPages,
+      newPageCount: entry.response.page_count,
+    }));
+    setReplacingArchive(true);
+    try {
+      if (isTank) {
+        const mappedPage = mapTankPageAfterDuplicateBatch(currentPage, oldChapters, tankReplacements);
+        const [fullData, filesResponses] = await Promise.all([
+          fetchJson<TankoubonFullResponse>(
+            `/tankoubons/${encodeURIComponent(archiveId)}/full?page=-1`,
+          ),
+          Promise.all(
+            replacements.map((entry) =>
+              fetchJson<ArchiveFilesResponse>(
+                `/archives/${encodeURIComponent(entry.response.archive_id)}/files`,
+              ),
+            ),
+          ),
+        ]);
+        replacements.forEach((entry, index) => {
+          queryClient.setQueryData(["archive-pages", entry.response.archive_id], filesResponses[index]);
+        });
+        queryClient.setQueryData(["tankoubon-full", archiveId], fullData);
+        setPageOverride(mappedPage);
+        setPinnedPages((pins) =>
+          pins.map((pin) => ({
+            ...pin,
+            page: mapTankPageAfterDuplicateBatch(pin.page, oldChapters, tankReplacements),
+          })),
+        );
+        setReplacementVersion((version) => version + 1);
+        for (const entry of replacements) {
+          invalidateAfterArchiveReplacement(queryClient, entry.response.previous_archive_id);
+        }
+        return;
+      }
+
+      const { response: result, report, removedPages } = replacements[0];
+      const mappedPage = mapDuplicatePageAfterRemoval(currentPage, report.groups, removedPages);
+      const [metadata, pagesData] = await Promise.all([
+        fetchJson<ArchiveMetadata>(`/archives/${encodeURIComponent(result.archive_id)}/metadata`),
+        fetchJson<ArchiveFilesResponse>(
+          `/archives/${encodeURIComponent(result.archive_id)}/files`,
+        ),
+      ]);
+      queryClient.setQueryData(["archive", result.archive_id], metadata);
+      queryClient.setQueryData(["archive-pages", result.archive_id], pagesData);
+      invalidateAfterArchiveReplacement(queryClient, result.previous_archive_id, [
+        "tankoubon-full",
+      ]);
+      navigate(`${routes.reader(result.archive_id)}?p=${mappedPage}&overview=1`, {
+        replace: true,
+      });
+    } finally {
+      setReplacingArchive(false);
+    }
+  }
+
   useEffect(() => {
     if (!archiveId) return;
     void queryClient.prefetchQuery({
@@ -3633,15 +3772,7 @@ export function Reader() {
   ]);
 
   if (metadata.isLoading || pages.isLoading || (pageOverride === null && totalPages > 0 && !metadata.isError && !pages.isError)) {
-    return (
-      <div className="loading">
-        <div className="loading-overlay">
-          <p className="loading-spinner">
-            <i className="fas fa-fan fa-spin"></i>
-          </p>
-        </div>
-      </div>
-    );
+    return <ReaderSkeleton />;
   }
 
   if (metadata.isError || pages.isError || !pages.data || !metadata.data) {
@@ -5462,6 +5593,8 @@ export function Reader() {
             headless={headless}
             pinnedPages={pinnedPages}
             onPinnedPagesChange={setPinnedPages}
+            onArchiveReplaced={handleArchiveReplaced}
+            replacementVersion={replacementVersion}
             onShare={
               archiveId
                 ? () => {

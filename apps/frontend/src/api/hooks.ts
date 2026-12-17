@@ -724,12 +724,36 @@ export function useDeleteDuplicatePages() {
         `/archives/${encodeURIComponent(params.archiveId)}/duplicate-pages/delete`,
         { pages: params.pages },
       ),
-    onSuccess: (result) => {
+    onSuccess: () => {
+      // The reader owns switching the open archive/tankoubon to `result.archive_id` and
+      // invalidating its own active queries; only invalidate library-wide data here so the old,
+      // now-deleted archive's active queries are not refetched before the switch.
       void queryClient.invalidateQueries({ queryKey: ["archive-duplicate-pages"] })
       void queryClient.invalidateQueries({ queryKey: ["archives"] })
-      void queryClient.invalidateQueries({ queryKey: ["archive", result.previous_archive_id] })
-      void queryClient.invalidateQueries({ queryKey: ["archive", result.archive_id] })
+      void queryClient.invalidateQueries({ queryKey: ["search"] })
+      void queryClient.invalidateQueries({ queryKey: ["filter-counts"] })
+      void queryClient.invalidateQueries({ queryKey: ["stats"] })
+      void queryClient.invalidateQueries({ queryKey: ["tankoubons"] })
+      void queryClient.invalidateQueries({ queryKey: ["tankoubon"] })
+      void queryClient.invalidateQueries({ queryKey: ["activity"] })
     },
+  })
+}
+
+/** Starts the server-side batch that deletes duplicate pages from several member archives of a
+ * Tankoubon (or one archive) and reports progress over `/archives/{id}/duplicate-pages/delete-batch/stream`.
+ * The POST only acknowledges the job; the job keeps running if this tab closes or reloads. */
+export function useDeleteDuplicatePagesBatch() {
+  return useMutation({
+    mutationFn: (params: {
+      id: string
+      archives: { archive_id: string; pages: number[] }[]
+    }) =>
+      sendJson<{ job_id: string; success: number }>(
+        "POST",
+        `/archives/${encodeURIComponent(params.id)}/duplicate-pages/delete-batch`,
+        { archives: params.archives },
+      ),
   })
 }
 
@@ -2722,20 +2746,37 @@ export function useAddToQueue() {
 
 /** Whether the source site has a newer revision of these archives. Asked once per page of ids and
  *  kept for an hour, matching the server's own cache; archives with nothing to check are absent. */
-export function useArchiveUpdates(ids: string[], enabled = true) {
+export function useArchiveUpdates(ids: string[], enabled = true, withHistory = false) {
+  const queryClient = useQueryClient()
   const unique = [...new Set(ids)].sort()
   return useQuery({
-    queryKey: ["archive-updates", unique.join(",")],
+    queryKey: ["archive-updates", withHistory ? "history" : "plain", unique.join(",")],
     queryFn: () =>
-      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", { ids: unique }).then(
-        (r) => r.updates,
-      ),
+      sendJson<{ updates: Record<string, ArchiveUpdate> }>("POST", "/archives/check_updates", {
+        ids: unique,
+        ...(withHistory ? { with_history: true } : {}),
+      }).then((r) => {
+        if (withHistory && Object.values(r.updates).every((u) => !u.history_pending && !u.members?.some((m) => m.history_pending))) {
+          // The background chain walk may have filled the archive's version chain; the history
+          // popover reads `archive-revisions`.
+          void queryClient.invalidateQueries({ queryKey: ["archive-revisions"] })
+        }
+        return r.updates
+      }),
     enabled: enabled && unique.length > 0,
     // An answer with nothing in it is kept only a minute: a server just started can answer empty
     // while its plugins are still loading, and an hour of that hid the overview's update line
     // until a reload.
     staleTime: (query) =>
       query.state.data && Object.keys(query.state.data).length === 0 ? 60 * 1000 : 60 * 60 * 1000,
+    refetchInterval: withHistory
+      ? (query) => {
+          const updates = query.state.data
+          if (!updates) return false
+          const pending = Object.values(updates).some((u) => u.history_pending || u.members?.some((m) => m.history_pending))
+          return pending ? 3000 : false
+        }
+      : false,
     retry: false,
   })
 }

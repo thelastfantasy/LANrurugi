@@ -95,6 +95,7 @@ pub mod stats;
 pub mod storage_warnings;
 pub mod subscriptions;
 pub mod tag_rules;
+mod tag_tool;
 pub mod tankoubon_grouping;
 pub mod tankoubon_zip;
 pub mod tankoubons;
@@ -159,6 +160,7 @@ pub fn router() -> Router<AppState> {
         .merge(version_chains::router())
         .merge(missing_volumes::router())
         .merge(tag_rules::router())
+        .merge(tag_tool::router())
         .merge(stats::router())
         .merge(opds::router())
         .merge(plugins::router())

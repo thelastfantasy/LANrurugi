@@ -2,30 +2,36 @@
 //! delete-and-overwrite step (`POST /archives/{id}/duplicate-pages/delete`).
 //!
 //! Reuses the shared page fingerprint cache (031): the archive directory gives every page's size
-//! and (for zip) CRC32, then pages that could be byte-identical are confirmed with SHA-1. The
-//! GET only reports exact byte duplicates; removing pages is a separate request that rewrites
-//! and replaces the archive and inherits its marks through `crate::archive_replace`. A TANK_ id
-//! checks every live member archive separately (pages are never compared across archives) and
-//! cannot be rewritten directly.
+//! and (for zip) CRC32, then pages that could be byte-identical are confirmed with SHA-1. Pages
+//! that are not byte-identical are also compared by picture fingerprint, so the same page kept at
+//! another resolution or re-encoding is still found. Removing pages is a separate request that
+//! rewrites and replaces the archive and inherits its marks through `crate::archive_replace`. A
+//! TANK_ id checks every live member archive separately (pages are never compared across
+//! archives) and cannot be rewritten directly.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_scanner::archive_format;
 use lanrurugi_scanner::fingerprints::{FingerprintStore, PageFingerprint};
+use lanrurugi_scanner::page_duplicates::{DuplicateGroup, PictureMatcher};
+#[cfg(test)]
+use lanrurugi_scanner::page_duplicates::{DuplicatePage, DuplicateReason};
 use lanrurugi_scanner::pipeline::{DuplicatePolicy, IngestOptions, IngestOutcome};
-use lanrurugi_storage::activity::{action_types, ActivityTarget, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
 
-use crate::activity::record_manual;
-use crate::archive_replace::{ExactPages, PageMapping, Replacement};
+use crate::archive_replace::{ExactPages, Replacement};
 use crate::common::{error, not_found, ok};
 use crate::AppState;
 
@@ -38,6 +44,14 @@ pub fn router() -> Router<AppState> {
             "/archives/{id}/duplicate-pages/delete",
             post(delete_duplicate_pages),
         )
+        .route(
+            "/archives/{id}/duplicate-pages/delete-batch",
+            post(delete_duplicate_pages_batch),
+        )
+        .route(
+            "/archives/{id}/duplicate-pages/delete-batch/stream",
+            get(delete_duplicate_pages_batch_stream),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,20 +60,21 @@ struct DeleteDuplicatePagesBody {
     pages: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct DuplicatePageJson {
-    page: u32,
-    name: String,
-    size: u64,
-    crc32: Option<u32>,
-    sha1: String,
+#[derive(Debug, Deserialize)]
+struct DeleteDuplicatePagesBatchBody {
+    archives: Vec<DeleteDuplicatePagesBatchTarget>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct DuplicateGroupJson {
-    keep: DuplicatePageJson,
-    duplicates: Vec<DuplicatePageJson>,
+#[derive(Debug, Deserialize)]
+struct DeleteDuplicatePagesBatchTarget {
+    archive_id: String,
+    /// 1-based page numbers to delete from this archive.
+    pages: Vec<u32>,
 }
+
+#[cfg(test)]
+type DuplicatePageJson = DuplicatePage;
+type DuplicateGroupJson = DuplicateGroup;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ArchiveDuplicatePagesJson {
@@ -79,6 +94,13 @@ async fn get_duplicate_pages(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
+    let running_job_id = state
+        .duplicate_delete_progress_tx
+        .lock()
+        .await
+        .get(&id)
+        .map(|(_, job_id)| job_id.clone());
+    let running = running_job_id.is_some();
     let mut targets: Vec<(String, String, String)> = Vec::new();
     let grouping = match state.repos.groupings.get_if_tank(&id).await {
         Ok(grouping) => grouping,
@@ -126,6 +148,19 @@ async fn get_duplicate_pages(
         Ok(reports) => reports,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
     };
+    // Keep the searchable "has duplicate pages" property in step with what this inspection found.
+    for report in &archives {
+        let id = ArchiveId::from(report.archive_id.as_str());
+        if let Ok(Some(current)) = state.repos.archives.get(&id).await {
+            let has = report.duplicate_group_count > 0;
+            if current.has_duplicate_pages != has {
+                let _ = state
+                    .lifecycle
+                    .update_archive(&id, move |a| a.has_duplicate_pages = has)
+                    .await;
+            }
+        }
+    }
     let total_groups: usize = archives.iter().map(|r| r.duplicate_group_count).sum();
     let total_extra_pages: usize = archives.iter().map(|r| r.extra_page_count).sum();
     let total_extra_bytes: u64 = archives.iter().map(|r| r.extra_bytes).sum();
@@ -136,6 +171,8 @@ async fn get_duplicate_pages(
             ("total_groups", json!(total_groups)),
             ("total_extra_pages", json!(total_extra_pages)),
             ("total_extra_bytes", json!(total_extra_bytes)),
+            ("running", json!(running)),
+            ("running_job_id", json!(running_job_id)),
         ],
     )
 }
@@ -173,154 +210,153 @@ fn inspect_archive(
     })
 }
 
+struct AnchoringMatcher;
+
+impl PictureMatcher for AnchoringMatcher {
+    fn is_current(&self, raw: &str) -> bool {
+        crate::page_relocate::picture_is_current(raw)
+    }
+
+    fn compute(&self, bytes: &[u8]) -> Option<lanrurugi_scanner::fingerprints::PagePicture> {
+        crate::page_relocate::picture_details(bytes)
+    }
+}
+
 fn duplicate_groups(
     store: &FingerprintStore,
     archive_id: &str,
     path: &Path,
     pages: &[PageFingerprint],
 ) -> Result<Vec<DuplicateGroupJson>, String> {
-    let candidate_names = candidate_names(pages);
-    if candidate_names.is_empty() {
-        return Ok(Vec::new());
-    }
-    let hashes = store
-        .ensure_sha1(archive_id, path, &candidate_names)
-        .map_err(|e| format!("could not hash duplicate candidates: {e}"))?;
-    Ok(build_duplicate_groups(pages, &hashes))
+    lanrurugi_scanner::page_duplicates::duplicate_groups(
+        store,
+        archive_id,
+        path,
+        pages,
+        &AnchoringMatcher,
+    )
+    .map_err(|e| e.to_string())
 }
 
-/// Pages whose size (and CRC32 when the whole size class has one) matches another page — the only
-/// ones whose bytes could be identical, so only these get hashed.
-fn candidate_names(pages: &[PageFingerprint]) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (index, page) in pages.iter().enumerate() {
-        if let Some(size) = page.size {
-            by_size.entry(size).or_default().push(index);
-        }
-    }
-    for indexes in by_size.values() {
-        if indexes.len() < 2 {
-            continue;
-        }
-        let all_crc = indexes.iter().all(|&i| pages[i].crc32.is_some());
-        if all_crc {
-            let mut by_crc: HashMap<u32, Vec<usize>> = HashMap::new();
-            for &index in indexes {
-                if let Some(crc) = pages[index].crc32 {
-                    by_crc.entry(crc).or_default().push(index);
-                }
-            }
-            for same in by_crc.values().filter(|v| v.len() >= 2) {
-                names.extend(same.iter().map(|&i| pages[i].name.clone()));
-            }
-        } else {
-            names.extend(indexes.iter().map(|&i| pages[i].name.clone()));
-        }
-    }
-    names
-}
-
-/// Confirms the candidates by SHA-1 and turns each duplicate set into keep-first + duplicates.
-fn build_duplicate_groups(
-    pages: &[PageFingerprint],
-    hashes: &HashMap<String, [u8; 20]>,
-) -> Vec<DuplicateGroupJson> {
-    let mut by_hash: HashMap<(u64, [u8; 20]), Vec<usize>> = HashMap::new();
-    for (index, page) in pages.iter().enumerate() {
-        let Some(size) = page.size else { continue };
-        let Some(hash) = hashes.get(&page.name) else {
-            continue;
-        };
-        by_hash.entry((size, *hash)).or_default().push(index);
-    }
-    let mut groups: Vec<Vec<usize>> = by_hash.into_values().filter(|v| v.len() >= 2).collect();
-    groups.sort_by_key(|v| v[0]);
-    groups
-        .into_iter()
-        .map(|indexes| {
-            let page_json = |index: usize| {
-                let page = &pages[index];
-                let sha1 = hashes.get(&page.name).map(hex).unwrap_or_default();
-                DuplicatePageJson {
-                    page: index as u32 + 1,
-                    name: page.name.clone(),
-                    size: page.size.unwrap_or(0),
-                    crc32: page.crc32,
-                    sha1,
-                }
-            };
-            let mut iter = indexes.into_iter();
-            let keep = page_json(iter.next().expect("duplicate group is non-empty"));
-            let duplicates = iter.map(page_json).collect();
-            DuplicateGroupJson { keep, duplicates }
-        })
-        .collect()
+#[derive(Debug, Clone, Serialize)]
+struct DeleteDuplicatePagesResult {
+    archive_id: String,
+    previous_archive_id: String,
+    page_count: u32,
+    removed_page_count: usize,
+    removed_pages: Vec<u32>,
 }
 
 /// Rewrites an archive without the selected duplicate pages and catalogues the result as a new
 /// archive, carrying over the old record's metadata, bookmarks, stamps, reading progress, ToC and
 /// category/Tankoubon memberships.
-async fn delete_duplicate_pages(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    auth: Option<Extension<crate::auth_context::AuthContext>>,
-    Json(body): Json<DeleteDuplicatePagesBody>,
-) -> Response {
-    if lanrurugi_storage::repository::is_tank_id(&id) {
-        return error(
-            StatusCode::BAD_REQUEST,
-            OPERATION,
-            "duplicate pages of a Tankoubon are deleted per member archive".to_string(),
-        );
+fn send_archive_delete_progress(
+    sender: &Option<mpsc::UnboundedSender<serde_json::Value>>,
+    archive_id: &str,
+    title: &str,
+    progress: f32,
+    stage: &str,
+    done: Option<usize>,
+    total: Option<usize>,
+) {
+    if let Some(tx) = sender {
+        let _ = tx.send(json!({
+            "progress": progress.clamp(0.0, 1.0),
+            "stage": stage,
+            "done": done,
+            "total": total,
+            "archive_id": archive_id,
+            "title": title,
+        }));
     }
-    let old_id = ArchiveId::from(id.clone());
+}
+
+async fn delete_duplicate_pages_for_archive(
+    state: &AppState,
+    id: &str,
+    pages: &[u32],
+    auth: Option<&crate::auth_context::AuthContext>,
+    progress: Option<mpsc::UnboundedSender<serde_json::Value>>,
+) -> Result<DeleteDuplicatePagesResult, (StatusCode, String)> {
+    if lanrurugi_storage::repository::is_tank_id(id) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "duplicate pages of a Tankoubon are deleted per member archive".to_string(),
+        ));
+    }
+    let old_id = ArchiveId::from(id.to_string());
     let old = match state.repos.archives.get(&old_id).await {
         Ok(Some(archive)) => archive,
-        Ok(None) => return not_found(OPERATION, format!("{id} does not exist.")),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+        Ok(None) => return Err((StatusCode::NOT_FOUND, format!("{id} does not exist."))),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
     if old.file.is_empty() || archive_format::is_book(Path::new(&old.file)) {
-        return error(
+        return Err((
             StatusCode::BAD_REQUEST,
-            OPERATION,
             "this archive has no pages that can be rewritten".to_string(),
-        );
+        ));
     }
 
+    let title = old.title.clone();
+    let inspect_id = old_id.as_str().to_string();
+    let old_total = old.pagecount as usize;
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.05,
+        "inspecting",
+        Some(0),
+        Some(old_total),
+    );
     let cache_dir = state.library.cache_dir.clone();
     let old_file = old.file.clone();
-    let inspect_id = old_id.as_str().to_string();
+    let progress_analysis = progress.clone();
+    let title_analysis = title.clone();
+    let id_analysis = inspect_id.clone();
     let analysis = tokio::task::spawn_blocking(
         move || -> Result<(Vec<String>, Vec<DuplicateGroupJson>), String> {
             let store = FingerprintStore::new(&cache_dir);
             let path = Path::new(&old_file);
             let fp = store
-                .layer1(&inspect_id, path)
+                .layer1(&id_analysis, path)
                 .map_err(|e| format!("could not read page directory: {e}"))?;
-            let groups = duplicate_groups(&store, &inspect_id, path, &fp.pages)?;
+            send_archive_delete_progress(
+                &progress_analysis,
+                &id_analysis,
+                &title_analysis,
+                0.07,
+                "inspecting",
+                Some(fp.pages.len()),
+                Some(fp.pages.len()),
+            );
+            let groups = duplicate_groups(&store, &id_analysis, path, &fp.pages)?;
             Ok((fp.pages.into_iter().map(|p| p.name).collect(), groups))
         },
     )
     .await;
     let (old_pages, groups) = match analysis {
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+        Ok(Err(e)) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
-    let plan = match plan_removal(&old_pages, &groups, &body.pages) {
+    let plan = match plan_removal(&old_pages, &groups, pages) {
         Ok(plan) => plan,
-        Err(e) => return error(StatusCode::BAD_REQUEST, OPERATION, e),
+        Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
     };
+    let kept_pages = old_pages.len().saturating_sub(pages.len());
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.10,
+        "inspecting",
+        Some(old_pages.len()),
+        Some(old_pages.len()),
+    );
 
-    let old_groupings = state
-        .repos
-        .groupings
-        .for_archive(&old_id)
-        .await
-        .unwrap_or_default();
     // Read everything the old record carries before anything is changed.
-    let replacement = Replacement::capture_rewrite(&state, old.clone()).await;
+    let replacement = Replacement::capture_rewrite(state, old.clone()).await;
 
     // Rewrite into a temporary zip outside the library, then place and catalogue it.
     let stamp = std::time::SystemTime::now()
@@ -334,11 +370,44 @@ async fn delete_duplicate_pages(
     let source_path = Path::new(&old.file).to_path_buf();
     let removed_names = plan.removed_names.clone();
     let temp_for_rewrite = temp_path.clone();
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.12,
+        "rewriting",
+        Some(0),
+        Some(kept_pages),
+    );
+    let progress_rewrite = progress.clone();
+    let id_rewrite = inspect_id.clone();
+    let title_rewrite = title.clone();
     let rewritten = tokio::task::spawn_blocking(move || {
-        let pages = archive_format::rewrite_archive_without(
+        let mut last_sent = 0usize;
+        let pages = archive_format::rewrite_archive_without_with_progress(
             &source_path,
             &temp_for_rewrite,
             &removed_names,
+            |done, total| {
+                let step = (total / 50).max(1);
+                if done == total || done.saturating_sub(last_sent) >= step {
+                    last_sent = done;
+                    let frac = if total > 0 {
+                        done as f32 / total as f32
+                    } else {
+                        0.0
+                    };
+                    send_archive_delete_progress(
+                        &progress_rewrite,
+                        &id_rewrite,
+                        &title_rewrite,
+                        0.12 + 0.43 * frac.clamp(0.0, 1.0),
+                        "rewriting",
+                        Some(done),
+                        Some(total),
+                    );
+                }
+            },
         )
         .map_err(|e| e.to_string())?;
         let new_id =
@@ -350,40 +419,46 @@ async fn delete_duplicate_pages(
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-            return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e);
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, e));
         }
         Err(e) => {
             let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-            return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string());
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
         }
     };
-    if new_pages.len() + body.pages.len() != old_pages.len()
+    if new_pages.len() + pages.len() != old_pages.len()
         || new_pages.iter().any(|p| plan.removed_names.contains(p))
     {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-        return error(
+        return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            OPERATION,
             "rewritten archive does not match the selected pages".to_string(),
-        );
+        ));
     }
     let new_id = ArchiveId::from(new_id_str);
     if new_id == old_id {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-        return error(
+        return Err((
             StatusCode::BAD_REQUEST,
-            OPERATION,
             "no pages would be removed".to_string(),
-        );
+        ));
     }
     if matches!(state.repos.archives.get(&new_id).await, Ok(Some(_))) {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-        return error(
+        return Err((
             StatusCode::CONFLICT,
-            OPERATION,
             "an archive with the remaining pages already exists".to_string(),
-        );
+        ));
     }
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.55,
+        "ingesting",
+        Some(0),
+        Some(1),
+    );
     let extension = if old.file.to_ascii_lowercase().ends_with(".cbz") {
         "cbz"
     } else {
@@ -396,7 +471,7 @@ async fn delete_duplicate_pages(
     );
     let _content_guard = lanrurugi_scanner::pipeline::content_lock(new_id.as_str()).await;
     let copy_options = lanrurugi_core::io::CopyOptions {
-        strict_verify: crate::settings::read_ingest_strict_verify(&state).await,
+        strict_verify: crate::settings::read_ingest_strict_verify(state).await,
     };
     let placed = lanrurugi_storage::fsutil::in_dir(&dest, || {
         let (from, to) = (temp_path.clone(), dest.clone());
@@ -412,11 +487,20 @@ async fn delete_duplicate_pages(
     .await;
     if let Err(e) = placed {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
-        return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string());
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
     }
     if matches!(placed, Ok(crate::download_manager::Placed::Copied(_))) {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&temp_path).await;
     }
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.66,
+        "ingesting",
+        Some(0),
+        Some(1),
+    );
     let ingest = lanrurugi_scanner::pipeline::ingest_file_with_policy(
         &state.lifecycle,
         &state.redis.config,
@@ -443,124 +527,394 @@ async fn delete_duplicate_pages(
         }
         Ok(IngestOutcome::Rejected { .. }) => {
             let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
-            return error(
+            return Err((
                 StatusCode::CONFLICT,
-                OPERATION,
                 "an archive with the remaining pages already exists".to_string(),
-            );
+            ));
         }
         Ok(_) => false,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
     if !ingested_ok {
         let _ = lanrurugi_storage::fsutil::remove_file_if_exists(&dest).await;
-        return error(
+        return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            OPERATION,
             "the rewritten archive was not catalogued".to_string(),
-        );
+        ));
     }
 
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.82,
+        "ingesting",
+        Some(1),
+        Some(1),
+    );
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.85,
+        "finishing",
+        Some(0),
+        Some(1),
+    );
     let new_pagecount = new_pages.len() as u32;
     let mapping = ExactPages::new(plan.old_to_new_page.clone(), &new_pages);
     // Copies the record's metadata, moves reading statistics, and carries bookmarks, stamps,
     // chapters, category membership and origin through the same code revision replacement uses.
-    let _ = replacement.apply_rewrite(&state, &new_id, &mapping).await;
-
-    // Tankoubons: swap the member, remap its chapter entry, manual-cover source and global progress.
-    for grouping in &old_groupings {
-        let mut old_counts = Vec::with_capacity(grouping.archives.len());
-        let mut new_counts = Vec::with_capacity(grouping.archives.len());
-        for member in &grouping.archives {
-            let count = if member == &old_id {
-                old.pagecount
-            } else {
-                state
-                    .repos
-                    .archives
-                    .get(member)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or(0, |a| a.pagecount)
-            };
-            old_counts.push(count);
-            new_counts.push(if member == &old_id {
-                new_pagecount
-            } else {
-                count
-            });
-        }
-        let mapped_progress = map_global_page(
-            grouping.progress,
-            &grouping.archives,
-            &old_counts,
-            &new_counts,
-            &old_id,
-            &plan,
-        );
-        let tank_id = grouping.tankid.clone();
-        let thumb_page = grouping
-            .thumbnail_source_archive
-            .as_ref()
-            .filter(|a| *a == &old_id)
-            .and(grouping.thumbnail_source_page)
-            .and_then(|p| mapping.map(p));
-        if let Err(e) = state
-            .lifecycle
-            .update_tank(&tank_id, |g| {
-                crate::tank_members::swap_member(g, &old_id, &new_id);
-                if let Some(page) = thumb_page {
-                    g.thumbnail_source_page = Some(page);
-                }
-                g.progress = mapped_progress;
-            })
-            .await
-        {
-            tracing::warn!(old = %old_id, new = %new_id, tank = %tank_id, error = %e, "could not update a Tankoubon membership");
-        }
+    let _ = replacement
+        .apply_rewrite(state, auth, &new_id, &mapping, pages)
+        .await;
+    let remaining_duplicates = groups.iter().any(|g| {
+        let total = 1 + g.duplicates.len();
+        let removed = std::iter::once(g.keep.page)
+            .chain(g.duplicates.iter().map(|d| d.page))
+            .filter(|page| pages.contains(page))
+            .count();
+        total.saturating_sub(removed) >= 2
+    });
+    if let Err(e) = state
+        .lifecycle
+        .update_archive(&new_id, move |a| {
+            a.has_duplicate_pages = remaining_duplicates
+        })
+        .await
+    {
+        tracing::warn!(new = %new_id, error = %e, "could not update the duplicate-pages flag on the rewritten archive");
     }
+
+    // Tankoubons: swap the member, remapping its chapter entry, cover source and progress through
+    // the same replacement path newer revisions use — and record the change on each tank.
+    let map_page = |local: u32| Some(plan.old_to_new_page.get(&local).copied().unwrap_or(local));
+    let _ = crate::tank_members::replace_member_with(
+        state,
+        &old_id,
+        &new_id,
+        crate::tank_members::MemberPageMapping::Explicit(&map_page),
+        auth,
+        Some(pages),
+    )
+    .await;
 
     // Retire the old record through the one archive-purge path every other delete uses:
     // removes the record and its derived data, old bookmarks/stamps, filemap entry, cover and
     // page thumbnails, fingerprint cache, recommendation cache, download-queue rows, journal,
     // and the old archive file.
     let _ = crate::archives::purge_one_archive(
-        &state,
+        state,
         &old_id,
-        auth.as_ref().map(|e| &e.0),
+        auth,
         crate::archives::PurgeOptions::SUPERSEDED,
     )
     .await;
 
-    record_manual(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        action_types::ARCHIVE_METADATA_UPDATE,
-        ActivityTarget {
-            id: Some(new_id.as_str().to_string()),
-            label: Some(old.title.clone()),
-            kind: Some("archive".to_string()),
-        },
-        Outcome::Success,
-        Some(json!({ "page_count": old.pagecount })),
-        Some(json!({
-            "page_count": new_pagecount,
-            "removed_duplicate_pages": body.pages,
-        })),
-    )
-    .await;
+    send_archive_delete_progress(
+        &progress,
+        &inspect_id,
+        &title,
+        0.98,
+        "finishing",
+        Some(1),
+        Some(1),
+    );
+    Ok(DeleteDuplicatePagesResult {
+        archive_id: new_id.to_string(),
+        previous_archive_id: old_id.to_string(),
+        page_count: new_pagecount,
+        removed_page_count: pages.len(),
+        removed_pages: pages.to_vec(),
+    })
+}
 
-    ok(
-        OPERATION,
-        [
-            ("archive_id", json!(new_id)),
-            ("previous_archive_id", json!(old_id)),
-            ("page_count", json!(new_pagecount)),
-            ("removed_page_count", json!(body.pages.len())),
-            ("removed_pages", json!(body.pages)),
-        ],
+async fn delete_duplicate_pages(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    auth: Option<Extension<crate::auth_context::AuthContext>>,
+    Json(body): Json<DeleteDuplicatePagesBody>,
+) -> Response {
+    match delete_duplicate_pages_for_archive(
+        &state,
+        &id,
+        &body.pages,
+        auth.as_ref().map(|e| &e.0),
+        None,
     )
+    .await
+    {
+        Ok(result) => ok(
+            OPERATION,
+            [
+                ("archive_id", json!(result.archive_id)),
+                ("previous_archive_id", json!(result.previous_archive_id)),
+                ("page_count", json!(result.page_count)),
+                ("removed_page_count", json!(result.removed_page_count)),
+                ("removed_pages", json!(result.removed_pages)),
+            ],
+        ),
+        Err((status, message)) => error(status, OPERATION, message),
+    }
+}
+
+async fn emit_duplicate_batch_progress(state: &AppState, id: &str, frame: serde_json::Value) {
+    if let Some((tx, _job_id)) = state
+        .duplicate_delete_progress_tx
+        .lock()
+        .await
+        .get(id)
+        .cloned()
+    {
+        let _ = tx.send(frame);
+    }
+}
+
+/// Runs the same rewrite as `delete_duplicate_pages` for each target archive, one after another,
+/// while reporting progress over `GET /archives/{id}/duplicate-pages/delete-batch/stream`.
+/// The work happens in a spawned task so a page refresh does not cancel it.
+async fn delete_duplicate_pages_batch(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    auth: Option<Extension<crate::auth_context::AuthContext>>,
+    Json(body): Json<DeleteDuplicatePagesBatchBody>,
+) -> Response {
+    if body.archives.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            OPERATION,
+            "select at least one archive to process".to_string(),
+        );
+    }
+    let mut seen = HashSet::new();
+    for target in &body.archives {
+        if target.pages.is_empty() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                OPERATION,
+                "select at least one duplicate page per archive".to_string(),
+            );
+        }
+        if !seen.insert(target.archive_id.as_str()) {
+            return error(
+                StatusCode::BAD_REQUEST,
+                OPERATION,
+                "an archive may appear only once in a batch".to_string(),
+            );
+        }
+    }
+    if lanrurugi_storage::repository::is_tank_id(&id) {
+        let grouping = match state.repos.groupings.get_if_tank(&id).await {
+            Ok(Some(grouping)) => grouping,
+            Ok(None) => {
+                return crate::common::not_found(OPERATION, format!("{id} does not exist."))
+            }
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+        };
+        let members: HashSet<&str> = grouping.archives.iter().map(|a| a.as_str()).collect();
+        if let Some(bad) = body
+            .archives
+            .iter()
+            .find(|target| !members.contains(target.archive_id.as_str()))
+        {
+            return error(
+                StatusCode::BAD_REQUEST,
+                OPERATION,
+                format!("{} is not a member of this Tankoubon", bad.archive_id),
+            );
+        }
+    } else if body.archives.len() != 1 || body.archives[0].archive_id != id {
+        return error(
+            StatusCode::BAD_REQUEST,
+            OPERATION,
+            "a single-archive batch must target that archive".to_string(),
+        );
+    }
+
+    let (tx, _rx) = broadcast::channel(64);
+    let job_id = state.jobs.create("duplicate-pages-delete").await;
+    {
+        let mut map = state.duplicate_delete_progress_tx.lock().await;
+        if map.contains_key(&id) {
+            let _ = state
+                .jobs
+                .fail(
+                    &job_id,
+                    "duplicate pages of this archive are already being processed",
+                )
+                .await;
+            return error(
+                StatusCode::CONFLICT,
+                OPERATION,
+                "duplicate pages of this archive are already being processed".to_string(),
+            );
+        }
+        map.insert(id.clone(), (tx, job_id.clone()));
+    }
+    let job_id_for_task = job_id.clone();
+    let task_state = state.clone();
+    let scope_id = id.clone();
+    let auth_ctx = auth.map(|e| e.0);
+    let targets = body.archives;
+    let total = targets.len();
+    tokio::spawn(async move {
+        emit_duplicate_batch_progress(
+            &task_state,
+            &scope_id,
+            json!({ "progress": 0.0, "stage": "started" }),
+        )
+        .await;
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        let mut errors: Vec<serde_json::Value> = Vec::new();
+        for (index, target) in targets.into_iter().enumerate() {
+            let title = task_state
+                .repos
+                .archives
+                .get(&ArchiveId::from(target.archive_id.clone()))
+                .await
+                .ok()
+                .flatten()
+                .map(|archive| archive.title)
+                .unwrap_or_default();
+            let (local_tx, mut local_rx) = mpsc::unbounded_channel::<serde_json::Value>();
+            let forward_state = task_state.clone();
+            let forward_scope = scope_id.clone();
+            let forward_job = job_id_for_task.clone();
+            let forward_archive = target.archive_id.clone();
+            let forward_title = title.clone();
+            let base_progress = index as f32 / total as f32;
+            let forward = tokio::spawn(async move {
+                let mut last_overall = base_progress;
+                while let Some(mut frame) = local_rx.recv().await {
+                    let local = frame
+                        .get("progress")
+                        .and_then(|value| value.as_f64())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0) as f32;
+                    let overall = ((index as f32 + local) / total as f32).clamp(0.0, 1.0);
+                    let overall = overall.max(last_overall);
+                    last_overall = overall;
+                    frame["progress"] = json!(overall);
+                    frame["archive_id"] = json!(forward_archive);
+                    frame["title"] = json!(forward_title);
+                    emit_duplicate_batch_progress(&forward_state, &forward_scope, frame).await;
+                    forward_state.jobs.set_progress(&forward_job, overall).await;
+                }
+            });
+            let outcome = delete_duplicate_pages_for_archive(
+                &task_state,
+                &target.archive_id,
+                &target.pages,
+                auth_ctx.as_ref(),
+                Some(local_tx),
+            )
+            .await;
+            let _ = forward.await;
+            match outcome {
+                Ok(result) => {
+                    let progress = (index + 1) as f32 / total as f32;
+                    task_state
+                        .jobs
+                        .set_progress(&job_id_for_task, progress)
+                        .await;
+                    emit_duplicate_batch_progress(
+                        &task_state,
+                        &scope_id,
+                        json!({
+                            "progress": progress,
+                            "stage": "archive_done",
+                            "done": index + 1,
+                            "total": total,
+                            "archive_id": target.archive_id,
+                            "title": title,
+                            "new_archive_id": result.archive_id,
+                        }),
+                    )
+                    .await;
+                    results.push(serde_json::to_value(&result).unwrap_or(serde_json::Value::Null));
+                }
+                Err((_status, message)) => {
+                    let progress = (index + 1) as f32 / total as f32;
+                    task_state
+                        .jobs
+                        .set_progress(&job_id_for_task, progress)
+                        .await;
+                    emit_duplicate_batch_progress(
+                        &task_state,
+                        &scope_id,
+                        json!({
+                            "progress": progress,
+                            "stage": "archive_failed",
+                            "done": index + 1,
+                            "total": total,
+                            "archive_id": target.archive_id,
+                            "title": title,
+                            "error": message,
+                        }),
+                    )
+                    .await;
+                    errors.push(json!({ "archive_id": target.archive_id, "error": message }));
+                }
+            }
+        }
+        let success = errors.is_empty();
+        emit_duplicate_batch_progress(
+            &task_state,
+            &scope_id,
+            json!({
+                "progress": 1.0,
+                "stage": "finished",
+                "done": total,
+                "total": total,
+                "success": success,
+                "results": &results,
+                "errors": &errors,
+            }),
+        )
+        .await;
+        task_state
+            .duplicate_delete_progress_tx
+            .lock()
+            .await
+            .remove(&scope_id);
+        let _ = task_state
+            .jobs
+            .finish(
+                &job_id_for_task,
+                json!({ "success": success, "results": results, "errors": errors }),
+            )
+            .await;
+    });
+
+    axum::Json(json!({ "job_id": job_id, "success": 1 })).into_response()
+}
+
+async fn delete_duplicate_pages_batch_stream(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let rx = state
+        .duplicate_delete_progress_tx
+        .lock()
+        .await
+        .get(&id)
+        .cloned();
+    let Some((tx, _job_id)) = rx else {
+        return crate::common::not_found(
+            "duplicate_pages_batch_stream",
+            "No active duplicate-page batch for this archive.",
+        );
+    };
+    let rx = tx.subscribe();
+    let events = BroadcastStream::new(rx).filter_map(|r| {
+        let v = r.ok()?;
+        Some(Ok::<_, std::convert::Infallible>(
+            Event::default().json_data(v).unwrap_or_default(),
+        ))
+    });
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Debug, Clone)]
@@ -648,106 +1002,17 @@ fn plan_removal(
     })
 }
 
-fn map_global_page(
-    progress: u32,
-    old_members: &[ArchiveId],
-    old_counts: &[u32],
-    new_counts: &[u32],
-    old_id: &ArchiveId,
-    plan: &RemovalPlan,
-) -> u32 {
-    if progress == 0 {
-        return 0;
-    }
-    let mut old_offset = 0u32;
-    for (index, (member, count)) in old_members.iter().zip(old_counts).enumerate() {
-        if progress <= old_offset + count {
-            let local = progress - old_offset;
-            let mapped_local = if member == old_id {
-                plan.old_to_new_page.get(&local).copied().unwrap_or(local)
-            } else {
-                local
-            };
-            let new_offset: u32 = new_counts[..index].iter().sum();
-            let bounded = mapped_local.min(new_counts[index]).max(1);
-            return new_offset + bounded;
-        }
-        old_offset += count;
-    }
-    new_counts.iter().sum()
-}
-
-fn hex(bytes: &[u8; 20]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(40);
-    for byte in bytes {
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn page(name: &str, size: u64, crc: Option<u32>) -> PageFingerprint {
-        PageFingerprint {
-            name: name.to_string(),
-            size: Some(size),
-            crc32: crc,
-            sha1: None,
-            phash: None,
-        }
-    }
-
-    #[test]
-    fn candidates_are_pages_sharing_a_size_and_crc() {
-        let pages = vec![
-            page("001.jpg", 10, Some(1)),
-            page("002.jpg", 20, Some(2)),
-            page("003.jpg", 10, Some(1)),
-            page("004.jpg", 10, Some(1)),
-            page("005.jpg", 20, Some(9)),
-        ];
-        let mut names = candidate_names(&pages);
-        names.sort();
-        assert_eq!(names, vec!["001.jpg", "003.jpg", "004.jpg"]);
-    }
-
-    #[test]
-    fn a_size_class_without_crcs_falls_back_to_size_only() {
-        let pages = vec![
-            page("001.jpg", 10, None),
-            page("002.jpg", 20, None),
-            page("003.jpg", 10, None),
-        ];
-        let mut names = candidate_names(&pages);
-        names.sort();
-        assert_eq!(names, vec!["001.jpg", "003.jpg"]);
-    }
-
-    #[test]
-    fn duplicate_groups_keep_the_first_page_and_confirm_equal_hashes() {
-        let pages = vec![
-            page("001.jpg", 10, Some(1)),
-            page("002.jpg", 20, Some(2)),
-            page("003.jpg", 10, Some(1)),
-            page("004.jpg", 10, Some(1)),
-            page("005.jpg", 20, Some(9)),
-        ];
-        let mut hashes = HashMap::new();
-        hashes.insert("001.jpg".to_string(), [1u8; 20]);
-        hashes.insert("002.jpg".to_string(), [2u8; 20]);
-        hashes.insert("003.jpg".to_string(), [1u8; 20]);
-        hashes.insert("004.jpg".to_string(), [1u8; 20]);
-        hashes.insert("005.jpg".to_string(), [5u8; 20]);
-        let groups = build_duplicate_groups(&pages, &hashes);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].keep.page, 1);
-        assert_eq!(groups[0].keep.name, "001.jpg");
-        let pages_removed: Vec<u32> = groups[0].duplicates.iter().map(|p| p.page).collect();
-        assert_eq!(pages_removed, vec![3, 4]);
-        assert_eq!(groups[0].keep.sha1, "01".repeat(20));
+    fn visual_duplicate_indices(
+        indices: &[usize],
+        pictures: &[Option<crate::page_relocate::Picture>],
+    ) -> Vec<Vec<usize>> {
+        lanrurugi_scanner::page_duplicates::visual_duplicate_indices(indices, pictures, |a, b| {
+            a.visual_distance(b)
+        })
     }
 
     fn dup_group(keep: u32, dup: u32) -> DuplicateGroupJson {
@@ -757,8 +1022,10 @@ mod tests {
             size: 10,
             crc32: Some(1),
             sha1: "00".to_string(),
+            image: lanrurugi_scanner::fingerprints::PageImageInfo::empty(),
         };
         DuplicateGroupJson {
+            reason: DuplicateReason::IdenticalBytes,
             keep: p(keep),
             duplicates: vec![p(dup)],
         }
@@ -806,11 +1073,39 @@ mod tests {
     }
 
     #[test]
-    fn equal_size_and_crc_but_different_bytes_are_not_duplicates() {
-        let pages = vec![page("001.jpg", 10, Some(1)), page("002.jpg", 10, Some(1))];
-        let mut hashes = HashMap::new();
-        hashes.insert("001.jpg".to_string(), [1u8; 20]);
-        hashes.insert("002.jpg".to_string(), [2u8; 20]);
-        assert!(build_duplicate_groups(&pages, &hashes).is_empty());
+    fn visually_identical_pages_at_another_resolution_are_grouped() {
+        use crate::page_relocate::Picture;
+        let still = |plain: u64, normalized: Option<u64>| {
+            Some(Picture::Still {
+                plain: plain.to_be_bytes(),
+                normalized: normalized.map(u64::to_be_bytes),
+            })
+        };
+        let indices = vec![3usize, 35, 7, 39, 41];
+        let pictures = vec![
+            still(0x0F0F_0F0F_0F0F_0F0F, Some(0x3333_3333_3333_3333)),
+            still(0x0F0F_0F0F_0F0F_0F0E, Some(0x3333_3333_3333_3337)),
+            still(0x0F0F_0F0F_0F0F_0F0F, Some(0x3333_3333_3333_3333)),
+            still(0xF0F0_F0F0_F0F0_F0F0, Some(0xCCCC_CCCC_CCCC_CCCC)),
+            // Three bits off: a similar but distinct version must stay in its own group.
+            still(
+                0x0F0F_0F0F_0F0F_0F0F ^ 0b111,
+                Some(0x3333_3333_3333_3333 ^ 0b111),
+            ),
+        ];
+        let groups = visual_duplicate_indices(&indices, &pictures);
+        assert_eq!(groups, vec![vec![3, 7, 35]]);
+    }
+
+    #[test]
+    fn flat_blank_hashes_never_make_visual_duplicates() {
+        use crate::page_relocate::Picture;
+        let blank = Picture::Still {
+            plain: [0u8; 8],
+            normalized: Some([0xff; 8]),
+        };
+        let indices = vec![1usize, 2];
+        let pictures = vec![Some(blank.clone()), Some(blank)];
+        assert!(visual_duplicate_indices(&indices, &pictures).is_empty());
     }
 }

@@ -146,6 +146,7 @@ export const PLUGIN_TYPE_LABEL_KEYS: Record<string, string> = {
  * deep-link to the reader's overview overlay (which shows rating) instead of the Edit page. */
 const OVERVIEW_LINK_ACTION_TYPES = new Set([
   "archive.metadata_update",
+  "archive.duplicate_pages_delete",
   "archive.rating_update",
   "tankoubon.metadata_update",
   "tankoubon.rating_update",

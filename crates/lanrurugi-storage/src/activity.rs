@@ -51,6 +51,8 @@ pub mod action_types {
     pub const ARCHIVE_DELETE: &str = "archive.delete";
     pub const ARCHIVE_RENAME: &str = "archive.rename";
     pub const ARCHIVE_METADATA_UPDATE: &str = "archive.metadata_update";
+    /// Duplicate pages were removed from an archive, rewriting it under a new content id.
+    pub const ARCHIVE_DUPLICATE_PAGES_DELETE: &str = "archive.duplicate_pages_delete";
     /// A `PUT /archives/{id}/metadata` call whose only real effect was adding/changing/removing
     /// the `rating:` tag (title/summary unchanged, no other tag touched) — the Library page's
     /// right-click star widget's own write path (`useLibrary.ts::updateRating`). Split out from
@@ -151,6 +153,8 @@ pub mod action_types {
     pub const TANKOUBON_DELETE: &str = "tankoubon.delete";
     pub const TANKOUBON_MEMBER_ADD: &str = "tankoubon.member_add";
     pub const TANKOUBON_MEMBER_REMOVE: &str = "tankoubon.member_remove";
+    /// A Tankoubon member archive was replaced in place by a rewritten or newer archive.
+    pub const TANKOUBON_MEMBER_REPLACE: &str = "tankoubon.member_replace";
     /// `PUT /tankoubons/{id}` (`tankoubons.rs::update_tankoubon`) — name/summary/tags/chapter
     /// names/member-list edits, the Tankoubon equivalent of `ARCHIVE_METADATA_UPDATE`. This
     /// endpoint recorded no activity at all until this constant existed — a real, pre-existing

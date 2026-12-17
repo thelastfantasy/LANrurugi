@@ -1048,6 +1048,16 @@ async fn state_filter(
         "untagged" => intersect_members(search_conn, UNTAGGED_KEY, scope).await,
         // The file is known to be unreadable: self-heal failed on it, or a damaged-archive scan
         // found it (#291). Both write the same field on the archive hash.
+        "duplicate-pages" | "duplicate_pages" => {
+            Ok(
+                archive_fields(archive_conn, scope, &["has_duplicate_pages"])
+                    .await
+                    .into_iter()
+                    .filter(|(_, row)| row[0].as_deref() == Some("true"))
+                    .map(|(id, _)| id)
+                    .collect(),
+            )
+        }
         "damaged" => Ok(archive_fields(archive_conn, scope, &["heal_failed_at"])
             .await
             .into_iter()
@@ -1206,6 +1216,16 @@ async fn has_filter(
             .filter(|(_, row)| row[0].as_deref() == Some("true"))
             .map(|(id, _)| id)
             .collect()),
+        "duplicate-pages" | "duplicate_pages" => {
+            Ok(
+                archive_fields(archive_conn, scope, &["has_duplicate_pages"])
+                    .await
+                    .into_iter()
+                    .filter(|(_, row)| row[0].as_deref() == Some("true"))
+                    .map(|(id, _)| id)
+                    .collect(),
+            )
+        }
         _ => Ok(HashSet::new()),
     }
 }
@@ -1306,7 +1326,7 @@ async fn size_filter(
 }
 
 /// `origin:<kind>[,<kind>…]` — archives by how they came into the library (035): `upload`,
-/// `download`, `subscription`, `share` (or `share_import`), `scan`, `split`; a comma list is any of
+/// `download`, `subscription`, `share` (or `share_import`), `scan`, `split`, `deduplicated`; a comma list is any of
 /// them (a comma is term text, so the list arrives whole). An unknown kind matches nothing, like
 /// every other reserved operator.
 async fn origin_filter(
@@ -1328,6 +1348,7 @@ async fn origin_filter(
             "share" | "share_import" => OriginKind::ShareImport,
             "scan" => OriginKind::Scan,
             "split" => OriginKind::Split,
+            "deduplicated" | "dedup" => OriginKind::Deduplicated,
             _ => return Ok(HashSet::new()),
         });
     }

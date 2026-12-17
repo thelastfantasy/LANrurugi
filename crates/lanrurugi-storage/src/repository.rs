@@ -384,6 +384,7 @@ impl ArchiveRepository {
                 )?),
             ),
             ("has_patch", flag(archive.has_patch)),
+            ("has_duplicate_pages", flag(archive.has_duplicate_pages)),
             ("title_locked", flag(archive.title_locked)),
             ("blake3", archive.blake3.clone()),
             ("primary_source", archive.primary_source.clone()),
@@ -1085,6 +1086,7 @@ fn archive_from_fields(
     let lastreadtime = fields.remove("lastreadtime").unwrap_or_default();
     let heal_failed_at = fields.remove("heal_failed_at").and_then(|s| s.parse().ok());
     let has_patch = fields.remove("has_patch").unwrap_or_default() == "true";
+    let has_duplicate_pages = fields.remove("has_duplicate_pages").unwrap_or_default() == "true";
     let title_locked = fields.remove("title_locked").unwrap_or_default() == "true";
 
     Ok(Archive {
@@ -1116,6 +1118,7 @@ fn archive_from_fields(
         replaced_at: fields.remove("replaced_at").and_then(|s| s.parse().ok()),
         corrupted_pages,
         has_patch,
+        has_duplicate_pages,
         title_locked,
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
         primary_source: fields.remove("primary_source").filter(|v| !v.is_empty()),
@@ -2209,6 +2212,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec!["page03.jpg".to_string(), "page07.jpg".to_string()],
             has_patch: true,
+            has_duplicate_pages: false,
             title_locked: true,
             blake3: None,
             primary_source: None,
@@ -2292,6 +2296,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2355,6 +2360,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2476,6 +2482,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2698,6 +2705,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2785,6 +2793,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2846,6 +2855,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

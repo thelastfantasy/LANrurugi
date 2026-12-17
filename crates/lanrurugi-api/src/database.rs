@@ -89,10 +89,11 @@ async fn stats(
     // `search_archives`'s own `restrict_to_archive_ids` correctly excludes them there. Confirmed
     // live, 2026-08-27: a guest saw out-of-scope tags (e.g. from test-only archives never marked
     // visible) rendered in the tag cloud, each returning zero search results when clicked.
-    if matches!(
+    let is_guest = matches!(
         auth.as_deref().map(|a| &a.method),
         Some(crate::auth_context::AuthMethod::GuestVisitor)
-    ) {
+    );
+    if is_guest {
         match crate::search::guest_visible_archive_ids(&state).await {
             Ok(allowed) => {
                 archives.retain(|a| allowed.contains(&a.id));
@@ -153,10 +154,24 @@ async fn stats(
         accumulate_tag_counts(&mut counts, &grouping.tags);
     }
 
+    let mut manual_tags: HashSet<String> = HashSet::new();
+    if !is_guest {
+        let registry =
+            lanrurugi_storage::tag_registry::TagRegistryRepository::new(state.redis.config.clone());
+        if let Ok(tags) = registry.list().await {
+            for entry in tags {
+                manual_tags.insert(entry.tag.clone());
+                counts.entry(entry.tag).or_insert(0);
+            }
+        }
+    }
+
     let min_weight = params.minweight.unwrap_or(1);
     let result: Vec<_> = counts
         .into_iter()
-        .filter(|(_, weight)| *weight >= min_weight)
+        .filter(|(tag, weight)| {
+            *weight >= min_weight || (min_weight <= 1 && manual_tags.contains(tag))
+        })
         .filter_map(|(tag, weight)| {
             let (namespace, text) = match tag.split_once(':') {
                 Some((ns, t)) => (Some(ns.to_string()), t.to_string()),
@@ -172,6 +187,31 @@ async fn stats(
         .collect();
 
     axum::Json(result).into_response()
+}
+
+/// Every tag carried by an archive or Tankoubon, with its usage count (the un-shortened library
+/// scan `stats` and the tag tool both build on).
+pub(crate) async fn all_tag_counts(state: &AppState) -> Result<HashMap<String, i64>, String> {
+    let archives = state
+        .repos
+        .archives
+        .list_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut counts = HashMap::new();
+    for archive in &archives {
+        accumulate_tag_counts(&mut counts, &archive.tags.as_string());
+    }
+    let groupings = state
+        .repos
+        .groupings
+        .list_all()
+        .await
+        .map_err(|e| e.to_string())?;
+    for grouping in &groupings {
+        accumulate_tag_counts(&mut counts, &grouping.tags);
+    }
+    Ok(counts)
 }
 
 fn accumulate_tag_counts(counts: &mut HashMap<String, i64>, tags: &str) {

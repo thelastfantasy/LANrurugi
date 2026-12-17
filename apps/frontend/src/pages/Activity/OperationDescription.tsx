@@ -49,6 +49,13 @@ function readMemberArchiveTitle(value: unknown): string | undefined {
   return undefined
 }
 
+
+function readNumber(value: unknown, key: string): number | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const record = value as Record<string, unknown>
+  return typeof record[key] === "number" ? record[key] : undefined
+}
+
 function readStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
@@ -463,6 +470,61 @@ export function OperationDescription({
         </span>
       )
     }
+  }
+
+  if (
+    entry.action_type === "archive.duplicate_pages_delete" ||
+    entry.action_type === "tankoubon.member_replace"
+  ) {
+    const beforePages = readNumber(entry.before, "page_count")
+    const afterPages = readNumber(entry.after, "page_count")
+    const removed = readNumber(entry.after, "removed_page_count")
+    if (entry.action_type === "archive.duplicate_pages_delete") {
+      return (
+        <>
+          <TargetTitle entry={entry} title={title} />
+          {" — "}
+          {t("activity.duplicatePagesDeleted", {
+            pages: removed ?? 0,
+            before: beforePages ?? 0,
+            after: afterPages ?? 0,
+          })}
+        </>
+      )
+    }
+    const payload = entry.after
+    const archiveId = readMemberArchiveId(payload) ?? readMemberArchiveId(entry.before)
+    const archiveLabel =
+      readMemberArchiveTitle(payload) ??
+      readMemberArchiveTitle(entry.before) ??
+      (archiveId ? archiveTitles?.get(archiveId) : undefined) ??
+      archiveId ??
+      ""
+    if (removed !== undefined) {
+      return (
+        <>
+          <TargetTitle entry={entry} title={title} />
+          {" — "}
+          {t("activity.tankoubonMemberDuplicatePagesDeleted", {
+            archive: archiveLabel,
+            pages: removed,
+            before: beforePages ?? 0,
+            after: afterPages ?? 0,
+          })}
+        </>
+      )
+    }
+    return (
+      <>
+        <TargetTitle entry={entry} title={title} />
+        {" — "}
+        {t("activity.tankoubonMemberReplaced", {
+          archive: archiveLabel,
+          before: beforePages ?? 0,
+          after: afterPages ?? 0,
+        })}
+      </>
+    )
   }
 
   if (entry.action_type === "archive.metadata_update" || entry.action_type === "tankoubon.metadata_update") {

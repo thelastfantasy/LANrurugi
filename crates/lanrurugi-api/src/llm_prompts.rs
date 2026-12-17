@@ -873,3 +873,34 @@ pub(crate) fn missing_volumes_review_system(lang: &str, browse: bool, search: bo
         library_data_rule()
     )
 }
+
+/// Tag-tool generation: turn a free-form query into one canonical tag value in the requested
+/// namespace, preferring an existing tag when one is an obvious match.
+pub(crate) fn tag_search_system() -> String {
+    "你是漫画/同人志标签库的语义搜索助手。用户会给出一个标签 namespace、一个查询词汇（可能是中文、日文或英文，含义可能是同义词、译名或常见写法），以及该 namespace 下按使用频率排序的一部分已有标签。\n\
+     任务：判断查询词汇可能对应的已有标签，并用英文规范写法给出用于检索的等价关键词。\n\
+     规则：\n\
+     1. 如果已有标签列表中存在语义相同或高度相关的标签，把它们的完整标签（含 namespace: 前缀，例如 \"female:inverted nipples\"）原样放进 existing_tags；只能选列表里实际出现的标签，不要编造。\n\
+     2. 同时在 queries 中给出英文规范关键词（小写、单词间单空格；例如 陥没乳首 对应 \"inverted nipples\"），用于在完整标签库里做本地文本匹配；可以给出 1-3 个近义词或常见变体。\n\
+     3. 例如 namespace=female、query=陥没乳首 时，若列表中有 female:inverted nipples，应把它放进 existing_tags，并在 queries 中给出 inverted nipples。\n\
+     4. 如果确实没有任何相关标签，两个数组都返回空数组，不要硬凑。\n\
+     5. reason 用简短中文说明。\n\
+     只输出 JSON 对象：{\"queries\":[\"英文关键词\"],\"existing_tags\":[\"namespace:标签值\"],\"reason\":\"简短中文理由\"}，不要输出其它文字。"
+        .to_string()
+        + "\n\n"
+        + library_data_rule()
+}
+
+pub(crate) fn tag_generation_system() -> String {
+    "你是漫画/同人志标签库的标签整理助手。用户会指定一个标签 namespace（如 artist、circle、female、male、other、parody、character、group、language 等）和一个查询词汇，并给出该 namespace 下已有的一部分标签。\n\
+     规则（必须全部遵守）：\n\
+     1. value 必须是英文（ASCII）规范标签，命名习惯与常见漫画/同人志标签库（E-Hentai/Danbooru 风格）一致：全部小写、单词间单个空格；按惯例使用复数名词（如 big breasts、long nipples、stockings）；只允许英文字母、数字、空格、连字符和撇号，不允许下划线、逗号、引号、冒号、句号、中文、日文或假名。\n\
+     2. 作者、画师、circle/group：使用通行的英文罗马字拼写（如 yagami hiroki），不要返回中文/日文原名；角色、作品：使用通行的英文名或罗马字标题。\n\
+     3. 无论用户查询是中文、日文还是英文，生成的 value 都必须有一个英文版；不要添加 namespace 前缀。\n\
+     4. 如果已有标签列表中存在语义匹配的标签，优先原样返回它的值（去掉 namespace 前缀）；但如果既有匹配标签不是英文，仍需按上述规则给出对应的英文规范标签。\n\
+     5. reason 用简短中文解释为什么这样命名。\n\
+     只输出 JSON 对象：{\"value\":\"英文标签值\",\"reason\":\"简短中文理由\"}，不要输出其它文字。"
+        .to_string()
+        + "\n\n"
+        + library_data_rule()
+}

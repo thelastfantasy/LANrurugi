@@ -229,7 +229,6 @@ key-literal = 1
 redis-conn = 1
 
 ["crates/lanrurugi-api/src/revision_check.rs"]
-key-literal = 1
 plugin-pool = 2
 
 ["crates/lanrurugi-api/src/revision_diff.rs"]

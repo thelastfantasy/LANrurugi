@@ -108,6 +108,7 @@ const OPERATOR_VALUES: Record<string, readonly { value: string; hint: string }[]
     { value: "share", hint: "origin.kind.share_import" },
     { value: "scan", hint: "origin.kind.scan" },
     { value: "split", hint: "origin.kind.split" },
+    { value: "deduplicated", hint: "origin.kind.deduplicated" },
   ],
 }
 
@@ -454,6 +455,7 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   { token: "has:bookmark", hint: "library.quickFilterHintHasBookmark" },
   { token: "has:stamp", hint: "library.quickFilterHintHasStamp" },
   { token: "has:category", hint: "library.quickFilterHintHasCategory" },
+  { token: "has:duplicate-pages", hint: "library.quickFilterHintHasDuplicatePages" },
   { token: "has:split-suggestion", hint: "library.quickFilterHintHasSplitSuggestion" },
   { token: "has:chapters", hint: "library.quickFilterHintHasChapters" },
   { token: "has:source", hint: "library.quickFilterHintHasSource" },

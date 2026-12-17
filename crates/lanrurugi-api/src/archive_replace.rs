@@ -14,6 +14,7 @@ use std::path::Path;
 
 use lanrurugi_core::entities::{Archive, Stamp, TocEntry};
 use lanrurugi_core::ids::{ArchiveId, StampId};
+use lanrurugi_core::origin::ArchiveOrigin;
 use lanrurugi_scanner::fingerprints::FingerprintStore;
 use lanrurugi_storage::bookmarks::{Bookmark, PageIdentity};
 use lanrurugi_storage::repository::{stamp_id, stamp_millis as storage_stamp_millis};
@@ -250,6 +251,9 @@ impl Replacement {
                 .cloned()
                 .collect();
             let old_for_meta = old.clone();
+            // A rewrite produces a new record, so its origin is a fresh kind that keeps the old
+            // download details only as context.
+            let origin = ArchiveOrigin::deduplicated_from(old.origin.as_ref(), now_secs());
             if let Err(e) = state
                 .lifecycle
                 .update_archive(new_id, move |a| {
@@ -266,7 +270,7 @@ impl Replacement {
                     a.replaced_at = old_for_meta.replaced_at;
                     a.heal_failed_at = old_for_meta.heal_failed_at;
                     a.primary_source = old_for_meta.primary_source.clone();
-                    a.origin = old_for_meta.origin.clone();
+                    a.origin = Some(origin);
                     a.title_locked = old_for_meta.title_locked;
                 })
                 .await
@@ -489,15 +493,48 @@ impl Replacement {
             .await
     }
 
-    /// Rewrite replacement: use the caller's explicit old→new page map.
+    /// Rewrite replacement: use the caller's explicit old→new page map. The replacement's own
+    /// activity entry is recorded here so every rewrite path leaves one.
     pub(crate) async fn apply_rewrite(
         &self,
         state: &AppState,
+        auth: Option<&crate::auth_context::AuthContext>,
         new_id: &ArchiveId,
         mapping: &ExactPages,
+        removed_pages: &[u32],
     ) -> Option<RelocationReport> {
-        self.apply(state, new_id, mapping, ReplaceOptions::REWRITE)
+        let report = self
+            .apply(state, new_id, mapping, ReplaceOptions::REWRITE)
+            .await?;
+        let new_pagecount = state
+            .repos
+            .archives
+            .get(new_id)
             .await
+            .ok()
+            .flatten()
+            .map_or(0, |a| a.pagecount);
+        crate::activity::record_manual(
+            state,
+            auth,
+            lanrurugi_storage::activity::action_types::ARCHIVE_DUPLICATE_PAGES_DELETE,
+            lanrurugi_storage::activity::ActivityTarget {
+                id: Some(new_id.as_str().to_string()),
+                label: Some(self.archive.title.clone()),
+                kind: Some("archive".to_string()),
+            },
+            lanrurugi_storage::activity::Outcome::Success,
+            Some(serde_json::json!({ "page_count": self.archive.pagecount })),
+            Some(serde_json::json!({
+                "page_count": new_pagecount,
+                "removed_duplicate_pages": removed_pages,
+                "removed_page_count": removed_pages.len(),
+                "previous_archive_id": self.old_id.as_str(),
+                "reason": "duplicate_pages_delete",
+            })),
+        )
+        .await;
+        Some(report)
     }
 
     async fn resolve_relocated(
@@ -634,8 +671,8 @@ pub(crate) async fn relocate_page(
 #[derive(Clone, Copy)]
 pub(crate) struct ReplaceOptions {
     pub(crate) inherit_record: bool,
-    /// Merge the old origin into the replacement's origin (revision replacement). Rewrites and
-    /// splits copy fields through `inherit_record` or leave the new record's own origin.
+    /// Merge the old origin into the replacement's origin (revision replacement). A rewrite sets
+    /// `OriginKind::Deduplicated` inside `inherit_record`; splits leave the new record's origin.
     pub(crate) inherit_origin: bool,
     /// Move the reading statistics (035) key from the old id to the new one.
     pub(crate) move_stats: bool,
@@ -653,7 +690,7 @@ impl ReplaceOptions {
     };
     pub(crate) const REWRITE: Self = Self {
         inherit_record: true,
-        inherit_origin: true,
+        inherit_origin: false,
         move_stats: true,
         progress: ProgressCarry::None,
         report_moves: false,

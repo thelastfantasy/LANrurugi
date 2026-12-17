@@ -92,6 +92,17 @@ export function archiveMarks(
       ),
     })
   }
+  if (archive.has_duplicate_pages === true) {
+    direct.push({
+      key: "duplicate-pages",
+      label: t("library.marksDuplicatePages"),
+      node: (
+        <span className="archive-mark-text" aria-hidden="true">
+          {t("library.marksDuplicatePages")}
+        </span>
+      ),
+    })
+  }
   if (update) {
     reasons.push({
       key: "update",

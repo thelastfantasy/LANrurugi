@@ -17,4 +17,7 @@ export const SOURCE_ONLY = "SOURCE_ONLY"
 
 export const NO_SOURCE_ONLY = "NO_SOURCE_ONLY"
 
+/** Archives whose duplicate-page check found groups that have not been removed yet. */
+export const DUPLICATE_ONLY = "DUPLICATE_ONLY"
+
 export const CATEGORY_BUTTON_CAP = 10
