@@ -206,7 +206,6 @@
   "settings.enablingThisWillUseFile": "이 옵션을 활성화하면 \"date_added\" 타임스탬프를 설정할 때 현재 시간 대신 ",
   "app.enterStampName": "스탬프 이름 입력:",
   "Enter a full namespace without the colon, e.g \"artist\".": "콜론 없이 전체 네임스페이스 입력, 예: \"artist\".",
-  "hooks.enterANameForThe": "새 단행본의 이름을 입력하십시오.",
   "app.enterANameForThe": "새 카테고리 이름 입력",
   "Enter a tag namespace for this column": "이 열에 대한 태그 네임스페이스 입력",
   "reader.enterATitleForThis": "이 챕터/섹션의 제목을 입력하십시오:",

@@ -169,7 +169,6 @@
   "Enable Metrics": "Metriken aktivieren",
   "reader.enabled": "Aktiviert",
   "app.enterStampName": "Stempelnamen eingeben:",
-  "hooks.enterANameForThe": "Gib einen Namen für den neuen Tankoubon ein.",
   "app.enterANameForThe": "Bitte geben sie den Namen der neuen Kategorie ein",
   "Enter a tag namespace for this column": "Geben sie einen Tag-Namespace für diese Spalte ein",
   "reader.enterATitleForThis": "Gib einen Titel für dieses Kapitel/diesen Abschnitt ein:",

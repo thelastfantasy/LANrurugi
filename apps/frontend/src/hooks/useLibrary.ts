@@ -22,7 +22,7 @@ import {
 } from "@/api/hooks";
 import type { ArchiveMetadata, SavedSearchView, SearchResponse, UserPreferences } from "@/api/types";
 import { invalidateLibraryData } from "@/CrossTabSync";
-import { confirmDialog, promptDialog } from "@/dialog";
+import { confirmDialog } from "@/dialog";
 import { listenShortcutKeys } from "@/hooks/useShortcutKeys";
 import { PAGE_SIZE } from "@/lib/constants";
 import { createTankoubonFrom } from "@/lib/createTankoubon";
@@ -867,7 +867,11 @@ const { t } = useTranslation();
   }
 
   const selectedTankIds = selectedIds.filter(isTankoubonId);
-  const canMerge = selectedTankIds.length < 2 && selectedIds.length > 0;
+  // Something has to be merged: at least one archive, joined to a Tankoubon or to another archive.
+  const canMerge =
+    selectedTankIds.length < 2 &&
+    selectedIds.length >= 2 &&
+    selectedIds.length > selectedTankIds.length;
 
   async function mergeSelectionIntoTankoubon() {
     if (!canMerge) return;
@@ -875,10 +879,12 @@ const { t } = useTranslation();
       if (selectedTankIds.length === 1) {
         const targetTank = selectedTankIds[0];
         const archiveIds = selectedIds.filter((id) => id !== targetTank);
-        const existing = tankoubons.data?.result.find(
-          (tk) => tk.id === targetTank,
-        );
-        const merged = [...(existing?.archives ?? []), ...archiveIds];
+        // Read the members fresh: the cached list is one page and may not hold this Tankoubon,
+        // and sending only the new archives would replace its members instead of adding to them.
+        const current = await fetch(`/api/tankoubons/${targetTank}`);
+        if (!current.ok) throw new Error(await current.text());
+        const existing = ((await current.json()) as { archives: string[] }).archives;
+        const merged = [...existing, ...archiveIds.filter((id) => !existing.includes(id))];
         const response = await fetch(`/api/tankoubons/${targetTank}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -891,12 +897,13 @@ const { t } = useTranslation();
         navigate(routes.tankoubonEdit(targetTank));
         return;
       }
-      const name = await promptDialog(t("hooks.enterANameForThe") ?? "", "", {
-        placeholder: t("hooks.tankoubonNamePlaceholder") ?? undefined,
-        required: true,
-      });
-      if (!name?.trim()) return;
-      const result = await createTankoubonFrom(selectedIds, name.trim(), null);
+      // No name prompt: a placeholder in the UI language, since the edit page it lands on is
+      // where the real name (or the AI rename) goes.
+      const result = await createTankoubonFrom(
+        selectedIds,
+        t("library.mergedTankoubonName", { count: selectedIds.length }) ?? "",
+        null,
+      );
       invalidateLibraryData(queryClient);
       postDataChange({ changed: [result.id, ...selectedIds] });
       clearSelection();

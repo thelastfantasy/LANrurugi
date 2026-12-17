@@ -175,7 +175,6 @@
   "reader.enabled": "Activé",
   "app.enterStampName": "Entrez le nom du Tampon :",
   "Enter a full namespace without the colon, e.g \"artist\".": "Entrez un namespace complet sans virgule, par exemple \"artist\".",
-  "hooks.enterANameForThe": "Entrez un nom pour le nouveau Tankoubon.",
   "app.enterANameForThe": "Entrez un nom pour la nouvelle catégorie",
   "Enter a tag namespace for this column": "Entrez un namespace de tag pour cette colonne",
   "reader.enterATitleForThis": "Entrez un titre pour ce chapitre :",
