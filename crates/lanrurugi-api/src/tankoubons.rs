@@ -290,6 +290,9 @@ async fn list_tankoubons(State(state): State<AppState>, Query(q): Query<PagePara
 
 #[derive(Debug, Deserialize)]
 pub struct CreateTankoubonParams {
+    /// Blank when creating with `archives` means "name it after the first member"; the batch
+    /// drawer's merge does that and leaves the real name to the edit page's AI rename.
+    #[serde(default)]
     name: String,
     tankid: Option<String>,
     /// Optional JSON array of archive ids to add while creating a new Tankoubon. Sending this in
@@ -402,6 +405,11 @@ async fn create_or_rename_tankoubon(
                     if let Ok(Some(record)) = state.repos.archives.get(id).await {
                         created_member_titles.insert(id.0.clone(), record.title);
                     }
+                }
+                if grouping.name.trim().is_empty()
+                    && let Some(title) = created_member_titles.get(live[0].as_str())
+                {
+                    grouping.name = title.clone();
                 }
             }
             grouping.archives = live;
@@ -1296,7 +1304,9 @@ async fn update_tankoubon(
                     grouping.chapter_names = chapter_names;
                 }
             }
-            if let Some(archive_ids) = archive_ids {
+            // Resending the current member list (a merge of a lone Tankoubon into itself) is not
+            // an edit: no `updated_at` bump, no activity record.
+            if let Some(archive_ids) = archive_ids.filter(|ids| *ids != grouping.archives) {
                 non_rating_change = true;
                 if grouping.tags.is_empty()
                     && let Some(common_tags) = common_tags
