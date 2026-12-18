@@ -276,7 +276,7 @@ pub async fn anchor_marks_once(state: &AppState) {
 
 /// A bookmark or stamp to anchor.
 enum Mark {
-    Bookmark(u32),
+    Bookmark(u32, bool),
     Stamp(StampId, u32),
     /// A ToC entry, matched by name because a chapter code can move pages.
     Chapter(String, u32),
@@ -285,7 +285,7 @@ enum Mark {
 impl Mark {
     fn page(&self) -> u32 {
         match self {
-            Mark::Bookmark(page) | Mark::Stamp(_, page) | Mark::Chapter(_, page) => *page,
+            Mark::Bookmark(page, _) | Mark::Stamp(_, page) | Mark::Chapter(_, page) => *page,
         }
     }
 }
@@ -302,10 +302,10 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
         .map_err(|e| e.to_string())?
     {
         summary.bookmarks += 1;
-        by_archive
-            .entry(bookmark.archive_id)
-            .or_default()
-            .push((Mark::Bookmark(bookmark.page), bookmark.anchor));
+        by_archive.entry(bookmark.archive_id).or_default().push((
+            Mark::Bookmark(bookmark.page, bookmark.quick),
+            bookmark.anchor,
+        ));
     }
     let archives = state
         .repos
@@ -387,9 +387,9 @@ pub(crate) async fn anchor_marks(state: &AppState, job_id: &str) -> Result<Ancho
                 continue;
             };
             let written = match &mark {
-                Mark::Bookmark(page) => state
+                Mark::Bookmark(page, quick) => state
                     .bookmarks
-                    .set_anchor(&archive_id, *page, &anchor)
+                    .set_anchor(&archive_id, *page, *quick, &anchor)
                     .await
                     .map_err(|e| e.to_string()),
                 Mark::Stamp(stamp_id, _) => state

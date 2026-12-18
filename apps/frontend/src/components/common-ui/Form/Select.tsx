@@ -91,17 +91,19 @@ export function Select<Value extends string>({
     <BaseSelect.Root items={items} value={value} onValueChange={(v) => onValueChange(v as Value)} {...rootProps}>
       <BaseSelect.Trigger
         ref={triggerRef}
-        className={variant}
+        className={`common-select-trigger ${variant}`}
         aria-label={ariaLabel}
         // The trigger borrows a badge class (`.favtag-btn` / `.stdbtn`), whose own `margin: 4px …`
         // is spacing for a standalone badge; inside a flex/grid row it shifts this control off its
         // neighbours' baseline (a Select beside a plain `.stdbtn` sat 2px low, twice). The row's
-        // own gap owns spacing, so a control starts with none.
-        style={{ display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: 4, margin: 0, flexShrink: 0, ...sizeStyle, ...style }}
+        // own gap owns spacing, so a control starts with none — `margin` lives in the stylesheet
+        // (`.common-select-trigger`) rather than inline, so a chip row that spaces itself *by*
+        // those margins (`#category-container`) can put this control back on its line.
+        style={{ display: "inline-flex", alignItems: "center", justifyContent: "space-between", gap: 4, flexShrink: 0, ...sizeStyle, ...style }}
       >
         {/* Render the selected item's own label, not just its value text: a caller that puts a glyph
             in `label` (the diagnostics state filter) otherwise loses it as soon as the popup closes. */}
-        <BaseSelect.Value>
+        <BaseSelect.Value className="common-select-value">
           {(value: Value | null) => {
             const selected = items.find((item) => item.value === value)
             return selected ? selected.label : (placeholder ?? String(value ?? ""))
@@ -133,9 +135,10 @@ export function Select<Value extends string>({
               // A caller's item label can be arbitrarily long; without a cap the popup grows past
               // the viewport, and on mobile that makes the page itself scroll sideways.
               maxWidth: "min(28rem, calc(100vw - 2rem))",
-              // Wrapped items need a width to wrap against; otherwise the popup shrinks to the
-              // longest unwrapped run and the extra lines never happen.
-              ...(wrapItems ? { width: "min(28rem, calc(100vw - 2rem))" } : {}),
+              // Wrapped items shrink to their longest entry and only wrap once they reach the
+              // max width above — a fixed width left short chapter names with a wide empty gutter
+              // on the right.
+              ...(wrapItems ? { width: "fit-content" } : {}),
               // Base UI sets `--anchor-width` to the trigger's width on the positioner.
               ...(popupMatchesTrigger ? { minWidth: "var(--anchor-width)" } : {}),
               overflowY: "auto",

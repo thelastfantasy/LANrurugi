@@ -592,7 +592,7 @@ export function SharingSection() {
         )}
         {shares.data && shares.data.length > 0 && (
           <div className="share-list-scroll">
-            <table className="itg share-list">
+            <table className="itg share-table share-list">
               <colgroup>
                 <col className="share-list-col-title" />
                 <col className="share-list-col-code" />

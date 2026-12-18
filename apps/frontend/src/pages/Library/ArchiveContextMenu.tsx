@@ -35,6 +35,7 @@ import { isTankoubonId } from "@/lib/utils/isTankoubonId";
 import { FONT_SIZE_XS, Z_OVERLAY_BACKDROP, Z_OVERLAY_CONTENT } from "@/theme";
 import { toast } from "@/toast";
 
+import { useDuplicateMark } from "./ArchiveMarks";
 import { type ContextMenuState } from "./types";
 
 // The phone sheet's cover, and how far it rises above the sheet's top edge.
@@ -311,6 +312,16 @@ export function ArchiveContextMenu({
   const deleteAction = act("delete", "fa-trash", t("common.delete"), () =>
     onDelete(archive.arcid, isTank),
   );
+  // Only when the archive (or one of a Tankoubon's members) is still waiting for a duplicate
+  // review: the link is a shortcut to the group, not a general entry.
+  const duplicateMark = useDuplicateMark(archive.arcid);
+  const duplicatesAction: Action[] = duplicateMark
+    ? [
+        act("duplicates", "fa-clone", t("duplicates.openGroup"), () =>
+          navigate(routes.duplicates({ group: duplicateMark.member, status: "pending" })),
+        ),
+      ]
+    : [];
   const ratingWidget = (size: number) => (
     <RatingWidget
       archiveId={archive.arcid}
@@ -333,7 +344,7 @@ export function ArchiveContextMenu({
       run: () => setCategorySheetOpen(true),
     };
     const sheetActions = loggedIn
-      ? [...primaryActions, editAction, categoryAction, deleteAction]
+      ? [...primaryActions, ...duplicatesAction, editAction, categoryAction, deleteAction]
       : primaryActions;
     return (
       <BottomSheet
@@ -540,7 +551,7 @@ export function ArchiveContextMenu({
             </li>
           </>
         )}
-        {primaryActions.map((a) => (
+        {[...primaryActions, ...duplicatesAction].map((a) => (
           <PopupMenuItem key={a.key} onClick={a.run}>
             <i className={`fa ${a.icon}`} style={{ width: 18 }}></i> {a.label}
           </PopupMenuItem>

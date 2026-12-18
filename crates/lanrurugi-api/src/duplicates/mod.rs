@@ -48,6 +48,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/database/duplicates/events", get(scan_events))
         .route("/database/duplicates/groups", get(list_groups))
+        .route("/database/duplicates/pending", get(pending_index))
         .route("/database/duplicates/groups/{key}", get(group_detail))
         .route("/database/duplicates/compare", get(compare_pair))
         .route(
@@ -638,6 +639,21 @@ async fn forget_archive_in(
 /// notice ([`scan_event`]), since the scan may run in a `job-worker` child.
 static GROUPS_REVISION: AtomicU64 = AtomicU64::new(0);
 
+/// Bumped whenever a decision is written: the pending index depends on which groups are still
+/// waiting for a review, not just on the scan that produced them.
+static DECISIONS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// The last index handed out, rebuilt only when the scan or a decision changed. A page load asks
+/// for this once and keeps it for the session, so the answer is cached rather than re-read.
+static PENDING_INDEX: std::sync::Mutex<Option<PendingIndex>> = std::sync::Mutex::new(None);
+
+#[derive(Clone)]
+struct PendingIndex {
+    groups_revision: u64,
+    decisions_revision: u64,
+    payload: serde_json::Value,
+}
+
 /// Turns one message from a running scan into this process's page state.
 pub(crate) fn scan_event(message: crate::job_worker::Message) {
     use crate::job_worker::Message;
@@ -928,6 +944,97 @@ async fn member_texts(
     out
 }
 
+/// `GET /database/duplicates/pending` — which archives and Tankoubons sit in a group that still
+/// awaits a decision, so a card can show a mark without asking per archive (#525). The judgement
+/// is the list page's own: `!decisions.keeps_all(members)`, and containment groups never count
+/// because they are never reviewed.
+async fn pending_index(State(state): State<AppState>) -> Response {
+    let groups_revision = GROUPS_REVISION.load(Ordering::Relaxed);
+    let decisions_revision = DECISIONS_REVISION.load(Ordering::Relaxed);
+    let cached_payload = match PENDING_INDEX.lock() {
+        Ok(cached) => cached
+            .as_ref()
+            .filter(|hit| {
+                hit.groups_revision == groups_revision
+                    && hit.decisions_revision == decisions_revision
+            })
+            .map(|hit| hit.payload.clone()),
+        Err(_) => None,
+    };
+    if let Some(mut payload) = cached_payload {
+        let archives = payload
+            .get("by_archive")
+            .and_then(serde_json::Value::as_object)
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        let by_tankoubon = tankoubons_holding(&state, archives).await;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("by_tankoubon".to_string(), by_tankoubon);
+        }
+        return axum::Json(payload).into_response();
+    }
+
+    let groups = load_groups(&state).await;
+    let decisions = decisions::load_all(&state).await;
+    let texts = member_texts(&state, &groups).await;
+    let mut by_archive = serde_json::Map::new();
+    let mut by_group = serde_json::Map::new();
+    for group in &groups {
+        if group.members.len() < 2 || group.containment {
+            continue;
+        }
+        let key = group_key(&group.members);
+        let resolved = decisions
+            .get(&key)
+            .is_some_and(|decision| decision.keeps_all(&group.members));
+        if resolved {
+            continue;
+        }
+        by_group.insert(
+            key.clone(),
+            json!({
+                "members": group.members,
+                "reason": listing::reason(group, &texts),
+            }),
+        );
+        for member in &group.members {
+            by_archive.insert(member.clone(), json!(key));
+        }
+    }
+    let by_tankoubon = tankoubons_holding(&state, by_archive.keys().cloned().collect()).await;
+    // `by_tankoubon` depends on Tankoubon membership, not only on the duplicate groups and their
+    // decisions, so the cached payload leaves it empty and every response fills it from the
+    // grouping reverse index.
+    let cached_payload = json!({
+        "revision": groups_revision,
+        "by_archive": by_archive,
+        "by_tankoubon": {},
+        "groups": by_group,
+    });
+    if let Ok(mut cached) = PENDING_INDEX.lock() {
+        *cached = Some(PendingIndex {
+            groups_revision,
+            decisions_revision,
+            payload: cached_payload.clone(),
+        });
+    }
+    let mut payload = cached_payload;
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("by_tankoubon".to_string(), by_tankoubon);
+    }
+    axum::Json(payload).into_response()
+}
+
+/// Tankoubons whose members include one of `archives`, from the reverse index the grouping
+/// repository maintains. One pipelined read: a marked archive is rare enough that this stays small.
+async fn tankoubons_holding(state: &AppState, archives: Vec<String>) -> serde_json::Value {
+    match state.repos.groupings.holding(&archives).await {
+        Ok(held) => json!(held),
+        // A read failure only costs the Tankoubon part of the map; archives still mark themselves.
+        Err(_) => json!({}),
+    }
+}
+
 /// `GET /database/duplicates/groups?reason=&status=&q=&cursor=&limit=` — one page of groups, with
 /// how many each reason and status would show. `cursor` (a first member id) is what the client
 /// should send for later pages; `offset` remains for compatibility.
@@ -1216,6 +1323,7 @@ async fn put_decisions(
     if let Err(e) = decisions::add_rejects(&state, &record.not_duplicate).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "duplicates", e);
     }
+    DECISIONS_REVISION.fetch_add(1, Ordering::Relaxed);
     axum::Json(json!({"operation": "duplicate_decisions", "success": 1})).into_response()
 }
 
@@ -1236,6 +1344,7 @@ async fn clear_duplicates(State(state): State<AppState>) -> Response {
         let _: Result<(), _> = conn.del(key).await;
     }
     GROUPS_REVISION.fetch_add(1, Ordering::Relaxed);
+    DECISIONS_REVISION.fetch_add(1, Ordering::Relaxed);
     notify_changed();
     axum::Json(json!({"operation": "clear_duplicates", "success": 1})).into_response()
 }

@@ -421,6 +421,10 @@ struct ListActivityParams {
     /// Comma-separated, same convention as `actor`/`action_type` above — in practice always
     /// `"success"`, `"failure"`, or both. See `ActivityFilter::outcome_keys`'s own docs.
     outcome: Option<String>,
+    /// Together with `target_id`, restricts results to entries naming that resource (e.g.
+    /// `archive` / `tankoubon` + its id) — used by the stats modal's update timeline.
+    target_kind: Option<String>,
+    target_id: Option<String>,
 }
 
 /// Splits a comma-separated query param into its trimmed, non-empty parts — shared by `actor`/
@@ -459,6 +463,15 @@ async fn list_activity(
         actor_keys: split_csv_param(params.actor.as_deref()),
         action_types: split_csv_param(params.action_type.as_deref()),
         outcome_keys: split_csv_param(params.outcome.as_deref()),
+        target_key: split_csv_param(params.target_kind.as_deref())
+            .into_iter()
+            .next()
+            .zip(
+                split_csv_param(params.target_id.as_deref())
+                    .into_iter()
+                    .next(),
+            )
+            .map(|(kind, id)| lanrurugi_storage::activity::target_index_key(&kind, &id)),
     };
     match state
         .activity
@@ -511,6 +524,15 @@ async fn list_archived_activity(
         actor_keys: split_csv_param(params.actor.as_deref()),
         action_types: split_csv_param(params.action_type.as_deref()),
         outcome_keys: split_csv_param(params.outcome.as_deref()),
+        target_key: split_csv_param(params.target_kind.as_deref())
+            .into_iter()
+            .next()
+            .zip(
+                split_csv_param(params.target_id.as_deref())
+                    .into_iter()
+                    .next(),
+            )
+            .map(|(kind, id)| lanrurugi_storage::activity::target_index_key(&kind, &id)),
     };
     match state
         .activity

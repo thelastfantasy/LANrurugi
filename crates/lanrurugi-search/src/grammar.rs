@@ -456,7 +456,7 @@ fn read_term(chars: &mut std::iter::Peekable<std::str::Chars>) -> (String, bool)
                 let namespace = s.to_ascii_lowercase();
                 s.push(':');
                 chars.next();
-                // `stamp:` / `bookmark:` / `title:` / `filename:` / `work:`: single quotes (straight,
+                // `stamp:` / `bookmark:` / `mark:` / `title:` / `filename:` / `work:`: single quotes (straight,
                 // curly or full-width) also delimit these values, whose text is typed by hand.
                 // Nowhere else — an apostrophe in a tag (`girl's`) must stay text.
                 let single_quote = chars
@@ -467,7 +467,7 @@ fn read_term(chars: &mut std::iter::Peekable<std::str::Chars>) -> (String, bool)
                     single_quote,
                     matches!(
                         namespace.as_str(),
-                        "stamp" | "bookmark" | "title" | "filename" | "work"
+                        "stamp" | "bookmark" | "mark" | "title" | "filename" | "work"
                     ),
                 ) {
                     chars.next();

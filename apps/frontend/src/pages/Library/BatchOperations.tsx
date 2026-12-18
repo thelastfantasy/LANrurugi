@@ -101,6 +101,7 @@ export function useBatchActions(
   const [status, setStatus] = useState<string | null>(null)
 
   const archiveIds = ids.filter((id) => !isTankoubonId(id))
+  const tankIds = ids.filter(isTankoubonId)
   const [chains, setChains] = useState<VersionChainSummary | null>(null)
   const [missing, setMissing] = useState<MissingVolumeReport | null>(null)
 
@@ -109,16 +110,19 @@ export function useBatchActions(
     postDataChange({ changed })
   }
 
-  /** Runs `step` over each archive id in turn, reporting progress as it goes. */
-  async function eachArchive(step: (id: string, index: number) => Promise<void>) {
+  /** Runs `step` over each target archive id in turn, reporting progress as it goes. */
+  async function eachArchive(
+    step: (id: string, index: number) => Promise<void>,
+    targets: string[] = archiveIds,
+  ) {
     setBusy(true)
-    setStatus(formatProgress(t, 0, archiveIds.length))
+    setStatus(formatProgress(t, 0, targets.length))
     try {
-      for (const [index, id] of archiveIds.entries()) {
+      for (const [index, id] of targets.entries()) {
         await step(id, index)
-        setStatus(formatProgress(t, index + 1, archiveIds.length))
+        setStatus(formatProgress(t, index + 1, targets.length))
       }
-      finish(archiveIds)
+      finish(targets)
     } finally {
       setBusy(false)
     }
@@ -193,9 +197,20 @@ export function useBatchActions(
       await fetch(`/api/archives/${id}/isnew`, { method: "DELETE" })
     })
 
-  /** Adds `newTags` (comma-separated) to every archive, skipping any it already carries. */
-  const addTags = (newTags: string) =>
-    eachArchive(async (id) => {
+  /** Adds `newTags` (comma-separated) to every selected archive, skipping any it already carries.
+   *  With `includeTankoubonMembers`, each selected Tankoubon is expanded to its member archives
+   *  (deduplicated against directly selected archives). */
+  const addTags = async (newTags: string, includeTankoubonMembers = false) => {
+    let targets = archiveIds
+    if (includeTankoubonMembers && tankIds.length > 0) {
+      const expanded = new Set(archiveIds)
+      for (const tankId of tankIds) {
+        const tank = await fetchJson<TankoubonMetadata>(`/tankoubons/${tankId}`).catch(() => null)
+        for (const member of tank?.archives ?? []) expanded.add(member)
+      }
+      targets = [...expanded]
+    }
+    await eachArchive(async (id) => {
       const archive = await fetchArchive(id)
       const have = archive.tags.split(",").map((tg) => tg.trim()).filter(Boolean)
       const lower = new Set(have.map((tg) => tg.toLowerCase()))
@@ -206,7 +221,8 @@ export function useBatchActions(
       if (extra.length === 0) return
       const tags = [...have, ...extra].join(", ")
       await fetch(`/api/archives/${id}/metadata?${new URLSearchParams({ tags })}`, { method: "PUT" })
-    })
+    }, targets)
+  }
 
   /** Legacy's "apply tag rules": the configured rules rewrite each archive's tags; an archive they
    *  leave unchanged is not written. */
@@ -234,7 +250,6 @@ export function useBatchActions(
   /** Archives go through the batch endpoint; Tankoubons are not archives, so each is deleted
    *  the way the grid deletes one — dissolved or recycled whole, as the user picks. */
   async function deleteSelected() {
-    const tankIds = ids.filter(isTankoubonId)
     let tankMode: string | null = null
     if (tankIds.length > 0) {
       tankMode = await choiceDialog(t("batch.tankDeleteChoice", { n: tankIds.length }), [
@@ -393,6 +408,7 @@ export function useBatchActions(
     stopMissingVolumes,
     ids,
     archiveCount: archiveIds.length,
+    tankCount: tankIds.length,
     plugins: plugins.data,
     scrape,
     clearNewFlag,
@@ -409,12 +425,13 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
   const { t } = useTranslation()
   const categories = useCategories()
   const settings = useSettings()
-  const stats = useStats(2)
+  const stats = useStats(1)
   const tagSuggestions = (stats.data ?? []).map((s) => (s.namespace ? `${s.namespace}:${s.text}` : s.text))
   const { busy, status, archiveCount } = actions
 
   const [operation, setOperation] = useState<Operation>("plugin")
   const [tagToAdd, setTagToAdd] = useState("")
+  const [addTagsToTankMembers, setAddTagsToTankMembers] = useState(false)
   const [categoryTarget, setCategoryTarget] = useState("")
   const [pluginNamespace, setPluginNamespace] = useState("")
   const [scrapeMode, setScrapeMode] = useState<"auto" | "plugin">("auto")
@@ -433,7 +450,11 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         : null
 
   const ready =
-    (operation === "missing" ? actions.ids.length > 0 : archiveCount > 0) &&
+    (operation === "missing"
+      ? actions.ids.length > 0
+      : operation === "addtags"
+        ? archiveCount > 0 || (addTagsToTankMembers && actions.tankCount > 0)
+        : archiveCount > 0) &&
     (operation === "plugin"
       ? scrapeMode === "auto" || Boolean(pluginNamespace)
       : operation === "addtags"
@@ -449,7 +470,7 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
     if (operation === "chains") return actions.checkVersionChains()
     if (operation === "tagrules") return actions.applyTagRules()
     if (operation === "missing") return actions.analyzeMissingVolumes(missingHint.trim(), missingSearch)
-    await actions.addTags(tagToAdd)
+    await actions.addTags(tagToAdd, addTagsToTankMembers)
     setTagToAdd("")
   }
 
@@ -555,6 +576,15 @@ export function BatchOperations({ actions }: { actions: BatchActions }) {
         <>
           <TagInput value={tagToAdd} onChange={setTagToAdd} suggestions={tagSuggestions} timezone={settings.data?.timezone} />
           <p className="batch-ops-hint">{t("batch.addTagsHelp")}</p>
+          {actions.tankCount > 0 && (
+            <CheckboxField
+              checked={addTagsToTankMembers}
+              onCheckedChange={setAddTagsToTankMembers}
+              disabled={busy}
+            >
+              {t("batch.addTagsIncludeTankoubonMembers")}
+            </CheckboxField>
+          )}
         </>
       )}
       {operation === "tagrules" && (

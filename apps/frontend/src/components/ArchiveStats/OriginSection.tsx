@@ -16,6 +16,7 @@ const KIND_ICON: Record<OriginKind, string> = {
   share_import: "fa-share-nodes",
   scan: "fa-folder-open",
   split: "fa-scissors",
+  deduplicated: "fa-clone",
 }
 
 /** What an origin points at, as it stands now. */

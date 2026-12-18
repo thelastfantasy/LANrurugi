@@ -1996,3 +1996,23 @@ div.gt.tag-manual:hover {
     color: #6C7A7B;
     border-color: #6C7A7B;
 }
+
+
+.reader-marks-osd,
+#reader-chapter-osd,
+#reader-goto-osd,
+.reader-goto-scrubber,
+.reader-goto-preview,
+#reader-help.reader-help-panel,
+.shortcut-sheet,
+.page-peek {
+  --reader-osd-fg: #fbe9ec;
+  --reader-osd-bg: rgba(74, 20, 30, 0.94);
+  --reader-osd-border: rgba(233, 187, 197, 0.35);
+  --reader-osd-line: rgba(233, 187, 197, 0.16);
+  --reader-osd-shadow: rgba(30, 0, 5, 0.45);
+  --reader-osd-control-border: rgba(233, 187, 197, 0.5);
+  --reader-osd-chip-bg: rgba(233, 187, 197, 0.16);
+  --reader-osd-input-bg: rgba(255, 235, 240, 0.08);
+  --reader-osd-input-border: rgba(233, 187, 197, 0.45);
+}

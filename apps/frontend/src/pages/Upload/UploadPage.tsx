@@ -17,7 +17,7 @@ import { UPLOAD_ACCEPT } from "@/lib/utils/bookFormats"
 import { sortCategories } from "@/lib/utils/sortCategories"
 import { FONT_SIZE_XS, useApplyTheme, Z_OVERLAY_ABOVE_DRAWER } from "@/theme"
 import { toast } from "@/toast"
-import { enqueueUploads, useUploads } from "@/upload/uploadManager"
+import { enqueueUploads } from "@/upload/uploadManager"
 
 import { DownloadQueuePanel } from "./DownloadQueuePanel"
 import { type DroppedFiles, isUploadable } from "./dropEntries"
@@ -86,8 +86,6 @@ export function Upload() {
   const [pluginListFailed, setPluginListFailed] = useState(false)
   // Uploads run in `uploadManager`, not here: leaving this page (anywhere within the app) keeps them
   // going, and the dock shows their progress elsewhere.
-  const pendingUploads = useUploads((s) => s.pending)
-  const folderUploads = useUploads((s) => s.folders)
   useApplyTheme()
   useDocumentTitle(t("upload.uploadCenter") ?? undefined)
 
@@ -433,8 +431,6 @@ export function Upload() {
           <DownloadQueuePanel
             downloadPlugins={downloadPlugins.data}
             metadataPlugins={metadataPlugins.data}
-            pendingUploads={pendingUploads}
-            folderUploads={folderUploads}
           />
         </div>
       </div>

@@ -682,6 +682,8 @@ async fn run_auto_plugins(
             "successes": summary.successes,
             "failures": summary.failures,
             "added_tags": summary.added_tags,
+            "replace_auto": query.replace_auto,
+            "plugins": summary.runs,
         })),
     )
     .await;
@@ -1111,6 +1113,14 @@ pub(crate) async fn discover_namespaces(plugins_dir: &std::path::Path) -> Vec<St
                 continue;
             }
             if path.extension().and_then(|e| e.to_str()) != Some("ts") {
+                continue;
+            }
+            // Type declarations (`legacy-globals.d.ts`) share the extension but export no plugin.
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".d.ts"))
+            {
                 continue;
             }
             let Ok(relative) = path.strip_prefix(plugins_dir) else {
@@ -1679,6 +1689,10 @@ pub struct AutoPluginSummary {
     /// The last plugin-returned non-empty title, if any (later plugins in run order win, matching
     /// legacy's own `$newtitle` being reassigned on every plugin that returns one).
     pub new_title: Option<String>,
+    /// Per-plugin record of this run (namespace, name, outcome, the `customargs` parameters it was
+    /// called with, and the active tag rules) so activity entries can say which scraper ran and
+    /// with what parameters.
+    pub runs: Vec<serde_json::Value>,
 }
 
 /// Sorts plugins by the chain position they asked for (`pluginInfo().run_order`, highest first).
@@ -1747,6 +1761,7 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         declined: 0,
         added_tags: 0,
         new_title: None,
+        runs: Vec::new(),
     };
 
     let mut namespaces = Vec::new();
@@ -1827,6 +1842,13 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             .flatten();
         let file_path = archive.as_ref().map(|a| a.file.clone());
         let customargs = get_plugin_customargs(state, &ns, &info.parameters).await;
+        let run_args = json!({
+            "namespace": ns.clone(),
+            "name": info.name.clone(),
+            "outcome": "running",
+            "customargs": customargs,
+            "tagrules": config.tagrules.clone(),
+        });
         let mut args = serde_json::Map::new();
         args.insert("archive_id".to_string(), json!(archive_id));
         args.insert("arg".to_string(), Value::Null);
@@ -1872,10 +1894,17 @@ pub async fn run_enabled_metadata_plugins_on_archive(
                 if plugin_declined(&e) {
                     tracing::info!(%archive_id, plugin = %ns, reason = %e, "auto-run metadata plugin declined the archive");
                     summary.declined += 1;
+                    let mut run = run_args.clone();
+                    run["outcome"] = json!("declined");
+                    summary.runs.push(run);
                 } else {
                     tracing::warn!(%archive_id, plugin = %ns, error = %e, "auto-run metadata plugin failed");
                     crate::diagnostics::capture_plugin_error(&ns, &e.to_string());
                     summary.failures += 1;
+                    let mut run = run_args.clone();
+                    run["outcome"] = json!("failed");
+                    run["error"] = json!(e.to_string());
+                    summary.runs.push(run);
                 }
                 continue;
             }
@@ -1883,6 +1912,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         if let Some(err) = data.get("error").and_then(Value::as_str) {
             tracing::warn!(%archive_id, plugin = %ns, error = %err, "auto-run metadata plugin returned an error");
             summary.failures += 1;
+            let mut run = run_args.clone();
+            run["outcome"] = json!("failed");
+            run["error"] = json!(err);
+            summary.runs.push(run);
             continue;
         }
 
@@ -1955,9 +1988,20 @@ pub async fn run_enabled_metadata_plugins_on_archive(
         }
 
         match updated {
-            Ok(None) => summary.failures += 1,
+            Ok(None) => {
+                summary.failures += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("failed");
+                summary.runs.push(run);
+            }
             Ok(Some(archive)) => {
                 summary.successes += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("ok");
+                if let Some(tags) = &new_tags {
+                    run["tags"] = json!(tags);
+                }
+                summary.runs.push(run);
                 // Nothing to record: a plugin never marks what it adds, so every tag it
                 // contributes is automatic by construction.
                 if declared_primary.is_some() {
@@ -1967,6 +2011,10 @@ pub async fn run_enabled_metadata_plugins_on_archive(
             Err(e) => {
                 tracing::warn!(%archive_id, plugin = %ns, error = %e, "failed to persist auto-run plugin's metadata");
                 summary.failures += 1;
+                let mut run = run_args;
+                run["outcome"] = json!("failed");
+                run["error"] = json!(e.to_string());
+                summary.runs.push(run);
             }
         }
     }
@@ -2666,6 +2714,13 @@ pub(crate) async fn start_download(
                         Some(job_id_for_task.clone()),
                         None,
                         None,
+                    )
+                    .await;
+                    set_queue_item_waiting_on(
+                        repo,
+                        state_for_task.download_queue_tx.as_ref(),
+                        item_id,
+                        lanrurugi_storage::download_queue::QueueWaitPhase::Slot,
                     )
                     .await;
                 }
@@ -3614,6 +3669,10 @@ pub(crate) async fn update_queue_item_state(
         match repo.get(item_id).await {
             Ok(Some(mut item)) => {
                 item.state = new_state;
+                // Only a waiting row has a wait to name; any other state has finished waiting.
+                if new_state != lanrurugi_storage::download_queue::DownloadQueueState::Waiting {
+                    item.waiting_on = None;
+                }
                 crate::download_queue::settle_transferring(&mut item);
                 // Terminal states get an end stamp (and a fresh start drops any stale one, so a
                 // retried item reports its own run). The size is written by the completion paths
@@ -3667,6 +3726,7 @@ pub(crate) async fn update_queue_item_state(
                                 // must not keep a stale "transferring" flag in a client that
                                 // never refetched the whole list.
                                 "transferring": &item.transferring,
+                                "waiting_on": &item.waiting_on,
                             }));
                         }
                         return;
@@ -3730,6 +3790,41 @@ async fn set_queue_item_transferring(
             "kind": "update",
             "id": item_id,
             "transferring": transferring,
+        }));
+    }
+}
+
+/// Names the wait a `Waiting` row is in (see [`DownloadQueueItem::waiting_on`]).
+///
+/// Best-effort like [`set_queue_item_transferring`], and for the same reason: it only refines what
+/// the row reports, and the next whole-list poll corrects anything missed.
+async fn set_queue_item_waiting_on(
+    repo: &lanrurugi_storage::download_queue::DownloadQueueRepository,
+    tx: Option<&tokio::sync::broadcast::Sender<serde_json::Value>>,
+    item_id: &str,
+    phase: lanrurugi_storage::download_queue::QueueWaitPhase,
+) {
+    let mut item = match repo.get(item_id).await {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(%item_id, error = %e, "could not load download-queue item to name its wait");
+            return;
+        }
+    };
+    if item.waiting_on == Some(phase) {
+        return;
+    }
+    item.waiting_on = Some(phase);
+    if let Err(e) = repo.update(&item).await {
+        tracing::warn!(%item_id, error = %e, "could not persist which wait the download-queue item is in");
+        return;
+    }
+    if let Some(tx) = tx {
+        let _ = tx.send(serde_json::json!({
+            "kind": "update",
+            "id": item_id,
+            "waiting_on": phase,
         }));
     }
 }
@@ -4525,8 +4620,27 @@ async fn run_managed_downloads(
                 None,
             )
             .await;
+            set_queue_item_waiting_on(
+                repo,
+                state.download_queue_tx.as_ref(),
+                item_id,
+                lanrurugi_storage::download_queue::QueueWaitPhase::Site,
+            )
+            .await;
         }
 
+        // Re-read the row's position right before queueing for a transfer permit: the job may have
+        // been moved in the queue since it started, and that new place is the one it must join in
+        // (a reorder only reaches a job already waiting in a line; this covers the other case).
+        let queue_position = match &queue_link {
+            Some((repo, item_id)) => repo
+                .get(item_id)
+                .await
+                .ok()
+                .flatten()
+                .map_or_else(|| now_ms() as f64, |item| item.position),
+            None => now_ms() as f64,
+        };
         let downloaded_result = download_one(
             &manager,
             &rules,
@@ -4537,6 +4651,8 @@ async fn run_managed_downloads(
             cancel,
             &on_permit_acquired,
             resume_key.as_deref(),
+            queue_link.as_ref().map(|(_, id)| id.as_str()),
+            queue_position,
         )
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
@@ -4965,6 +5081,18 @@ pub(crate) mod tests {
     use lanrurugi_storage::keys::CONFIG_KEY;
     use lanrurugi_storage::plugin_options::DomainRuleOverride;
 
+    #[tokio::test]
+    async fn type_declaration_files_are_not_plugins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("download")).unwrap();
+        std::fs::write(dir.path().join("download/sample.ts"), "").unwrap();
+        std::fs::write(dir.path().join("legacy-globals.d.ts"), "").unwrap();
+        assert_eq!(
+            discover_namespaces(dir.path()).await,
+            vec!["download/sample"]
+        );
+    }
+
     #[test]
     fn only_the_skip_code_counts_as_declining() {
         use lanrurugi_plugin::pool::PoolError;
@@ -5325,6 +5453,7 @@ pub(crate) mod tests {
             download_cancellations: Default::default(),
             pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -5860,6 +5989,8 @@ pub(crate) mod tests {
             &tokio_util::sync::CancellationToken::new(),
             &|| {},
             None,
+            None,
+            0.0,
         )
         .await
         .expect("the real H@H download must succeed");

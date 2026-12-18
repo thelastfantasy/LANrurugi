@@ -142,6 +142,11 @@ pub struct ListQuery {
     pub cursor: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// One group to show, by key or by any of its member ids (#525's "see this group" links).
+    /// A value that names no live group matches nothing, so a stale link shows an empty page
+    /// rather than falling back to the whole list.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// Groups shown on one request, by default and at most.
@@ -168,11 +173,22 @@ pub fn list<'a>(
     query: &ListQuery,
 ) -> Listing<'a> {
     let needle = query.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let group_value = query
+        .group
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let wanted = group_value.and_then(|value| resolve_group(groups, value, &key_of));
     let mut reasons: HashMap<Reason, usize> = HashMap::new();
     let (mut pending, mut handled) = (0, 0);
     let mut kept = Vec::new();
     for group in groups.iter().filter(|g| g.members.len() >= 2) {
         if !matches(group, members, &needle) {
+            continue;
+        }
+        // A requested group that no longer exists matches nothing: the link is stale, and
+        // falling back to the whole list would show everything under a "one group" heading.
+        if group_value.is_some() && wanted.as_deref() != Some(key_of(group).as_str()) {
             continue;
         }
         let why = reason(group, members);
@@ -235,6 +251,20 @@ pub fn list<'a>(
         pending,
         handled,
     }
+}
+
+/// The key of the group a value names: the key itself, or any member id in it. Callers hand the
+/// member id (a card knows nothing else), and the group key is what the page filters by.
+pub fn resolve_group(
+    groups: &[GroupRecord],
+    value: &str,
+    key_of: &impl Fn(&GroupRecord) -> String,
+) -> Option<String> {
+    let value = value.trim();
+    groups
+        .iter()
+        .find(|group| key_of(group) == value || group.members.iter().any(|member| member == value))
+        .map(key_of)
 }
 
 /// The sort key groups are ordered by: the lowest member id.
@@ -334,6 +364,51 @@ mod tests {
         assert!(matches(&g, &m, "someone"));
         assert!(matches(&g, &m, "a"));
         assert!(!matches(&g, &m, "nobody"));
+    }
+
+    #[test]
+    fn one_group_can_be_asked_for_by_its_key_or_by_a_member() {
+        let groups: Vec<GroupRecord> = (0..3)
+            .map(|i| GroupRecord {
+                members: vec![format!("a{i}"), format!("b{i}")],
+                ..group(Vec::new(), false)
+            })
+            .collect();
+        let key_of = |g: &GroupRecord| g.members.join(",");
+        let by_member = ListQuery {
+            group: Some("b2".into()),
+            ..ListQuery::default()
+        };
+        let listing = list(
+            &groups,
+            &members(&[], &[]),
+            &HashMap::new(),
+            key_of,
+            &by_member,
+        );
+        assert_eq!(listing.total, 1);
+        assert_eq!(listing.page[0].0.members, vec!["a2", "b2"]);
+
+        let by_key = ListQuery {
+            group: Some("a0,b0".into()),
+            ..ListQuery::default()
+        };
+        let listing = list(
+            &groups,
+            &members(&[], &[]),
+            &HashMap::new(),
+            key_of,
+            &by_key,
+        );
+        assert_eq!(listing.page[0].0.members, vec!["a0", "b0"]);
+
+        // A group that no longer exists shows an empty page, not the whole list.
+        let stale = ListQuery {
+            group: Some("gone".into()),
+            ..ListQuery::default()
+        };
+        let listing = list(&groups, &members(&[], &[]), &HashMap::new(), key_of, &stale);
+        assert_eq!(listing.total, 0);
     }
 
     #[test]

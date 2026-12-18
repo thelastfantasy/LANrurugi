@@ -1035,6 +1035,7 @@ async fn finalize_staged_upload(
                     "metadata_plugins_declined": plugin_summary.declined,
                     "tags_added": plugin_summary.added_tags,
                     "title_updated": plugin_summary.new_title,
+                    "metadata_plugins": plugin_summary.runs,
                 })),
             )
             .await;
@@ -1132,9 +1133,9 @@ async fn finalize_staged_upload(
                     "A file with this name already exists in the Library.".to_string(),
                     Some(existing_id.clone()),
                 ),
-                other => (
+                _other => (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{other:?}"),
+                    "The uploaded file could not be processed.".to_string(),
                     None,
                 ),
             };
@@ -1143,6 +1144,7 @@ async fn finalize_staged_upload(
                 axum::Json(json!({
                     "operation": "upload",
                     "error": message,
+                    "queue_error": queue_error,
                     "success": 0,
                     "id": existing_id,
                     "queue_item": queue_item.id,

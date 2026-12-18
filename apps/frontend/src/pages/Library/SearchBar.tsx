@@ -342,6 +342,7 @@ export function SearchBar({
                   filter={filterInput}
                   onToggleToken={onToggleToken}
                   onInsertToken={onInsertToken}
+                  loggedIn={loggedIn}
                 />
               </Autocomplete.Popup>
             </Autocomplete.Positioner>

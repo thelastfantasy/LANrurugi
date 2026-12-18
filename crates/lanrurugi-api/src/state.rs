@@ -86,6 +86,10 @@ impl Repositories {
     }
 }
 
+/// Sender + background job id of a running duplicate-page batch, keyed by archive/Tankoubon id.
+pub type DuplicateDeleteProgressSender =
+    (tokio::sync::broadcast::Sender<serde_json::Value>, String);
+
 /// Shared Axum application state: one instance is cloned (cheaply — everything inside is an
 /// `Arc`-backed pool/registry) into every request.
 #[derive(Clone)]
@@ -286,6 +290,9 @@ pub struct AppState {
     /// the final result later.
     pub split_progress_tx:
         Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<serde_json::Value>>>>,
+    /// Per-modal SSE broadcast for batch duplicate-page deletion. Keyed by the archive or
+    /// Tankoubon id the batch was started from, mirroring `split_progress_tx`.
+    pub duplicate_delete_progress_tx: Arc<Mutex<HashMap<String, DuplicateDeleteProgressSender>>>,
     /// Phase 2 (`specs/004-ocr-manga-translation`) OCR models plus compositing fonts, loaded on
     /// first actual use rather than at startup — translation is off by default (FR-007), and a
     /// deployment with no model files installed must still boot normally.

@@ -120,6 +120,7 @@ async fn test_app() -> Option<(axum::Router, RedisDbs)> {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -285,6 +286,7 @@ async fn ungrouped_search_finds_archives_folded_into_tankoubons() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -430,6 +432,7 @@ async fn bookmark_search_operators_see_bookmarks_where_the_router_stores_them() 
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -500,6 +503,39 @@ async fn bookmark_search_operators_see_bookmarks_where_the_router_stores_them() 
             .iter()
             .any(|v| v.as_str() == Some(id.as_str())),
         "`bookmark:\"chapter\"` must match a name containing it: {named}"
+    );
+
+    // `mark:` is "a stamp or a bookmark" — this fixture only has the bookmark half, which is
+    // enough to prove the union reaches the config DB too, and that the negation excludes it.
+    let (status, marked) = get_json(
+        &app,
+        &format!("/api/search/ids?filter={tag}%20mark:%22chapter%22"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        marked["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(id.as_str())),
+        "`mark:\"chapter\"` must match a bookmarked page's name: {marked}"
+    );
+    let (status, unmarked) = get_json(
+        &app,
+        &format!("/api/search/ids?filter={tag}%20-mark:%22chapter%22"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        !unmarked["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(id.as_str())),
+        "`-mark:\"chapter\"` must exclude the archive: {unmarked}"
     );
 
     bookmarks.remove(&id, 3, 1_700_000_100).await.unwrap();
@@ -686,6 +722,7 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: *has_patch,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -1127,6 +1164,7 @@ async fn get_archives_matches_recorded_archive_metadata_shape() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -1243,6 +1281,7 @@ async fn delete_archive_matches_recorded_response_shape() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -1384,6 +1423,7 @@ async fn static_frontend_is_served_with_spa_fallback() {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -1566,6 +1606,7 @@ async fn docs_dir_is_served_under_docs_and_not_shadowed_by_the_spa_fallback() {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -1794,6 +1835,7 @@ async fn subfolders_to_categories_creates_a_category_visible_in_list_all() {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -1862,6 +1904,7 @@ async fn subfolders_to_categories_creates_a_category_visible_in_list_all() {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -2018,6 +2061,7 @@ async fn subfolders_to_tankoubons_creates_tankoubons_visible_in_list_all() {
                 replaced_at: None,
                 corrupted_pages: vec![],
                 has_patch: false,
+                has_duplicate_pages: false,
                 title_locked: false,
                 blake3: None,
                 primary_source: None,
@@ -2087,6 +2131,7 @@ async fn subfolders_to_tankoubons_creates_tankoubons_visible_in_list_all() {
         download_cancellations: Default::default(),
         pending_generate_requests: Default::default(),
         split_progress_tx: Default::default(),
+        duplicate_delete_progress_tx: Default::default(),
         translation_runtime: Default::default(),
         translation_scheduler: Default::default(),
         translation_telemetry: Default::default(),
@@ -2275,6 +2320,7 @@ async fn seed_real_archive(redis: &RedisDbs, dir: &std::path::Path, id: &str) ->
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,
@@ -2663,6 +2709,7 @@ async fn source_lookup_answers_at_the_archive_level_for_a_batch() {
         replaced_at: None,
         corrupted_pages: vec![],
         has_patch: false,
+        has_duplicate_pages: false,
         title_locked: false,
         blake3: None,
         primary_source: None,

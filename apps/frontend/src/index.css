@@ -442,9 +442,8 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   overflow-wrap: anywhere;
 }
 
-/* Chapter jump OSD (headless, `t`). Deliberately neutral: a grey translucent sheet over the
- * artwork, not a themed card — it is an on-screen display, and a bright theme-coloured panel would
- * sit on the page like a hole. Text carries its own light colour for the same reason. */
+/* Chapter jump OSD (headless, `t`). Like the other reader OSDs it takes its colours from the
+ * active theme via the --reader-osd-* variables defined in the five theme stylesheets. */
 #reader-chapter-osd {
   position: fixed;
   left: 50%;
@@ -458,15 +457,15 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   padding: 10px 0 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  color: #f2f2f2;
-  background: rgba(28, 28, 28, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--reader-osd-fg, #f2f2f2);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.82));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
   backdrop-filter: blur(6px);
 }
 
-/* The G key's page jump, in the same dark on-screen style as the chapter panel above. */
+/* The G key's page jump, using the same reader OSD theme variables as the chapter panel above. */
 #reader-goto-osd {
   position: fixed;
   left: 50%;
@@ -477,11 +476,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   margin: 0;
   padding: 14px 18px 12px;
   box-sizing: border-box;
-  color: #f2f2f2;
-  background: rgba(28, 28, 28, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--reader-osd-fg, #f2f2f2);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.82));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
   backdrop-filter: blur(6px);
   text-align: center;
 }
@@ -506,9 +505,9 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   padding: 2px 6px;
   font: inherit;
   text-align: center;
-  color: #f2f2f2;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: inherit;
+  background: var(--reader-osd-input-bg, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--reader-osd-input-border, rgba(255, 255, 255, 0.25));
   border-radius: 6px;
   outline: none;
   appearance: textfield;
@@ -521,16 +520,16 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 }
 
 #reader-goto-osd input:focus {
-  border-color: rgba(255, 255, 255, 0.55);
+  border-color: var(--reader-osd-control-border, rgba(255, 255, 255, 0.55));
 }
 
 .reader-goto-osd-total {
-  color: rgba(242, 242, 242, 0.7);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 70%, transparent);
 }
 
 .reader-goto-osd-hint {
   font-size: 0.7rem;
-  color: rgba(242, 242, 242, 0.6);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 60%, transparent);
 }
 
 /* The go-to OSD's page scrubber, along the bottom of the screen (desktop only). Same dark OSD
@@ -547,11 +546,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   width: min(960px, 86vw);
   padding: 8px 18px;
   box-sizing: border-box;
-  color: #f2f2f2;
-  background: rgba(28, 28, 28, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--reader-osd-fg, #f2f2f2);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.82));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
   backdrop-filter: blur(6px);
 }
 
@@ -563,11 +562,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   gap: 4px;
   padding: 8px;
   max-width: 280px;
-  background: rgba(28, 28, 28, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.94));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.16));
   border-radius: 8px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
-  color: #f2f2f2;
+  box-shadow: 0 6px 24px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
+  color: var(--reader-osd-fg, #f2f2f2);
 }
 
 .reader-goto-preview img {
@@ -575,7 +574,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   max-width: 264px;
   max-height: 340px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--reader-osd-input-bg, rgba(255, 255, 255, 0.06));
 }
 
 .reader-goto-preview-page {
@@ -587,7 +586,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   max-width: 264px;
   overflow: hidden;
   font-size: 0.72rem;
-  color: rgba(242, 242, 242, 0.7);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 70%, transparent);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -610,12 +609,12 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   flex: none;
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  color: rgba(242, 242, 242, 0.6);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 60%, transparent);
 }
 
 .reader-chapter-osd-head {
   padding: 0 14px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.12));
 }
 
 .reader-chapter-osd-title {
@@ -627,7 +626,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   display: block;
   margin-top: 2px;
   font-size: 0.7rem;
-  color: rgba(242, 242, 242, 0.6);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 60%, transparent);
 }
 
 /* Cover-first grid: the artwork is the fastest way to recognise a chapter, so the thumbnail is the
@@ -667,7 +666,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   aspect-ratio: 3 / 4;
   overflow: hidden;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--reader-osd-chip-bg, rgba(255, 255, 255, 0.1));
   outline: 2px solid transparent;
   outline-offset: 1px;
   transition: outline-color 0.12s ease;
@@ -675,11 +674,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 
 .reader-chapter-osd-card-main:hover .reader-chapter-osd-thumbwrap,
 .reader-chapter-osd-card-main:focus-visible .reader-chapter-osd-thumbwrap {
-  outline-color: rgba(255, 255, 255, 0.55);
+  outline-color: var(--reader-osd-control-border, rgba(255, 255, 255, 0.55));
 }
 
 .reader-chapter-osd-card.is-active .reader-chapter-osd-thumbwrap {
-  outline-color: #fff;
+  outline-color: var(--reader-osd-fg, #fff);
 }
 
 .reader-chapter-osd-thumb {
@@ -705,17 +704,18 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   min-width: 0;
 }
 
-/* The shortcut list is an OSD too: same neutral sheet as the chapter jump panel, so the two
- * overlays read as one family instead of one being a themed card and the other a dark sheet. */
+/* The shortcut list is a reader OSD too, so it shares the same theme variables as the chapter
+ * and go-to panels. */
 #reader-help.reader-help-panel {
   top: 50%;
   transform: translateY(-50%);
   min-height: 0;
   max-height: min(86vh, 720px);
-  background: rgba(28, 28, 28, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--reader-osd-fg, #f2f2f2);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.92));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
   backdrop-filter: blur(6px);
 }
 
@@ -771,18 +771,18 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 #reader-help.reader-help-panel .reader-help-section-title {
   margin: 0 0 9px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.18));
   text-align: left;
   font-size: 1rem;
   font-weight: 700;
   letter-spacing: 0.02em;
-  color: #ffffff;
+  color: var(--reader-osd-fg, #ffffff);
 }
 
 #reader-help.reader-help-panel .reader-help-lead {
   margin: 0 0 8px;
   font-size: 0.9rem;
-  color: rgba(242, 242, 242, 0.72);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 72%, transparent);
 }
 
 #reader-help.reader-help-panel .reader-help-list {
@@ -830,7 +830,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 #reader-help.reader-help-panel .reader-help-gesture-tile > span {
   font-size: 0.85rem;
   line-height: 1.35;
-  color: rgba(242, 242, 242, 0.85);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 85%, transparent);
 }
 
 .reader-touch-gesture,
@@ -843,13 +843,13 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 }
 
 .reader-touch-gesture-screen {
-  fill: rgba(255, 255, 255, 0.04);
-  stroke: rgba(255, 255, 255, 0.35);
+  fill: color-mix(in srgb, var(--reader-osd-fg, #fff) 4%, transparent);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 35%, transparent);
   stroke-width: 1.5;
 }
 
 .reader-touch-gesture-fingers circle {
-  fill: rgba(255, 255, 255, 0.8);
+  fill: color-mix(in srgb, var(--reader-osd-fg, #fff) 80%, transparent);
 }
 
 .reader-touch-gesture.is-up .reader-touch-gesture-fingers {
@@ -870,7 +870,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 
 .reader-touch-gesture-corners {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.85);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 85%, transparent);
   stroke-width: 1.6;
   stroke-linecap: round;
   opacity: 0;
@@ -945,26 +945,26 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 }
 
 .reader-tap-demo-page {
-  fill: rgba(255, 255, 255, 0.04);
-  stroke: rgba(255, 255, 255, 0.32);
+  fill: color-mix(in srgb, var(--reader-osd-fg, #fff) 4%, transparent);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 32%, transparent);
   stroke-width: 1.4;
 }
 
 .reader-tap-demo-chevron {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.4);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 40%, transparent);
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .reader-tap-demo-dot {
-  fill: rgba(255, 255, 255, 0.75);
+  fill: color-mix(in srgb, var(--reader-osd-fg, #fff) 75%, transparent);
 }
 
 .reader-tap-demo-ring {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.55);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 55%, transparent);
   stroke-width: 1.2;
   opacity: 0;
   transform-box: fill-box;
@@ -1006,28 +1006,28 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 @keyframes reader-tap-chevron {
   0%,
   6% {
-    stroke: rgba(255, 255, 255, 0.4);
+    stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 40%, transparent);
     transform: translateX(0);
   }
   16%,
   30% {
-    stroke: rgba(255, 255, 255, 0.9);
+    stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 90%, transparent);
     transform: translateX(-1.5px);
   }
   42%,
   100% {
-    stroke: rgba(255, 255, 255, 0.4);
+    stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 40%, transparent);
     transform: translateX(0);
   }
 }
 
 .reader-longpress-dot {
-  fill: rgba(255, 255, 255, 0.8);
+  fill: color-mix(in srgb, var(--reader-osd-fg, #fff) 80%, transparent);
 }
 
 .reader-longpress-ring {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.65);
+  stroke: color-mix(in srgb, var(--reader-osd-fg, #fff) 65%, transparent);
   stroke-width: 1.4;
   opacity: 0;
   transform-box: fill-box;
@@ -1099,12 +1099,12 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   box-sizing: border-box;
   padding: 20px 24px;
   text-align: left;
-  background: rgba(28, 28, 28, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.92));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
   backdrop-filter: blur(6px);
-  color: #f2f2f2;
+  color: var(--reader-osd-fg, #f2f2f2);
 }
 
 /* The library's 1–9 page peek: the same dark OSD as the shortcut sheet, beside the cursor. */
@@ -1115,11 +1115,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   box-sizing: border-box;
   padding: 6px;
   max-width: min(36vw, 440px);
-  background: rgba(28, 28, 28, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.92));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
-  color: #f2f2f2;
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
+  color: var(--reader-osd-fg, #f2f2f2);
 }
 
 /* Exactly the image's box, so the wheel's anchor maths and the image share one origin. */
@@ -1154,10 +1154,10 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  border: 1px solid var(--reader-osd-control-border, rgba(255, 255, 255, 0.25));
   border-radius: 50%;
-  background: rgba(28, 28, 28, 0.95);
-  color: #f2f2f2;
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.95));
+  color: var(--reader-osd-fg, #f2f2f2);
   font-size: 12px;
   cursor: pointer;
 }
@@ -1209,7 +1209,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   margin: 0 0 14px;
   font-size: 1.1rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--reader-osd-fg, #ffffff);
 }
 
 .shortcut-sheet .reader-help-sections {
@@ -1225,11 +1225,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 .shortcut-sheet .reader-help-section-title {
   margin: 0 0 9px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.18));
   text-align: left;
   font-size: 1rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--reader-osd-fg, #ffffff);
 }
 
 .shortcut-sheet .reader-help-list {
@@ -1254,7 +1254,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 
 .shortcut-sheet .reader-help-list li.reader-help-plain {
   display: block;
-  color: rgba(242, 242, 242, 0.72);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 72%, transparent);
 }
 
 .shortcut-sheet .reader-help-keys {
@@ -1277,7 +1277,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 #reader-help.reader-help-panel li,
 #reader-help.reader-help-panel strong,
 #reader-help.reader-help-panel em {
-  color: #f2f2f2;
+  color: var(--reader-osd-fg, #f2f2f2);
 }
 
 /* The help panel's shortcut keys use the same keycap language as the chapter OSD. */
@@ -1356,7 +1356,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 
 .reader-chapter-osd-page {
   font-size: 0.68rem;
-  color: rgba(242, 242, 242, 0.55);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 55%, transparent);
 }
 
 /* A member's own ToC: compact rows hanging under its card, so the hierarchy stays visible. */
@@ -1365,7 +1365,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   flex-direction: column;
   gap: 1px;
   padding-left: 6px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  border-left: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.18));
 }
 
 .reader-chapter-osd-child {
@@ -1387,11 +1387,11 @@ input[type="checkbox"].lrr-checkbox-bare::after {
 .reader-chapter-osd-child:hover,
 .reader-chapter-osd-child:focus-visible {
   outline: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--reader-osd-chip-bg, rgba(255, 255, 255, 0.1));
 }
 
 .reader-chapter-osd-child.is-active {
-  background: rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--reader-osd-fg, #fff) 16%, transparent);
   font-weight: 700;
 }
 
@@ -1403,7 +1403,7 @@ input[type="checkbox"].lrr-checkbox-bare::after {
   margin: 0;
   padding: 14px;
   font-size: 0.82rem;
-  color: rgba(242, 242, 242, 0.65);
+  color: color-mix(in srgb, var(--reader-osd-fg, #f2f2f2) 65%, transparent);
 }
 
 .reader-headless-line {
@@ -6658,6 +6658,31 @@ div.gt.gt-single > span {
 /* The library's rectangle drag (MarqueeArea.tsx): fixed so it tracks the pointer without asking the
    page to scroll, and painted from the theme's own text colour — every theme gets a visible box
    without a rule of its own. `color-mix` is optional: without it the fill is simply transparent. */
+/* A control carries no outer margin of its own: the row that holds it owns its spacing. Inline in
+   `Select.tsx` would win over the row rules below, so it lives here instead. */
+.common-select-trigger {
+  margin: 0;
+}
+
+/* The selected label is a single line: long names truncate with an ellipsis instead of wrapping
+   and spilling out of the trigger's fixed height. */
+.common-select-value {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The library's category chips are `.favtag-btn`s laid out inline-block, so their 4px top margin is
+   also the line spacing. A `Select` trigger drops that margin (common-ui zeroes it, which keeps
+   controls aligned in flex rows), and among these chips it then sits 2px above the row it shares.
+   Give it the row's margin back rather than un-zeroing the control everywhere else. */
+#category-container > [role="combobox"] {
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
 .selection-marquee {
   position: fixed;
   z-index: 900;
@@ -7009,6 +7034,7 @@ div.gt.gt-single > span {
   cursor: not-allowed;
 }
 .saved-search-more {
+  box-sizing: border-box;
   width: min(300px, calc(100vw - 32px));
   max-height: 62vh;
   overflow-y: auto;
@@ -7029,10 +7055,27 @@ div.gt.gt-single > span {
 }
 .saved-search-more-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: stretch;
   gap: 8px;
   padding-top: 4px;
   border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+/* Two equal halves: the themes give `.stdbtn` a 150px minimum width and a top margin, which
+   overflowed the 300px popover to the left and ate its padding. */
+.saved-search-more-actions .stdbtn {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+.saved-search-guest {
+  margin-bottom: 8px;
+}
+.saved-search-guest .saved-search-note {
+  margin: 4px 0 0;
 }
 
 .saved-search-view-popover {
@@ -7083,4 +7126,1153 @@ div.gt.gt-single > span {
 }
 .saved-search-grip-off {
   opacity: 0.2;
+}
+
+/* The marks row between a thumbnail card's title and its cover (#528). Always rendered at its own
+   height, even when empty: `div.id1` is an inline-block, so a card that grew only when it had a
+   mark would start its cover lower than its neighbours' in the same row. */
+.archive-marks {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* The table row has the width, so its variant never folds marks away. */
+.archive-marks-inline {
+  display: inline-flex;
+  justify-content: flex-start;
+  margin-left: 6px;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+/* An attribute worth spelling out (a format, a page patch): an icon does not say which one. */
+.archive-mark-text {
+  display: inline-block;
+  padding: 0 3px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  font-size: 10px;
+  line-height: 12px;
+  opacity: 0.8;
+}
+
+.archive-mark-more {
+  cursor: default;
+}
+
+/* The reasons entry is a shortcut to "why", so it takes the theme's own accent. */
+.archive-mark-info {
+  color: var(--badge-accent, currentColor);
+}
+
+/* A group a deep link asked for (#525), outlined once so it is findable after the page scrolls. */
+.duplicate-group-highlight {
+  outline: 2px solid var(--badge-accent, currentColor);
+  outline-offset: 2px;
+}
+
+/* Reader: bookmarks & stamps panel (Shift+B). Same dark glass as the go-to panel, wider and
+   scrollable because it lists the whole book's marks. */
+.reader-marks-osd {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 92vw);
+  max-height: min(72vh, 560px);
+  margin: 0;
+  color: var(--reader-osd-fg, #f2f2f2);
+  background: var(--reader-osd-bg, rgba(28, 28, 28, 0.9));
+  border: 1px solid var(--reader-osd-border, rgba(255, 255, 255, 0.12));
+  border-radius: 10px;
+  box-shadow: 0 10px 40px var(--reader-osd-shadow, rgba(0, 0, 0, 0.45));
+  backdrop-filter: blur(6px);
+}
+
+.reader-marks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.12));
+}
+
+.reader-marks-title {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.reader-marks-close {
+  padding: 2px 6px;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.reader-marks-body {
+  overflow-y: auto;
+  padding: 6px 14px 14px;
+}
+
+.reader-marks-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.reader-marks-count {
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.6;
+}
+
+.reader-marks-empty {
+  margin: 0 0 6px;
+  font-size: 0.85rem;
+  opacity: 0.6;
+}
+
+.reader-marks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reader-marks-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--reader-osd-line, rgba(255, 255, 255, 0.06));
+}
+
+.reader-marks-page {
+  flex: 0 0 auto;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--reader-osd-control-border, rgba(255, 255, 255, 0.25));
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.reader-marks-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-marks-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-marks-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 0.75rem;
+  background: var(--reader-osd-chip-bg, rgba(255, 255, 255, 0.14));
+  border-radius: 999px;
+}
+
+/* Inside the themed panel the theme accent can vanish against the panel background (g.css);
+   keep the bolt legible by drawing it in the OSD foreground. */
+.reader-marks-quick .reader-bookmark-bolt--set {
+  color: var(--reader-osd-fg, currentColor);
+  -webkit-text-fill-color: var(--reader-osd-fg, currentColor);
+}
+
+
+.reader-marks-delete,
+.reader-marks-edit {
+  flex: 0 0 auto;
+  padding: 4px;
+  color: inherit;
+  opacity: 0.7;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.reader-marks-delete:hover,
+.reader-marks-edit:hover {
+  opacity: 1;
+}
+
+.reader-marks-edit-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: var(--reader-osd-input-bg, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--reader-osd-input-border, rgba(255, 255, 255, 0.3));
+  border-radius: 4px;
+}
+
+/* Quick bookmark: theme accent on the toolbar icon, and a bolt badge on /bookmarks cells. */
+/* Quick kind: the free icon set has no hollow bolt, so the outline is drawn with a transparent
+   text fill plus a stroke in the inherited colour (both properties are `-webkit-` prefixed but
+   supported by Chrome, Safari and Firefox). Set = filled with the theme accent. */
+.reader-bookmark-bolt {
+  color: inherit;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 1.2px currentColor;
+}
+
+.reader-bookmark-bolt--set {
+  color: var(--badge-accent, currentColor);
+  -webkit-text-fill-color: var(--badge-accent, currentColor);
+  -webkit-text-stroke: 0;
+}
+
+
+/* One joined control (icon + caret), square and borderless like the fit-mode pill; the outline
+   only appears on hover so the toolbar stays quiet at rest. */
+.reader-bookmark-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  margin-right: 13px;
+  border: 1px solid transparent;
+  border-radius: 0;
+}
+
+.reader-bookmark-split:hover {
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.reader-bookmark-split > .ghost-btn {
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Quiet at rest (no fill, no border, matching "no border until hover"); hovering the control
+   tints the caret and outlines the whole split. */
+.reader-bookmark-split .toggle-bookmark-caret {
+  background: transparent;
+  color: inherit;
+}
+
+.reader-bookmark-split:hover .toggle-bookmark-caret,
+.reader-bookmark-split .toggle-bookmark-caret:hover {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.bookmark-quick-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 4px;
+}
+
+/* Within-archive duplicate page check modal (admin-only). Inherits each theme's text colour and
+   only uses color-mix tints so it follows every theme without new theme-file rules. */
+.duplicate-pages-hint {
+  margin: 6px 0 12px;
+  font-size: 12px;
+  opacity: 0.8;
+  line-height: 1.5;
+}
+
+.duplicate-pages-status {
+  margin: 8px 0 12px;
+  font-size: 13px;
+}
+
+.duplicate-pages-error {
+  font-weight: 600;
+}
+
+.duplicate-pages-report {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.duplicate-pages-report-title {
+  margin: 0;
+  font-size: 1.05em;
+  text-align: left;
+}
+
+.duplicate-pages-report-summary {
+  margin: 0 0 8px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.duplicate-pages-group {
+  margin-bottom: 10px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.duplicate-pages-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.duplicate-pages-group-label {
+  opacity: 0.85;
+}
+
+.duplicate-pages-batch-actions {
+  margin: 8px 0 12px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.duplicate-pages-archive-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  width: 100%;
+  font-size: 12px;
+}
+
+.duplicate-pages-archive-check-label {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.duplicate-pages-batch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.duplicate-pages-batch-progress {
+  display: block;
+  width: 100%;
+  flex: 0 0 100%;
+  margin: 2px 0;
+}
+
+.duplicate-pages-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.duplicate-pages-arrow {
+  /* Centre on the thumbnail (132px + its 1px border on each side), not on the whole card. */
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 134px;
+  font-size: 18px;
+  opacity: 0.5;
+  padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.duplicate-pages-scrollbar {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  /* Each duplicate group scrolls sideways on a phone instead of wrapping into a tall stack. */
+  .duplicate-pages-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .duplicate-pages-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* The custom bar is rendered only when the row really overflows, so a small group has none. */
+  .duplicate-pages-scrollbar {
+    display: block;
+    position: relative;
+    height: 6px;
+    margin-top: 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    overflow: hidden;
+    cursor: pointer;
+  }
+
+  .duplicate-pages-scrollbar > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    border-radius: 3px;
+    background: color-mix(in srgb, currentColor 35%, transparent);
+  }
+}
+
+.duplicate-pages-card {
+  width: 136px;
+  margin: 0;
+  min-width: 0;
+  flex: 0 0 136px;
+}
+
+.duplicate-pages-card--selectable {
+  cursor: pointer;
+}
+
+.duplicate-pages-card--selectable:hover .duplicate-pages-thumb {
+  border-color: currentColor;
+}
+
+.duplicate-pages-thumb {
+  display: block;
+  width: 100%;
+  height: 132px;
+  object-fit: contain;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 3px;
+}
+
+.duplicate-pages-card figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.25;
+  text-align: left;
+}
+
+.duplicate-pages-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+}
+
+.duplicate-pages-tag--keep {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.duplicate-pages-tag--remove {
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  border-style: dashed;
+  opacity: 0.8;
+}
+
+.duplicate-pages-page {
+  opacity: 0.85;
+}
+
+.duplicate-pages-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  opacity: 0.72;
+}
+
+.duplicate-pages-meta-item {
+  white-space: nowrap;
+}
+
+.duplicate-pages-reason {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.duplicate-pages-name {
+  opacity: 0.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duplicate-pages-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+
+.duplicate-pages-actions .stdbtn {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.duplicate-pages-selected {
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.duplicate-pages-preview {
+  font-size: 12px;
+  opacity: 0.9;
+  font-weight: 600;
+}
+
+.duplicate-pages-card--selected .duplicate-pages-thumb {
+  /* Draw the ring inside the card box so a selected card doesn't eat the gap to its neighbour. */
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.duplicate-pages-tagrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+
+/* Long queues / large local uploads: offscreen rows skip layout and paint entirely. */
+.queue-items-scroll > .queue-item-row,
+.queue-items-scroll .folder-upload-members > .queue-item-row,
+.queue-items-scroll .folder-upload-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
+/* Update history timeline in the stats modal (theme-aware via currentColor). */
+.update-history {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 14px;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-history-item {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+}
+.update-history-item::before {
+  content: "";
+  position: absolute;
+  left: -19px;
+  top: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+.update-history-time {
+  flex: 0 0 auto;
+  min-width: 132px;
+  opacity: 0.7;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.update-history-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.update-history-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.update-history-tag {
+  font-weight: normal;
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 3px;
+  opacity: 0.8;
+}
+.update-history-failed {
+  border-color: color-mix(in srgb, var(--badge-accent, currentColor) 55%, transparent);
+}
+.update-history-desc {
+  opacity: 0.85;
+  word-break: break-word;
+}
+.update-history-empty {
+  opacity: 0.65;
+  font-size: 13px;
+  margin: 4px 0;
+}
+
+.activity-metadata-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.activity-change-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.activity-change-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.activity-metadata-details .namespaced-tag-groups {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.activity-member-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.activity-member {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.activity-change-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.activity-change-list-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.activity-member-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.activity-target-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.activity-member-title-text {
+  overflow-wrap: anywhere;
+}
+
+.activity-member-hash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  opacity: 0.65;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.activity-chapter-change {
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.activity-metadata-details .tag-tool-row {
+  margin: 1px 0;
+}
+
+@media (max-width: 639px) {
+  .update-history {
+    border-left: none;
+    padding-left: 0;
+    gap: 0;
+  }
+
+  .update-history-item {
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 0 10px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  .update-history-item:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  .update-history-item::before {
+    display: none;
+  }
+
+  .update-history-time {
+    position: relative;
+    min-width: 0;
+    padding-left: 14px;
+    white-space: normal;
+    line-height: 1.4;
+  }
+
+  .update-history-time::before {
+    content: "";
+    position: absolute;
+    left: 1px;
+    top: 50%;
+    width: 7px;
+    height: 7px;
+    margin-top: -3.5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.55;
+  }
+
+  .update-history-body {
+    width: 100%;
+  }
+
+  .activity-change-line {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .activity-change-label {
+    width: 100%;
+  }
+
+  .activity-metadata-details .namespaced-tag-groups {
+    width: 100%;
+    flex: none;
+  }
+
+  .activity-metadata-details .tag-tool-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .activity-change-item {
+    width: 100%;
+  }
+
+  .activity-member {
+    width: 100%;
+  }
+
+  .activity-member-title,
+  .activity-target-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    width: 100%;
+  }
+
+  .activity-member-hash {
+    display: block;
+    width: 100%;
+    line-height: 1.25;
+  }
+}
+
+/* Additive: first-paint reader skeleton (ReaderSkeleton.tsx), replacing the full-screen spinner
+   while metadata/page lists load. Uses the existing `.skeleton-bar` pulse and layout neutral
+   dimensions so the real toolbar/page take over without a jump. */
+.reader-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 100vh;
+  padding: 16px;
+  color: inherit;
+}
+.reader-skeleton-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(100%, 720px);
+  font-size: 14px;
+}
+.reader-skeleton-bar .skeleton-bar {
+  width: 6em;
+  height: 1em;
+  display: inline-block;
+}
+.reader-skeleton-bar .skeleton-bar:nth-child(2) {
+  width: 10em;
+}
+.reader-skeleton-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(92vw, 560px);
+  max-height: 70vh;
+  aspect-ratio: 3 / 4;
+}
+.reader-skeleton-page-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  opacity: 0.12;
+  animation: reader-skeleton-pulse 1.4s ease-in-out infinite;
+}
+@keyframes reader-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.18;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-skeleton-page-bar {
+    animation: none;
+  }
+}
+/* Additive: status line while the duplicate-page rewrite is prefetching the replacement reader
+   state (DuplicatePagesModal.tsx). */
+.duplicate-pages-replacing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.duplicate-pages-replacing-bar {
+  display: inline-block;
+  width: 12em;
+  height: 0.9em;
+}
+
+/* Tag tool dialog (Settings). Replaces legacy .stdbtn's 150px min-width with compact, uniform
+   controls; the phone sheet stretches every control to the same touch-friendly size. */
+.tag-tool-desc {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.tag-tool-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tag-tool-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+}
+.tag-tool-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tag-tool-field--namespace {
+  flex: 0 1 230px;
+}
+.tag-tool-field--query {
+  flex: 1 1 240px;
+}
+.tag-tool-field .stdinput,
+.tag-tool-field [role="combobox"] {
+  margin: 0 !important;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+}
+.tag-tool-field--query .stdinput {
+  flex: 1;
+  min-width: 0;
+}
+.tag-tool-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 104px);
+  gap: 8px;
+}
+.tag-tool-btn {
+  min-width: 0 !important;
+  height: 28px !important;
+  padding: 0 8px !important;
+  box-sizing: border-box;
+  white-space: nowrap;
+  font-size: 13px !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.tag-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 6px 0;
+}
+.tag-tool-caption {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: bold;
+  line-height: 1.2;
+}
+.tag-tool-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.tag-tool-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.tag-tool-item .gt {
+  float: none;
+  margin: 0;
+  max-width: 100%;
+}
+.tag-tool-weight {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.65;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.tag-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.tag-tool-section-title {
+  margin: 12px 0 4px;
+  font-weight: bold;
+}
+.tag-tool-actions .tag-tool-btn {
+  width: 100%;
+}
+.tag-tool-remove-btn {
+  margin: 0 !important;
+  padding: 0 !important;
+  flex: 0 0 auto;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+.tag-tool-remove-btn:hover,
+.tag-tool-remove-btn:focus-visible {
+  opacity: 1;
+}
+.tag-tool-form--sheet .tag-tool-desc {
+  margin-bottom: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tag-tool-form--sheet .tag-tool-form {
+  gap: 12px;
+}
+.tag-tool-form--sheet .tag-tool-fields {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.tag-tool-form--sheet .tag-tool-field {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.tag-tool-form--sheet .tag-tool-field--namespace,
+.tag-tool-form--sheet .tag-tool-field--query {
+  flex: 0 0 auto;
+}
+.tag-tool-form--sheet .tag-tool-field > span,
+.tag-tool-form--sheet .tag-tool-field > label {
+  font-size: 13px;
+  line-height: 1.2;
+  font-weight: bold;
+}
+.tag-tool-form--sheet .tag-tool-field .stdinput,
+.tag-tool-form--sheet .tag-tool-field [role="combobox"] {
+  flex: 0 0 auto !important;
+  width: 100%;
+  height: 48px;
+  padding: 0 10px;
+  font-size: 16px;
+  border-radius: 6px;
+}
+.tag-tool-form--sheet .tag-tool-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tag-tool-form--sheet .tag-tool-btn {
+  width: 100% !important;
+  height: 44px !important;
+  min-width: 0 !important;
+  font-size: 14px !important;
+  border-radius: 6px;
+  padding: 0 4px !important;
+  gap: 4px;
+}
+.tag-tool-form--sheet .tag-tool-btn svg {
+  flex: 0 0 auto;
+}
+.tag-tool-form--sheet .tag-tool-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 8px 0;
+}
+.tag-tool-form--sheet .tag-tool-caption {
+  font-size: 13px;
+  line-height: 1.2;
+}
+.tag-tool-form--sheet .tag-tool-flow {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.tag-tool-form--sheet .tag-tool-item {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  min-height: 24px;
+}
+.tag-tool-form--sheet .tag-tool-item .gt {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.tag-tool-form--sheet .tag-tool-item .gt a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-tool-form--sheet .tag-tool-weight {
+  font-size: 11px;
+  height: 17px;
+}
+.tag-tool-form--sheet .tag-tool-badge {
+  font-size: 10px;
+  height: 17px;
+  padding: 0 5px;
+  box-sizing: border-box;
+}
+.tag-tool-form--sheet .tag-tool-section-title {
+  margin: 14px 0 2px;
 }

@@ -744,6 +744,7 @@ pub(crate) async fn purge_one_archive(
                 let _ = tokio::fs::remove_dir_all(&pages_dir).await;
                 lanrurugi_scanner::fingerprints::FingerprintStore::new(&state.library.cache_dir)
                     .remove(id.as_str());
+                crate::duplicate_pages::invalidate_cache(&state.library.cache_dir, id.as_str());
             }
             DeleteOneOutcome::Deleted {
                 filename: archive.name,
@@ -6029,6 +6030,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

@@ -463,6 +463,7 @@ async fn shift_bookmarks_and_stamps(
                     .put(
                         archive_id,
                         page,
+                        bookmark.quick,
                         bookmark.bookmarked_at,
                         bookmark.name.as_deref(),
                         bookmark.anchor.as_ref(),
@@ -581,6 +582,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

@@ -32,6 +32,7 @@ pub mod search_history;
 pub mod shares;
 pub mod sidecar;
 pub mod subscriptions;
+pub mod tag_registry;
 pub mod test_support;
 pub mod thumbnail_failures;
 pub mod tidy_tags;

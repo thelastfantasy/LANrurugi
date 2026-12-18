@@ -168,17 +168,11 @@ impl ImportHost for AppState {
         staging: std::path::PathBuf,
         name: String,
         blake3_hex: String,
-        overwrite: bool,
         origin: lanrurugi_core::origin::ArchiveOrigin,
     ) -> BoxFuture<'_, Result<ArchiveId, CatalogueRefusal>> {
         use crate::download_manager::ingest::IngestDownloadError;
         use lanrurugi_scanner::pipeline::{DuplicatePolicy, DuplicateReason};
         Box::pin(async move {
-            let policy = if overwrite {
-                DuplicatePolicy::Overwrite
-            } else {
-                DuplicatePolicy::Reject
-            };
             match crate::origin::scoped(
                 origin,
                 crate::download_manager::ingest::catalogue_staged_file(
@@ -188,7 +182,7 @@ impl ImportHost for AppState {
                     // The bao root the transfer verified is the file's own BLAKE3 (FR-022).
                     Some(blake3_hex.as_str()),
                     None,
-                    policy,
+                    DuplicatePolicy::Reject,
                     false,
                     false,
                     crate::download_manager::ingest::Publication::Now,
@@ -201,10 +195,6 @@ impl ImportHost for AppState {
                     existing_id,
                     reason: DuplicateReason::ContentHash,
                 }) => Err(CatalogueRefusal::SameContent(ArchiveId(existing_id))),
-                Err(IngestDownloadError::Duplicate {
-                    reason: DuplicateReason::Filename,
-                    ..
-                }) => Err(CatalogueRefusal::NameTaken),
                 Err(e) => Err(CatalogueRefusal::Failed(e.to_string())),
             }
         })

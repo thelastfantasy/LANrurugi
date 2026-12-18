@@ -290,8 +290,15 @@ async fn list_tankoubons(State(state): State<AppState>, Query(q): Query<PagePara
 
 #[derive(Debug, Deserialize)]
 pub struct CreateTankoubonParams {
+    /// Blank when creating with `archives` means "name it after the first member"; the batch
+    /// drawer's merge does that and leaves the real name to the edit page's AI rename.
+    #[serde(default)]
     name: String,
     tankid: Option<String>,
+    /// Optional JSON array of archive ids to add while creating a new Tankoubon. Sending this in
+    /// the same request as `name` keeps creation + member population (and the common tags they
+    /// imply) one atomic write and one activity record.
+    archives: Option<String>,
 }
 
 async fn create_or_rename_tankoubon(
@@ -303,6 +310,25 @@ async fn create_or_rename_tankoubon(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+
+    let requested_archives: Option<Vec<ArchiveId>> = match params
+        .archives
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+    {
+        Some(raw) => match serde_json::from_str::<Vec<String>>(raw) {
+            Ok(ids) => Some(ids.into_iter().map(ArchiveId).collect()),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "create_tankoubon",
+                    "archives must be a JSON array of archive ids".to_string(),
+                )
+            }
+        },
+        None => None,
+    };
 
     let (tankid, mut grouping, is_new) = match params.tankid {
         Some(id) => {
@@ -348,10 +374,47 @@ async fn create_or_rename_tankoubon(
         }
     };
 
+    if !is_new && requested_archives.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "create_tankoubon",
+            "archives can only be supplied when creating a new Tankoubon".to_string(),
+        );
+    }
+
     let mut old_name = grouping.name.clone();
     let requested_name = params.name.clone();
+    let mut created_archives: Vec<ArchiveId> = Vec::new();
+    let mut created_member_titles: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut created_tags: Vec<String> = Vec::new();
     let saved = if is_new {
         grouping.name = params.name;
+        if let Some(ids) = requested_archives {
+            let live = live_members(&state, &ids).await;
+            if !live.is_empty() {
+                let tags = common_member_tags(&state, &live).await;
+                grouping.tags = tags.clone();
+                created_tags = tags
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                for id in &live {
+                    if let Ok(Some(record)) = state.repos.archives.get(id).await {
+                        created_member_titles.insert(id.0.clone(), record.title);
+                    }
+                }
+                if grouping.name.trim().is_empty()
+                    && let Some(title) = created_member_titles.get(live[0].as_str())
+                {
+                    grouping.name = title.clone();
+                }
+            }
+            grouping.archives = live;
+            created_archives = grouping.archives.clone();
+        }
         state
             .lifecycle
             .put_tank(&grouping)
@@ -378,6 +441,18 @@ async fn create_or_rename_tankoubon(
                 kind: Some("tankoubon".to_string()),
             };
             if is_new {
+                if !created_archives.is_empty() {
+                    sync_tankoubon_thumbnail_with_first_archive(&state, &grouping, None).await;
+                }
+                let creation_payload = if created_archives.is_empty() && created_tags.is_empty() {
+                    None
+                } else {
+                    Some(json!({
+                        "members_added": created_archives,
+                        "member_titles": created_member_titles,
+                        "tags_added": created_tags,
+                    }))
+                };
                 record_manual(
                     &state,
                     auth.as_ref().map(|e| &e.0),
@@ -385,7 +460,7 @@ async fn create_or_rename_tankoubon(
                     target,
                     Outcome::Success,
                     None,
-                    None,
+                    creation_payload,
                 )
                 .await;
             } else if old_name != grouping.name {
@@ -1193,6 +1268,7 @@ async fn update_tankoubon(
     let mut old_name = String::new();
     let mut old_summary = String::new();
     let mut old_archives: Vec<ArchiveId> = Vec::new();
+    let mut old_chapter_names: Vec<lanrurugi_core::entities::ChapterNameEntry> = Vec::new();
     let mut old_tags = String::new();
     let mut non_rating_change = false;
     let updated = state
@@ -1201,6 +1277,7 @@ async fn update_tankoubon(
             old_name = grouping.name.clone();
             old_summary = grouping.summary.clone();
             old_archives = grouping.archives.clone();
+            old_chapter_names = grouping.chapter_names.clone();
             // `updated_at` is bumped below, but only if something other than a bare rating change
             // actually happened — see that check's own comment for why a rating alone is excluded.
             old_tags = grouping.tags.clone();
@@ -1227,7 +1304,9 @@ async fn update_tankoubon(
                     grouping.chapter_names = chapter_names;
                 }
             }
-            if let Some(archive_ids) = archive_ids {
+            // Resending the current member list (a merge of a lone Tankoubon into itself) is not
+            // an edit: no `updated_at` bump, no activity record.
+            if let Some(archive_ids) = archive_ids.filter(|ids| *ids != grouping.archives) {
                 non_rating_change = true;
                 if grouping.tags.is_empty()
                     && let Some(common_tags) = common_tags
@@ -1291,13 +1370,76 @@ async fn update_tankoubon(
                 label: Some(grouping.name.clone()),
                 kind: Some("tankoubon".to_string()),
             };
+            // Diff the member list here: `PUT /tankoubons/{id}` is the batch drawer's own path
+            // (merge into a new or existing Tankoubon), which used to leave no per-member trail.
+            let old_member_ids: std::collections::HashSet<&ArchiveId> =
+                old_archives.iter().collect();
+            let new_member_ids: std::collections::HashSet<&ArchiveId> =
+                grouping.archives.iter().collect();
+            let members_added: Vec<&ArchiveId> = grouping
+                .archives
+                .iter()
+                .filter(|a| !old_member_ids.contains(*a))
+                .collect();
+            let members_removed: Vec<&ArchiveId> = old_archives
+                .iter()
+                .filter(|a| !new_member_ids.contains(*a))
+                .collect();
+            let old_chapter_map: std::collections::HashMap<&str, &str> = old_chapter_names
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let new_chapter_map: std::collections::HashMap<&str, &str> = grouping
+                .chapter_names
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let mut chapter_ids: Vec<&str> = old_chapter_map
+                .keys()
+                .chain(new_chapter_map.keys())
+                .copied()
+                .collect();
+            chapter_ids.sort_unstable();
+            chapter_ids.dedup();
+            // Record the member archive's own title alongside its id so the activity feed shows
+            // a readable name (and keeps it even if the archive is removed later).
+            let mut member_titles: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for archive in members_added.iter().chain(members_removed.iter()) {
+                if let Ok(Some(record)) = state.repos.archives.get(archive).await {
+                    member_titles.insert(archive.0.clone(), record.title);
+                }
+            }
+            for id in &chapter_ids {
+                if !member_titles.contains_key(*id)
+                    && let Ok(Some(record)) = state
+                        .repos
+                        .archives
+                        .get(&ArchiveId((*id).to_string()))
+                        .await
+                {
+                    member_titles.insert((*id).to_string(), record.title);
+                }
+            }
+            let chapter_names_changed: Vec<serde_json::Value> = chapter_ids
+                .into_iter()
+                .filter(|key| old_chapter_map.get(key) != new_chapter_map.get(key))
+                .map(|key| {
+                    json!({
+                        "id": key,
+                        "title": member_titles.get(key),
+                        "from": old_chapter_map.get(key),
+                        "to": new_chapter_map.get(key),
+                    })
+                })
+                .collect();
             if !non_rating_change {
                 if !tags_added.is_empty() || !tags_removed.is_empty() {
                     record_manual(
                         &state,
                         auth.as_ref().map(|e| &e.0),
                         action_types::TANKOUBON_RATING_UPDATE,
-                        target,
+                        target.clone(),
                         Outcome::Success,
                         Some(json!({ "rating": tags_removed.first() })),
                         Some(json!({ "rating": tags_added.first() })),
@@ -1309,7 +1451,7 @@ async fn update_tankoubon(
                     &state,
                     auth.as_ref().map(|e| &e.0),
                     action_types::TANKOUBON_METADATA_UPDATE,
-                    target,
+                    target.clone(),
                     Outcome::Success,
                     Some(json!({ "name": old_name, "summary": old_summary })),
                     Some(json!({
@@ -1317,6 +1459,10 @@ async fn update_tankoubon(
                         "summary": grouping.summary,
                         "tags_added": tags_added,
                         "tags_removed": tags_removed,
+                        "members_added": members_added.clone(),
+                        "members_removed": members_removed.clone(),
+                        "member_titles": member_titles,
+                        "chapter_names_changed": chapter_names_changed,
                     })),
                 )
                 .await;
@@ -1572,21 +1718,16 @@ async fn add_to_tankoubon(
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((id, archive)): Path<(TankId, ArchiveId)>,
 ) -> Response {
-    if state
-        .repos
-        .archives
-        .get(&archive)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "add_to_tankoubon",
-            format!("{archive} does not exist in the database."),
-        );
-    }
+    let archive_title = match state.repos.archives.get(&archive).await {
+        Ok(Some(record)) => Some(record.title),
+        _ => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "add_to_tankoubon",
+                format!("{archive} does not exist in the database."),
+            );
+        }
+    };
     let mut old_first = None;
     let mut newly_added = false;
     let updated = state
@@ -1621,7 +1762,10 @@ async fn add_to_tankoubon(
                     },
                     Outcome::Success,
                     None,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(match &archive_title {
+                        Some(title) => json!({ "archive": archive.0, "title": title }),
+                        None => json!({ "archive": archive.0 }),
+                    }),
                 )
                 .await;
             }
@@ -1663,6 +1807,14 @@ async fn remove_from_tankoubon(
     auth: Option<axum::extract::Extension<AuthContext>>,
     Path((id, archive)): Path<(TankId, ArchiveId)>,
 ) -> Response {
+    let archive_title = state
+        .repos
+        .archives
+        .get(&archive)
+        .await
+        .ok()
+        .flatten()
+        .map(|record| record.title);
     let mut old_first = None;
     let mut was_present = false;
     let updated = state
@@ -1694,7 +1846,10 @@ async fn remove_from_tankoubon(
                         kind: Some("tankoubon".to_string()),
                     },
                     Outcome::Success,
-                    Some(json!({ "archive": archive.0 })),
+                    Some(match &archive_title {
+                        Some(title) => json!({ "archive": archive.0, "title": title }),
+                        None => json!({ "archive": archive.0 }),
+                    }),
                     None,
                 )
                 .await;

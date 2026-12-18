@@ -416,6 +416,9 @@ describe("QUICK_FILTER_TOKENS", () => {
       /^bookmark:"[^"]*"$/,
       // The quoted `stamp:` text match (`stamp_text_filter`), a placeholder chip like `bookmark:`.
       /^stamp:"[^"]*"$/,
+      // `mark:` searches stamp text *and* bookmark names at once (`engine::mark_text_filter`),
+      // so a reader who cannot remember which of the two they used still finds it.
+      /^mark:"[^"]*"$/,
       // The `title:`/`work:` field prefixes (`grammar.rs::split_field_prefix`), bare for the reader
       // to type after.
       /^(title|work):$/,

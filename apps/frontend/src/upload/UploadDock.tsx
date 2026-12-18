@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 
@@ -6,16 +6,23 @@ import { formatBytes } from "@/components/Display"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
 import { routes } from "@/lib/routes"
 
-import { clearFinished, useUploads } from "./uploadManager"
+import { clearFinished, type PendingUpload, useUploads } from "./uploadManager"
 import { useUploadFolders } from "./useUploadFolders"
 
 /** This tab's uploads on every page but the upload page itself: each file with its own progress
  *  and outcome, and each dropped folder's tankoubon. Finished files stay listed until cleared.
  *  Also the one place that asks before the tab closes or reloads mid-upload. */
 export function UploadDock() {
+  const { pathname } = useLocation()
+  // Hidden on the upload page, which renders its own list: return before subscribing so upload
+  // progress does not re-render the dock (or this route) on a page that shows nothing.
+  if (pathname === routes.upload()) return null
+  return <UploadDockContent />
+}
+
+function UploadDockContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { pathname } = useLocation()
   const pending = useUploads((s) => s.pending)
   const finished = useUploads((s) => s.finished)
   const localFolders = useUploads((s) => s.folders)
@@ -35,7 +42,7 @@ export function UploadDock() {
     return () => window.removeEventListener("beforeunload", hold)
   }, [busy])
 
-  if (pathname === routes.upload() || (pending.length === 0 && finished.length === 0 && folders.length === 0)) {
+  if (pending.length === 0 && finished.length === 0 && folders.length === 0) {
     return null
   }
   const size = pending.reduce((sum, u) => sum + u.size, 0) + finished.reduce((sum, u) => sum + u.size, 0)
@@ -83,23 +90,7 @@ export function UploadDock() {
               </li>
             ))}
             {pending.map((u) => (
-              <li key={u.key}>
-                <div className="upload-dock-row">
-                  <span className="upload-dock-name" title={u.name}>
-                    {u.name}
-                  </span>
-                  <span className="upload-dock-state">
-                    {u.loaded === null
-                      ? t("upload.dockQueued")
-                      : `${formatBytes(u.loaded)} / ${formatBytes(u.size)}`}
-                  </span>
-                </div>
-                <Bar
-                  fraction={u.size > 0 && u.loaded !== null ? u.loaded / u.size : 0}
-                  track={palette.separator}
-                  fill={palette.hoverText}
-                />
-              </li>
+              <DockPendingRow key={u.key} upload={u} track={palette.separator} fill={palette.hoverText} />
             ))}
             {finished.map((f) => (
               <li key={f.key}>
@@ -136,3 +127,35 @@ function Bar({ fraction, track, fill }: { fraction: number; track: string; fill:
     </div>
   )
 }
+
+/** One pending file in the dock; memoized so a progress flush only repaints the row that moved. */
+const DockPendingRow = memo(function DockPendingRow({
+  upload: u,
+  track,
+  fill,
+}: {
+  upload: PendingUpload
+  track: string
+  fill: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <li>
+      <div className="upload-dock-row">
+        <span className="upload-dock-name" title={u.name}>
+          {u.name}
+        </span>
+        <span className="upload-dock-state">
+          {u.loaded === null
+            ? t("upload.dockQueued")
+            : `${formatBytes(u.loaded)} / ${formatBytes(u.size)}`}
+        </span>
+      </div>
+      <Bar
+        fraction={u.size > 0 && u.loaded !== null ? u.loaded / u.size : 0}
+        track={track}
+        fill={fill}
+      />
+    </li>
+  )
+})

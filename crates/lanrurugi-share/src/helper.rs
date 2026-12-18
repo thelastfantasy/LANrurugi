@@ -413,7 +413,6 @@ mod tests {
             state: ImportState::Done,
             error: None,
             warnings: Vec::new(),
-            filename_policy: Default::default(),
             paused_until: None,
             created_at: 0,
         }

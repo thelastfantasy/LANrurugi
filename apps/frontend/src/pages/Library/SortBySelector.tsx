@@ -11,12 +11,15 @@ export function SortBySelector({
   stats,
   onSortBy,
   onToggleOrder,
+  guest = false,
 }: {
   sortby: string
   order: "asc" | "desc"
   stats: StatTag[] | undefined
   onSortBy: (key: string) => void
   onToggleOrder: () => void
+  /** Guests have no reading progress, so the last-read order is not offered to them. */
+  guest?: boolean
 }) {
   const { t } = useTranslation()
 
@@ -43,7 +46,9 @@ export function SortBySelector({
   ].sort()
 
   // Title fourth: date added, last read and relevance are the orders people actually browse by.
-  const options = ["date_added", "lastread_all", RELEVANCE_SORT, "title", ...namespaces]
+  const options = guest
+    ? ["date_added", RELEVANCE_SORT, "title", ...namespaces]
+    : ["date_added", "lastread_all", RELEVANCE_SORT, "title", ...namespaces]
 
   return (
     // `flexShrink: 0` + nowrap on the label: the toolbar row is a `flex-wrap` container, and a

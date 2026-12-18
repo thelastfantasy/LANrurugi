@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, fetchJson } from "@/api/client"
 import {
@@ -85,8 +85,14 @@ export function Duplicates() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
+  // `group` is #525's deep link: the page then shows that one group. Kept in the URL so a reload
+  // or a shared link lands on the same view.
+  const groupFilter = searchParams.get("group") ?? ""
   const [reason, setReason] = useState<DuplicateReason | "all">("all")
-  const [status, setStatus] = useState<"pending" | "handled">("pending")
+  const [status, setStatus] = useState<"pending" | "handled">(
+    searchParams.get("status") === "handled" ? "handled" : "pending",
+  )
   const [filter, setFilter] = useState("")
   // The search runs on the server: sent once typing pauses, not on every key.
   const [query, setQuery] = useState("")
@@ -94,7 +100,20 @@ export function Duplicates() {
     const timer = setTimeout(() => setQuery(filter), 300)
     return () => clearTimeout(timer)
   }, [filter])
-  const groups = useDuplicateGroups({ reason, status, q: query })
+  const groups = useDuplicateGroups({ reason, status, q: query, group: groupFilter })
+
+  // A filter change is part of the view, so it belongs in the URL: a reload or a shared link
+  // keeps showing what its sender saw. `group` is left untouched here.
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams)
+    if (status === "handled") next.set("status", "handled")
+    else next.delete("status")
+    if (reason === "all") next.delete("reason")
+    else next.set("reason", reason)
+    if (query.trim()) next.set("q", query.trim())
+    else next.delete("q")
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true })
+  }, [status, reason, query, searchParams, setSearchParams])
   const first = groups.data?.pages[0]
   const scanDuplicates = useScanDuplicates()
   const stopScan = useStopDuplicateScan()
@@ -184,6 +203,16 @@ export function Duplicates() {
   // published revision grows the result set, which pushes the sentinel into view again as soon as
   // the previous page lands. The list still fills its first page as the scan finds groups, which is
   // what makes the count climb instead of freezing.
+  // The deep-linked group arrives with the first page; bring it into view once, so the reader does
+  // not hunt for it among the other groups (a scan can put it anywhere).
+  const targetKey = groupFilter
+    ? shown.find((g) => g.key === groupFilter || g.members.some((m) => m.id === groupFilter))?.key
+    : undefined
+  useEffect(() => {
+    if (!targetKey) return
+    document.getElementById(`duplicate-group-${targetKey}`)?.scrollIntoView({ block: "center" })
+  }, [targetKey])
+
   const endRef = useRef<HTMLDivElement>(null)
   const scrollTick = useRef(0)
   const fetchedAtTick = useRef(-1)
@@ -355,11 +384,27 @@ export function Duplicates() {
       )}
       {!anyGroups && !groups.isLoading && !busy && <p className="opacity-70">{t("duplicates.empty")}</p>}
 
+      {groupFilter && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <span className="opacity-80">{t("duplicates.filteredToGroup")}</span>
+          <button
+            className="stdbtn"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams)
+              next.delete("group")
+              setSearchParams(next, { replace: true })
+            }}
+          >
+            {t("duplicates.clearGroupFilter")}
+          </button>
+        </div>
+      )}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {shown.map((group) => (
           <GroupCard
             key={group.key}
             group={group}
+            highlight={Boolean(groupFilter) && (group.key === groupFilter || group.members.some((m) => m.id === groupFilter))}
             // Groups stay usable while a scan runs; the warning above says they may still change.
             busy={scanDuplicates.isPending}
             coverPercent={coverPercent}
@@ -393,10 +438,13 @@ function GroupCard({
   group,
   busy,
   coverPercent,
+  highlight = false,
 }: {
   group: DuplicateGroupView
   busy: boolean
   coverPercent: number
+  /** This is the group a deep link asked for: scrolled to and outlined once. */
+  highlight?: boolean
 }) {
   const { t } = useTranslation()
   const save = useSaveDuplicateDecisions()
@@ -499,7 +547,10 @@ function GroupCard({
   }
 
   return (
-    <div className="flex flex-col rounded border border-[var(--theme-border,#b9a89a)] p-3">
+    <div
+      id={`duplicate-group-${group.key}`}
+      className={`flex flex-col rounded border border-[var(--theme-border,#b9a89a)] p-3${highlight ? " duplicate-group-highlight" : ""}`}
+    >
       <div className="mb-2 flex items-center justify-between text-sm">
         <span className="font-semibold">
           {t("duplicates.members", { count: group.members.length })}

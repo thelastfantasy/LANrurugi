@@ -22,7 +22,6 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use lanrurugi_core::entities::TocEntry;
 use lanrurugi_core::ids::ArchiveId;
 use lanrurugi_llm::LlmClient;
 use lanrurugi_scanner::archive_format::{
@@ -32,6 +31,7 @@ use lanrurugi_storage::archive_split_suggestions::{
     ArchiveSplitSuggestion, ArchiveSplitSuggestionsRepository, SplitGroupSuggestion,
 };
 
+use crate::archive_replace::{ExactPages, ReplaceOptions, Replacement};
 use crate::auth_context::AuthContext;
 use crate::common::error;
 use crate::AppState;
@@ -1129,22 +1129,6 @@ fn unique_zip_name(requested: &str, used: &mut HashSet<String>) -> String {
     unreachable!("u32 worth of suffixes is not going to be exhausted")
 }
 
-fn stamp_page_from_id(stamp_id: &str) -> Option<u32> {
-    let rest = stamp_id.strip_prefix("STAMPS_")?;
-    let (page, _) = rest.split_once('_')?;
-    page.parse().ok()
-}
-
-/// The local page number, inside one split volume, of the source page `original_page` — `None`
-/// when that page belongs to another volume. `page_map` runs local page to the source's own, which
-/// is the direction `build_volumes` records.
-fn local_page_of(page_map: &HashMap<u32, u32>, original_page: u32) -> Option<u32> {
-    page_map
-        .iter()
-        .find(|(_, source_page)| **source_page == original_page)
-        .map(|(local, _)| *local)
-}
-
 /// `chosen` tags with the source's `date_added:`/`timestamp:` in place of any it carries: those
 /// keep the volumes in order under a date sort, so a hand-edited tag list never decides them.
 fn with_source_dates(chosen: &str, source: &str) -> String {
@@ -1179,22 +1163,6 @@ fn stamped_tags(tags: &str, index: usize) -> String {
     out.join(",")
 }
 
-/// The chapters of `toc` that fall inside one volume, renumbered to that volume's own pages.
-fn localise_toc(toc: &[TocEntry], original_to_local: &HashMap<u32, u32>) -> Vec<TocEntry> {
-    let mut entries: Vec<TocEntry> = toc
-        .iter()
-        .filter_map(|entry| {
-            original_to_local.get(&entry.page).map(|local| TocEntry {
-                page: *local,
-                name: entry.name.clone(),
-                anchor: entry.anchor.clone(),
-            })
-        })
-        .collect();
-    entries.sort_by_key(|entry| entry.page);
-    entries
-}
-
 /// Puts a split volume's own name on its record when the pipeline left the id there instead.
 ///
 /// `ingest_file_with_policy` applies `title_filename` only when it actually catalogues the file; a
@@ -1226,7 +1194,7 @@ async fn inherit_metadata_to_split_archives(
     state: &AppState,
     original: &lanrurugi_core::entities::Archive,
     new_ids: &[ArchiveId],
-    page_maps: &[(ArchiveId, HashMap<u32, u32>)],
+    page_maps: &[(ArchiveId, HashMap<u32, u32>, Vec<String>)],
     volume_tags: Option<&str>,
 ) {
     if new_ids.is_empty() {
@@ -1249,133 +1217,72 @@ async fn inherit_metadata_to_split_archives(
             .await;
     }
 
-    // Categories
-    if let Ok(categories) = state.repos.categories.list_all().await {
-        for category in categories {
-            if !category.archives.contains(&original.id) {
-                continue;
-            }
-            let _ = state
-                .repos
-                .categories
-                .update(&category.catid, |c| {
-                    for new_id in new_ids {
-                        if !c.archives.contains(new_id) {
-                            c.archives.push(new_id.clone());
-                        }
-                    }
-                })
-                .await;
-        }
-    }
-
-    // Bookmarks: map original page numbers to each split archive's local page numbers. The anchor
-    // rides along because the page is the same picture — it is what lets the mark follow that page
-    // later, when the volume itself is replaced by a revision (031).
-    if let Ok(bookmarks) = state.bookmarks.list_for_archive(original.id.as_str()).await {
-        for (new_id, page_map) in page_maps {
-            let mut original_to_local = HashMap::new();
-            for (local, original_page) in page_map {
-                original_to_local.insert(*original_page, *local);
-            }
-            for bookmark in &bookmarks {
-                let Some(local_page) = original_to_local.get(&bookmark.page) else {
-                    continue;
-                };
-                let _ = state
-                    .bookmarks
-                    .put(
-                        new_id.as_str(),
-                        *local_page,
-                        bookmark.bookmarked_at,
-                        bookmark.name.as_deref(),
-                        bookmark.anchor.as_ref(),
-                    )
-                    .await;
-            }
-        }
-    }
-
-    // Reading progress: the page the source was last open on lives in exactly one volume, so that
-    // volume inherits the place (and its timestamp) instead of every new archive starting at page 1.
-    if original.lastreadpage > 0 {
-        let page = original.lastreadpage;
-        let read_at = original.lastreadtime;
-        for (new_id, page_map) in page_maps {
-            let Some(local_page) = local_page_of(page_map, page) else {
-                continue;
-            };
-            let _ = state
-                .lifecycle
-                .update_archive(new_id, |archive| {
-                    archive.lastreadpage = local_page;
-                    if read_at > 0 {
-                        archive.lastreadtime = read_at;
-                    }
-                })
-                .await;
-            break;
-        }
-    }
-
-    // Table of contents: a chapter's page belongs to exactly one volume, so it is mapped the same
-    // way as a bookmark. Without this the source's chapters vanished with the source — the volumes
-    // only ever carried their own page ranges, never the names the user gave them.
-    for (new_id, page_map) in page_maps {
-        let mut original_to_local = HashMap::new();
-        for (local, original_page) in page_map {
-            original_to_local.insert(*original_page, *local);
-        }
-        let entries = localise_toc(&original.toc, &original_to_local);
-        if entries.is_empty() {
-            continue;
-        }
-        let _ = state
-            .lifecycle
-            .update_archive(new_id, |archive| archive.toc = entries.clone())
+    // Everything a reader attached to the source page — bookmarks, stamps, the table of contents,
+    // the last-read position, category membership — rides into each volume through the shared
+    // replacement code, with the split's one-to-many page mapping. Tags stay above because each
+    // volume gets its own stamped copy; the record's own fields stay as ingested (origin records
+    // the split), and reading statistics have no single successor.
+    let replacement = Replacement::capture_rewrite(state, original.clone()).await;
+    for (new_id, page_map, new_pages) in page_maps {
+        let old_to_local: HashMap<u32, u32> = page_map
+            .iter()
+            .map(|(local, original_page)| (*original_page, *local))
+            .collect();
+        let mapping = ExactPages::new(old_to_local, new_pages);
+        let _ = replacement
+            .apply(state, new_id, &mapping, ReplaceOptions::SPLIT)
             .await;
     }
+}
 
-    // Stamps: same mapping.
-    let now_millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    for (new_id, page_map) in page_maps {
-        let mut original_to_local = HashMap::new();
-        for (local, original_page) in page_map {
-            original_to_local.insert(*original_page, *local);
-        }
-        let mut stamp_salt = 0u64;
-        for stamp_id in &original.stamp_ids {
-            if let Ok(Some(stamp)) = state.repos.stamps.get(stamp_id).await {
-                let Some(original_page) = stamp_page_from_id(stamp_id.as_str()) else {
-                    continue;
-                };
-                let Some(local_page) = original_to_local.get(&original_page) else {
-                    continue;
-                };
-                if let Ok(new_stamp) = state
-                    .repos
-                    .stamps
-                    .create(
-                        new_id,
-                        *local_page,
-                        &stamp.content,
-                        &stamp.position,
-                        &stamp.icon,
-                        &stamp.rect,
-                        now_millis + u64::from(*local_page) + stamp_salt,
-                    )
-                    .await
-                    && let Some(anchor) = &stamp.anchor
-                {
-                    let _ = state.repos.stamps.set_anchor(&new_stamp, anchor).await;
-                }
-                stamp_salt += 1;
-            }
-        }
+/// Remaps a Tankoubon's global page marker when one member is replaced by several split volumes.
+/// A page before the member is unchanged, a page inside it follows its original page into the
+/// volume that now holds it, and a page after it shifts by the change in total page count.
+fn map_tank_progress(
+    old_progress: u32,
+    old_total: u32,
+    old_prefix: u32,
+    old_count: u32,
+    new_ids: &[ArchiveId],
+    new_counts: &[u32],
+    page_maps: &[(ArchiveId, HashMap<u32, u32>, Vec<String>)],
+) -> u32 {
+    if old_progress == 0 {
+        return 0;
     }
+    if old_progress <= old_prefix {
+        return old_progress;
+    }
+    let new_total: u32 = new_counts.iter().sum();
+    let old_end = old_prefix.saturating_add(old_count);
+    if old_progress > old_end {
+        let new_global_total = old_total
+            .saturating_sub(old_count)
+            .saturating_add(new_total)
+            .max(1);
+        let shifted = old_progress as i64 + new_total as i64 - old_count as i64;
+        return shifted.clamp(1, new_global_total as i64) as u32;
+    }
+    let local = old_progress - old_prefix;
+    let mut offset = 0u32;
+    for (index, id) in new_ids.iter().enumerate() {
+        let count = new_counts.get(index).copied().unwrap_or(0);
+        let mapped = page_maps
+            .iter()
+            .filter(|(map_id, _, _)| map_id == id)
+            .find_map(|(_, map, _)| {
+                map.iter()
+                    .find(|(_, original_page)| **original_page == local)
+                    .map(|(new_local, _)| *new_local)
+            });
+        if let Some(mapped_local) = mapped {
+            return old_prefix
+                .saturating_add(offset)
+                .saturating_add(mapped_local.clamp(1, count.max(1)));
+        }
+        offset += count;
+    }
+    old_prefix.saturating_add(local.min(new_total))
 }
 
 async fn run_split_job(
@@ -1434,6 +1341,7 @@ async fn run_split_job(
         created_files,
         staged_names,
         page_maps,
+        page_names,
         max_memory_kb,
     } = built?;
     progress
@@ -1614,14 +1522,15 @@ async fn run_split_job(
     // the source is gone and every record is written), because the reader navigates away on it.
     let _ = std::fs::remove_dir_all(&temp_root);
 
-    // Build per-new-archive page maps (new local page -> original archive page) so bookmarks
-    // and stamps can be transferred to the correct positions.
+    // Build per-new-archive page maps (new local page -> original archive page) and page names
+    // so bookmarks, stamps, chapters and the reading position land on the right pages.
     let mut page_maps_for_ids = Vec::new();
     for path in &created_files {
         if let Some(id) = new_id_by_path.get(path)
             && let Some(map) = page_maps.get(path)
         {
-            page_maps_for_ids.push((id.clone(), map.clone()));
+            let pages = page_names.get(path).cloned().unwrap_or_default();
+            page_maps_for_ids.push((id.clone(), map.clone(), pages));
         }
     }
 
@@ -1635,36 +1544,91 @@ async fn run_split_job(
     )
     .await;
 
-    // Move generated archives into the same Tankoubon(s) as the original after ingest.
+    // Move generated archives into the same Tankoubon(s) as the original after ingest. The split
+    // volumes must take the source member's exact place: appending them at the end used to
+    // reorder the Tankoubon and left its global reading-progress marker pointing at another page.
     let original_tanks: Vec<lanrurugi_core::entities::Grouping> = state
         .repos
         .groupings
         .for_archive(archive_id)
         .await
         .unwrap_or_default();
-    for tank in original_tanks {
-        let mut old_first = None;
-        let updated = state
-            .lifecycle
-            .update_tank(&tank.tankid, |g| {
-                old_first = g.archives.first().cloned();
-                g.archives.retain(|a| a != archive_id);
-                for n in &new_ids {
-                    if !g.archives.contains(n) {
-                        g.archives.push(n.clone());
+    let mut new_counts: Vec<u32> = Vec::with_capacity(new_ids.len());
+    for id in &new_ids {
+        new_counts.push(
+            state
+                .repos
+                .archives
+                .get(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|a| a.pagecount)
+                .unwrap_or(0),
+        );
+    }
+    if !new_ids.is_empty() {
+        for tank in original_tanks {
+            let old_members = tank.archives.clone();
+            let mut old_counts: Vec<u32> = Vec::with_capacity(old_members.len());
+            for member in &old_members {
+                old_counts.push(
+                    state
+                        .repos
+                        .archives
+                        .get(member)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|a| a.pagecount)
+                        .unwrap_or(0),
+                );
+            }
+            let old_total: u32 = old_counts.iter().sum();
+            let old_index = old_members.iter().position(|a| a == archive_id);
+            let old_prefix = old_index.map(|i| old_counts[..i].iter().sum()).unwrap_or(0);
+            let old_count = old_index
+                .map(|i| old_counts[i])
+                .unwrap_or(archive.pagecount);
+            let mut old_first = None;
+            let updated = state
+                .lifecycle
+                .update_tank(&tank.tankid, |g| {
+                    old_first = g.archives.first().cloned();
+                    let Some(index) = g.archives.iter().position(|a| a == archive_id) else {
+                        return;
+                    };
+                    g.progress = map_tank_progress(
+                        g.progress,
+                        old_total,
+                        old_prefix,
+                        old_count,
+                        &new_ids,
+                        &new_counts,
+                        &page_maps_for_ids,
+                    );
+                    g.archives.remove(index);
+                    let mut insert_at = index;
+                    for n in &new_ids {
+                        if g.archives.iter().any(|a| a == n) {
+                            continue;
+                        }
+                        g.archives.insert(insert_at, n.clone());
+                        insert_at += 1;
                     }
-                }
-            })
+                    g.chapter_names.retain(|c| c.id != archive_id.as_str());
+                })
+                .await;
+            let Ok(Some(updated)) = updated else {
+                continue;
+            };
+            crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(
+                state,
+                &updated,
+                old_first.as_ref(),
+            )
             .await;
-        let Ok(Some(updated)) = updated else {
-            continue;
-        };
-        crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(
-            state,
-            &updated,
-            old_first.as_ref(),
-        )
-        .await;
+        }
     }
 
     let wants_delete_original = match delete_original_override {
@@ -1838,6 +1802,7 @@ struct BuiltVolumes {
     created_files: Vec<PathBuf>,
     staged_names: HashMap<PathBuf, String>,
     page_maps: HashMap<PathBuf, HashMap<u32, u32>>,
+    page_names: HashMap<PathBuf, Vec<String>>,
     max_memory_kb: u64,
 }
 
@@ -2037,6 +2002,7 @@ fn build_volumes(
         None,
     );
     let mut page_maps: HashMap<PathBuf, HashMap<u32, u32>> = HashMap::new();
+    let mut page_names: HashMap<PathBuf, Vec<String>> = HashMap::new();
     for target in &created_files {
         let Ok(pages) = list_pages(target) else {
             continue;
@@ -2051,12 +2017,14 @@ fn build_volumes(
             }
         }
         page_maps.insert(target.clone(), map);
+        page_names.insert(target.clone(), pages);
     }
     Ok(BuiltVolumes {
         temp_root,
         created_files,
         staged_names,
         page_maps,
+        page_names,
         max_memory_kb,
     })
 }
@@ -2145,11 +2113,14 @@ mod tests {
     /// in the volume that actually holds it rather than copied as-is.
     #[test]
     fn the_last_read_page_lands_in_the_volume_that_holds_it() {
+        use crate::archive_replace::{ExactPages, PageMapping};
         let first: HashMap<u32, u32> = [(1, 1), (2, 2), (3, 3)].into_iter().collect();
-        let second: HashMap<u32, u32> = [(1, 40), (2, 41)].into_iter().collect();
-        assert_eq!(local_page_of(&first, 2), Some(2));
-        assert_eq!(local_page_of(&second, 41), Some(2));
-        assert_eq!(local_page_of(&second, 2), None);
+        let second: HashMap<u32, u32> = [(40, 1), (41, 2)].into_iter().collect();
+        let first_mapping = ExactPages::new(first, &[]);
+        let second_mapping = ExactPages::new(second, &[]);
+        assert_eq!(first_mapping.map(2), Some(2));
+        assert_eq!(second_mapping.map(41), Some(2));
+        assert_eq!(second_mapping.map(2), None);
     }
 
     /// Every volume used to inherit the source's own `date_added` second, which left their order
@@ -2173,51 +2144,20 @@ mod tests {
     /// volumes vanished that way on a real archive.
     #[test]
     fn a_chapter_lands_only_in_the_volume_that_holds_its_page() {
-        let toc = vec![
-            TocEntry {
-                page: 1,
-                name: "c1".to_string(),
-                anchor: None,
-            },
-            TocEntry {
-                page: 400,
-                name: "c2".to_string(),
-                anchor: None,
-            },
-            TocEntry {
-                page: 513,
-                name: "c19".to_string(),
-                anchor: None,
-            },
-        ];
+        use crate::archive_replace::{ExactPages, PageMapping};
         // Volume two starts at original page 368; page 513 is its 146th.
-        let mut second_volume = HashMap::new();
-        for page in 368..548 {
-            second_volume.insert(page, page - 368 + 1);
-        }
-        let entries = localise_toc(&toc, &second_volume);
-        // Page 400 is the volume's 33rd page; page 513 its 146th; page 1 is not in this volume.
-        assert_eq!(
-            entries,
-            vec![
-                TocEntry {
-                    page: 33,
-                    name: "c2".to_string(),
-                    anchor: None,
-                },
-                TocEntry {
-                    page: 146,
-                    name: "c19".to_string(),
-                    anchor: None,
-                },
-            ]
-        );
+        let second_volume: HashMap<u32, u32> =
+            (368..548).map(|page| (page, page - 368 + 1)).collect();
+        let second_mapping = ExactPages::new(second_volume, &[]);
+        assert_eq!(second_mapping.map(400), Some(33));
+        assert_eq!(second_mapping.map(513), Some(146));
+        assert!(second_mapping.map(1).is_none());
+
         // The first volume keeps page 1 and nothing else.
-        let mut first_volume = HashMap::new();
-        for page in 1..368 {
-            first_volume.insert(page, page);
-        }
-        assert_eq!(localise_toc(&toc, &first_volume), vec![toc[0].clone()]);
+        let first_volume: HashMap<u32, u32> = (1..368).map(|page| (page, page)).collect();
+        let first_mapping = ExactPages::new(first_volume, &[]);
+        assert_eq!(first_mapping.map(1), Some(1));
+        assert!(first_mapping.map(400).is_none());
     }
 
     #[test]
@@ -2282,5 +2222,55 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+    #[test]
+    fn tank_progress_follows_replaced_member_and_volume_reorder() {
+        let n1 = ArchiveId("N1".into());
+        let n2 = ArchiveId("N2".into());
+        let mut n1_map: HashMap<u32, u32> = HashMap::new();
+        n1_map.insert(1, 1);
+        n1_map.insert(2, 2);
+        let mut n2_map: HashMap<u32, u32> = HashMap::new();
+        n2_map.insert(1, 3);
+        n2_map.insert(2, 4);
+        let maps = vec![
+            (n1.clone(), n1_map, vec!["1".into(), "2".into()]),
+            (n2.clone(), n2_map, vec!["3".into(), "4".into()]),
+        ];
+        // Old tank: A(10 pages) B(4) C(5); B is replaced by N1(2) and N2(2).
+        assert_eq!(
+            map_tank_progress(0, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            0
+        );
+        assert_eq!(
+            map_tank_progress(5, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            5
+        );
+        // B's pages 1..4 now live in N1 pages 1..2 and N2 pages 1..2.
+        assert_eq!(
+            map_tank_progress(11, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            11
+        );
+        assert_eq!(
+            map_tank_progress(12, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            12
+        );
+        assert_eq!(
+            map_tank_progress(13, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            13
+        );
+        assert_eq!(
+            map_tank_progress(14, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            14
+        );
+        assert_eq!(
+            map_tank_progress(15, 19, 10, 4, &[n1.clone(), n2.clone()], &[2, 2], &maps),
+            15
+        );
+        // Pages after B shift by the change in member page count.
+        assert_eq!(
+            map_tank_progress(15, 19, 10, 4, &[n1, n2], &[2, 3], &maps),
+            16
+        );
     }
 }

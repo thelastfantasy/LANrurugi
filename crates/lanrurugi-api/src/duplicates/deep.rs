@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use lanrurugi_scanner::fingerprints::FingerprintStore;
+use lanrurugi_scanner::picture::Picture;
 
 use super::model::{EvidenceMethod, PairEvidence};
 
@@ -19,7 +20,7 @@ use super::model::{EvidenceMethod, PairEvidence};
 const SAMPLE_POSITIONS: [f64; 6] = [0.15, 0.30, 0.45, 0.60, 0.75, 0.90];
 const SAMPLE_RUN: usize = 3;
 /// Same as the manual comparison: two pages this close are the same picture.
-const MATCH_DISTANCE: u32 = 6;
+const MATCH_DISTANCE: u32 = lanrurugi_imgcompare::alignment::MAX_HAMMING_DISTANCE;
 /// Fewer pages than this is too little evidence to call two archives the same.
 const MIN_PAGES: usize = 4;
 /// Identical page files two archives must share to be compared.
@@ -71,35 +72,6 @@ pub fn sample_indices(pages: usize) -> Vec<usize> {
     out
 }
 
-/// A blank or flat page hashes to (nearly) all zeros or ones; such pages match each other across
-/// unrelated books and say nothing.
-fn informative(hash: u64) -> bool {
-    (8..=56).contains(&hash.count_ones())
-}
-
-/// A still page's two hashes: 031's plain one, and 034's of the normalized content box (absent
-/// when recorded before 034). Two pages compare by the nearer of the hashes both have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pic {
-    pub plain: u64,
-    pub normalized: Option<u64>,
-}
-
-impl Pic {
-    fn kinds(self) -> [Option<u64>; 2] {
-        [Some(self.plain), self.normalized].map(|h| h.filter(|h| informative(*h)))
-    }
-
-    /// The nearer of the two hashes' distances; `None` when no informative hash is shared.
-    fn distance(self, other: Pic) -> Option<u32> {
-        self.kinds()
-            .into_iter()
-            .zip(other.kinds())
-            .filter_map(|(x, y)| Some((x? ^ y?).count_ones()))
-            .min()
-    }
-}
-
 fn ordered(a: &str, b: &str) -> (String, String) {
     if a <= b {
         (a.to_string(), b.to_string())
@@ -142,7 +114,7 @@ pub fn identical_page_candidates(
 /// [`MATCH_DISTANCE`] of a sampled page of the other, found through [`SAMPLE_BANDS`]. One-byte bands
 /// would do too, but on a 10,000-book library every byte bucket outgrows [`MAX_SAMPLE_BUCKET`];
 /// 16-bit ones stay small but miss the 4–6-bit re-encodes a real pair was made of.
-pub fn sampled_candidates(samples: &HashMap<String, Vec<Pic>>) -> HashSet<(String, String)> {
+pub fn sampled_candidates(samples: &HashMap<String, Vec<Picture>>) -> HashSet<(String, String)> {
     let ids: Vec<&String> = samples.keys().collect();
     // Bucket key: (hash kind, band, band bits); entry: (archive, sample, hash). Each kind is only
     // compared with its own kind.
@@ -160,7 +132,7 @@ pub fn sampled_candidates(samples: &HashMap<String, Vec<Pic>>) -> HashSet<(Strin
         .collect();
     for (index, id) in ids.iter().enumerate() {
         for (sample, pic) in samples[*id].iter().enumerate() {
-            for (kind, hash) in pic.kinds().into_iter().enumerate() {
+            for (kind, hash) in pic.informative_hashes().into_iter().enumerate() {
                 let Some(hash) = hash else { continue };
                 for (band, shift, mask) in &bands {
                     buckets
@@ -200,47 +172,17 @@ pub fn sampled_candidates(samples: &HashMap<String, Vec<Pic>>) -> HashSet<(Strin
 /// The longest order-preserving matching between two books' pages: `(page in a, page in b)`,
 /// ascending. Unbanded, so a chapter found in the middle of an anthology still aligns. A page
 /// without a usable hash (animated, unreadable, blank) matches nothing.
-pub fn align(a: &[Option<Pic>], b: &[Option<Pic>]) -> Vec<(usize, usize)> {
+pub fn align(a: &[Option<Picture>], b: &[Option<Picture>]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
     if n == 0 || m == 0 || n.saturating_mul(m) > MAX_ALIGNMENT_CELLS {
         return Vec::new();
     }
-    let dist = |i: usize, j: usize| a[i]?.distance(b[j]?);
-    // A re-scan's pages sit a little past MATCH_DISTANCE but still stand out; the same rule the
-    // manual comparison uses.
-    let distinct: HashSet<(usize, usize)> =
-        lanrurugi_imgcompare::alignment::distinct_matches(n, m, dist, |_, _| true)
-            .into_iter()
-            .collect();
-    let same = |i: usize, j: usize| {
-        dist(i, j).is_some_and(|d| d <= MATCH_DISTANCE) || distinct.contains(&(i, j))
+    let dist = |i: usize, j: usize| {
+        a.get(i)?
+            .as_ref()
+            .and_then(|x| b.get(j)?.as_ref().and_then(|y| x.visual_distance(y)))
     };
-    let width = m + 1;
-    let mut best = vec![0u32; (n + 1) * width];
-    for i in 1..=n {
-        for j in 1..=m {
-            best[i * width + j] = if same(i - 1, j - 1) {
-                best[(i - 1) * width + j - 1] + 1
-            } else {
-                best[(i - 1) * width + j].max(best[i * width + j - 1])
-            };
-        }
-    }
-    let mut out = Vec::with_capacity(best[n * width + m] as usize);
-    let (mut i, mut j) = (n, m);
-    while i > 0 && j > 0 {
-        if same(i - 1, j - 1) && best[i * width + j] == best[(i - 1) * width + j - 1] + 1 {
-            out.push((i - 1, j - 1));
-            i -= 1;
-            j -= 1;
-        } else if best[(i - 1) * width + j] >= best[i * width + j - 1] {
-            i -= 1;
-        } else {
-            j -= 1;
-        }
-    }
-    out.reverse();
-    out
+    lanrurugi_imgcompare::alignment::align_max_matches(n, m, dist)
 }
 
 /// What a page alignment says about two archives.
@@ -315,13 +257,10 @@ pub fn page_evidence(
 }
 
 /// A picture hash as 031 stores it; animations have no single hash to align.
-fn still_hash(raw: &str) -> Option<Pic> {
-    match crate::page_relocate::Picture::decode(raw)? {
-        crate::page_relocate::Picture::Still { plain, normalized } => Some(Pic {
-            plain: u64::from_be_bytes(plain),
-            normalized: normalized.map(u64::from_be_bytes),
-        }),
-        crate::page_relocate::Picture::Animated { .. } => None,
+fn still_hash(raw: &str) -> Option<Picture> {
+    match Picture::decode(raw)? {
+        picture @ Picture::Still { .. } => Some(picture),
+        Picture::Animated { .. } => None,
     }
 }
 
@@ -338,7 +277,7 @@ pub struct Prepared {
     /// `(size, crc32)` of every page, per archive.
     pub files: HashMap<String, Vec<(u64, u32)>>,
     /// Sampled pages' hashes, per archive.
-    pub samples: HashMap<String, Vec<Pic>>,
+    pub samples: HashMap<String, Vec<Picture>>,
     /// Archives left out: books, unreadable or encrypted files, too few pages.
     pub skipped: usize,
     /// Pages decoded for this phase (0 on a rescan of unchanged archives).
@@ -349,7 +288,7 @@ enum Prepared1 {
     Skipped,
     Ready {
         files: Vec<(u64, u32)>,
-        samples: Vec<Pic>,
+        samples: Vec<Picture>,
         decoded: usize,
     },
 }
@@ -458,7 +397,7 @@ pub async fn prepare(
 }
 
 /// Every page's hash of one archive, in page order, computing and storing those it lacks.
-fn all_pages(store: &FingerprintStore, input: &DeepInput) -> Option<(Vec<Option<Pic>>, usize)> {
+fn all_pages(store: &FingerprintStore, input: &DeepInput) -> Option<(Vec<Option<Picture>>, usize)> {
     let fp = store.layer1(&input.id, &input.path).ok()?;
     let names: Vec<String> = fp.pages.iter().map(|p| p.name.clone()).collect();
     let decoded = missing_pictures(store, input, &names);
@@ -504,7 +443,7 @@ pub async fn verify(
     };
     let total = involved.len() + pairs.len();
     let mut out = Verified::default();
-    let mut pages: HashMap<String, Arc<Vec<Option<Pic>>>> = HashMap::new();
+    let mut pages: HashMap<String, Arc<Vec<Option<Picture>>>> = HashMap::new();
     let mut done = 0;
     for batch in involved.chunks(BATCH) {
         if cancel.is_cancelled() {
@@ -526,7 +465,7 @@ pub async fn verify(
         done += batch.len();
         progress(done, total);
     }
-    type Pages = Arc<Vec<Option<Pic>>>;
+    type Pages = Arc<Vec<Option<Picture>>>;
     let jobs: Vec<(String, String, Pages, Pages)> = pairs
         .into_iter()
         .filter_map(|(a, b)| {
@@ -602,14 +541,14 @@ mod tests {
         n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5555_5555_5555_5555
     }
 
-    fn pic(plain: u64) -> Pic {
-        Pic {
-            plain,
+    fn pic(plain: u64) -> Picture {
+        Picture::Still {
+            plain: plain.to_be_bytes(),
             normalized: None,
         }
     }
 
-    fn book(range: std::ops::Range<u64>) -> Vec<Option<Pic>> {
+    fn book(range: std::ops::Range<u64>) -> Vec<Option<Picture>> {
         range.map(|n| Some(pic(page(n)))).collect()
     }
 
@@ -648,7 +587,7 @@ mod tests {
 
     #[test]
     fn sampled_pages_find_near_copies_but_not_a_single_shared_page() {
-        let mut samples: HashMap<String, Vec<Pic>> = HashMap::new();
+        let mut samples: HashMap<String, Vec<Picture>> = HashMap::new();
         samples.insert("a".into(), (0..18).map(|n| pic(page(n))).collect());
         // A heavily recompressed copy: every hash six bits off.
         samples.insert(
@@ -663,13 +602,13 @@ mod tests {
             (100..117).chain([3]).map(|n| pic(page(n))).collect(),
         );
         // A re-scan: plain hashes far off, the normalized ones close.
-        let rescan = |n: u64| Pic {
-            plain: page(n + 500),
-            normalized: Some(page(n + 1000) ^ 0b11),
+        let rescan = |n: u64| Picture::Still {
+            plain: page(n + 500).to_be_bytes(),
+            normalized: Some((page(n + 1000) ^ 0b11).to_be_bytes()),
         };
-        let original = |n: u64| Pic {
-            plain: page(n),
-            normalized: Some(page(n + 1000)),
+        let original = |n: u64| Picture::Still {
+            plain: page(n).to_be_bytes(),
+            normalized: Some(page(n + 1000).to_be_bytes()),
         };
         samples.insert("d".into(), (0..18).map(original).collect());
         samples.insert("e".into(), (0..18).map(rescan).collect());
@@ -690,6 +629,16 @@ mod tests {
         let matches = align(&chapter, &anthology);
         assert_eq!(matches.len(), 30);
         assert_eq!(matches[0], (0, 120));
+    }
+
+    #[test]
+    fn a_longer_version_with_an_extra_tail_is_still_a_duplicate() {
+        // 907 vs 845 pages: the shorter book is a prefix of the longer one.
+        let longer = book(0..907);
+        let shorter = book(0..845);
+        let matches = align(&longer, &shorter);
+        assert_eq!(matches.len(), 845);
+        assert_eq!(judge(907, 845, &matches), Some(Judgement::Duplicate));
     }
 
     #[test]

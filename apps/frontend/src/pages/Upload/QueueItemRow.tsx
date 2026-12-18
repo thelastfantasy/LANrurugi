@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 
@@ -473,9 +473,19 @@ function ActiveBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boo
       {item.state === "waiting" ? (
         <div
           style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}
-          title={rank ? (t("upload.waitingRankHint") ?? undefined) : undefined}
+          title={
+            item.waiting_on === "site"
+              ? (t("upload.waitingSiteHint") ?? undefined)
+              : rank
+                ? (t("upload.waitingRankHint") ?? undefined)
+                : undefined
+          }
         >
-          {rank ? t("upload.waitingRank", { rank }) : t("upload.waiting")}
+          {item.waiting_on === "site"
+            ? t("upload.waitingSite")
+            : rank
+              ? t("upload.waitingRank", { rank })
+              : t("upload.waiting")}
         </div>
       ) : job && job.state === "active" && job.downloaded_bytes == null ? (
         // Nothing has arrived yet — either the plugin is still resolving the download URL or the
@@ -725,24 +735,28 @@ function RowBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boolea
   }
 }
 
-export function QueueItemRow({
-  item,
-  job,
-  selected,
-  onToggleSelect,
-  metadataPlugin,
-  neighbours,
-  rank,
-}: {
-  item: DownloadQueueItem;
-  job: JobRecord | undefined;
-  selected: boolean;
-  onToggleSelect: () => void;
-  metadataPlugin: PluginInfo | null;
-  neighbours: QueueNeighbours;
-  /** Place among the group's waiting downloads, 1 = next to get a free slot. */
-  rank?: number;
-}) {
+const sameIds = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i])
+
+export const QueueItemRow = memo(
+  function QueueItemRow({
+    item,
+    job,
+    selected,
+    onToggleSelect,
+    metadataPlugin,
+    neighbours,
+    rank,
+  }: {
+    item: DownloadQueueItem;
+    job: JobRecord | undefined;
+    selected: boolean;
+    onToggleSelect: () => void;
+    metadataPlugin: PluginInfo | null;
+    neighbours: QueueNeighbours;
+    /** Place among the group's waiting downloads, 1 = next to get a free slot. */
+    rank?: number;
+  }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   // See `RowStats`: the transfer is over but the item stays `downloading` while the server writes
@@ -842,4 +856,16 @@ export function QueueItemRow({
       <RowActionButtons actions={actions} primary={primary} title={item.title ?? item.url} />
     </RowContextMenu>
   );
-}
+  },
+  // `onToggleSelect` is deliberately ignored: its closure only captures `item` (compared above)
+  // and the stable setState, so a new function identity never changes what clicking it does.
+  (prev, next) =>
+    prev.item === next.item &&
+    prev.job === next.job &&
+    prev.selected === next.selected &&
+    prev.metadataPlugin === next.metadataPlugin &&
+    prev.rank === next.rank &&
+    prev.neighbours.prev === next.neighbours.prev &&
+    prev.neighbours.next === next.neighbours.next &&
+    sameIds(prev.neighbours.selectedInGroup, next.neighbours.selectedInGroup),
+)

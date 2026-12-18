@@ -31,8 +31,7 @@ use lanrurugi_share_proto::messages::{
 use lanrurugi_share_proto::ticket::{SignedTicket, RENEW_INTERVAL_SECS};
 use lanrurugi_storage::download_queue::DownloadQueueState;
 use lanrurugi_storage::shares::{
-    FilenamePolicy, ImportArchive, ImportArchiveState, ImportState, ShareImport,
-    ShareImportRepository,
+    ImportArchive, ImportArchiveState, ImportState, ShareImport, ShareImportRepository,
 };
 use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -117,8 +116,6 @@ const MAX_THUMBNAIL_BYTES: u64 = 16 * 1024 * 1024;
 /// Per-archive cap on what a sharer may announce. Well past any real archive; a hostile manifest
 /// otherwise asks for a sparse file (and an outboard) of whatever size it likes.
 const MAX_ANNOUNCED_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-/// Free filenames tried when a same-named different archive already exists.
-const MAX_RENAME_ATTEMPTS: u32 = 32;
 const RECONNECT_CAP: Duration = Duration::from_secs(5 * 60);
 /// Pieces in flight per source (FR-034).
 const IN_FLIGHT_PER_SOURCE: usize = 4;
@@ -300,8 +297,6 @@ struct Run {
     record: tokio::sync::Mutex<ShareImport>,
     job_id: String,
     queue_item_id: String,
-    /// What to do when an archive's filename belongs to a different local archive.
-    filename_policy: FilenamePolicy,
     /// Bytes decoded and hash-verified so far, cumulative for the claim. Reported to the sharer so
     /// its ratio counts data that actually arrived, not data it tried to send.
     verified: AtomicU64,
@@ -734,24 +729,9 @@ fn dir_bytes(dir: &Path) -> u64 {
     walk(dir)
 }
 
-/// `book.zip`, `book (2).zip`, … for the n-th free-name attempt.
-fn numbered_name(name: &str, n: u32) -> String {
-    let path = std::path::Path::new(name);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("archive");
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => format!("{stem} ({n}).{ext}"),
-        None => format!("{stem} ({n})"),
-    }
-}
-
 enum ArchiveOutcome {
     Done(String),
     Reused(String),
-    /// The name was taken locally and the import's policy is to skip such archives.
-    Skipped,
     Failed(String),
     /// The import was stopped or refused; the archive keeps its verified pieces.
     Interrupted,
@@ -1070,57 +1050,32 @@ async fn ingest(run: &Run, sharer_archive_id: &str, part: &Path, root: [u8; 32])
         return ArchiveOutcome::Failed(storage_error(&e));
     }
     let _ = tokio::fs::remove_file(run.dir.join(format!("{}.obao", hex(&root)))).await;
-    // A matching content hash really is the same archive, so reusing it is right. A *filename*
-    // collision is not: two libraries both holding `001.zip` is ordinary, and treating that as
-    // "already present" would point this import at a different, unrelated archive — so it gets a
-    // free name and is catalogued like any other import.
+    // A matching content hash really is the same archive, so reusing it is right. Neither the
+    // disk name (content-hash layout) nor the title collides, so there is no filename policy.
     let root_hex = hex(&root);
-    let mut attempt = 0;
-    let local_id = loop {
-        let name = if attempt == 0 {
-            filename.clone()
-        } else {
-            numbered_name(&filename, attempt)
-        };
-        // `Overwrite` applies to the first attempt only: it deletes whichever local archive owns
-        // the name, which a retry under a different name must never repeat.
-        let overwrite = attempt == 0 && run.filename_policy == FilenamePolicy::Overwrite;
-        let mut origin = lanrurugi_core::origin::ArchiveOrigin::new(
-            lanrurugi_core::origin::OriginKind::ShareImport,
-            0,
-        );
-        origin.share_import_id = Some(run.import_id.to_string());
-        origin.share_label = Some(run.record.lock().await.title.clone()).filter(|t| !t.is_empty());
-        match run
-            .host
-            .imports()
-            .catalogue_import(staging.clone(), name, root_hex.clone(), overwrite, origin)
-            .await
-        {
-            Ok(done) => break done.0,
-            Err(CatalogueRefusal::SameContent(existing)) => {
-                let _ = tokio::fs::remove_file(&staging).await;
-                return ArchiveOutcome::Reused(existing.0);
-            }
-            Err(CatalogueRefusal::NameTaken) if run.filename_policy == FilenamePolicy::Skip => {
-                let _ = tokio::fs::remove_file(&staging).await;
-                return ArchiveOutcome::Skipped;
-            }
-            Err(CatalogueRefusal::NameTaken) if attempt < MAX_RENAME_ATTEMPTS => {
-                attempt += 1;
-                let renamed = numbered_name(&filename, attempt);
-                run.update(sharer_archive_id, |a| {
-                    a.note = Some(format!("renamed to {renamed}"))
-                })
-                .await;
-            }
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&staging).await;
-                return ArchiveOutcome::Failed(match e {
-                    CatalogueRefusal::Failed(message) => message,
-                    other => format!("{other:?}"),
-                });
-            }
+    let mut origin = lanrurugi_core::origin::ArchiveOrigin::new(
+        lanrurugi_core::origin::OriginKind::ShareImport,
+        0,
+    );
+    origin.share_import_id = Some(run.import_id.to_string());
+    origin.share_label = Some(run.record.lock().await.title.clone()).filter(|t| !t.is_empty());
+    let local_id = match run
+        .host
+        .imports()
+        .catalogue_import(staging.clone(), filename.clone(), root_hex.clone(), origin)
+        .await
+    {
+        Ok(done) => done.0,
+        Err(CatalogueRefusal::SameContent(existing)) => {
+            let _ = tokio::fs::remove_file(&staging).await;
+            return ArchiveOutcome::Reused(existing.0);
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&staging).await;
+            return ArchiveOutcome::Failed(match e {
+                CatalogueRefusal::Failed(message) => message,
+                other => format!("{other:?}"),
+            });
         }
     };
     // The sharer's unnamed fields for this archive, as they arrived beside the manifest (and on
@@ -1502,7 +1457,6 @@ async fn run_import(
     {
         return Err(format!("not_enough_disk:{needed}:{available}"));
     }
-    let filename_policy = record.filename_policy;
     let run = Arc::new(Run {
         host: host.clone(),
         import_id: import_id.clone(),
@@ -1517,7 +1471,6 @@ async fn run_import(
         record: tokio::sync::Mutex::new(record),
         job_id: job_id.to_string(),
         queue_item_id: queue_item_id.to_string(),
-        filename_policy,
         verified: AtomicU64::new(0),
         link: std::sync::Mutex::new(crate::runtime::link::of(&opened.conn)),
         pieces: PieceStats::default(),
@@ -1562,10 +1515,6 @@ async fn run_import(
                     // Counted as complete, so "4 / 4 archives" never shows short bytes.
                     a.bytes_done = a.size;
                     a.error = None;
-                }
-                ArchiveOutcome::Skipped => {
-                    a.state = ImportArchiveState::Skipped;
-                    a.note = Some("skipped: the filename is already in use locally".into());
                 }
                 ArchiveOutcome::Failed(e) => {
                     a.state = ImportArchiveState::Failed;

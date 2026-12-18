@@ -2,11 +2,18 @@
 
 #[cfg(with_rustls)]
 use std::sync::Arc;
-use std::{io, net::SocketAddr};
+use std::{
+    io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+};
 
 use n0_error::{e, stack_error};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tracing::debug;
+use n0_future::time::{Duration, Instant};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::UdpSocket,
+};
+use tracing::{debug, trace};
 
 use super::{pool::ConnPool, query};
 
@@ -119,13 +126,6 @@ pub enum TransportError {
     },
 }
 
-// TCP and DoT connections are pooled (see the `pool` module) and reused across
-// queries, so a DoT handshake is paid once and amortized over repeated
-// lookups to the same nameserver.
-//
-// UDP sockets are intentionally not reused (a new random source port per query
-// helps prevent cache poisoning).
-
 /// UDP receive buffer size.
 ///
 /// Well above the advertised EDNS(0) payload of 1232 bytes, so a compliant
@@ -134,62 +134,150 @@ pub enum TransportError {
 /// treated as possibly truncated and also retried over TCP.
 const UDP_RECV_BUFFER: usize = 4096;
 
-/// Sends a DNS query over UDP and reads the response.
+/// One UDP socket for a nameserver attempt and all of its retransmissions.
 ///
-/// Each query uses a fresh socket with a random ephemeral source port to
-/// prevent cache poisoning. The socket keeps listening until a datagram arrives
-/// from the nameserver that answers the query (see [`query::answers_query`]);
-/// anything else that reaches the port is logged and ignored, so a spoofed or
-/// stray datagram cannot end the query ahead of the real answer. The caller
-/// bounds the wait with its timeout.
+/// Each attempt binds a new random source port, which helps prevent cache
+/// poisoning, so sockets are never reused across attempts. Each datagram
+/// carries its own transaction id: the first keeps the query's, and every
+/// retransmission draws a fresh random one. A reply can then be matched to the
+/// send it answers and timed from it, as it could when each datagram had its
+/// own socket, and an off-path attacker still faces one valid id and port pair
+/// per datagram.
 ///
-/// The returned flag is set when the datagram filled the receive buffer and may
-/// be truncated, so the caller can retry over TCP.
-pub(super) async fn udp_query(
+/// The socket keeps listening until a datagram arrives from the nameserver that
+/// answers one of the sends (see [`query::answers_query`]); anything else that
+/// reaches the port is logged and ignored, so a spoofed or stray datagram
+/// cannot end the query ahead of the real answer. The caller bounds the wait
+/// with its timeout.
+#[derive(Debug)]
+pub(super) struct UdpQuery {
+    socket: UdpSocket,
+    /// The nameserver queried.
     addr: SocketAddr,
-    query: &[u8],
-) -> Result<(Vec<u8>, bool), TransportError> {
-    let unspecified: std::net::IpAddr = if addr.is_ipv6() {
-        std::net::Ipv6Addr::UNSPECIFIED.into()
-    } else {
-        std::net::Ipv4Addr::UNSPECIFIED.into()
-    };
-    let bind_addr = SocketAddr::new(unspecified, 0);
-    let socket = match bind_device_for(addr) {
-        None => tokio::net::UdpSocket::bind(bind_addr).await?,
-        Some(device) => {
-            let socket = socket2::Socket::new(
-                socket2::Domain::for_address(bind_addr),
-                socket2::Type::DGRAM,
-                Some(socket2::Protocol::UDP),
-            )?;
-            pin_socket(socket2::SockRef::from(&socket), &device)?;
-            socket.set_nonblocking(true)?;
-            socket.bind(&bind_addr.into())?;
-            tokio::net::UdpSocket::from_std(socket.into())?
-        }
-    };
-    socket.send_to(query, addr).await?;
+    /// The query as built, carrying the transaction id the caller checks.
+    query: Vec<u8>,
+    /// Transaction id of `query`.
+    id: u16,
+    /// Transaction id and send time of every datagram sent so far.
+    sends: Vec<(u16, Instant)>,
+}
 
-    let mut buf = vec![0u8; UDP_RECV_BUFFER];
-    loop {
-        let (len, src) = socket.recv_from(&mut buf).await?;
-        if src != addr {
-            debug!(%addr, %src, "ignoring UDP datagram from an unexpected source");
-            continue;
-        }
-        if !query::answers_query(&buf[..len], query) {
-            debug!(%addr, len, "ignoring UDP datagram that does not answer the query");
-            continue;
-        }
-        // A datagram that fills the whole buffer may have been truncated at the
-        // socket by a sender that ignored our advertised EDNS payload size. The
-        // DNS TC bit only covers server-side truncation, so flag this separately
-        // and let the caller retry over TCP rather than parse a partial message.
-        let maybe_truncated = len == buf.len();
-        buf.truncate(len);
-        return Ok((buf, maybe_truncated));
+/// A datagram that answers one of the sends of a [`UdpQuery`].
+#[derive(Debug)]
+pub(super) struct UdpReply {
+    /// The response, with its transaction id restored to the query's.
+    pub(super) response: Vec<u8>,
+    /// Whether the datagram filled the receive buffer and may be truncated.
+    pub(super) maybe_truncated: bool,
+    /// Time since the datagram this one answers was sent.
+    pub(super) rtt: Duration,
+}
+
+impl UdpQuery {
+    /// Binds a socket on a fresh ephemeral port for querying `addr`.
+    pub(super) async fn bind(addr: SocketAddr, query: &[u8]) -> Result<Self, TransportError> {
+        let id = transaction_id(query).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "query shorter than a DNS header",
+            )
+        })?;
+        let unspecified = if addr.is_ipv6() {
+            Ipv6Addr::UNSPECIFIED.into()
+        } else {
+            Ipv4Addr::UNSPECIFIED.into()
+        };
+        let bind_addr = SocketAddr::new(unspecified, 0);
+        let socket = match bind_device_for(addr) {
+            None => UdpSocket::bind(bind_addr).await?,
+            Some(device) => {
+                let socket = socket2::Socket::new(
+                    socket2::Domain::for_address(bind_addr),
+                    socket2::Type::DGRAM,
+                    Some(socket2::Protocol::UDP),
+                )?;
+                pin_socket(socket2::SockRef::from(&socket), &device)?;
+                socket.set_nonblocking(true)?;
+                socket.bind(&bind_addr.into())?;
+                UdpSocket::from_std(socket.into())?
+            }
+        };
+        Ok(Self {
+            socket,
+            addr,
+            query: query.to_vec(),
+            id,
+            sends: Vec::new(),
+        })
     }
+
+    /// Sends the query once more, under a transaction id not used before.
+    pub(super) async fn send(&mut self) -> Result<(), TransportError> {
+        let id = if self.sends.is_empty() {
+            self.id
+        } else {
+            self.fresh_id()
+        };
+        let mut datagram = self.query.clone();
+        datagram[..2].copy_from_slice(&id.to_be_bytes());
+        let sent = Instant::now();
+        self.socket.send_to(&datagram, self.addr).await?;
+        self.sends.push((id, sent));
+        Ok(())
+    }
+
+    /// Returns a random transaction id that no earlier send used.
+    fn fresh_id(&self) -> u16 {
+        loop {
+            let id: u16 = rand::random();
+            if self.sends.iter().all(|&(used, _)| used != id) {
+                return id;
+            }
+        }
+    }
+
+    /// Waits for a datagram that answers one of the sends so far.
+    ///
+    /// Cancel safe: an answering datagram leaves the socket only when returned.
+    pub(super) async fn recv(&self) -> Result<UdpReply, TransportError> {
+        let addr = self.addr;
+        let mut buf = vec![0u8; UDP_RECV_BUFFER];
+        loop {
+            let (len, src) = self.socket.recv_from(&mut buf).await?;
+            if src != addr {
+                trace!(%addr, %src, "ignoring UDP datagram from an unexpected source");
+                continue;
+            }
+            let send = transaction_id(&buf[..len])
+                .and_then(|id| self.sends.iter().find(|&&(used, _)| used == id));
+            let Some(&(_, sent)) = send else {
+                debug!(%addr, len, "ignoring UDP datagram that does not answer the query");
+                continue;
+            };
+            // The caller checks the response against the query as built.
+            buf[..2].copy_from_slice(&self.id.to_be_bytes());
+            if !query::answers_query(&buf[..len], &self.query) {
+                debug!(%addr, len, "ignoring UDP datagram that does not answer the query");
+                continue;
+            }
+            // A datagram that fills the whole buffer may have been truncated at the
+            // socket by a sender that ignored our advertised EDNS payload size. The
+            // DNS TC bit only covers server-side truncation, so flag this separately
+            // and let the caller retry over TCP rather than parse a partial message.
+            let maybe_truncated = len == buf.len();
+            buf.truncate(len);
+            return Ok(UdpReply {
+                response: buf,
+                maybe_truncated,
+                rtt: sent.elapsed(),
+            });
+        }
+    }
+}
+
+/// Reads the transaction id from the first two bytes of a DNS message.
+fn transaction_id(message: &[u8]) -> Option<u16> {
+    message.first_chunk().map(|&id| u16::from_be_bytes(id))
 }
 
 /// Sends a length-prefixed DNS query on an established stream and reads the reply.
@@ -292,6 +380,10 @@ pub(super) async fn tls_query(
 
 /// Builds a [`reqwest::Client`] for DNS-over-HTTPS queries.
 ///
+/// The client speaks the HTTP versions whose features are enabled, listing
+/// HTTP/2 first. RFC 8484 recommends HTTP/2 as the minimum for DoH, and some
+/// providers no longer serve DoH over HTTP/1.1 at all.
+///
 /// `resolves` pins each named DoH host to a fixed address, so a hostname-based
 /// DoH URL connects to that IP instead of being resolved recursively.
 #[cfg(transport_https)]
@@ -299,12 +391,28 @@ pub(super) fn build_https_client(
     tls_config: &Arc<rustls::ClientConfig>,
     resolves: &[(String, SocketAddr)],
 ) -> Result<reqwest::Client, TransportError> {
+    // reqwest uses a preconfigured TLS config as given, so the protocols to
+    // offer in ALPN are set here, matching the enabled HTTP versions. This
+    // copy is for DoH only; DoT keeps none.
+    let mut tls_config = (**tls_config).clone();
+    tls_config.alpn_protocols = vec![
+        #[cfg(https_http2)]
+        b"h2".to_vec(),
+        #[cfg(https_http1)]
+        b"http/1.1".to_vec(),
+    ];
     // reqwest wraps the argument in an `Option` and downcasts to
     // `Option<rustls::ClientConfig>`, so hand it a bare `ClientConfig` (not the
     // `Arc`), or it rejects it as an unknown backend at build time.
     let mut builder = reqwest::Client::builder()
-        .use_preconfigured_tls((**tls_config).clone())
+        .use_preconfigured_tls(tls_config)
         .redirect(reqwest::redirect::Policy::none());
+    // reqwest always speaks HTTP/1.1 when the server negotiates no protocol,
+    // so HTTP/2 alone has to be forced.
+    #[cfg(not(https_http1))]
+    {
+        builder = builder.http2_prior_knowledge();
+    }
     for (host, addr) in resolves {
         builder = builder.resolve(host, *addr);
     }
@@ -394,12 +502,21 @@ mod tests {
     use super::*;
     use crate::Record;
 
+    /// Sends `query` in a single datagram and waits for the answer.
+    async fn udp_query(addr: SocketAddr, query: &[u8]) -> Result<(Vec<u8>, bool), TransportError> {
+        let mut udp = UdpQuery::bind(addr, query).await?;
+        udp.send().await?;
+        let reply = udp.recv().await?;
+        Ok((reply.response, reply.maybe_truncated))
+    }
+
     /// Parses a response down to its A record addresses and TTL.
     ///
     /// Lets the transport tests compare against a plain `Vec<Ipv4Addr>`.
     fn parse_a_addrs(data: &[u8]) -> (Vec<Ipv4Addr>, u32) {
+        let packet = super::super::query::parse_packet(data).unwrap();
         let (records, ttl) =
-            super::super::query::parse_records(data, crate::RecordKind::A).unwrap();
+            super::super::query::parse_records(&packet, crate::RecordKind::A).unwrap();
         let addrs = records
             .into_iter()
             .filter_map(|r| match r {
@@ -479,7 +596,8 @@ mod tests {
     }
 
     fn build_query() -> (u16, Vec<u8>) {
-        super::super::query::build_query("example.com", TYPE::A).unwrap()
+        let name = simple_dns::Name::new("example.com").unwrap();
+        super::super::query::build_query(&name, TYPE::A).unwrap()
     }
 
     #[tokio::test]
@@ -679,21 +797,18 @@ mod tests {
         handle.await.unwrap();
     }
 
+    /// Returns a DoH client and a TLS acceptor that trust each other on 127.0.0.1.
+    ///
+    /// The acceptor offers `server_alpn` in ALPN.
     #[cfg(all(transport_https, transport_tls, with_crypto_provider))]
-    #[tokio::test]
-    async fn https_query_does_not_follow_a_redirect() {
-        let bystander = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let bystander_addr = bystander.local_addr().unwrap();
-        let doh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let doh_addr = doh.local_addr().unwrap();
-
+    fn local_doh_pair(server_alpn: &[&[u8]]) -> (reqwest::Client, tokio_rustls::TlsAcceptor) {
         let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
         let cert = key.cert.der().clone();
         let provider = crate::DnsResolver::default_tls_config()
             .unwrap()
             .crypto_provider()
             .clone();
-        let server_config = rustls::ServerConfig::builder_with_provider(provider.clone())
+        let mut server_config = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -702,6 +817,7 @@ mod tests {
                 rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
             )
             .unwrap();
+        server_config.alpn_protocols = server_alpn.iter().map(|p| p.to_vec()).collect();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
         let client_config = rustls::ClientConfig::builder_with_provider(provider)
@@ -710,10 +826,22 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let client = build_https_client(&Arc::new(client_config), &[]).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        (client, acceptor)
+    }
+
+    // The server here speaks HTTP/1.1, so the test needs a client that does.
+    #[cfg(all(https_http1, transport_tls, with_crypto_provider))]
+    #[tokio::test]
+    async fn https_query_does_not_follow_a_redirect() {
+        let bystander = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bystander_addr = bystander.local_addr().unwrap();
+        let doh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let doh_addr = doh.local_addr().unwrap();
+        let (client, acceptor) = local_doh_pair(&[]);
 
         let (_, query) = build_query();
         let expected = query.clone();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
         let server = tokio::spawn(async move {
             let (stream, _) = doh.accept().await.unwrap();
             let mut stream = acceptor.accept(stream).await.unwrap();
@@ -734,5 +862,58 @@ mod tests {
         };
         assert!(!did_follow_redirect);
         server.await.unwrap();
+    }
+
+    /// Accepts one DoH connection whose server offers `server_alpn`.
+    ///
+    /// Returns the negotiated protocol and the first bytes the client sent.
+    #[cfg(all(transport_https, transport_tls, with_crypto_provider))]
+    async fn negotiate_doh_version(server_alpn: &[&[u8]]) -> (Option<Vec<u8>>, Vec<u8>) {
+        let doh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let doh_addr = doh.local_addr().unwrap();
+        let (client, acceptor) = local_doh_pair(server_alpn);
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = doh.accept().await.unwrap();
+            let mut stream = acceptor.accept(stream).await.unwrap();
+            let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+            let mut start = vec![0; HTTP2_PREFACE.len()];
+            stream.read_exact(&mut start).await.unwrap();
+            (alpn, start)
+        });
+
+        let (_, query) = build_query();
+        tokio::select! {
+            res = server => res.unwrap(),
+            _ = https_query(doh_addr, None, &query, &client) => panic!("the query finished without a server"),
+        }
+    }
+
+    /// The bytes an HTTP/2 client opens a connection with.
+    #[cfg(all(transport_https, transport_tls, with_crypto_provider))]
+    const HTTP2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+    #[cfg(all(https_http2, transport_tls, with_crypto_provider))]
+    #[tokio::test]
+    async fn https_query_speaks_http2_when_offered() {
+        let (alpn, start) = negotiate_doh_version(&[b"h2", b"http/1.1"]).await;
+        assert_eq!(alpn.as_deref(), Some(&b"h2"[..]));
+        assert_eq!(start, HTTP2_PREFACE);
+    }
+
+    #[cfg(all(https_http1, not(https_http2), transport_tls, with_crypto_provider))]
+    #[tokio::test]
+    async fn https_query_speaks_only_http1_without_http2() {
+        let (alpn, start) = negotiate_doh_version(&[b"h2", b"http/1.1"]).await;
+        assert_eq!(alpn.as_deref(), Some(&b"http/1.1"[..]));
+        assert!(start.starts_with(b"POST /dns-query HTTP/1.1"));
+    }
+
+    #[cfg(all(https_http2, not(https_http1), transport_tls, with_crypto_provider))]
+    #[tokio::test]
+    async fn https_query_speaks_only_http2_without_http1() {
+        let (alpn, start) = negotiate_doh_version(&[]).await;
+        assert_eq!(alpn, None);
+        assert_eq!(start, HTTP2_PREFACE);
     }
 }

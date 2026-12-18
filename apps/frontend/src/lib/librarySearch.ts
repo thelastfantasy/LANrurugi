@@ -3,6 +3,7 @@
 // (`crates/lanrurugi-server/src/initial_search.rs`), from the address bar plus the cookie below.
 
 import {
+  DUPLICATE_ONLY,
   NEW_ONLY,
   NO_SOURCE_ONLY,
   PAGE_SIZE,
@@ -32,7 +33,6 @@ export interface SearchOptions {
   start?: number
   newonly?: boolean
   untaggedonly?: boolean
-  uncategorized?: boolean
   tankonly?: boolean
   hidecompleted?: boolean
   groupbyTanks?: boolean
@@ -49,11 +49,59 @@ export function searchParams(options: SearchOptions): URLSearchParams {
   if (options.start !== undefined) params.set("start", String(options.start))
   if (options.newonly) params.set("newonly", "true")
   if (options.untaggedonly) params.set("untaggedonly", "true")
-  if (options.uncategorized) params.set("uncategorized", "true")
   if (options.tankonly) params.set("tankonly", "true")
   if (options.hidecompleted) params.set("hidecompleted", "true")
   if (options.groupbyTanks === false) params.set("groupby_tanks", "false")
   return params
+}
+
+/** A layout/sort saved search pins — carried in the address bar only while that saved search is
+ *  the view on screen. Nothing here is written to `/preferences` or the browser cache: going back
+ *  to the home address (no query) drops it and the account's own layout applies again. */
+export interface LibraryLayoutOverride {
+  mode?: "thumbnail" | "compact"
+  columns?: number
+  crop?: boolean
+  hide_read?: boolean
+  group_tanks?: boolean
+}
+
+const LAYOUT_OVERRIDE_KEYS = ["mode", "columns", "crop", "hide_read", "group_tanks"] as const
+
+function flagFromUrl(value: string | null): boolean | undefined {
+  if (value === "1") return true
+  if (value === "0") return false
+  return undefined
+}
+
+export function layoutOverrideFrom(urlParams: URLSearchParams): LibraryLayoutOverride {
+  const out: LibraryLayoutOverride = {}
+  const mode = urlParams.get("mode")
+  if (mode === "thumbnail" || mode === "compact") out.mode = mode
+  const columns = Number(urlParams.get("columns"))
+  if (Number.isInteger(columns) && columns > 0 && columns <= 20) out.columns = columns
+  const crop = flagFromUrl(urlParams.get("crop"))
+  if (crop !== undefined) out.crop = crop
+  const hideRead = flagFromUrl(urlParams.get("hide_read"))
+  if (hideRead !== undefined) out.hide_read = hideRead
+  const groupTanks = flagFromUrl(urlParams.get("group_tanks"))
+  if (groupTanks !== undefined) out.group_tanks = groupTanks
+  return out
+}
+
+export function writeLayoutOverride(
+  params: URLSearchParams,
+  layout: LibraryLayoutOverride | null | undefined,
+): void {
+  for (const key of LAYOUT_OVERRIDE_KEYS) params.delete(key)
+  if (!layout) return
+  if (layout.mode !== undefined) params.set("mode", layout.mode)
+  if (layout.columns !== undefined) params.set("columns", String(layout.columns))
+  if (layout.crop !== undefined) params.set("crop", layout.crop ? "1" : "0")
+  if (layout.hide_read !== undefined) params.set("hide_read", layout.hide_read ? "1" : "0")
+  if (layout.group_tanks !== undefined) {
+    params.set("group_tanks", layout.group_tanks ? "1" : "0")
+  }
 }
 
 /** The search box's applied text, as the page sends it. */
@@ -96,7 +144,8 @@ export function isBuiltinSelector(selectedCategory: string): boolean {
     selectedCategory === TANKOUBON_ONLY ||
     selectedCategory === UNCATEGORIZED_ONLY ||
     selectedCategory === SOURCE_ONLY ||
-    selectedCategory === NO_SOURCE_ONLY
+    selectedCategory === NO_SOURCE_ONLY ||
+    selectedCategory === DUPLICATE_ONLY
   )
 }
 
@@ -107,7 +156,9 @@ export function builtinFilterFor(selectedCategory: string): string {
     ? "has:source"
     : selectedCategory === NO_SOURCE_ONLY
       ? "-has:source"
-      : ""
+      : selectedCategory === DUPLICATE_ONLY
+        ? "has:duplicate-pages"
+        : ""
 }
 
 /** The filters every search-shaped request shares — the applied search *and* the autocomplete's
@@ -125,7 +176,6 @@ export function librarySearchContext(input: {
       !isBuiltinSelector(selectedCategory) && selectedCategory ? selectedCategory : undefined,
     newonly: selectedCategory === NEW_ONLY,
     untaggedonly: selectedCategory === UNTAGGED_ONLY,
-    uncategorized: selectedCategory === UNCATEGORIZED_ONLY,
     tankonly: selectedCategory === TANKOUBON_ONLY,
     hidecompleted: input.hideCompleted,
     groupbyTanks: input.groupbyTanks,
@@ -153,11 +203,12 @@ export function librarySearchOptions(input: {
  *  has not loaded yet at that point, so only the address bar and this browser count. */
 export function initialLibrarySearchPath(search: string): string {
   const urlParams = new URLSearchParams(search)
+  const layout = layoutOverrideFrom(urlParams)
   const options = librarySearchOptions({
     appliedFilter: appliedFilterFrom(urlParams),
     selectedCategory: urlParams.get("c") ?? "",
-    hideCompleted: storedHideCompleted(),
-    groupbyTanks: storedGroupbyTanks(),
+    hideCompleted: layout.hide_read ?? storedHideCompleted(),
+    groupbyTanks: layout.group_tanks ?? storedGroupbyTanks(),
     sortby: sortbyFrom(urlParams),
     order: orderFrom(urlParams),
     page: pageFrom(urlParams),

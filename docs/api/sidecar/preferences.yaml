@@ -41,6 +41,9 @@
                       search: { type: string, description: The filter it applies. }
                       colour: { type: string, description: "One of the preset colours (red, orange, yellow, green, teal, blue, purple, gray), `my:<id>` for one of the kept `badge_styles` (followed wherever it is used, edits and renames included; a deleted one falls back to the theme's own look), or empty for the theme's own. An older entry may hold a picked `#rrggbb`." }
                       pinned: { type: boolean, description: Shown before the others, whatever the order. }
+                      category: { type: string, description: "A category id the badge switches to when clicked, or `UNCATEGORIZED_ONLY` for no category (the default library view); absent clears whatever category is open." }
+                      view: { type: object, description: "The sort and display options the badge applies when clicked (all optional): sortby, sortdir, mode, columns, crop, hide_read, group_tanks. They are applied through the page's URL for the current view only and are not written back to the account's own preferences." }
+                      visible_to_guest: { type: boolean, description: "Whether guest visitors see this badge on the library's search bar as a read-only shortcut. Guests never see the edit dialog and cannot save searches." }
                       style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
                 saved_search_order:
                   type: string
@@ -89,8 +92,9 @@
                 type: array
                 description: |
                   Replaces the whole list. At most 50; each needs its own `id`, a 1–40 character
-                  `name`, a 1–1000 character `search` and a preset or `#rrggbb` `colour`, or the
-                  request is refused with 400. A removed search's use count goes with it.
+                  `name`, a 0–1000 character `search` (empty shows the unfiltered library) and a
+                  preset or `#rrggbb` `colour`, or the request is refused with 400. A removed
+                  search's use count goes with it.
                 items:
                   type: object
                   properties:
@@ -99,6 +103,9 @@
                     search: { type: string }
                     colour: { type: string }
                     pinned: { type: boolean }
+                    category: { type: string, description: "A category id the badge switches to when clicked, or `UNCATEGORIZED_ONLY` for no category." }
+                    view: { type: object, description: "The sort and display options the badge applies when clicked (all optional): sortby, sortdir, mode, columns, crop, hide_read, group_tanks." }
+                    visible_to_guest: { type: boolean, description: "Whether guest visitors see this badge as a read-only shortcut." }
                     style: { type: object, description: "The user's own colours over the preset (#rrggbb each, all optional): background, text, border, and active_background, active_text, active_border for when the badge is the search on; radius 0–24 px." }
               saved_search_order:
                 type: string
@@ -144,3 +151,45 @@
         description: Counted; `uses` is the new count.
       "404":
         description: No saved search with that id.
+"/api/preferences/saved-searches/shared":
+  get:
+    summary: Read the saved searches shared with guests
+    description: |
+      The read-only projection guest visitors get: saved searches the account marked
+      `visible_to_guest`, their ordering and use counts, and the kept badge styles needed to draw
+      them. Nothing else from the account's preferences is included. Available to guest visitors;
+      guests cannot edit or save searches. Reading-progress options (hiding read archives,
+      last-read sorts) are stripped from the shared view because guests have no progress.
+    tags: [preferences]
+    responses:
+      "200":
+        description: The shared saved searches.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                saved_searches:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      search: { type: string }
+                      colour: { type: string }
+                      pinned: { type: boolean }
+                      category: { type: string }
+                      view: { type: object }
+                      style: { type: object }
+                      visible_to_guest: { type: boolean }
+                saved_search_order:
+                  type: string
+                  enum: [manual, frequency]
+                saved_search_uses:
+                  type: object
+                  additionalProperties: { type: integer }
+                badge_styles:
+                  type: array
+                  items:
+                    type: object

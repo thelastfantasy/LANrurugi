@@ -53,6 +53,7 @@ export function Tooltip({
   zIndex = Z_OVERLAY_TOOLTIP,
   closeDelay = CLOSE_DELAY_MS,
   openOnTap,
+  dark = false,
 }: {
   label: React.ReactNode
   children: React.ReactNode
@@ -74,6 +75,9 @@ export function Tooltip({
    *  link, a button, a pointer cursor), where the first tap must stay theirs. Set it only to
    *  override that guess — `true` for a decorative icon that sits inside a link. */
   openOnTap?: boolean
+  /** Paint the bubble in the reader's dark OSD colours instead of the themed popup — for
+   * triggers that live on a dark panel rather than on the light library chrome. */
+  dark?: boolean
 }) {
   const [visible, setVisible] = useState(false)
   const [style, setStyle] = useState<React.CSSProperties>(HIDDEN_STYLE)
@@ -163,12 +167,14 @@ export function Tooltip({
   }
 
   function handlePointerDown(e: React.PointerEvent) {
+    const target = e.target instanceof Element ? e.target : null
+    // A press inside the bubble belongs to its content (a tag or source link): React bubbles it
+    // through the portal to here, where it read as a closing tap on the trigger and its click was
+    // swallowed, so no link in a touch-opened bubble could be followed.
+    if (target && bubbleBoxRef.current?.contains(target)) return
     // A press on a tooltip nested inside this one (a figure within a queue row) is that tooltip's:
     // React bubbles it on to here, and opening this one would close the inner bubble at once.
-    const target = e.target instanceof Element ? e.target : null
-    if (target && !bubbleBoxRef.current?.contains(target)) {
-      if (target.closest("[data-tooltip-trigger]") !== wrapperRef.current) return
-    }
+    if (target && target.closest("[data-tooltip-trigger]") !== wrapperRef.current) return
     pointerType.current = e.pointerType || "mouse"
     // A press that never produced its click (the finger slid away) must not eat a later one.
     swallowClick.current = false
@@ -396,6 +402,7 @@ export function Tooltip({
       // The long press that opened the bubble must not also follow the link underneath it.
       onClickCapture={(e) => {
         if (!swallowClick.current) return
+        if (e.target instanceof Node && bubbleBoxRef.current?.contains(e.target)) return
         swallowClick.current = false
         e.preventDefault()
         e.stopPropagation()
@@ -438,6 +445,13 @@ export function Tooltip({
                 textAlign: "left",
                 borderRadius: 4,
                 boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                ...(dark
+                  ? {
+                      background: "rgba(28, 28, 28, 0.96)",
+                      color: "#f2f2f2",
+                      border: "1px solid rgba(255, 255, 255, 0.18)",
+                    }
+                  : {}),
               }}
             >
               {/* Only claw back the parent's right padding when the bubble is actually

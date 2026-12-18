@@ -19,6 +19,11 @@ import { AutoUpdateControl, useScheduleLabel } from "./AutoUpdate"
 
 const ArchiveUpdatesContext = createContext<Record<string, ArchiveUpdate> | undefined>(undefined)
 
+/** The revision state of one archive, for a caller that renders the mark itself. */
+export function useArchiveUpdate(id: string): ArchiveUpdate | undefined {
+  return useContext(ArchiveUpdatesContext)?.[id]
+}
+
 /** Asks once for every archive in `ids` (one page of library results) and hands each card its
  *  answer through {@link UpdateBadge}. */
 export function ArchiveUpdatesProvider({
@@ -113,7 +118,7 @@ export function TankMemberUpdates({ tankId }: { tankId: string }) {
   const { t } = useTranslation()
   const full = useTankoubonFull(tankId)
   const members = full.data?.result.full_data ?? []
-  const updates = useArchiveUpdates(members.map((m) => m.arcid))
+  const updates = useArchiveUpdates(members.map((m) => m.arcid), true, true)
   const shown = members.flatMap((member) => {
     const update = updates.data?.[member.arcid]
     return update && (update.state === "outdated" || update.versioned) ? [{ member, update }] : []
@@ -165,7 +170,7 @@ function OutdatedBadge({ update }: { update: ArchiveUpdate }) {
 
 /** The overview's line about the site's newer revision, with the button that downloads it. */
 export function RevisionUpdateNotice({ archiveId }: { archiveId: string }) {
-  const update = useArchiveUpdates([archiveId]).data?.[archiveId]
+  const update = useArchiveUpdates([archiveId], true, true).data?.[archiveId]
   if (!update) return null
   // An older revision kept beside a newer one: never "update me", only where the newer one is.
   if (update.state === "newer_in_library") {
@@ -230,7 +235,7 @@ function RevisionUpdateBody({ archiveId, update }: { archiveId: string; update: 
   const autoUpdate = useArchiveAutoUpdate(archiveId)
   // A gallery that never had another revision is a one-off: nothing to show until the site posts a
   // newer one. An automatic update already set stays visible, or there would be no way to turn it off.
-  if (update.state !== "outdated" && !update.versioned && !autoUpdate.data) return null
+  if (update.state !== "outdated" && !update.versioned && !update.history_pending && !autoUpdate.data) return null
   if (update.state === "newer_in_library") return null
   const outdated = update.state === "outdated" && update.newest ? update : null
   return (
@@ -300,9 +305,12 @@ function ArchiveRevisionHistory({ archiveId, update }: { archiveId: string; upda
   const query = useQuery({
     queryKey: ["archive-revisions", archiveId],
     queryFn: () => fetchJson<{ revisions: RevisionRow[] }>(`/archives/${encodeURIComponent(archiveId)}/revisions`),
+    refetchInterval: (q) => (update.history_pending && (q.state.data?.revisions.length ?? 0) === 0 ? 2000 : false),
   })
-  if (query.isPending) return <div style={{ opacity: 0.7 }}>{t("activity.revisionHistoryLoading")}</div>
   const rows = [...(query.data?.revisions ?? [])]
+  if (query.isPending || (rows.length === 0 && update.history_pending)) {
+    return <div style={{ opacity: 0.7 }}>{t("activity.revisionHistoryLoading")}</div>
+  }
   const newest = update.newest
   if (newest && !rows.some((row) => row.source === newest.source)) {
     rows.unshift({ source: newest.source, posted_at: newest.posted_at ?? "", in_library: false, archives: [] })
@@ -368,17 +376,21 @@ function NewerInLibraryNotice({ archiveId }: { archiveId: string }) {
 export function VersionSummary({ archiveId }: { archiveId: string }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const update = useArchiveUpdates([archiveId]).data?.[archiveId]
+  const update = useArchiveUpdates([archiveId], true, true).data?.[archiveId]
   const query = useQuery({
     queryKey: ["archive-revisions", archiveId],
     queryFn: () => fetchJson<{ revisions: RevisionRow[] }>(`/archives/${encodeURIComponent(archiveId)}/revisions`),
+    refetchInterval: (q) =>
+      update?.history_pending && (q.state.data?.revisions.length ?? 0) < 2 ? 2000 : false,
   })
   const rows = [...(query.data?.revisions ?? [])]
   const newest = update?.newest
   if (newest && !rows.some((row) => row.source === newest.source)) {
     rows.unshift({ source: newest.source, posted_at: newest.posted_at ?? "", in_library: false, archives: [] })
   }
-  if (query.isPending) return <p style={{ opacity: 0.7 }}>{t("common.loading")}</p>
+  if (query.isPending || (update?.history_pending && rows.length < 2)) {
+    return <p style={{ opacity: 0.7 }}>{t("common.loading")}</p>
+  }
   if (rows.length < 2) return <p style={{ opacity: 0.7 }}>{t("versionSummary.single")}</p>
   const position = rows.findIndex((row) => row.archives.some((a) => a.arcid === archiveId)) + 1
   const status =

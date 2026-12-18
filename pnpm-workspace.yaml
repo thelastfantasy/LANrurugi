@@ -22,3 +22,5 @@ allowBuilds:
 # it is forced here; 11.0.1 still ships the CommonJS entry point the lint tooling loads.
 overrides:
   minimatch@<11.0.1: 11.0.1
+  # Babel still pins `semver@^6`; 6.3.1 carries a range-parsing ReDoS advisory fixed in 6.3.2.
+  semver@>=6.0.0 <6.3.2: 6.3.2

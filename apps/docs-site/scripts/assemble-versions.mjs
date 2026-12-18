@@ -99,6 +99,23 @@ for (const version of staticVersions) {
     const rootFile = join(dist, page, page.endsWith('/') ? 'index.html' : '')
     const latestHasIt = page.endsWith('/') && existsSync(rootFile) && statSync(rootFile).isFile()
     let html = readFileSync(file, 'utf8').replace(/<link\s+rel="canonical"[^>]*>/gi, '')
+    const oldVersionPrefix = `${site}/v${version}/`
+    if (latestHasIt) {
+      // The old page's hreflang links still name the old tree (including itself as x-default);
+      // leaving them beside a root canonical gives Google conflicting signals and can make it keep
+      // the old URL as canonical instead of the one we named. Point each alternate at its root
+      // twin when that exists, and drop the ones the latest version no longer has.
+      html = html.replace(/<link\s+rel="alternate"[^>]*>/gi, (tag) => {
+        const href = /\shref="([^"]*)"/i.exec(tag)?.[1]
+        if (!href || !href.startsWith(oldVersionPrefix)) return tag
+        const rest = href.slice(oldVersionPrefix.length)
+        const rootPath = `/${rest}`
+        if (!existsSync(join(dist, rootPath, 'index.html'))) return ''
+        return tag.replace(href, `${site}${rootPath}`)
+      })
+    } else {
+      html = html.replace(/<link\s+rel="alternate"[^>]*>/gi, '')
+    }
     const tag = latestHasIt
       ? `<link rel="canonical" href="${site}${page}">`
       : '<meta name="robots" content="noindex">'

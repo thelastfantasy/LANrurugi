@@ -384,6 +384,7 @@ impl ArchiveRepository {
                 )?),
             ),
             ("has_patch", flag(archive.has_patch)),
+            ("has_duplicate_pages", flag(archive.has_duplicate_pages)),
             ("title_locked", flag(archive.title_locked)),
             ("blake3", archive.blake3.clone()),
             ("primary_source", archive.primary_source.clone()),
@@ -1085,6 +1086,7 @@ fn archive_from_fields(
     let lastreadtime = fields.remove("lastreadtime").unwrap_or_default();
     let heal_failed_at = fields.remove("heal_failed_at").and_then(|s| s.parse().ok());
     let has_patch = fields.remove("has_patch").unwrap_or_default() == "true";
+    let has_duplicate_pages = fields.remove("has_duplicate_pages").unwrap_or_default() == "true";
     let title_locked = fields.remove("title_locked").unwrap_or_default() == "true";
 
     Ok(Archive {
@@ -1116,6 +1118,7 @@ fn archive_from_fields(
         replaced_at: fields.remove("replaced_at").and_then(|s| s.parse().ok()),
         corrupted_pages,
         has_patch,
+        has_duplicate_pages,
         title_locked,
         blake3: fields.remove("blake3").filter(|v| !v.is_empty()),
         primary_source: fields.remove("primary_source").filter(|v| !v.is_empty()),
@@ -1442,6 +1445,16 @@ impl GroupingRepository {
             .map(str::to_string))
     }
 
+    /// Looks up `id` only when it is shaped like a Tankoubon id (`TANK_…`). The archive and
+    /// tankoubon records share Redis and an archive id is a valid Redis key of a different type,
+    /// so a caller that accepts either kind of id must check this before calling [`Self::get`].
+    pub async fn get_if_tank(&self, id: &str) -> Result<Option<Grouping>> {
+        if !id.starts_with("TANK_") {
+            return Ok(None);
+        }
+        self.get(&TankId(id.to_string())).await
+    }
+
     pub async fn get(&self, tankid: &TankId) -> Result<Option<Grouping>> {
         let mut conn = self.pool.get().await?;
         let exists: bool = conn.exists(tankid.as_str()).await?;
@@ -1533,6 +1546,36 @@ impl GroupingRepository {
             }
         }
         Ok(groupings)
+    }
+
+    /// Every Tankoubon that lists at least one of `archives`, as tank id → the archives it holds.
+    /// One pipeline rather than a round trip per archive: the duplicate scan asks this for a whole
+    /// group at once.
+    pub async fn holding(
+        &self,
+        archives: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        let mut out: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        if archives.is_empty() {
+            return Ok(out);
+        }
+        let mut conn = self.pool.get().await?;
+        let mut pipe = redis::pipe();
+        for archive in archives {
+            pipe.smembers(crate::keys::archive_tankoubons_key(archive.as_str()));
+        }
+        let rows: Vec<Vec<String>> = pipe.query_async(&mut conn).await?;
+        for (archive, tanks) in archives.iter().zip(rows) {
+            for tank in tanks {
+                out.entry(tank).or_default().push(archive.clone());
+            }
+        }
+        for members in out.values_mut() {
+            members.sort();
+            members.dedup();
+        }
+        Ok(out)
     }
 
     /// Unconditionally `SADD`s this grouping into every one of its current members' reverse-index
@@ -1817,6 +1860,25 @@ impl GroupingRepository {
     }
 }
 
+/// Whether `id` is a Tankoubon id rather than an archive id (`TANK_<unix seconds>`).
+pub fn is_tank_id(id: &str) -> bool {
+    id.starts_with("TANK_")
+}
+
+/// The Redis id of a stamp at `page` stamped at `millis` (`STAMPS_<page>_<millis>`).
+pub fn stamp_id(page: u32, millis: u64) -> StampId {
+    StampId(format!("STAMPS_{page}_{millis}"))
+}
+
+/// The millisecond timestamp encoded in a stamp id (`0` when it is not one).
+pub fn stamp_millis(stamp_id: &str) -> u64 {
+    stamp_id
+        .strip_prefix("STAMPS_")
+        .and_then(|rest| rest.rsplit_once('_'))
+        .and_then(|(_, millis)| millis.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Stamps are `STAMPS_<page>_<millisecond-timestamp>` hashes (verified: `Model/Stamp.pm`).
 #[derive(Clone)]
 pub struct StampRepository {
@@ -1911,7 +1973,7 @@ impl StampRepository {
         now_millis: u64,
     ) -> Result<StampId> {
         let mut conn = self.pool.get().await?;
-        let stamp_id = StampId(format!("STAMPS_{page}_{now_millis}"));
+        let stamp_id = stamp_id(page, now_millis);
 
         let fields: Vec<(&str, &str)> = vec![
             ("content", content),
@@ -2150,6 +2212,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec!["page03.jpg".to_string(), "page07.jpg".to_string()],
             has_patch: true,
+            has_duplicate_pages: false,
             title_locked: true,
             blake3: None,
             primary_source: None,
@@ -2233,6 +2296,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2296,6 +2360,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2417,6 +2482,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2639,6 +2705,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2726,6 +2793,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -2787,6 +2855,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,

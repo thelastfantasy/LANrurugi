@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { sendJson } from "@/api/client"
-import { useCategories, usePreferences, useUpdatePreferences } from "@/api/hooks"
+import { useCategories, usePreferences, useSharedSavedSearches, useUpdatePreferences } from "@/api/hooks"
 import type { CategoryMetadata, SavedSearch, SavedSearchView, UserPreferences } from "@/api/types"
 import { Modal, Popover } from "@/components/common-ui/Display"
 import { type DragHandleProps, SortableList } from "@/components/common-ui/Display/SortableList"
@@ -244,10 +244,12 @@ export function SavedSearchBar({
 }) {
   const { t } = useTranslation()
   const prefs = usePreferences({ enabled: loggedIn }).data
+  const shared = useSharedSavedSearches({ enabled: !loggedIn }).data
+  const source = loggedIn ? prefs : shared
   const categories = useCategories().data ?? []
-  const saved = prefs ? orderedSearches(prefs) : []
+  const saved = source ? orderedSearches(source) : []
   const [managing, setManaging] = useState(false)
-  if (!loggedIn || saved.length === 0) return null
+  if (saved.length === 0) return null
   const current = normalized(filter)
   return (
     <div className="saved-search-bar">
@@ -264,8 +266,12 @@ export function SavedSearchBar({
           : boundCategory === UNCATEGORIZED_ONLY
             ? (t("savedSearch.categoryUncategorized") ?? boundCategory)
             : (categories.find((c) => c.id === boundCategory)?.name ?? boundCategory)
-        const on = normalized(s.search) === current && (boundCategory ?? "") === (selectedCategory ?? "")
-        const look = badgeLook(s, on, prefs?.badge_styles)
+        // `UNCATEGORIZED_ONLY` is the "no category open" state, the same state as a cleared `c`,
+        // so a badge bound to either reads as on in both forms.
+        const selected = selectedCategory === UNCATEGORIZED_ONLY ? "" : (selectedCategory ?? "")
+        const locked = boundCategory === UNCATEGORIZED_ONLY ? "" : (boundCategory ?? "")
+        const on = normalized(s.search) === current && locked === selected
+        const look = badgeLook(s, on, source?.badge_styles)
         return (
           <button
             key={s.id}
@@ -275,7 +281,7 @@ export function SavedSearchBar({
             aria-pressed={on}
             title={categoryName ? `${s.search} · ${categoryName}` : s.search}
             onClick={() => {
-              if (!on) {
+              if (!on && loggedIn) {
                 // Counted for the "most used first" order; it takes effect the next time the list
                 // is read, so a badge does not jump away from under the pointer that just used it.
                 void sendJson("POST", `/preferences/saved-searches/${encodeURIComponent(s.id)}/use`, {}).catch(() => undefined)
@@ -290,16 +296,18 @@ export function SavedSearchBar({
           </button>
         )
       })}
-      <button
-        type="button"
-        className="favtag-btn saved-search-manage"
-        title={t("savedSearch.manage") ?? undefined}
-        aria-label={t("savedSearch.manage") ?? undefined}
-        onClick={() => setManaging(true)}
-      >
-        <i className="fa fa-sliders" aria-hidden="true" />
-      </button>
-      {managing && prefs && (
+      {loggedIn && (
+        <button
+          type="button"
+          className="favtag-btn saved-search-manage"
+          title={t("savedSearch.manage") ?? undefined}
+          aria-label={t("savedSearch.manage") ?? undefined}
+          onClick={() => setManaging(true)}
+        >
+          <i className="fa fa-sliders" aria-hidden="true" />
+        </button>
+      )}
+      {loggedIn && managing && prefs && (
         <ManageSavedSearches prefs={prefs} currentView={view} onClose={() => setManaging(false)} />
       )}
     </div>
@@ -324,7 +332,6 @@ export function SaveSearchButton({
       <Button
         id="save-search"
         style={{ width: 32, minWidth: 32, padding: 0, marginTop: 4 }}
-        disabled={search === ""}
         title={t("savedSearch.saveCurrent") ?? undefined}
         aria-label={t("savedSearch.saveCurrent") ?? undefined}
         onClick={() => setOpen(true)}
@@ -359,6 +366,7 @@ function SaveSearchModal({
   // and pinning it there keeps it that way once archives start getting filed into categories.
   const [lockedCategory, setLockedCategory] = useState(category || UNCATEGORIZED_ONLY)
   const [name, setName] = useState(() => search.slice(0, 40))
+  const [visibleToGuest, setVisibleToGuest] = useState(false)
   const [look, setLook] = useState<Pick<SavedSearch, "colour" | "style">>({ colour: "" })
   // Starts pinned to the layout on screen: saving a search is also saving the shape it was found in.
   // Frozen at open, like the manager's list, so "follow the current library" cannot drift under an
@@ -377,6 +385,7 @@ function SaveSearchModal({
       ...look,
       category: lockedCategory === "" ? undefined : lockedCategory,
       view: pruneView(trimView(binding, binding.mode ?? view?.mode ?? "thumbnail", binding.sortby ?? view?.sortby)),
+      visible_to_guest: visibleToGuest,
     }
     if (await list.save([...saved, entry])) onClose()
   }
@@ -412,6 +421,12 @@ function SaveSearchModal({
           ariaLabel={t("savedSearch.category") ?? undefined}
           onValueChange={(next: string) => setLockedCategory(next)}
         />
+      </div>
+      <div className="saved-search-guest">
+        <CheckboxField checked={visibleToGuest} size="inherit" onCheckedChange={setVisibleToGuest}>
+          <span>{t("savedSearch.visibleToGuest")}</span>
+        </CheckboxField>
+        <p className="saved-search-note">{t("savedSearch.visibleToGuestHint")}</p>
       </div>
       <p className="saved-search-note">{t("savedSearch.viewExplain")}</p>
       <ViewBindingFields value={binding} current={openedView} onChange={setBinding} />
@@ -473,7 +488,8 @@ function ManageSavedSearches({
       const at = change.pinned ? 0 : firstUnpinned === -1 ? others.length : firstUnpinned
       return arrange([...others.slice(0, at), row, ...others.slice(at)], order, uses)
     })
-  const invalid = rows.some((r) => r.name.trim() === "" || r.search.trim() === "")
+  // An empty filter is valid — it is the whole library, saved as a "home" badge.
+  const invalid = rows.some((r) => r.name.trim() === "")
 
   /** A category the account has since deleted is no longer a binding: the row shows "no category"
    *  and the save stores that, without a render-time rewrite of the list being edited. */
@@ -602,6 +618,19 @@ function ManageRow({
     />
   )
 
+  const guestButton = (
+    <button
+      type="button"
+      className={`stdbtn saved-search-row-btn${row.visible_to_guest ? " toggled" : ""}`}
+      aria-pressed={!!row.visible_to_guest}
+      title={t("savedSearch.visibleToGuest") ?? undefined}
+      aria-label={t("savedSearch.visibleToGuest") ?? undefined}
+      onClick={() => onChange({ visible_to_guest: !row.visible_to_guest })}
+    >
+      <i className="fa fa-eye" aria-hidden="true" />
+    </button>
+  )
+
   const pinButton = (
     <button
       type="button"
@@ -661,7 +690,7 @@ function ManageRow({
                 trigger={
                   <button
                     type="button"
-                    className={`stdbtn saved-search-row-btn${row.view ? " toggled" : ""}`}
+                    className={`stdbtn saved-search-row-btn${row.view || row.visible_to_guest ? " toggled" : ""}`}
                     title={t("savedSearch.more") ?? undefined}
                     aria-label={t("savedSearch.more") ?? undefined}
                   >
@@ -673,6 +702,15 @@ function ManageRow({
                   <label className="saved-search-more-field">
                     <span>{t("savedSearch.category")}</span>
                     {categorySelect}
+                  </label>
+                  <label className="saved-search-more-field">
+                    <CheckboxField
+                      checked={!!row.visible_to_guest}
+                      size="inherit"
+                      onCheckedChange={(next) => onChange({ visible_to_guest: next })}
+                    >
+                      <span>{t("savedSearch.visibleToGuest")}</span>
+                    </CheckboxField>
                   </label>
                   <p className="saved-search-note">{t("savedSearch.viewExplain")}</p>
                   <ViewBindingFields
@@ -732,6 +770,7 @@ function ManageRow({
               >
                 <i className="fa fa-palette" aria-hidden="true" />
               </button>
+              {guestButton}
               {pinButton}
               <button
                 type="button"

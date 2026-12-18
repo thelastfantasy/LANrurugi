@@ -18,11 +18,14 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::archive_format::{self, ArchiveFormatError};
+use crate::picture::{from_hex, to_hex};
 
 type Result<T> = std::result::Result<T, ArchiveFormatError>;
 
 /// Bumped when the page names a file records would come out differently: 3 decodes an archive's
 /// non-UTF-8 names with one encoding for the whole archive, preferring the CJK code pages.
+/// New optional per-page fields (such as `image`) stay on version 3 so older caches are kept and
+/// filled in lazily by `ensure_picture`.
 const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,73 @@ pub struct PageFingerprint {
     /// [`FingerprintStore::ensure_phash`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phash: Option<String>,
+    /// Display facts about the decoded page (resolution, format, colour, sharpness), stored next to
+    /// its picture fingerprint so every image inspection shares one decode and one cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PageImageInfo>,
+    /// Whether decoding this page for `image` was already attempted. A page that fails to decode
+    /// stays checked with `image: None`, so repeated reads do not decode it again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image_checked: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// What a page's image looks like when opened in an image viewer. Every field is optional because
+/// an exotic or unreadable page must still be catalogued; `sharpness` is `None` for animations and
+/// images that could not be decoded, and is the Laplacian variance on a normalized thumbnail (a
+/// relative quality score, higher is crisper).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageImageInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_x: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_y: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_like: Option<bool>,
+}
+
+impl PageImageInfo {
+    pub fn empty() -> Self {
+        Self {
+            width: None,
+            height: None,
+            format: None,
+            color_space: None,
+            bit_depth: None,
+            sharpness: None,
+            noise: None,
+            contrast: None,
+            dpi_x: None,
+            dpi_y: None,
+            scan_like: None,
+        }
+    }
+}
+
+/// A page's picture fingerprint together with the display facts computed from the same decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PagePicture {
+    pub phash: String,
+    pub image: PageImageInfo,
 }
 
 impl PageFingerprint {
@@ -112,7 +182,7 @@ impl FingerprintStore {
 
     /// The stored fingerprints, if they were taken from the archive file as it is now.
     pub fn load(&self, id: &str, archive: &Path) -> Option<ArchiveFingerprints> {
-        let (file_len, mtime_ns) = identity(archive).ok()?;
+        let (file_len, mtime_ns) = archive_stamp(archive).ok()?;
         let raw = std::fs::read(self.path_for(id)).ok()?;
         let stored: ArchiveFingerprints = serde_json::from_slice(&raw).ok()?;
         (stored.v == VERSION && stored.file_len == file_len && stored.mtime_ns == mtime_ns)
@@ -124,7 +194,7 @@ impl FingerprintStore {
         if let Some(stored) = self.load(id, archive) {
             return Ok(stored);
         }
-        let (file_len, mtime_ns) = identity(archive)?;
+        let (file_len, mtime_ns) = archive_stamp(archive)?;
         let pages = archive_format::page_directory(archive)?
             .into_iter()
             .map(|e| PageFingerprint {
@@ -133,6 +203,8 @@ impl FingerprintStore {
                 crc32: e.crc32,
                 sha1: None,
                 phash: None,
+                image: None,
+                image_checked: false,
             })
             .collect();
         let fresh = ArchiveFingerprints {
@@ -227,6 +299,73 @@ impl FingerprintStore {
             .collect())
     }
 
+    /// Picture fingerprint and display information (resolution, format, colour space, sharpness)
+    /// of each named entry. `compute` decodes a page once and returns both, so a missing phash and
+    /// missing image facts cost a single decode; pages whose phash is current but whose image facts
+    /// were never recorded are asked for once and then kept beside the hash.
+    pub fn ensure_picture<C, H>(
+        &self,
+        id: &str,
+        archive: &Path,
+        names: &[String],
+        current: C,
+        compute: H,
+    ) -> Result<HashMap<String, PagePicture>>
+    where
+        C: Fn(&str) -> bool,
+        H: Fn(&[u8]) -> Option<PagePicture>,
+    {
+        let mut fp = self.layer1(id, archive)?;
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                fp.page(n).is_some_and(|p| {
+                    if p.image_checked && p.image.is_none() {
+                        return false;
+                    }
+                    !(p.phash.as_deref().is_some_and(&current) && p.image.is_some())
+                })
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() && !archive_format::is_book(archive) {
+            let mut computed: HashMap<String, PagePicture> = HashMap::new();
+            archive_format::read_entries_batched(archive, &missing, 16, |batch| {
+                for (index, bytes) in batch {
+                    if let Some(picture) = compute(&bytes) {
+                        computed.insert(missing[index].clone(), picture);
+                    }
+                }
+                Ok(())
+            })?;
+            let attempted: std::collections::HashSet<&str> =
+                missing.iter().map(String::as_str).collect();
+            for page in &mut fp.pages {
+                if let Some(picture) = computed.get(&page.name) {
+                    page.phash = Some(picture.phash.clone());
+                    page.image = Some(picture.image.clone());
+                    page.image_checked = true;
+                } else if attempted.contains(page.name.as_str()) {
+                    page.image_checked = true;
+                }
+            }
+            self.save(id, archive, &fp)?;
+        }
+        Ok(names
+            .iter()
+            .filter_map(|n| {
+                let page = fp.page(n)?;
+                Some((
+                    n.clone(),
+                    PagePicture {
+                        phash: page.phash.clone()?,
+                        image: page.image.clone().unwrap_or_else(PageImageInfo::empty),
+                    },
+                ))
+            })
+            .collect())
+    }
+
     /// Removes the fingerprints of every archive not in `keep`: ones deleted while another cache
     /// directory was in use (an unmounted container's), or left by a crash between a deletion and
     /// its cleanup. A file written within `settle` is left alone: `keep` may have been read before
@@ -296,6 +435,8 @@ impl FingerprintStore {
                 if let Some(prev) = old.get(page.name.as_str()) {
                     page.sha1 = page.sha1.take().or_else(|| prev.sha1.clone());
                     page.phash = page.phash.take().or_else(|| prev.phash.clone());
+                    page.image = page.image.take().or_else(|| prev.image.clone());
+                    page.image_checked |= prev.image_checked;
                 }
             }
         }
@@ -312,8 +453,8 @@ impl FingerprintStore {
     }
 }
 
-/// `(length, mtime in ns)` of the archive file.
-fn identity(archive: &Path) -> Result<(u64, u64)> {
+/// `(length, mtime in ns)` of the archive file; part of the cache stamp for derived reports.
+pub fn archive_stamp(archive: &Path) -> Result<(u64, u64)> {
     let meta = std::fs::metadata(archive)?;
     let mtime = meta
         .modified()?
@@ -321,21 +462,6 @@ fn identity(archive: &Path) -> Result<(u64, u64)> {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     Ok((meta.len(), mtime))
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn from_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
-    if raw.len() != N * 2 {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(raw.get(i * 2..i * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -373,6 +499,90 @@ mod tests {
             .iter()
             .all(|p| p.sha1.is_none() && p.phash.is_none()));
         assert_eq!(store.load("abcdef", &archive), Some(fp));
+    }
+
+    #[test]
+    fn failed_picture_decode_is_remembered_and_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_with(dir.path(), "a.zip", &[("1.jpg", "bad"), ("2.jpg", "ok")]);
+        let store = FingerprintStore::new(dir.path());
+        let names = vec!["1.jpg".to_string(), "2.jpg".to_string()];
+        let calls = AtomicUsize::new(0);
+        let compute = |bytes: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            (bytes == b"ok").then(|| PagePicture {
+                phash: "0000000000000001".to_string(),
+                image: PageImageInfo::empty(),
+            })
+        };
+        let first = store
+            .ensure_picture("abcdef", &archive, &names, |_| true, compute)
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(first.contains_key("2.jpg"));
+        assert!(!first.contains_key("1.jpg"));
+        let second = store
+            .ensure_picture(
+                "abcdef",
+                &archive,
+                &names,
+                |phash| phash == "0000000000000001",
+                compute,
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "both pages are cached");
+        assert!(second.contains_key("2.jpg"));
+        let stored = store.load("abcdef", &archive).unwrap();
+        let bad = stored.page("1.jpg").unwrap();
+        assert!(bad.image_checked);
+        assert!(bad.phash.is_none());
+        assert!(stored.page("2.jpg").unwrap().image_checked);
+    }
+
+    #[test]
+    fn stale_picture_format_is_recomputed_after_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_with(dir.path(), "a.zip", &[("1.jpg", "ok")]);
+        let store = FingerprintStore::new(dir.path());
+        let names = vec!["1.jpg".to_string()];
+        let calls = AtomicUsize::new(0);
+        let compute = |_bytes: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(PagePicture {
+                phash: "0000000000000001".to_string(),
+                image: PageImageInfo::empty(),
+            })
+        };
+        store
+            .ensure_picture("abcdef", &archive, &names, |_| true, compute)
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(
+            store
+                .load("abcdef", &archive)
+                .unwrap()
+                .page("1.jpg")
+                .unwrap()
+                .image_checked
+        );
+
+        let second = store
+            .ensure_picture(
+                "abcdef",
+                &archive,
+                &names,
+                |phash| phash == "0000000000000002",
+                compute,
+            )
+            .unwrap();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "a stale hash format must be recomputed even when the page was decoded before"
+        );
+        assert_eq!(second.get("1.jpg").unwrap().phash, "0000000000000001");
     }
 
     #[test]

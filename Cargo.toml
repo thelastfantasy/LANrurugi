@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-beta.19"
+version = "1.0.0-beta.20"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -165,7 +165,7 @@ sentry-panic = "0.49.3"
 # Resolves a minified browser stack against a release's source maps, server-side.
 sourcemap = "9.3.2"
 futures-util = "0.3"
-casbin = { version = "2.20", default-features = false, features = ["runtime-tokio", "logging"] }
+casbin = { version = "3.0", default-features = false, features = ["runtime-tokio", "logging"] }
 url = "2.5"
 percent-encoding = "2.3"
 image = "0.25"
@@ -178,7 +178,7 @@ bcrypt = "0.19"
 hmac = "0.13"
 sha2 = "0.11"
 woothee = "0.13"
-maxminddb = "0.33"
+maxminddb = "0.34"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 regex = "1.13"
@@ -199,8 +199,8 @@ wana_kana = "5.0"
 ferrous-opencc = { version = "0.4", default-features = false, features = ["t2s-conversion", "japanese-conversion"] }
 # Dates, times and time zones (`lanrurugi_core::clock` is the one way to read "now"). The tz database is compiled in: the runtime image has no
 # /usr/share/zoneinfo, and native packages should behave the same as it.
-jiff = { version = "=1.1.0", features = ["tzdb-bundle-always"] }
-rust_xlsxwriter = "=0.105.0"
+jiff = { version = "=1.1.1", features = ["tzdb-bundle-always"] }
+rust_xlsxwriter = "=0.106.0"
 sysinfo = "0.40"
 # `011-api-docs-site`: `syn` parses Rust source (never runs it) to recover the route table, since
 # axum's `Router` exposes no way to enumerate what was registered; `serde-saphyr` reads the vendored
@@ -214,9 +214,9 @@ serde-saphyr = "3.0"
 # Sharing (specs/017-archive-sharing). Versions are the latest stable releases checked on crates.io
 # on 2026-10-24. iroh's own `ed25519-dalek` 3 and `blake3` 1.8 are reused so keys and hashes are one
 # type across the transport and the protocol crate.
-iroh = { version = "1.5.0", features = ["portmapper", "platform-verifier"] }
+iroh = { version = "1.7.0", features = ["portmapper", "platform-verifier"] }
 iroh-mdns-address-lookup = "0.6.1"
-iroh-relay = { version = "1.5.0", features = ["server"] }
+iroh-relay = { version = "1.7.0", features = ["server"] }
 # Signed packets only: publishing goes to pkarr relays over this project's own HTTP client, never
 # through pkarr's DHT client (research §15).
 pkarr = { version = "9.0.0", default-features = false, features = ["signed_packet"] }

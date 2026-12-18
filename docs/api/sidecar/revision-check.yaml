@@ -14,8 +14,14 @@
       (it does, as `newer_archive`) or `unknown` (the site could not answer — never read it as up to
       date). `newest.url` with `plugin` is what to add to the download queue to fetch the newer
       revision; the download plugin's overwrite policy then decides what happens to this archive.
-      `versioned` is whether the archive's version chain records more than one revision; the
-      reader hides its update line for an unversioned archive that is `current`.
+      `versioned` is true when the archive has a stored version chain with more than one revision
+      (or the site reports other revisions on a reader check); the reader hides its update line for
+      an unversioned archive that is `current`. With `with_history: true` (what the reader sends)
+      the response is sent after a quick update check; if the archive has no stored chain yet, the
+      plugin's full revision chain is walked in a background task and merged into the archive's
+      stored chain, so imported archives without a chain get their history filled in on first open.
+      While that background fetch runs the entry carries `history_pending: true`; poll this endpoint
+      (or `/archives/{id}/revisions`) until it clears. A stored chain is reused and not re-fetched.
     tags: [revision_check]
     requestBody:
       required: true
@@ -29,6 +35,10 @@
                 type: array
                 maxItems: 100
                 items: { type: string }
+              with_history:
+                type: boolean
+                default: false
+                description: Ask plugins to return the full revision chain and store it on each archive.
     responses:
       "200":
         description: One entry per checkable archive.
@@ -57,6 +67,9 @@
                           title: { type: [string, "null"] }
                       newer_archive: { type: string }
                       versioned: { type: boolean }
+                      history_pending:
+                        type: boolean
+                        description: The revision chain is being fetched in the background; poll until clear.
       "400": { description: More than 100 ids. }
 "/api/archives/{id}/revisions":
   get:

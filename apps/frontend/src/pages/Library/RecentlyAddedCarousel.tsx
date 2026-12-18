@@ -23,6 +23,7 @@ import type { ArchiveMetadata, SearchResponse } from "@/api/types";
 import { Menu, MenuItem } from "@/components/common-ui/Display";
 import { IconButton } from "@/components/common-ui/Form";
 import { NEW_ONLY, UNTAGGED_ONLY } from "@/lib/constants";
+import { isBuiltinSelector as isBuiltinCategory } from "@/lib/librarySearch";
 import { CAROUSEL_OPEN_KEY, CAROUSEL_TYPE_KEY } from "@/lib/storageKeys";
 import { BookmarkedArchiveHoverCard } from "@/pages/Bookmarks/BookmarkedArchiveHoverCard";
 
@@ -206,8 +207,7 @@ export function RecentlyAddedCarousel({
 
   const params = new URLSearchParams();
   if (filter) params.set("filter", filter);
-  const isBuiltinSelector = category === NEW_ONLY || category === UNTAGGED_ONLY;
-  if (category && !isBuiltinSelector) params.set("category", category);
+  if (category && !isBuiltinCategory(category)) params.set("category", category);
   if (!groupbyTanks) params.set("groupby_tanks", "false");
   if (hideCompleted) params.set("hidecompleted", "true");
   if (category === NEW_ONLY) params.set("newonly", "true");

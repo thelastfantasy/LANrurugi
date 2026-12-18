@@ -1,13 +1,17 @@
 //! `POST /archives/check_updates` — whether the source site has a newer revision of archives the
 //! library holds, for the reader's overview and the library cards.
 //!
-//! On demand only: nothing is scheduled or stored. Each archive is checked through one source (the
-//! newest revision its version chain records, else its first `source:` tag a checking plugin
-//! covers), asked of the download plugin declaring `check_revisions` for that site. Answers are
-//! kept in memory for an hour, failures for five minutes, so paging through results does not
-//! re-ask the site.
+//! On demand only. Each archive is checked through one source (the newest revision its version
+//! chain records, else its first `source:` tag a checking plugin covers), asked of the download
+//! plugin declaring `check_revisions` for that site. Answers are kept in memory for an hour,
+//! failures for five minutes, so paging through results does not re-ask the site.
+//!
+//! The library page only needs whether a newer revision exists. A reader opening an archive asks
+//! with `with_history` so the plugin walks the site's revision chain, which is stored onto the
+//! archive (the same merge the "check version chains" job uses) so the history is filled in even
+//! for archives imported without one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -39,6 +43,9 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize)]
 pub struct CheckUpdatesRequest {
     pub ids: Vec<String>,
+    /// Ask the plugin to walk the site's revision chain and store it on each archive.
+    #[serde(default)]
+    pub with_history: bool,
 }
 
 /// What the library card or overview shows for one archive.
@@ -133,16 +140,70 @@ fn download_url(source: &str) -> String {
     }
 }
 
-type CacheKey = (String, String);
+type CacheKey = (String, String, bool);
 
 fn cache() -> &'static Mutex<HashMap<CacheKey, (Instant, RevisionCheck)>> {
     static CACHE: OnceLock<Mutex<HashMap<CacheKey, (Instant, RevisionCheck)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cached(namespace: &str, source: &str) -> Option<RevisionCheck> {
+fn history_pending() -> &'static Mutex<HashSet<String>> {
+    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Archives whose revision chain is being fetched in the background.
+fn is_history_pending(id: &str) -> bool {
+    history_pending()
+        .lock()
+        .is_ok_and(|pending| pending.contains(id))
+}
+
+fn begin_history_fetch(ids: &[String]) -> Vec<String> {
+    let Ok(mut pending) = history_pending().lock() else {
+        return Vec::new();
+    };
+    let mut started = Vec::new();
+    for id in ids {
+        if pending.insert(id.clone()) {
+            started.push(id.clone());
+        }
+    }
+    started
+}
+
+fn finish_history_fetch(ids: &[String]) {
+    if let Ok(mut pending) = history_pending().lock() {
+        for id in ids {
+            pending.remove(id);
+        }
+    }
+}
+
+fn mark_history_pending(updates: &mut Map<String, Value>) {
+    for (id, value) in updates.iter_mut() {
+        if lanrurugi_storage::repository::is_tank_id(id) {
+            if let Some(Value::Array(rows)) = value.get_mut("members") {
+                for row in rows {
+                    if let Some(member_id) = row.get("id").and_then(Value::as_str)
+                        && is_history_pending(member_id)
+                        && let Some(map) = row.as_object_mut()
+                    {
+                        map.insert("history_pending".into(), json!(true));
+                    }
+                }
+            }
+        } else if is_history_pending(id)
+            && let Some(map) = value.as_object_mut()
+        {
+            map.insert("history_pending".into(), json!(true));
+        }
+    }
+}
+
+fn cached(namespace: &str, source: &str, with_history: bool) -> Option<RevisionCheck> {
     let cache = cache().lock().ok()?;
-    let (at, answer) = cache.get(&(namespace.to_string(), source.to_string()))?;
+    let (at, answer) = cache.get(&(namespace.to_string(), source.to_string(), with_history))?;
     let ttl = if answer.error.is_some() {
         FAILURE_TTL
     } else {
@@ -151,7 +212,7 @@ fn cached(namespace: &str, source: &str) -> Option<RevisionCheck> {
     (at.elapsed() < ttl).then(|| answer.clone())
 }
 
-pub(crate) fn remember(namespace: &str, answers: &[RevisionCheck]) {
+pub(crate) fn remember(namespace: &str, answers: &[RevisionCheck], with_history: bool) {
     let Ok(mut cache) = cache().lock() else {
         return;
     };
@@ -161,7 +222,7 @@ pub(crate) fn remember(namespace: &str, answers: &[RevisionCheck]) {
     let now = Instant::now();
     for answer in answers {
         cache.insert(
-            (namespace.to_string(), answer.source.clone()),
+            (namespace.to_string(), answer.source.clone(), with_history),
             (now, answer.clone()),
         );
     }
@@ -246,7 +307,7 @@ async fn check_updates(
     let mut archives: Vec<String> = Vec::new();
     let mut tanks: Vec<String> = Vec::new();
     for id in request.ids {
-        if id.starts_with("TANK_") {
+        if lanrurugi_storage::repository::is_tank_id(&id) {
             tanks.push(id);
         } else {
             archives.push(id);
@@ -276,7 +337,9 @@ async fn check_updates(
         let complete = ids.len() == grouping.archives.len();
         tank_members.insert(tank.clone(), (ids, complete));
     }
-    let mut updates = check(&state, &archives).await;
+    // Always do the quick update check first so the reader renders immediately; when the caller
+    // asked for history and no chain is stored, the full chain is walked in the background below.
+    let mut updates = check_with_history(&state, &archives, false).await;
     for (tank, (ids, complete)) in tank_members {
         let mut rows: Vec<Value> = Vec::new();
         let mut outdated = 0usize;
@@ -321,6 +384,43 @@ async fn check_updates(
             }),
         );
     }
+    if request.with_history {
+        // A site's chain only needs walking when the archive reports other revisions and the
+        // library holds no chain for it yet (an imported archive); a stored chain is reused.
+        let mut need_history = Vec::new();
+        for id in &archives {
+            let Some(versioned) = updates
+                .get(id)
+                .and_then(|v| v.get("versioned"))
+                .and_then(Value::as_bool)
+            else {
+                continue;
+            };
+            if !versioned {
+                continue;
+            }
+            let archive_id = lanrurugi_core::ids::ArchiveId(id.clone());
+            let chain = state
+                .repos
+                .archives
+                .version_history(&archive_id)
+                .await
+                .ok()
+                .flatten();
+            if chain.as_ref().is_none_or(|c| c.len() < 2) {
+                need_history.push(id.clone());
+            }
+        }
+        let started = begin_history_fetch(&need_history);
+        if !started.is_empty() {
+            let task_state = state.clone();
+            tokio::spawn(async move {
+                let _ = check_with_history(&task_state, &started, true).await;
+                finish_history_fetch(&started);
+            });
+        }
+        mark_history_pending(&mut updates);
+    }
     ok("check_updates", [("updates", Value::Object(updates))])
 }
 
@@ -344,6 +444,15 @@ pub(crate) async fn checking_plugins(state: &AppState) -> Vec<String> {
 }
 
 pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value> {
+    check_with_history(state, ids, false).await
+}
+
+/// The update check with/without asking plugins for the full revision chain (and storing it).
+pub(crate) async fn check_with_history(
+    state: &AppState,
+    ids: &[String],
+    with_history: bool,
+) -> Map<String, Value> {
     let state = state.clone();
     let capable = checking_plugins(&state).await;
     if capable.is_empty() {
@@ -430,10 +539,10 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
     }
 
     // Ask each plugin once, for whatever the cache does not already know.
-    let mut answers: HashMap<CacheKey, RevisionCheck> = HashMap::new();
+    let mut answers: HashMap<(String, String), RevisionCheck> = HashMap::new();
     let mut to_ask: HashMap<String, Vec<String>> = HashMap::new();
     for target in &to_check {
-        match cached(&target.namespace, &target.source) {
+        match cached(&target.namespace, &target.source, with_history) {
             Some(answer) => {
                 answers.insert((target.namespace.clone(), target.source.clone()), answer);
             }
@@ -448,7 +557,7 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
     for (namespace, sources) in to_ask {
         let fresh = match state
             .plugins
-            .check_revisions(&namespace, &sources, false)
+            .check_revisions(&namespace, &sources, with_history)
             .await
         {
             Ok(Some(result)) => result.results,
@@ -469,7 +578,7 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
                     .collect()
             }
         };
-        remember(&namespace, &fresh);
+        remember(&namespace, &fresh, with_history);
         for answer in fresh {
             answers.insert((namespace.clone(), answer.source.clone()), answer);
         }
@@ -499,12 +608,36 @@ pub(crate) async fn check(state: &AppState, ids: &[String]) -> Map<String, Value
             .map(|ids| ids.iter().filter(|h| **h != id).cloned().collect())
             .unwrap_or_default();
         let verdict = judge(&source, answer, &newest_holders);
+        // A site that says the gallery has other revisions is versioned even before the chain is
+        // stored: the reader shows the update line immediately and its history popover shows a
+        // loading state while the chain fills in the background.
+        let mut versioned = versioned || answer.has_other_revisions == Some(true);
+        if with_history {
+            let reported: Vec<(String, String)> = answer
+                .version_history
+                .iter()
+                .flatten()
+                .map(|e| (e.source.clone(), e.posted_at.clone()))
+                .collect();
+            if reported.len() >= 2 {
+                match crate::version_chains::merge_reported_history(&state, &id, &reported).await {
+                    Ok(crate::version_chains::ChainMerge::Present { revisions }) => {
+                        versioned = versioned || revisions > 1;
+                    }
+                    Ok(crate::version_chains::ChainMerge::Filled { revisions, added }) => {
+                        tracing::debug!(archive = %id, added, revisions, "stored the reported revision chain");
+                        versioned = versioned || revisions > 1;
+                    }
+                    Err(e) => {
+                        tracing::warn!(archive = %id, error = %e, "could not store the reported revision chain");
+                    }
+                }
+            }
+        }
         let mut entry = Map::new();
         entry.insert("state".into(), json!(verdict.as_str()));
         entry.insert("checked_source".into(), json!(source));
         entry.insert("plugin".into(), json!(namespace));
-        // The library's own chain, or what the site says when the library recorded none.
-        let versioned = versioned || answer.has_other_revisions == Some(true);
         entry.insert("versioned".into(), json!(versioned));
         if let Some(newest) = answer.newest.as_deref().filter(|n| *n != source) {
             entry.insert(
@@ -595,6 +728,28 @@ mod tests {
         );
         assert_eq!(own_source(None, &tags, |_| false), None);
         assert!(newer_in_chain(None, "e-hentai.org/g/2/b").is_empty());
+    }
+
+    #[test]
+    fn cached_answers_are_separated_by_whether_history_was_requested() {
+        let namespace = "test-history-mode";
+        let source = "e-hentai.org/g/9/9";
+        let mut thin = answer(None, None);
+        thin.source = source.to_string();
+        let mut full = answer(None, None);
+        full.source = source.to_string();
+        full.version_history = Some(vec![lanrurugi_plugin::protocol::VersionHistoryEntry {
+            source: source.to_string(),
+            posted_at: "2024-01-01T00:00:00Z".into(),
+        }]);
+        remember(namespace, &[thin], false);
+        remember(namespace, &[full], true);
+        assert!(cached(namespace, source, false)
+            .and_then(|a| a.version_history)
+            .is_none());
+        assert!(cached(namespace, source, true)
+            .and_then(|a| a.version_history)
+            .is_some());
     }
 
     #[test]

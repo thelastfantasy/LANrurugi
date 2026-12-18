@@ -1,0 +1,87 @@
+# Tag tool (`crates/lanrurugi-api/src/tag_tool.rs`): Settings-page namespace + words lookup,
+# LLM-generated tag proposal, and permanent (archive-free) tag registry. Session-only.
+"/api/tags/tool/search":
+  get:
+    summary: Find existing tags in a namespace and whether one matches closely
+    description: |
+      Scans archive and Tankoubon tags plus the permanent registry for tags in `namespace`
+      (`artist`, `female`, `a`-style aliases accepted). Each match includes its usage `weight`
+      and whether it is `permanent` (registered without needing an archive association, so it
+      survives archive deletion). `high_match` is true when the best normalized exact/prefix
+      match is close enough to use directly; otherwise the UI offers LLM generation.
+    tags: [settings]
+    parameters:
+      - { name: namespace, in: query, required: true, schema: { type: string }, example: artist }
+      - { name: query, in: query, required: false, schema: { type: string } }
+    responses:
+      "200": { description: "`{namespace, query, high_match, matches:[{tag, namespace, value, weight, permanent, source?, created_at?}]}`" }
+      "400": { description: "Missing or invalid namespace." }
+"/api/tags/tool/generate":
+  post:
+    summary: Ask the model for a canonical tag value in a namespace
+    description: |
+      Sends the namespace, query words and up to 80 existing tags in that namespace to the
+      configured LLM (`tag_generation` feature). The model prefers an existing tag or proposes a
+      new canonical value; the result is validated, normalized and stored in the permanent tag
+      registry (`LANRURUGI_MANUAL_TAGS`, source `llm`) so it appears in autocomplete with zero
+      associations and is never removed by archive deletion. The query words are also kept as the
+      entry's hidden `search_text` for future tag aliases.
+    tags: [settings]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [namespace, query]
+            properties:
+              namespace: { type: string, example: artist }
+              query: { type: string, example: "some words" }
+    responses:
+      "200": { description: "`{namespace, query, generated:true, tag, value, reason, source, permanent, created_at, search_text?, repaired}`" }
+      "400": { description: "Invalid namespace or query." }
+      "422": { description: "The model answer failed validation." }
+      "503": { description: "The LLM is not configured or unavailable." }
+"/api/tags/tool/register":
+  post:
+    summary: Register a tag permanently by hand
+    description: |
+      Adds `namespace:value` to the permanent tag registry (source `manual`), storing the search
+      `query` (when supplied) as the entry's hidden `search_text` for future tag aliases. Existing
+      registrations keep their timestamp/source; the tag stays in autocomplete even with no archives.
+    tags: [settings]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [namespace, value]
+            properties:
+              namespace: { type: string, example: artist }
+              value: { type: string, example: "some words" }
+              query: { type: string, example: "陥没乳首" }
+    responses:
+      "200": { description: "`{tag, namespace, value, source, created_at, search_text?, permanent}`" }
+      "400": { description: "Invalid namespace or value." }
+  delete:
+    summary: Remove a permanent tag registration
+    description: |
+      Removes a tag from the permanent registry. It still exists in `/database/stats` if some
+      archive carries it.
+    tags: [settings]
+    parameters:
+      - { name: tag, in: query, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{tag, removed}`" }
+      "400": { description: "Missing tag." }
+"/api/tags/tool/permanent":
+  get:
+    summary: List permanently registered tags
+    description: |
+      Returns every entry in the permanent tag registry (`LANRURUGI_MANUAL_TAGS`), newest first.
+      These are the archive-free tags that survive archive deletion; removing one only drops the
+      registry record and never changes tags stored on archives.
+    tags: [settings]
+    responses:
+      "200": { description: "`[{tag, namespace, value, created_at, source}]`" }

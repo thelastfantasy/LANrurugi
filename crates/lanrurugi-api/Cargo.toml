@@ -61,7 +61,7 @@ ed25519-dalek.workspace = true
 iroh-relay.workspace = true
 # LANrurugi fork (022): pins the UDP sockets iroh's QUIC transport creates to the sharing
 # interface; see vendor/patches/netwatch/FORK.md.
-netwatch = "0.20.2"
+netwatch = "0.20.3"
 sentry.workspace = true
 sentry-tracing.workspace = true
 sentry-panic.workspace = true

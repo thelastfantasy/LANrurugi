@@ -12,12 +12,8 @@
 //! - **Permanently deleted**: the member and its chapter name are dropped, later pages move down
 //!   by its page count, and a tank whose only member this was is deleted along with it.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
-
 use lanrurugi_core::entities::{Archive, Grouping};
-use lanrurugi_core::ids::ArchiveId;
-use lanrurugi_scanner::fingerprints::FingerprintStore;
+use lanrurugi_core::ids::{ArchiveId, TankId};
 
 use crate::AppState;
 
@@ -167,48 +163,22 @@ async fn page_inside_member(
     new: &ArchiveId,
     local: u32,
 ) -> Option<u32> {
-    let old_archive = state.repos.archives.get(old).await.ok().flatten()?;
-    let new_archive = state.repos.archives.get(new).await.ok().flatten()?;
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let old_id = old.as_str().to_string();
-    let old_file = old_archive.file.clone();
-    let old_blake3 = old_archive.blake3.clone();
-    let (anchor, old_names, old_pictures) = tokio::task::spawn_blocking(move || {
-        let path = Path::new(&old_file);
-        let pages = crate::page_relocate::new_pages(&store, &old_id, path, old_blake3.as_deref());
-        let identity = crate::page_relocate::page_identity(&store, &old_id, path, &pages, local)?;
-        let mut stored = HashMap::new();
-        stored.insert(local, identity);
-        let wanted = BTreeSet::from([local]);
-        let (anchors, names) =
-            crate::page_relocate::old_anchors(&store, &old_id, path, &wanted, &stored);
-        let pictures = crate::page_relocate::neighbour_pictures(&store, &old_id, path, &wanted);
-        Some((anchors.into_iter().next()?, names, pictures))
-    })
-    .await
-    .ok()
-    .flatten()?;
+    crate::archive_replace::relocate_page(state, old, new, local).await
+}
 
-    let store = FingerprintStore::new(&state.library.cache_dir);
-    let new_id = new.as_str().to_string();
-    let new_file = new_archive.file.clone();
-    let new_blake3 = new_archive.blake3.clone();
-    tokio::task::spawn_blocking(move || {
-        let path = Path::new(&new_file);
-        let pages = crate::page_relocate::new_pages(&store, &new_id, path, new_blake3.as_deref());
-        let placements = crate::page_relocate::relocate_with(
-            std::slice::from_ref(&anchor),
-            old_names.as_deref(),
-            &old_pictures,
-            &pages,
-            |wanted| crate::page_relocate::hash_new_pages(&store, &new_id, path, &pages, wanted),
-            |wanted| crate::page_relocate::picture_new_pages(&store, &new_id, path, &pages, wanted),
-        );
-        placements.get(&local).map(|placement| placement.page)
-    })
-    .await
-    .ok()
-    .flatten()
+/// How a page of the old member becomes a page of the new member during [`replace_member_with`].
+pub(crate) enum MemberPageMapping<'a> {
+    /// Find the old page's content in the new archive (a newer revision).
+    Relocate,
+    /// The caller already knows the old→new page map.
+    Explicit(&'a (dyn Fn(u32) -> Option<u32> + Send + Sync)),
+}
+
+/// A tank whose membership was updated by [`replace_member_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplacedMemberTank {
+    pub(crate) tank_id: TankId,
+    pub(crate) tank_name: String,
 }
 
 /// A newer revision `new` replaces `old` (`always_overwrite`): it takes `old`'s place in each of its
@@ -216,17 +186,40 @@ async fn page_inside_member(
 /// finds it in no tank; otherwise the delete would drop the member, or the whole tank when it was
 /// the only one.
 pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &ArchiveId) {
+    let _ = replace_member_with(state, old, new, MemberPageMapping::Relocate, None, None).await;
+}
+
+/// The shared member-replacement path for a newer revision (`Relocate`) and a rewritten record
+/// whose old→new page map is already known (`Explicit`). Returns the tanks that were updated.
+pub(crate) async fn replace_member_with(
+    state: &AppState,
+    old: &ArchiveId,
+    new: &ArchiveId,
+    mapping: MemberPageMapping<'_>,
+    auth: Option<&crate::auth_context::AuthContext>,
+    removed_pages: Option<&[u32]>,
+) -> Vec<ReplacedMemberTank> {
     let groupings = match state.repos.groupings.for_archive(old).await {
         Ok(groupings) => groupings,
         Err(e) => {
             tracing::warn!(%old, error = %e, "could not read a replaced archive's tankoubons; the newer revision does not join them");
-            return;
+            return Vec::new();
         }
     };
     // A newer revision can be longer or shorter than the one it replaces; everything after it in
     // the tank then sits at a different global page, so the tank's own marker has to move too.
     let old_pages = pagecount(state, old).await;
     let new_pages = pagecount(state, new).await;
+    let old_title = state
+        .repos
+        .archives
+        .get(old)
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.title)
+        .unwrap_or_default();
+    let mut replaced = Vec::new();
     for grouping in groupings {
         let tank_id = grouping.tankid.clone();
         let start = match grouping.archives.iter().position(|a| a == old) {
@@ -239,8 +232,23 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             old_pages,
             member_local_page(grouping.progress, start, old_pages.unwrap_or(0)),
         ) {
-            (Some(_), Some(local)) => page_inside_member(state, old, new, local).await,
+            (Some(_), Some(local)) => match &mapping {
+                MemberPageMapping::Relocate => page_inside_member(state, old, new, local).await,
+                MemberPageMapping::Explicit(map) => map(local),
+            },
             _ => None,
+        };
+        let thumb_page = grouping
+            .thumbnail_source_archive
+            .as_ref()
+            .filter(|a| *a == old)
+            .and(grouping.thumbnail_source_page);
+        let thumb_page = match thumb_page {
+            Some(page) => match &mapping {
+                MemberPageMapping::Relocate => page_inside_member(state, old, new, page).await,
+                MemberPageMapping::Explicit(map) => map(page),
+            },
+            None => None,
         };
         let (from, to) = (old.clone(), new.clone());
         let read_progress = grouping.progress;
@@ -248,6 +256,9 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
             .lifecycle
             .update_tank(&tank_id, move |g| {
                 swap_member(g, &from, &to);
+                if let Some(page) = thumb_page {
+                    g.thumbnail_source_page = Some(page);
+                }
                 // The anchor was worked out from the marker read before the lock; a reader who
                 // turned the page since then keeps their page, adjusted only by the length.
                 if let Some(local) = anchored.filter(|_| g.progress == read_progress) {
@@ -258,14 +269,54 @@ pub(crate) async fn replace_member(state: &AppState, old: &ArchiveId, new: &Arch
                 }
             })
             .await;
-        if let Err(e) = result {
-            tracing::warn!(tank = %tank_id, error = %e, "failed to put a newer revision in its predecessor's place");
+        match result {
+            Ok(Some(_)) => {
+                let tank_name = grouping.name.clone();
+                let old_pagecount = old_pages.unwrap_or(0);
+                let new_pagecount = new_pages.unwrap_or(0);
+                let mut after = serde_json::json!({
+                    "archive": new.as_str(),
+                    "previous_archive_id": old.as_str(),
+                    "title": &old_title,
+                    "page_count": new_pagecount,
+                    "page_count_before": old_pagecount,
+                    "reason": if removed_pages.is_some() { "duplicate_pages_delete" } else { "revision" },
+                });
+                if let Some(pages) = removed_pages {
+                    after["removed_duplicate_pages"] = serde_json::json!(pages);
+                    after["removed_page_count"] = serde_json::json!(pages.len());
+                }
+                crate::activity::record_manual(
+                    state,
+                    auth,
+                    lanrurugi_storage::activity::action_types::TANKOUBON_MEMBER_REPLACE,
+                    lanrurugi_storage::activity::ActivityTarget {
+                        id: Some(tank_id.as_str().to_string()),
+                        label: Some(tank_name.clone()),
+                        kind: Some("tankoubon".to_string()),
+                    },
+                    lanrurugi_storage::activity::Outcome::Success,
+                    Some(serde_json::json!({
+                        "archive": old.as_str(),
+                        "title": &old_title,
+                        "page_count": old_pagecount,
+                    })),
+                    Some(after),
+                )
+                .await;
+                replaced.push(ReplacedMemberTank { tank_id, tank_name });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(tank = %tank_id, error = %e, "failed to put a newer revision in its predecessor's place");
+            }
         }
     }
+    replaced
 }
 
 /// `new` in `old`'s slot; when `new` is somehow already a member, `old` just leaves.
-fn swap_member(g: &mut Grouping, old: &ArchiveId, new: &ArchiveId) {
+pub(crate) fn swap_member(g: &mut Grouping, old: &ArchiveId, new: &ArchiveId) {
     if g.archives.contains(new) {
         g.archives.retain(|a| a != old);
         g.chapter_names.retain(|c| c.id != old.as_str());
@@ -376,6 +427,7 @@ mod tests {
             replaced_at: None,
             corrupted_pages: vec![],
             has_patch: false,
+            has_duplicate_pages: false,
             title_locked: false,
             blake3: None,
             primary_source: None,
@@ -525,7 +577,7 @@ mod tests {
         state.repos.archives.create_or_replace(&b).await.unwrap();
         state
             .bookmarks
-            .put(b.id.as_str(), 3, 111, Some("mark"), Some(&anchor))
+            .put(b.id.as_str(), 3, false, 111, Some("mark"), Some(&anchor))
             .await
             .unwrap();
         let stamp = state
