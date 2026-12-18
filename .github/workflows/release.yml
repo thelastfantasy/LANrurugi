@@ -229,9 +229,15 @@ jobs:
       # the binary. Redis comes from redis.io because 22.04's own package is 6.0.
       - name: Build and smoke-test dependencies
         run: |
-          curl -fsSL https://packages.redis.io/gpg | sudo gpg --dearmor -o /usr/share/keyrings/redis.gpg
-          echo "deb [signed-by=/usr/share/keyrings/redis.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" \
-            | sudo tee /etc/apt/sources.list.d/redis.list
+          # Redis's own repository when its key is reachable; the smoke test only needs a redis-server,
+          # so Ubuntu's package will do when packages.redis.io refuses the key (403 on 2026-12-18).
+          if curl -fsSL https://packages.redis.io/gpg -o /tmp/redis.gpg; then
+            sudo gpg --dearmor -o /usr/share/keyrings/redis.gpg /tmp/redis.gpg
+            echo "deb [signed-by=/usr/share/keyrings/redis.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" \
+              | sudo tee /etc/apt/sources.list.d/redis.list
+          else
+            echo "::warning::packages.redis.io key unavailable; the smoke test uses Ubuntu's redis"
+          fi
           scripts/ci-apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config nasm zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev \
