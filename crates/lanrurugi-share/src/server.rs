@@ -25,7 +25,7 @@ use crate::host::{Host, ShareHost};
 use crate::manifest::browse_manifest;
 use crate::runtime::RatioState;
 use crate::runtime::{
-    blobs, direct_address, read_frame, wait_for_direct_address, write_frame,
+    blobs, direct_address, read_request, wait_for_direct_address, write_frame,
     write_frame_with_extras, Session, Shared, DIRECT_PATH_WAIT,
 };
 use crate::shares::repo;
@@ -122,13 +122,15 @@ fn held(reason: crate::runtime::limits::Held) -> RefusalReason {
 
 impl ShareProtocol {
     async fn serve_stream(self, conn: Connection, mut send: SendStream, mut recv: RecvStream) {
-        let (engine, request) = match read_frame(&mut recv).await {
+        let (engine, request) = match read_request(&mut recv).await {
             Ok(read) => read,
             Err(_) => return,
         };
-        if !engine.is_compatible_with(&ShareEngine::current()) {
+        let answering = ShareEngine::answering(&engine);
+        let Some(request) = request.filter(|_| engine.is_compatible()) else {
             let _ = write_frame(
                 &mut send,
+                &answering,
                 &Response::Refused(RefusalReason::UnsupportedVersion {
                     engine: ShareEngine::current(),
                 }),
@@ -136,7 +138,7 @@ impl ShareProtocol {
             .await;
             let _ = send.finish();
             return;
-        }
+        };
         let remote = conn.remote_id();
         let outcome = self.handle(&conn, remote, request).await;
         let (header, body) = match outcome {
@@ -151,7 +153,7 @@ impl ShareProtocol {
             }
             _ => Vec::new(),
         };
-        if write_frame_with_extras(&mut send, &header, &extras)
+        if write_frame_with_extras(&mut send, &answering, &header, &extras)
             .await
             .is_ok()
             && let Some(body) = body

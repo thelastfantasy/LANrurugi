@@ -2762,7 +2762,7 @@
   "share.refusal.address_unverifiable": "无法核实你的地址，而该分享限制了访问地址。",
   "share.refusal.rate_limited": "尝试次数过多，请稍后再试。",
   "share.refusal.paused": "分享方已暂停上传。",
-  "share.refusal.unsupported_version": "版本不兼容:{{detail}}。把较旧的一边升级到同一版本后重试。",
+  "share.refusal.unsupported_version": "版本不兼容:{{detail}}。其中一边的版本太旧,升级后重试。",
   "share.refusal.sharer_unreachable": "当前无法连接分享方。",
   "share.notAvailable.title": "分享不可用",
   "share.notAvailable.body": "该分享不存在、已撤销或已过期，或者不允许从你的地址访问。",

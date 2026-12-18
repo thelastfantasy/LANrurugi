@@ -79,7 +79,11 @@ gh pr list --state open --author app/dependabot
 - 合完再等 `dev` 的 CI 绿，然后继续原来的步骤。
 - **如果此时版本号已经改过（第 3 步之后）**：依赖升级通常不改版本号，合并后确认 `Cargo.toml` / `Cargo.lock` 里的版本仍是这次要发的 `<版本号>`，再继续。
 - 合并前先看 PR 内容：主版本升级要读 breaking changes，确认项目没有用到被删的选项或规则。
-- **iroh 升级不能让实例之间互相导入失效，主版本升级（如 2.x）也一样。** 分享引擎只比我们自己的协议版本号（`ShareEngine::is_compatible_with`），iroh 版本只用来显示；不要把它加回判定（beta.20 及以前比完整 iroh 版本，升一次 iroh 就让新旧实例无法互导）。合并 iroh 升级前先读它的互通说明：同一主版本内官方承诺互通，照常合并、不改 `SHARE_ENGINE_VERSION`；会断开旧版的升级（通常是主版本），必须先做到和上一版仍能互连（例如过渡期同时跑新旧两套连接）才能合并，做不到就先不升。
+- **版本不同的实例之间必须照常显示和传输，iroh 升级（包括主版本）也一样。** 规则写在 `lanrurugi-share-proto` 的 `messages.rs`：
+  - 判定只看对方协议版本是否不低于 `MIN_SHARE_ENGINE_VERSION`（`ShareEngine::is_compatible`），比我们新也照常处理；iroh 版本只用来显示，不要加回判定。
+  - 协议版本 4 定下的消息（`Request` / `Response` / `RefusalReason` 的已有分支和它们用到的结构体）不能改形状、不能删、不能调顺序。新信息走 `extras.rs` 的尾部附加；新请求只能加在枚举末尾，旧版本会回 `UnsupportedVersion`，新版本收到这个回答要当作「对方不支持这个功能」，不能影响基本的显示和传输。
+  - 回答带的引擎是对方自己的（`ShareEngine::answering`），出问题时客户端还会按对方报的引擎重发一次：这是为了兼容 beta.20 及更早那些要求完全一致的版本，不要删。
+  - 合并 iroh 升级前先读它的互通说明。同一主版本内官方承诺互通，照常合并；会断开旧版的升级（通常是主版本），必须先做到和上一版仍能互连（例如过渡期同时跑新旧两套连接）才能合并，做不到就先不升。
 
 例行扫描每周一次（`.github/dependabot.yml` 的 `interval: weekly`），实际落在周五 10:20 UTC 左右。发布前想拿到最新结果，可以在仓库 Insights → Dependency graph → Dependabot 里对各生态点 "Check for updates"。改动 `dependabot.yml` 并合进 `dev` 后，几分钟内会重新扫描一次，可能马上开出新 PR——所以查完不等于查完，下一个检查点还要再查。
 
