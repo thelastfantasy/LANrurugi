@@ -11,22 +11,25 @@ use crate::ticket::SignedTicket;
 /// 3: node lookup returns the node's record rather than an address list.
 /// 4: the node record carries the peer's direct addresses (`KnockV1::direct_addrs`), so a peer
 ///    reached by node code can be dialled directly instead of only through its relay.
-/// The sharing engine's version: the wire protocol this build speaks, carried in every handshake.
-/// Two instances must run the same one to import from, or help deliver to, each other; browsing a
-/// share (page, card, covers, reading) is plain HTTP and never checks it. Bumped once per software
-/// version that touches the wire, not once per change.
+/// The sharing engine's version: the wire protocol this build speaks, carried in every frame.
+/// Any two builds at or above [`MIN_SHARE_ENGINE_VERSION`] import from and help deliver to each
+/// other whatever their own versions, so the messages that version defines never change shape:
+/// new data rides the extras trailer (`extras.rs`) and new requests are new variants at the end of
+/// their enum (`docs/dev/release.md`).
 pub const SHARE_ENGINE_VERSION: u16 = 4;
 
-/// The transport generation this engine version speaks: iroh's QUIC/relay wire protocol is not
-/// negotiated separately, so a bump that breaks it means a new `SHARE_ENGINE_VERSION` as well. The
-/// settings page shows this string so two administrators can compare. A mismatch here cannot even
-/// reach the version handshake — the connection itself fails — which is why the unreachable message
-/// points at both values. Read from `Cargo.lock` at build time (`build.rs`).
+/// The oldest engine this build still talks to: version 4 fixed the shapes every later build keeps.
+pub const MIN_SHARE_ENGINE_VERSION: u16 = 4;
+
+/// The iroh release underneath this engine, shown on the settings page so two administrators can
+/// compare. It never decides compatibility: an iroh upgrade, major ones included, must keep talking
+/// to the previous release (`docs/dev/release.md`). Read from `Cargo.lock` at build time (`build.rs`).
+/// Builds up to 1.0.0-beta.20 still compare it exactly, which [`ShareEngine::answering`] and the
+/// client's retry with the peer's engine work around.
 pub const SHARE_TRANSPORT: &str = concat!("iroh ", env!("LANRURUGI_IROH_VERSION"));
 
-/// Everything two instances must agree on before one imports from the other: a value with one field
-/// per independent compatibility axis, not a single integer. The protocol epoch covers the message
-/// schemas; the transport covers the QUIC/relay generation underneath them.
+/// A build's sharing engine: the protocol epoch, which alone decides compatibility, and the
+/// transport underneath it for display.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareEngine {
     /// Wire protocol epoch: every message's shape, and this handshake.
@@ -44,11 +47,20 @@ impl ShareEngine {
         }
     }
 
-    /// Every axis has to match. The transport cannot be negotiated — iroh has no version handshake —
-    /// and the policy is that a wire-incompatible iroh bump moves the protocol epoch with it, so a
-    /// differing transport means two builds that were never meant to talk.
-    pub fn is_compatible_with(&self, other: &Self) -> bool {
-        self.protocol == other.protocol && self.transport == other.transport
+    /// Whether this build can talk to a peer announcing `self`: any engine from
+    /// [`MIN_SHARE_ENGINE_VERSION`] on, older or newer than ours; the transport is informational.
+    pub fn is_compatible(&self) -> bool {
+        self.protocol >= MIN_SHARE_ENGINE_VERSION
+    }
+
+    /// The engine to put on an answer to `requester`: its own, so a build that still demands an
+    /// exact match (up to 1.0.0-beta.20) accepts the answer; ours when it is not one we talk to.
+    pub fn answering(requester: &Self) -> Self {
+        if requester.is_compatible() {
+            requester.clone()
+        } else {
+            Self::current()
+        }
     }
 }
 
@@ -385,20 +397,23 @@ mod tests {
     }
 
     #[test]
-    fn a_share_engine_reports_every_axis() {
+    fn older_and_newer_engines_are_answered_in_their_own_terms() {
         let current = ShareEngine::current();
         assert_eq!(current.protocol, SHARE_ENGINE_VERSION);
         assert_eq!(current.transport, SHARE_TRANSPORT);
-        assert!(current.is_compatible_with(&ShareEngine::current()));
-        assert!(!current.is_compatible_with(&ShareEngine {
+        assert!(current.is_compatible());
+        let newer = ShareEngine {
             protocol: SHARE_ENGINE_VERSION + 1,
-            transport: SHARE_TRANSPORT.to_string(),
-        }));
-        // Same protocol, different transport: two builds that were never meant to talk.
-        assert!(!current.is_compatible_with(&ShareEngine {
-            protocol: SHARE_ENGINE_VERSION,
             transport: "iroh 9.9.9".to_string(),
-        }));
+        };
+        assert!(newer.is_compatible());
+        assert_eq!(ShareEngine::answering(&newer), newer);
+        let ancient = ShareEngine {
+            protocol: MIN_SHARE_ENGINE_VERSION - 1,
+            transport: SHARE_TRANSPORT.to_string(),
+        };
+        assert!(!ancient.is_compatible());
+        assert_eq!(ShareEngine::answering(&ancient), current);
         assert_eq!(
             current.to_string(),
             format!("v{SHARE_ENGINE_VERSION} ({SHARE_TRANSPORT})")

@@ -2762,7 +2762,7 @@
   "share.refusal.address_unverifiable": "Your address could not be verified, and this share is restricted by address.",
   "share.refusal.rate_limited": "Too many attempts. Try again later.",
   "share.refusal.paused": "The sharer has paused uploads.",
-  "share.refusal.unsupported_version": "Incompatible versions: {{detail}}. Upgrade the older instance so both run the same version.",
+  "share.refusal.unsupported_version": "Incompatible versions: {{detail}}. The other side is too old (or this one is); upgrade it and retry.",
   "share.refusal.sharer_unreachable": "The sharer is currently unreachable.",
   "share.notAvailable.title": "Share not available",
   "share.notAvailable.body": "This share does not exist, has been revoked or has expired, or cannot be opened from your address.",

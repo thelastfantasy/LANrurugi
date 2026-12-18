@@ -37,10 +37,17 @@ pub fn encode_with_extras<T: Serialize>(
     message: &T,
     extras: &[ArchiveExtras],
 ) -> Result<Vec<u8>, FrameError> {
-    if extras.is_empty() {
-        return encode(message);
-    }
-    encode_parts(&ShareEngine::current(), message, Some(extras))
+    encode_with_extras_from(&ShareEngine::current(), message, extras)
+}
+
+/// `encode_with_extras` with an explicit engine: an answer carries the requester's own
+/// (`ShareEngine::answering`).
+pub fn encode_with_extras_from<T: Serialize>(
+    engine: &ShareEngine,
+    message: &T,
+    extras: &[ArchiveExtras],
+) -> Result<Vec<u8>, FrameError> {
+    encode_parts(engine, message, (!extras.is_empty()).then_some(extras))
 }
 
 /// `encode` with an explicit engine, for tests and for answering with the engine that was asked for.
