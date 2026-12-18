@@ -18,13 +18,12 @@ use crate::ticket::SignedTicket;
 pub const SHARE_ENGINE_VERSION: u16 = 4;
 
 /// The iroh release underneath this engine, shown on the settings page so two administrators can
-/// compare. iroh keeps its wire protocol compatible within a major version, so only the major part
-/// takes part in the compatibility check. Read from `Cargo.lock` at build time (`build.rs`).
+/// compare. It never decides compatibility: an iroh upgrade, major ones included, must keep talking
+/// to the previous release (`docs/dev/release.md`). Read from `Cargo.lock` at build time (`build.rs`).
 pub const SHARE_TRANSPORT: &str = concat!("iroh ", env!("LANRURUGI_IROH_VERSION"));
 
-/// Everything two instances must agree on before one imports from the other: a value with one field
-/// per independent compatibility axis, not a single integer. The protocol epoch covers the message
-/// schemas; the transport covers the QUIC/relay generation underneath them.
+/// This build's sharing engine: the protocol epoch, which alone decides compatibility, and the
+/// transport underneath it for display.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareEngine {
     /// Wire protocol epoch: every message's shape, and this handshake.
@@ -42,24 +41,10 @@ impl ShareEngine {
         }
     }
 
-    /// Same protocol epoch and same iroh major version: a minor or patch iroh upgrade on one side
-    /// never splits instances. A transport string that names no version must match exactly.
+    /// Only the protocol epoch counts; the transport is informational.
     pub fn is_compatible_with(&self, other: &Self) -> bool {
         self.protocol == other.protocol
-            && match (
-                transport_major(&self.transport),
-                transport_major(&other.transport),
-            ) {
-                (Some(a), Some(b)) => a == b,
-                _ => self.transport == other.transport,
-            }
     }
-}
-
-/// `iroh 1.7.0` → `("iroh", 1)`.
-fn transport_major(transport: &str) -> Option<(&str, u64)> {
-    let (name, version) = transport.split_once(' ')?;
-    Some((name, version.split('.').next()?.parse().ok()?))
 }
 
 impl std::fmt::Display for ShareEngine {
@@ -395,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_share_engine_reports_every_axis() {
+    fn only_the_protocol_decides_compatibility() {
         let current = ShareEngine::current();
         assert_eq!(current.protocol, SHARE_ENGINE_VERSION);
         assert_eq!(current.transport, SHARE_TRANSPORT);
@@ -404,9 +389,8 @@ mod tests {
             protocol: SHARE_ENGINE_VERSION + 1,
             transport: SHARE_TRANSPORT.to_string(),
         }));
-        // Same protocol, another iroh major version: iroh only promises wire compatibility
-        // within one.
-        assert!(!current.is_compatible_with(&ShareEngine {
+        // Same protocol on another iroh release, major or not: still compatible.
+        assert!(current.is_compatible_with(&ShareEngine {
             protocol: SHARE_ENGINE_VERSION,
             transport: "iroh 9.9.9".to_string(),
         }));

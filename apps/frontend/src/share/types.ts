@@ -137,7 +137,7 @@ export interface ImportPreview {
 }
 
 /// This instance's sharing engine: the protocol epoch and the transport generation underneath it.
-/// Two instances can import from each other when `protocol` and the iroh major version match.
+/// Two instances can import from each other when `protocol` matches; `transport` is shown only.
 export interface ShareEngine {
   protocol: number
   transport: string
