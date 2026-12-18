@@ -160,7 +160,7 @@ export function ReaderMagnifier({ active }: { active: boolean }) {
         boxShadow: "0 2px 12px rgba(0, 0, 0, 0.5)",
         pointerEvents: "none",
         zIndex: 2147483000,
-        backgroundImage: `url("${src.replace(/"/g, '\\"')}")`,
+        backgroundImage: `url("${src.replace(/["\\]/g, "\\$&")}")`,
         backgroundOrigin: "border-box",
         backgroundRepeat: "no-repeat",
         backgroundSize: `${rect.width * zoom}px ${rect.height * zoom}px`,
