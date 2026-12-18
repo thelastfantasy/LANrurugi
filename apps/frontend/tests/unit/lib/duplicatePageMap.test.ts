@@ -60,15 +60,14 @@ describe("duplicatePageMap", () => {
       { arcId: "b", startPage: 6, endPage: 10 },
       { arcId: "c", startPage: 11, endPage: 15 },
     ]
-    // a loses 1 page (2,3→2,4→? here groups: keep1 dup2; keep3 dup4 => 2 removals => 3 pages)
-    // b loses 1 page (keep1 dup2 => 1 page); c unchanged 5 pages.
+    // a drops pages 2 and 4 (pages 1, 3, 5 survive as 1–3); b is cut to 1 page; c is unchanged.
     const replacements = [
       { oldArchiveId: "a", groups, removedPages: [2, 4], newPageCount: 3 },
       { oldArchiveId: "b", groups, removedPages: [2], newPageCount: 1 },
     ]
     expect(mapTankPageAfterDuplicateBatch(2, chapters, replacements)).toBe(1)
     expect(mapTankPageAfterDuplicateBatch(3, chapters, replacements)).toBe(2)
-    expect(mapTankPageAfterDuplicateBatch(5, chapters, replacements)).toBe(2)
+    expect(mapTankPageAfterDuplicateBatch(5, chapters, replacements)).toBe(3)
     expect(mapTankPageAfterDuplicateBatch(6, chapters, replacements)).toBe(4)
     expect(mapTankPageAfterDuplicateBatch(7, chapters, replacements)).toBe(4)
     expect(mapTankPageAfterDuplicateBatch(10, chapters, replacements)).toBe(4)

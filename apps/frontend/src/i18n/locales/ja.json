@@ -390,6 +390,7 @@
   "pluginOptions.maxKbS": "最大KB/s",
   "pluginOptions.maxConcurrent": "最大同時数",
   "Maximum <br>Cache Size": "最大<br>キャッシュサイズ",
+  "library.mergedTankoubonName_one": "新しい単行本（{{count}} 巻）",
   "library.mergedTankoubonName_other": "新しい単行本（{{count}} 巻）",
   "library.mergeArchivesIntoTankoubon": "アーカイブを単行本にまとめる",
   "Merge selection into a Tankoubon": "選択した項目を単行本にまとめる",

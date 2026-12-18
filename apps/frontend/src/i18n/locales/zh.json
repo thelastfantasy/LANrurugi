@@ -712,6 +712,7 @@
   "library.mergeArchivesIntoTankoubon": "将档案合并为单行本",
   "Merge into Tankoubon": "合并为单行本",
   "library.mergeBlockedByTank": "合并最多只能包含 1 个已有单行本，请先取消多余的勾选",
+  "library.mergedTankoubonName_one": "新单行本（{{count}} 卷）",
   "library.mergedTankoubonName_other": "新单行本（{{count}} 卷）",
   "library.tankoubonSelectedCount": "已选 {{n}} 个单行本",
   "Merge selection into a Tankoubon": "将选择合并为单行本",
