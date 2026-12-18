@@ -274,19 +274,25 @@ single number:
 
 | Field | Meaning |
 |---|---|
-| `protocol` | Wire-protocol epoch: the shape of every message, and the handshake itself |
-| `transport` | Transport generation (currently `iroh 1.5.0`). iroh's QUIC/relay protocol has no version negotiation, so it moves together with `protocol` |
+| `protocol` | Wire-protocol version: the shape of every message, and the handshake itself |
+| `transport` | The iroh release underneath (currently `iroh 1.7.0`), shown for reference only — it takes no part in the check |
 
-Both fields must match before two instances can import from or help deliver to each other. The check
-happens in the first frame: the engine travels in its own part of the frame, encoded separately from
-the message, so a peer whose messages this build cannot decode can still be told its engine is
-unsupported — an incompatibility is never reported as a corrupt file or a silent hang-up.
+**Different versions still import and help deliver.** The message shapes protocol 4 defined never
+change again: data a newer build adds rides after the message, where an older build simply does not
+see it, and a request type an older build does not know is answered with a clear "unsupported"
+without affecting anything else. So as long as both sides are on protocol 4 or later — whichever is
+newer, and whatever iroh each runs — browsing a share, fetching covers and transferring files all
+work; the older side just misses the newer extras. The project also keeps every iroh upgrade, major
+ones included, able to talk to the previous release.
 
-A mismatch names both sides ("Invalid versions: the other side's sharing engine is v2 (iroh 1.4.0);
-this instance is v3 (iroh 1.4.1)"); the fix is to upgrade the older side so both run the same
-version. An import already under way is unaffected and resumes afterwards. When the **transport**
-itself is incompatible the connection never completes, which surfaces as "the sharer is unreachable"
-— that message also points at comparing both engines.
+1.0.0-beta.20 and earlier still demand an exact match themselves. A newer build talking to one of them
+presents the engine that build expects, so those keep working too. Only very early builds below
+protocol 4 cannot connect.
+
+The check happens in the first frame: the engine travels in its own part of the frame, encoded
+separately from the message, so a peer whose messages this build cannot decode can still be told it is
+unsupported — an incompatibility is never reported as a corrupt file or a silent hang-up. A real
+mismatch names both sides; the fix is to upgrade the older one.
 
 The share page, the embedded card, covers and reading online all use the ordinary HTTP API, where new
 fields never conflict, so reading an older share never needs an upgrade. Your instance's engine is

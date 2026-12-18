@@ -15,7 +15,7 @@ use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use lanrurugi_share_proto::messages::{RefusalReason, Request, Response, ShareEngine};
 
 use crate::host::Host;
-use crate::runtime::{endpoint_hex, read_frame, write_frame, ALPN};
+use crate::runtime::{endpoint_hex, read_request, write_frame, ALPN};
 use crate::settings::ShareSettings;
 
 pub use crate::nodes::{answer_rendezvous, RendezvousLimiter, RendezvousStore, RDV_PER_MINUTE};
@@ -128,21 +128,23 @@ impl ProtocolHandler for NodeProtocol {
             let this = self.clone();
             let source = source.clone();
             tokio::spawn(async move {
-                let Ok((engine, request)) = read_frame::<Request>(&mut recv).await else {
+                let Ok((engine, request)) = read_request::<Request>(&mut recv).await else {
                     return;
                 };
-                let answer = if !engine.is_compatible_with(&ShareEngine::current()) {
-                    Response::Refused(RefusalReason::UnsupportedVersion {
+                let answer = match request.filter(|_| engine.is_compatible()) {
+                    None => Response::Refused(RefusalReason::UnsupportedVersion {
                         engine: ShareEngine::current(),
-                    })
-                } else {
-                    match answer_rendezvous(&this.store, &this.limiter, &source, &request).await {
-                        Some(Ok(r)) => r,
-                        Some(Err(reason)) => Response::Refused(reason),
-                        None => Response::Refused(RefusalReason::NotFound),
+                    }),
+                    Some(request) => {
+                        match answer_rendezvous(&this.store, &this.limiter, &source, &request).await
+                        {
+                            Some(Ok(r)) => r,
+                            Some(Err(reason)) => Response::Refused(reason),
+                            None => Response::Refused(RefusalReason::NotFound),
+                        }
                     }
                 };
-                let _ = write_frame(&mut send, &answer).await;
+                let _ = write_frame(&mut send, &ShareEngine::answering(&engine), &answer).await;
                 let _ = send.finish();
             });
         }

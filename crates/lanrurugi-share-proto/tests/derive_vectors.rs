@@ -47,27 +47,28 @@ fn derivation_matches_the_independent_vectors() {
 }
 
 #[test]
-fn engines_are_compatible_only_when_every_axis_matches() {
-    use lanrurugi_share_proto::messages::{ShareEngine, SHARE_ENGINE_VERSION, SHARE_TRANSPORT};
+fn every_engine_from_the_minimum_on_is_compatible() {
+    use lanrurugi_share_proto::messages::{
+        ShareEngine, MIN_SHARE_ENGINE_VERSION, SHARE_ENGINE_VERSION, SHARE_TRANSPORT,
+    };
 
     let current = ShareEngine::current();
     assert_eq!(current.protocol, SHARE_ENGINE_VERSION);
     assert_eq!(current.transport, SHARE_TRANSPORT);
-    assert!(current.is_compatible_with(&ShareEngine::current()));
-    for other in [
-        ShareEngine {
-            protocol: SHARE_ENGINE_VERSION - 1,
-            transport: SHARE_TRANSPORT.into(),
-        },
-        ShareEngine {
-            protocol: SHARE_ENGINE_VERSION + 1,
-            transport: SHARE_TRANSPORT.into(),
-        },
-        ShareEngine {
-            protocol: SHARE_ENGINE_VERSION,
-            transport: "iroh 9.9.9".into(),
-        },
+    for (protocol, transport) in [
+        (MIN_SHARE_ENGINE_VERSION, "iroh 1.5.0"),
+        (SHARE_ENGINE_VERSION, "iroh 2.3.1"),
+        (SHARE_ENGINE_VERSION + 7, "iroh 9.9.9"),
     ] {
-        assert!(!current.is_compatible_with(&other), "{other}");
+        let other = ShareEngine {
+            protocol,
+            transport: transport.into(),
+        };
+        assert!(other.is_compatible(), "{other}");
     }
+    let older = ShareEngine {
+        protocol: MIN_SHARE_ENGINE_VERSION - 1,
+        transport: SHARE_TRANSPORT.into(),
+    };
+    assert!(!older.is_compatible(), "{older}");
 }

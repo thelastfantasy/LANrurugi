@@ -7,6 +7,8 @@
 # reachable from the host.
 #
 #   SHARE_NET_IMAGE    server image (default localhost/lanrurugi-dev-full:latest)
+#   SHARE_NET_IMAGE_A / SHARE_NET_IMAGE_B  image for instance a (sharer) / b (importer) only,
+#                      e.g. a released version, to check that two versions still share
 #   SHARE_NET_TOOLS    image with iproute2, iptables, tcpdump, curl, openssl (built on first use)
 #   SHARE_NET_PREFIX   container/network name prefix (default lrrnet); SHARE_NET_NET the
 #                      address block's first two octets (default 10.99)
@@ -98,6 +100,12 @@ router_rule() {
     podman exec "$name" iptables "$@"
 }
 
+# The image instance a or b runs: SHARE_NET_IMAGE_A / _B when set, else SHARE_NET_IMAGE.
+instance_image() {
+    local var="SHARE_NET_IMAGE_${1^^}"
+    echo "${!var:-$SHARE_NET_IMAGE}"
+}
+
 # instance NAME NET IP GATEWAY [extra podman run args…] — a LANrurugi server with its own Redis.
 instance() {
     local short="$1" name="$SHARE_NET_PREFIX-$1" net="$SHARE_NET_PREFIX-$2" ip="$3" gw="$4"
@@ -119,7 +127,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
         -v "$lib:/home/koyomi/lanrurugi/content:Z" \
         -e RUST_LOG="${RUST_LOG:-info,lanrurugi_share=debug}" \
         "$@" \
-        --entrypoint sh "$SHARE_NET_IMAGE" -c "
+        --entrypoint sh "$(instance_image "$short")" -c "
             until [ -e /tmp/net-ready ]; do sleep 0.2; done
             # Test CAs (the node's relay, a TLS-inspecting proxy) go into the system trust store,
             # which is what sharing trusts.

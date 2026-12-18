@@ -2562,7 +2562,7 @@
   "share.refusal.address_unverifiable": "アドレスを確認できず、この共有はアドレス制限されています。",
   "share.refusal.rate_limited": "試行回数が多すぎます。しばらくしてからお試しください。",
   "share.refusal.paused": "共有元がアップロードを一時停止しています。",
-  "share.refusal.unsupported_version": "バージョンが一致しません:{{detail}}。古い方を同じバージョンに更新してから再試行してください。",
+  "share.refusal.unsupported_version": "バージョンが対応していません:{{detail}}。どちらかが古すぎるため、更新してから再試行してください。",
   "share.refusal.sharer_unreachable": "現在、共有元に接続できません。",
   "share.notAvailable.title": "共有を利用できません",
   "share.notAvailable.body": "この共有は存在しないか、取り消し・期限切れになったか、お使いのアドレスからは開けません。",

@@ -601,17 +601,8 @@ pub async fn note_transfer(
     .await;
 }
 
-/// Reads one frame: the sender's engine and the message. The engine is read before the payload is
-/// allocated, so a version check never depends on decoding a message this build may not know.
-pub async fn read_frame<T: serde::de::DeserializeOwned>(
-    recv: &mut RecvStream,
-) -> Result<(ShareEngine, T), ShareNetError> {
-    let (engine, message, _) = read_frame_with_extras(recv).await?;
-    Ok((engine, message))
-}
-
-/// `read_frame` plus the metadata fields a newer sharer appended after the message. A sender that
-/// predates them leaves nothing behind, which reads as an empty list.
+/// Reads one frame: the sender's engine, the message, and the metadata fields a newer sharer appended
+/// after it. A sender that predates them leaves nothing behind, which reads as an empty list.
 pub async fn read_frame_with_extras<T: serde::de::DeserializeOwned>(
     recv: &mut RecvStream,
 ) -> Result<
@@ -622,9 +613,27 @@ pub async fn read_frame_with_extras<T: serde::de::DeserializeOwned>(
     ),
     ShareNetError,
 > {
+    let (engine, body) = read_raw(recv).await?;
+    let (message, extras) = framing::decode_payload_with_extras(&body)
+        .map_err(|e| ShareNetError::Protocol(e.to_string()))?;
+    Ok((engine, message, extras))
+}
+
+/// What a server reads off a fresh stream: the sender's engine, and its request when this build
+/// knows that request. A newer peer's new request still yields the engine, so it can be refused
+/// with `UnsupportedVersion` instead of a dropped stream the peer would retry as a network fault.
+pub async fn read_request<T: serde::de::DeserializeOwned>(
+    recv: &mut RecvStream,
+) -> Result<(ShareEngine, Option<T>), ShareNetError> {
+    let (engine, body) = read_raw(recv).await?;
+    Ok((engine, framing::decode_payload(&body).ok()))
+}
+
+/// One frame's sender engine and undecoded message bytes.
+async fn read_raw(recv: &mut RecvStream) -> Result<(ShareEngine, Vec<u8>), ShareNetError> {
     // Reading bytes is a transport concern: a reset stream, a dropped relay or a VPN rekey shows up
     // here, and 022 US2 requires those to be retried, not to fail the import. Only a frame this
-    // build cannot decode (below) is `Protocol`.
+    // build cannot decode is `Protocol`.
     fn read_err(e: impl std::fmt::Display) -> ShareNetError {
         ShareNetError::Unreachable(e.to_string())
     }
@@ -643,33 +652,32 @@ pub async fn read_frame_with_extras<T: serde::de::DeserializeOwned>(
         framing::decode_engine(&engine).map_err(|e| ShareNetError::Protocol(e.to_string()))?;
     let mut body = vec![0u8; total - framing::ENGINE_LEN_BYTES - engine_len];
     recv.read_exact(&mut body).await.map_err(read_err)?;
-    let (message, extras) = framing::decode_payload_with_extras(&body)
-        .map_err(|e| ShareNetError::Protocol(e.to_string()))?;
-    Ok((engine, message, extras))
-}
-
-pub async fn write_frame<T: serde::Serialize>(
-    send: &mut SendStream,
-    message: &T,
-) -> Result<(), ShareNetError> {
-    let frame = framing::encode(message).map_err(|e| ShareNetError::Protocol(e.to_string()))?;
-    send.write_all(&frame)
-        .await
-        .map_err(|e| ShareNetError::Unreachable(e.to_string()))
+    Ok((engine, body))
 }
 
 /// `write_frame` with the unnamed metadata fields appended after the message — see
-/// `lanrurugi_share_proto::extras` for why a trailer rather than another struct field.
+/// `lanrurugi_share_proto::extras` for why a trailer rather than another struct field. `engine` is
+/// the one the answer carries (`ShareEngine::answering`).
 pub async fn write_frame_with_extras<T: serde::Serialize>(
     send: &mut SendStream,
+    engine: &ShareEngine,
     message: &T,
     extras: &[lanrurugi_share_proto::extras::ArchiveExtras],
 ) -> Result<(), ShareNetError> {
-    let frame = framing::encode_with_extras(message, extras)
+    let frame = framing::encode_with_extras_from(engine, message, extras)
         .map_err(|e| ShareNetError::Protocol(e.to_string()))?;
     send.write_all(&frame)
         .await
         .map_err(|e| ShareNetError::Unreachable(e.to_string()))
+}
+
+/// One frame carrying `engine`.
+pub async fn write_frame<T: serde::Serialize>(
+    send: &mut SendStream,
+    engine: &ShareEngine,
+    message: &T,
+) -> Result<(), ShareNetError> {
+    write_frame_with_extras(send, engine, message, &[]).await
 }
 
 /// Sends one request on a fresh stream and returns the response header, plus the stream for a
@@ -694,29 +702,39 @@ pub async fn call_with_extras(
     ),
     ShareNetError,
 > {
-    let (mut send, mut recv) = conn
-        .open_bi()
+    let mut engine = ShareEngine::current();
+    loop {
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| ShareNetError::Unreachable(e.to_string()))?;
+        write_frame(&mut send, &engine, &request).await?;
+        send.finish()
+            .map_err(|e| ShareNetError::Unreachable(e.to_string()))?;
+        let (answered, response, extras) = tokio::time::timeout(
+            Duration::from_secs(ANSWER_TIMEOUT_SECS),
+            read_frame_with_extras::<Response>(&mut recv),
+        )
         .await
-        .map_err(|e| ShareNetError::Unreachable(e.to_string()))?;
-    write_frame(&mut send, &request).await?;
-    send.finish()
-        .map_err(|e| ShareNetError::Unreachable(e.to_string()))?;
-    let (engine, response, extras) = tokio::time::timeout(
-        Duration::from_secs(ANSWER_TIMEOUT_SECS),
-        read_frame_with_extras::<Response>(&mut recv),
-    )
-    .await
-    .map_err(|_| ShareNetError::Unreachable("the sharer did not answer in time".into()))??;
-    // The responder's own version, checked on every answer: a peer that answers at all still has to
-    // be speaking this engine, or the message it just sent is not one this build understands.
-    if !engine.is_compatible_with(&ShareEngine::current()) {
-        return Err(ShareNetError::Refused(RefusalReason::UnsupportedVersion {
-            engine,
-        }));
-    }
-    match response {
-        Response::Refused(reason) => Err(ShareNetError::Refused(reason)),
-        response => Ok((response, extras, recv)),
+        .map_err(|_| ShareNetError::Unreachable("the sharer did not answer in time".into()))??;
+        if !answered.is_compatible() {
+            return Err(ShareNetError::Refused(RefusalReason::UnsupportedVersion {
+                engine: answered,
+            }));
+        }
+        match response {
+            // A build up to 1.0.0-beta.20 refuses anything but its exact engine and names it in
+            // the refusal; it has not acted on the request, so ask once more in its terms.
+            Response::Refused(RefusalReason::UnsupportedVersion { engine: theirs })
+                if theirs.is_compatible()
+                    && theirs != engine
+                    && engine == ShareEngine::current() =>
+            {
+                engine = theirs;
+            }
+            Response::Refused(reason) => return Err(ShareNetError::Refused(reason)),
+            response => return Ok((response, extras, recv)),
+        }
     }
 }
 
