@@ -361,7 +361,7 @@ describe("appendToken", () => {
 })
 
 describe("origin: values", () => {
-  it("offers the six kinds once origin: is typed, narrowed by what follows", () => {
+  it("offers the seven kinds once origin: is typed, narrowed by what follows", () => {
     expect(tagSuggestions("origin:", [], 15).map((s) => s.label)).toEqual([
       "origin:upload",
       "origin:download",
@@ -369,6 +369,7 @@ describe("origin: values", () => {
       "origin:share",
       "origin:scan",
       "origin:split",
+      "origin:deduplicated",
     ])
     const rows = tagSuggestions("is:new -origin:s", [], 15)
     expect(rows.map((s) => s.insertValue)).toEqual(["-origin:subscription", "-origin:share", "-origin:scan", "-origin:split"])
@@ -386,6 +387,7 @@ describe("origin: values", () => {
       "origin:download,share",
       "origin:download,scan",
       "origin:download,split",
+      "origin:download,deduplicated",
     ])
     expect(rows[0].replaceRange).toEqual({ start: 9, end: 25 })
     expect(tagSuggestions("-origin:scan,sp", [], 15).map((s) => s.insertValue)).toEqual(["-origin:scan,split"])

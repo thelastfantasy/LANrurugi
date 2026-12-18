@@ -1,4 +1,5 @@
 {
+  "library.mergedTankoubonName_one": "新單行本（{{count}} 卷）",
   "library.mergedTankoubonName_other": "新單行本（{{count}} 卷）",
   "library.minimizeSelection": "最小化",
   "library.backToSelection": "返回已選清單",
