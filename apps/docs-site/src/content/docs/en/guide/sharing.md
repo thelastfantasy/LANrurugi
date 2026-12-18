@@ -275,9 +275,12 @@ single number:
 | Field | Meaning |
 |---|---|
 | `protocol` | Wire-protocol epoch: the shape of every message, and the handshake itself |
-| `transport` | Transport generation (currently `iroh 1.5.0`). iroh's QUIC/relay protocol has no version negotiation, so it moves together with `protocol` |
+| `transport` | The iroh release underneath (currently `iroh 1.7.0`). iroh keeps its wire protocol compatible within a major version (1.x), so only the major version is compared |
 
-Both fields must match before two instances can import from or help deliver to each other. The check
+Two instances can import from or help deliver to each other when `protocol` and the iroh major
+version match — an iroh 1.5 instance and an iroh 1.7 one still work together, so upgrading iroh alone
+never splits instances. 1.0.0-beta.20 and earlier also required the exact same iroh release, so those
+still need both sides on one version. The check
 happens in the first frame: the engine travels in its own part of the frame, encoded separately from
 the message, so a peer whose messages this build cannot decode can still be told its engine is
 unsupported — an incompatibility is never reported as a corrupt file or a silent hang-up.

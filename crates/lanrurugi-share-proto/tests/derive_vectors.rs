@@ -47,13 +47,24 @@ fn derivation_matches_the_independent_vectors() {
 }
 
 #[test]
-fn engines_are_compatible_only_when_every_axis_matches() {
+fn engines_are_compatible_when_protocol_and_iroh_major_match() {
     use lanrurugi_share_proto::messages::{ShareEngine, SHARE_ENGINE_VERSION, SHARE_TRANSPORT};
 
     let current = ShareEngine::current();
     assert_eq!(current.protocol, SHARE_ENGINE_VERSION);
     assert_eq!(current.transport, SHARE_TRANSPORT);
     assert!(current.is_compatible_with(&ShareEngine::current()));
+    let major = SHARE_TRANSPORT
+        .strip_prefix("iroh ")
+        .and_then(|v| v.split('.').next())
+        .unwrap();
+    for other in [format!("iroh {major}.0.0"), format!("iroh {major}.999.3")] {
+        let other = ShareEngine {
+            protocol: SHARE_ENGINE_VERSION,
+            transport: other,
+        };
+        assert!(current.is_compatible_with(&other), "{other}");
+    }
     for other in [
         ShareEngine {
             protocol: SHARE_ENGINE_VERSION - 1,

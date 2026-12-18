@@ -79,6 +79,7 @@ gh pr list --state open --author app/dependabot
 - 合完再等 `dev` 的 CI 绿，然后继续原来的步骤。
 - **如果此时版本号已经改过（第 3 步之后）**：依赖升级通常不改版本号，合并后确认 `Cargo.toml` / `Cargo.lock` 里的版本仍是这次要发的 `<版本号>`，再继续。
 - 合并前先看 PR 内容：主版本升级要读 breaking changes，确认项目没有用到被删的选项或规则。
+- **iroh 升级不能让实例之间互相导入失效。** 分享引擎只比我们自己的协议版本号和 iroh 的主版本（`ShareEngine::is_compatible_with`），因为 iroh 承诺同一主版本内线协议互通。所以 1.x 内的升级照常合并，不改 `SHARE_ENGINE_VERSION`；不要把兼容判定改回比完整 iroh 版本（beta.20 及以前就是这样，升一次 iroh 就让新旧实例无法互导）。iroh 升主版本时，先读它的互通说明，不互通就同时升 `SHARE_ENGINE_VERSION` 并在更新说明里写明需要两边一起升级。
 
 例行扫描每周一次（`.github/dependabot.yml` 的 `interval: weekly`），实际落在周五 10:20 UTC 左右。发布前想拿到最新结果，可以在仓库 Insights → Dependency graph → Dependabot 里对各生态点 "Check for updates"。改动 `dependabot.yml` 并合进 `dev` 后，几分钟内会重新扫描一次，可能马上开出新 PR——所以查完不等于查完，下一个检查点还要再查。
 
