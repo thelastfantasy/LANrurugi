@@ -210,6 +210,18 @@ pub const READ_DAILY_TTL_SECS: i64 = 400 * 24 * 60 * 60;
 /// nothing needs to prune it.
 pub const READ_FREQ_STAT_KEY: &str = "LANRURUGI_READ_FREQ";
 
+/// Additive, LANrurugi-only, archive DB. Replaced archive id → JSON array of the newest ids it
+/// became (`archive_successors`), so a link to an old revision follows the work.
+pub const ARCHIVE_SUCCESSORS_KEY: &str = "LANRURUGI_ARCHIVE_SUCCESSORS";
+
+/// Additive, LANrurugi-only, archive DB. Reverse of [`ARCHIVE_SUCCESSORS_KEY`]: id → every older
+/// id that now leads to it.
+pub const ARCHIVE_PREDECESSORS_KEY: &str = "LANRURUGI_ARCHIVE_PREDECESSORS";
+
+/// Archive DB: set once replacements the activity log recorded before [`ARCHIVE_SUCCESSORS_KEY`]
+/// existed have been copied into it.
+pub const ARCHIVE_SUCCESSORS_BACKFILL_MARKER_KEY: &str = "LANRURUGI_ARCHIVE_SUCCESSORS_BACKFILL";
+
 /// Additive, LANrurugi-only. One archive's own copy of its gallery's revision chain
 /// (`specs/007`-era issue #107's `version_history`), as JSON `[{source, posted_at}]`.
 ///

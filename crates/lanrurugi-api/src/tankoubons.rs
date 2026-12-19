@@ -2113,6 +2113,10 @@ pub(crate) struct RenameResponse {
 pub(crate) struct RenameSuggestion {
     pub tank_name: String,
     pub chapters: Vec<ChapterEntry>,
+    /// The chapter names are whole archive titles (`[作者] 系列名 Vol.06`), meant to be written
+    /// back to the archives rather than kept as short chapter labels.
+    #[serde(default)]
+    pub full_titles: bool,
 }
 
 /// One member's place: `original_index` is its 1-based position in the list the model was given.
@@ -2155,7 +2159,12 @@ pub(crate) async fn request_rename(
                 )
             })
             .collect();
-        check_rename_suggestions(members.len(), &shaped)
+        check_rename_suggestions(members.len(), &shaped)?;
+        if r.suggestions.iter().any(|s| s.full_titles) {
+            Ok(())
+        } else {
+            Err("必须有一条 full_titles 为 true 的建议，其章节名是完整的档案标题".to_string())
+        }
     };
     crate::repair::json_chat_checked::<RenameResponse>(
         &state.redis.config,
@@ -2163,7 +2172,7 @@ pub(crate) async fn request_rename(
         &system,
         &user,
         0.7,
-        2000,
+        4000,
         validate,
     )
     .await

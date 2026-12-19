@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
-import { cleanSearchQuery } from "@/lib/searchQuery"
+import { asksAboutProgress, cleanSearchQuery } from "@/lib/searchQuery"
 
 describe("cleanSearchQuery", () => {
   it("drops the half of a bracket a pasted title slice brings along", () => {
@@ -46,5 +46,19 @@ describe("cleanSearchQuery shared cases", () => {
   ) as [string, string][]
   it.each(cases)("%j", (input, expected) => {
     expect(cleanSearchQuery(input)).toBe(expected)
+  })
+})
+
+describe("asksAboutProgress", () => {
+  it("recognises queries about reading progress", () => {
+    for (const q of ["is:completed", "IS:Reading artist:foo", "read:>=100%", "(progress:<50%)", "-is:unread"]) {
+      expect(asksAboutProgress(q), q).toBe(true)
+    }
+  })
+
+  it("leaves other queries alone", () => {
+    for (const q of ["", "artist:foo", "is:tank", '"read:me"', "pages:>100"]) {
+      expect(asksAboutProgress(q), q).toBe(false)
+    }
   })
 })

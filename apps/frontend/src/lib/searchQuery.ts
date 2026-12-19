@@ -121,3 +121,26 @@ export function cleanSearchQuery(query: string): string {
   flush()
   return out.replace(/ {2,}/g, " ").trim()
 }
+
+/**
+ * Whether a query asks about reading progress (`is:completed`, `is:reading`, `read:…`,
+ * `progress:…`). The server ignores "hide completed" for such a search; keep this in step with
+ * `asks_about_progress` in `crates/lanrurugi-search/src/engine.rs`.
+ */
+export function asksAboutProgress(query: string): boolean {
+  return query
+    .split(/\s+/)
+    .filter((term) => !term.startsWith('"'))
+    .map((term) => term.replace(/^[()-]+|[()-]+$/g, ""))
+    .some((term) => {
+      const colon = term.indexOf(":")
+      if (colon < 0) return false
+      const namespace = term.slice(0, colon).toLowerCase()
+      const value = term.slice(colon + 1).toLowerCase()
+      return (
+        namespace === "read" ||
+        namespace === "progress" ||
+        (namespace === "is" && ["completed", "incomplete", "reading", "read", "unread"].includes(value))
+      )
+    })
+}

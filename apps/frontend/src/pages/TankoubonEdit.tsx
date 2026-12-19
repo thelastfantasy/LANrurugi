@@ -1,9 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FaRobot, FaXmark } from "react-icons/fa6"
 import { useNavigate, useParams } from "react-router-dom"
 
-import { ApiError } from "@/api/client"
+import { ApiError, sendJson } from "@/api/client"
 import {
   type TankoubonAiRenameResponse,
   useAiRenameChapter,
@@ -20,7 +21,7 @@ import type { TankoubonMetadata } from "@/api/types"
 import { Modal, PopupMenu, PopupMenuItem } from "@/components/common-ui/Display"
 import { Tooltip } from "@/components/common-ui/Display"
 import { SortableList } from "@/components/common-ui/Display/SortableList"
-import { Button, IconButton, IconButtonWithTooltip } from "@/components/common-ui/Form"
+import { Button, CheckboxField, IconButton, IconButtonWithTooltip } from "@/components/common-ui/Form"
 import { AiSkeleton, FormatBadge } from "@/components/Display"
 import { TagInput } from "@/components/Form"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -41,13 +42,20 @@ function BookPages({
 }: {
   suggestions: Suggestion[]
   originalMembers: OriginalMember[]
-  onApply: (sug: Suggestion) => void
+  onApply: (sug: Suggestion, alsoTitles: boolean) => void
   t: ReturnType<typeof useTranslation>["t"]
 }) {
-  const [page, setPage] = useState(0)
+  const [page, setPageState] = useState(0)
+  // `null` follows the suggestion: the full-title variant is meant for the archive names.
+  const [alsoTitlesChoice, setAlsoTitlesChoice] = useState<boolean | null>(null)
+  const setPage = (next: number | ((p: number) => number)) => {
+    setPageState(next)
+    setAlsoTitlesChoice(null)
+  }
   const total = suggestions.length
   const sug = suggestions[page]
   if (!sug) return null
+  const alsoTitles = alsoTitlesChoice ?? Boolean(sug.full_titles)
 
   const sortedChapters = [...sug.chapters].sort((a, b) => a.sorted_index - b.sorted_index)
 
@@ -102,6 +110,7 @@ function BookPages({
         >
           <span style={{ fontSize: 13, fontWeight: 700 }}>
             {t("AI Suggestions")} · {t("Suggestion")} {page + 1}
+            {sug.full_titles && <> · {t("tankoubonEdit.fullTitleSuggestion")}</>}
           </span>
           <span style={{ fontSize: 10, opacity: 0.4 }}>
             <i className="fa fa-robot" aria-hidden="true" />
@@ -191,12 +200,17 @@ function BookPages({
               />
             ))}
           </div>
-          <input
-            type="button"
-            className="stdbtn"
-            value={t("Apply") ?? undefined}
-            onClick={() => onApply(sug)}
-          />
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <CheckboxField checked={alsoTitles} onCheckedChange={setAlsoTitlesChoice}>
+              {t("tankoubonEdit.alsoApplyToArchiveTitles")}
+            </CheckboxField>
+            <input
+              type="button"
+              className="stdbtn"
+              value={t("Apply") ?? undefined}
+              onClick={() => onApply(sug, alsoTitles)}
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -298,6 +312,37 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
     serverChapters[c.id] = c.name
   }
   const [chapterNames, setChapterNames] = useDraftField<Record<string, string>>(serverChapters)
+  const queryClient = useQueryClient()
+  const [saveAlsoTitles, setSaveAlsoTitles] = useState(false)
+
+  /** Chapter names that would change their archive's title. */
+  function titleChangesFrom(names: Record<string, string>) {
+    return Object.entries(names)
+      .map(([id, to]) => ({ id, to: to.trim() }))
+      .filter((c) => c.to !== "" && c.to !== titleById.get(c.id))
+  }
+
+  async function applyChapterNamesToTitles(changes: { id: string; to: string }[]) {
+    if (changes.length === 0) return
+    let done = 0
+    try {
+      for (const change of changes) {
+        // Typed by a person, so the title is locked against plugins rewriting it.
+        const query = new URLSearchParams({ title: change.to, lock_title: "1" })
+        await sendJson("PUT", `/archives/${change.id}/metadata?${query}`)
+        titleById.set(change.id, change.to)
+        done += 1
+      }
+      toast({ heading: t("tankoubonEdit.applyChapterNamesDone", { count: done }) ?? undefined, icon: "success" })
+    } catch (err) {
+      toast({ heading: t("tankoubonEdit.applyChapterNamesFailed", { count: done }) ?? undefined, text: String(err), icon: "error" })
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["tankoubon-full", tankId] })
+      void queryClient.invalidateQueries({ queryKey: ["archives"] })
+      void queryClient.invalidateQueries({ queryKey: ["archive"] })
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "search" })
+    }
+  }
 
   const [debouncedQuery, setDebouncedQuery] = useState("")
   useEffect(() => {
@@ -315,6 +360,10 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
       metadata: { name, summary, tags, chapter_names: Object.entries(chapterNames).map(([id, name]) => ({ id, name })) },
     })
     toast({ heading: t("edit.metadataSaved") ?? undefined, icon: "success" })
+    if (saveAlsoTitles) {
+      // Only current members: a removed archive's leftover chapter name must not rename it.
+      await applyChapterNamesToTitles(titleChangesFrom(chapterNames).filter((c) => archives.includes(c.id)))
+    }
   }
 
   function handleReorder(next: string[]) {
@@ -572,7 +621,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
                 <BookPages
                   suggestions={aiSuggestions.suggestions}
                   originalMembers={aiSuggestions.original_member_names}
-                  onApply={(sug) => {
+                  onApply={(sug, alsoTitles) => {
                     setName(sug.tank_name)
                     const next: Record<string, string> = {}
                     const sorted = [...sug.chapters].sort((a, b) => a.sorted_index - b.sorted_index)
@@ -588,6 +637,7 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
                     if (reordered.length === archives.length) {
                       setArchives(reordered)
                     }
+                    if (alsoTitles) void applyChapterNamesToTitles(titleChangesFrom(next))
                     setAiOverlayOpen(false)
                   }}
                   t={t}
@@ -677,7 +727,12 @@ function TankoubonForm({ tankId, tankoubon, titleById }: { tankId: string; tanko
             </div>
           </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, marginTop: 10 }}>
+          <div style={{ display: "flex", justifyContent: "center", marginTop: 10 }}>
+            <CheckboxField checked={saveAlsoTitles} onCheckedChange={setSaveAlsoTitles}>
+              {t("tankoubonEdit.alsoApplyToArchiveTitles")}
+            </CheckboxField>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
             <input
               className="stdbtn"
               type="button"

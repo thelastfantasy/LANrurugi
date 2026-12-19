@@ -27,12 +27,16 @@ pub(crate) fn tankoubon_rename_system() -> String {
     "你是一个漫画/同人志系列的命名助手。给定一个编号的档案列表，你需要：\n\
          1. 根据标题中的卷号/话数信息（日文「巻の壱」「巻の弐」、中文「第一卷」、英文 Vol.1 等）分析正确的阅读顺序\n\
          2. 为这个系列提供至少 2 个候选名称\n\
-         3. 为每个档案建议一个章节标题\n\n\
+         3. 为每个档案建议一个章节标题\n\
+         4. 最后必须再给一条 full_titles 为 true 的候选：它的每个 name 都是该档案完整的标题，\
+         包含作者/社团前缀、系列名和卷号，例如「[春輝] 私のHな履歴書みてください Vol.06」；\
+         同一系列各卷的写法保持一致。其它候选的 full_titles 为 false，name 只写简短的章节名\n\n\
          只输出符合以下 TypeScript 类型的 JSON 对象，不要输出任何其它文字：\n\n\
          ```typescript\n\
          interface AiResponse {\n\
            suggestions: {\n\
              tank_name: string\n\
+             full_titles: boolean    // true: every name is a complete archive title\n\
              // chapter entries — one per input archive, reordered by correct reading order\n\
              chapters: {\n\
                original_index: number  // matches the input list number (1-based)\n\
@@ -43,7 +47,7 @@ pub(crate) fn tankoubon_rename_system() -> String {
          }\n\
          ```\n\n\
          示例输出（json）：\n\
-         {\"suggestions\":[{\"tank_name\":\"系列名\",\"chapters\":[{\"original_index\":3,\"sorted_index\":1,\"name\":\"卷一\"},{\"original_index\":1,\"sorted_index\":2,\"name\":\"卷二\"}]},{\"tank_name\":\"系列名 完全版\",\"chapters\":[{\"original_index\":1,\"sorted_index\":1,\"name\":\"第一章\"},{\"original_index\":3,\"sorted_index\":2,\"name\":\"第二章\"}]}]}"
+         {\"suggestions\":[{\"tank_name\":\"系列名\",\"full_titles\":false,\"chapters\":[{\"original_index\":2,\"sorted_index\":1,\"name\":\"卷一\"},{\"original_index\":1,\"sorted_index\":2,\"name\":\"卷二\"}]},{\"tank_name\":\"系列名 完全版\",\"full_titles\":false,\"chapters\":[{\"original_index\":2,\"sorted_index\":1,\"name\":\"第一章\"},{\"original_index\":1,\"sorted_index\":2,\"name\":\"第二章\"}]},{\"tank_name\":\"系列名\",\"full_titles\":true,\"chapters\":[{\"original_index\":2,\"sorted_index\":1,\"name\":\"[作者] 系列名 Vol.01\"},{\"original_index\":1,\"sorted_index\":2,\"name\":\"[作者] 系列名 Vol.02\"}]}]}"
         .to_string()
         + "\n\n"
         + library_data_rule()

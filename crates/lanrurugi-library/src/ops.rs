@@ -99,7 +99,22 @@ impl Library {
         self.archives.rename_id(old, new).await?;
         self.settle(old.as_str(), before).await;
         self.settle(new.as_str(), BTreeSet::new()).await;
+        // Same work under a new content id: a link to the old id follows it.
+        if let Err(e) = self
+            .successors()
+            .record(old.as_str(), &[new.as_str().to_string()])
+            .await
+        {
+            tracing::warn!(%old, %new, error = %e, "could not record where a re-keyed archive went");
+        }
         Ok(())
+    }
+
+    /// Where replaced archives went (`lanrurugi_storage::archive_successors`).
+    pub fn successors(&self) -> lanrurugi_storage::archive_successors::ArchiveSuccessorsRepository {
+        lanrurugi_storage::archive_successors::ArchiveSuccessorsRepository::new(
+            self.archive_pool.clone(),
+        )
     }
 
     /// The "new" flag alone (never a whole-record write, #302); whether the record exists.

@@ -94,6 +94,7 @@ pub mod state;
 pub mod stats;
 pub mod storage_warnings;
 pub mod subscriptions;
+pub mod successors;
 pub mod tag_rules;
 mod tag_tool;
 pub mod tankoubon_grouping;

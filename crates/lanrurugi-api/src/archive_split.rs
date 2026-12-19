@@ -1554,18 +1554,13 @@ async fn run_split_job(
         .await
         .unwrap_or_default();
     let mut new_counts: Vec<u32> = Vec::with_capacity(new_ids.len());
+    let mut new_titles = serde_json::Map::new();
     for id in &new_ids {
-        new_counts.push(
-            state
-                .repos
-                .archives
-                .get(id)
-                .await
-                .ok()
-                .flatten()
-                .map(|a| a.pagecount)
-                .unwrap_or(0),
-        );
+        let record = state.repos.archives.get(id).await.ok().flatten();
+        new_counts.push(record.as_ref().map(|a| a.pagecount).unwrap_or(0));
+        if let Some(record) = record {
+            new_titles.insert(id.0.clone(), json!(record.title));
+        }
     }
     if !new_ids.is_empty() {
         for tank in original_tanks {
@@ -1628,6 +1623,31 @@ async fn run_split_job(
                 old_first.as_ref(),
             )
             .await;
+            // The tankoubon's own history, so its timeline says where the new members came from.
+            crate::activity::record_manual(
+                state,
+                auth.as_ref(),
+                lanrurugi_storage::activity::action_types::TANKOUBON_MEMBER_SPLIT,
+                lanrurugi_storage::activity::ActivityTarget {
+                    id: Some(updated.tankid.0.clone()),
+                    label: Some(updated.name.clone()),
+                    kind: Some("tankoubon".to_string()),
+                },
+                lanrurugi_storage::activity::Outcome::Success,
+                Some(json!({
+                    "archive": archive_id.0.clone(),
+                    "title": archive.title.clone(),
+                    "page_count": old_count,
+                })),
+                Some(json!({
+                    "archive": archive_id.0.clone(),
+                    "title": archive.title.clone(),
+                    "members_added": new_ids.iter().map(|n| n.0.clone()).collect::<Vec<_>>(),
+                    "member_titles": new_titles.clone(),
+                    "page_count": new_counts.iter().sum::<u32>(),
+                })),
+            )
+            .await;
         }
     }
 
@@ -1668,6 +1688,7 @@ async fn run_split_job(
             }
             _ => {
                 source_deleted = true;
+                crate::successors::record(state, archive_id, &new_ids).await;
                 // A multivolume source's record points at one volume; the rest are this job's
                 // own leftovers, and nothing else knows they belong together.
                 if original_path != original_file_path {

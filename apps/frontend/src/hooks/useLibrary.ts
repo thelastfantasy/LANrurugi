@@ -44,7 +44,7 @@ import {
   writeLayoutOverride,
 } from "@/lib/librarySearch";
 import { routes } from "@/lib/routes";
-import { cleanSearchQuery } from "@/lib/searchQuery";
+import { asksAboutProgress, cleanSearchQuery } from "@/lib/searchQuery";
 import {
   appendToken,
   phraseSuggestions,
@@ -496,6 +496,21 @@ const { t } = useTranslation();
       closeOnClick: false,
     });
   }, [storageWarnings, t]);
+
+  // The server ignores "hide completed" for a search about reading progress; say so once per such
+  // query, so finished archives showing up does not look like the switch is broken.
+  const progressNoticeShownFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hideCompleted || !asksAboutProgress(appliedFilter)) return;
+    if (progressNoticeShownFor.current === appliedFilter) return;
+    progressNoticeShownFor.current = appliedFilter;
+    toast({
+      text: t("library.hideCompletedIgnoredForProgress") ?? undefined,
+      icon: "info",
+      hideAfter: 4000,
+      toastId: "hide-completed-ignored",
+    });
+  }, [hideCompleted, appliedFilter, t]);
 
   useEffect(() => {
     const seenKey = "seenContextMenuTutorial";

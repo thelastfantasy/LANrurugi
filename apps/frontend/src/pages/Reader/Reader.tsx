@@ -55,6 +55,8 @@ import {
 import { currentRating,RatingWidget } from "@/components/common-ui/Form/RatingWidget";
 import { isPlainLinkClick } from "@/components/common-ui/Link"
 import {
+  archiveSuccessor,
+  ArchiveSuccessorPage,
   ForbiddenPage,
   FormatBadge,
   NotFoundPage,
@@ -498,7 +500,6 @@ export function Reader() {
   const tankReading = useTankoubonReading(isTank ? archiveId : null);
   const tankFull = useTankoubonFull(isTank ? archiveId : null);
   const metadata = isTank ? tankReading.metadata : singleMetadata;
-  const tankSplitCandidates = tankFull.data?.result.full_data.filter((m) => m.has_split_suggestion) ?? []
   const pages = isTank ? tankReading.pages : singlePages;
   // Members whose pages could not be listed are skipped rather than failing the whole book, so say
   // so once: silently losing a chapter would look like the tankoubon is shorter than it is.
@@ -3779,6 +3780,8 @@ export function Reader() {
     const firstError = [metadata.error, pages.error].find(
       (e) => e instanceof ApiError,
     ) as ApiError | undefined;
+    const successor = archiveSuccessor(metadata.error);
+    if (successor) return <ArchiveSuccessorPage successor={successor} to={routes.reader} />;
     if (firstError?.status === 404) return <NotFoundPage />;
     if (firstError?.status === 403)
       return <ForbiddenPage reason={firstError.message} />;
@@ -5587,7 +5590,6 @@ export function Reader() {
             resolvePage={isTank ? tankReading.getArchiveForPage : undefined}
             tankChapters={isTank ? tankReading.chapters : undefined}
             tankPages={isTank ? pages.data.pages : undefined}
-            hasTankSplitCandidates={tankSplitCandidates.length > 0}
             onOpenTankSplit={() => setShowTankSplit(true)}
             showPageLabels={overviewPageLabels}
             headless={headless}

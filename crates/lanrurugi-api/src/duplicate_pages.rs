@@ -679,13 +679,16 @@ async fn delete_duplicate_pages_for_archive(
     // removes the record and its derived data, old bookmarks/stamps, filemap entry, cover and
     // page thumbnails, fingerprint cache, recommendation cache, download-queue rows, journal,
     // and the old archive file.
-    let _ = crate::archives::purge_one_archive(
+    if let crate::archives::DeleteOneOutcome::Deleted { .. } = crate::archives::purge_one_archive(
         state,
         &old_id,
         auth,
         crate::archives::PurgeOptions::SUPERSEDED,
     )
-    .await;
+    .await
+    {
+        crate::successors::record(state, &old_id, std::slice::from_ref(&new_id)).await;
+    }
 
     send_archive_delete_progress(
         &progress,

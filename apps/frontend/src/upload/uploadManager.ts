@@ -33,6 +33,8 @@ export interface FinishedUpload {
   ok: boolean
   /** Why it did not make it, for one that failed. */
   message?: string
+  /** The download-queue row the upload became, when the server made one. */
+  queueItem?: string
 }
 
 /** A folder this tab is uploading. Its tankoubon box and outcome live on the server
@@ -182,12 +184,23 @@ export async function setMakeTankoubon(folderId: string, value: boolean) {
   await queryClient.invalidateQueries({ queryKey: ["upload-folders"] })
 }
 
-/** Forgets finished files and this tab's folders once nothing of theirs is still going up. */
+/** Forgets finished files and this tab's folders once nothing of theirs is still going up, and
+ *  clears the successful ones' queue rows too, which is what the upload page lists. A failed or
+ *  duplicate upload keeps its row: that row is where it can still be dealt with. */
 export function clearFinished() {
+  const done = useUploads
+    .getState()
+    .finished.filter((f) => f.ok && f.queueItem)
+    .map((f) => f.queueItem as string)
   useUploads.setState((s) => {
     const live = new Set(s.pending.map((u) => u.folder).filter((id): id is string => id !== null))
     return { finished: [], folders: s.folders.filter((f) => f.id === null || live.has(f.id)) }
   })
+  if (done.length > 0) {
+    void sendJson("POST", "/download_queue/delete_selected", { ids: done })
+      .catch(() => undefined)
+      .finally(() => void queryClient.invalidateQueries({ queryKey: ["download-queue"] }))
+  }
 }
 
 function startWaiting() {
@@ -207,14 +220,17 @@ async function uploadOne(job: Job) {
   patchLoaded(job.key, 0)
   let ok = true
   let failure: string | undefined
+  let queueItem: string | undefined
   try {
     // Chunked and resumable: a dropped connection costs one chunk, and re-picking the same file
     // continues where the server left off rather than starting over.
-    await uploadResumable(job.file, {
+    await uploadResumable<{ queue_item?: string }>(job.file, {
       catid: job.catid,
       uploadFolder: job.folder ?? undefined,
       onResume: (offset) => patchPending(job.key, { resumedFrom: offset > 0 ? offset : null }),
       onProgress: (loaded) => patchLoaded(job.key, loaded),
+    }).then((result) => {
+      if (typeof result?.queue_item === "string") queueItem = result.queue_item
     }).catch((err: unknown) => {
       // A 409 at `complete` is the ingest's duplicate refusal: the queue row already says which kind
       // and offers what can be done, so the toast only points there. Any other failure has no queue
@@ -253,7 +269,7 @@ async function uploadOne(job: Job) {
     pendingProgress.delete(job.key)
     useUploads.setState((s) => ({
       pending: s.pending.filter((u) => u.key !== job.key),
-      finished: [...s.finished, { key: job.key, name: job.file.name, size: job.file.size, ok, message: failure }],
+      finished: [...s.finished, { key: job.key, name: job.file.name, size: job.file.size, ok, message: failure, queueItem }],
     }))
   }
 }

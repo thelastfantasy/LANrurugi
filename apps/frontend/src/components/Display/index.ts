@@ -30,6 +30,8 @@ export * from "./JobProgress"
 
 export * from "./StatusIcon"
 
+export * from "./ArchiveSuccessorPage"
+
 export * from "./NotFoundPage"
 
 export * from "./SearchSyntaxHelp"

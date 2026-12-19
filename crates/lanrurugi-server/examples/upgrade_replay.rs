@@ -64,6 +64,13 @@ async fn main() -> anyhow::Result<()> {
             started.elapsed().as_secs_f64()
         );
         anyhow::ensure!(backfilled, "origin backfill did not complete");
+        let started = Instant::now();
+        let backfilled = lanrurugi_api::successors::backfill_once(common::state_for(&redis)).await;
+        println!(
+            "archive successors backfill: {:.1}s completed={backfilled}",
+            started.elapsed().as_secs_f64()
+        );
+        anyhow::ensure!(backfilled, "archive successors backfill did not complete");
         let activity = lanrurugi_storage::activity::ActivityRepository::new(redis.config.clone());
         step(
             "drop scanner activity noise",

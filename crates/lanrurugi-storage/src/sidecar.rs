@@ -69,6 +69,10 @@ pub struct Sidecar {
     /// The same for the pages of the archive's `.patch.zip`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_page_dimensions: Option<FileDimensions>,
+    /// Ids this archive replaced (older revisions, a split source), so a library rebuilt from disk
+    /// can still send links to those ids here (`archive_successors`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_ids: Vec<String>,
     /// Metadata fields a newer LANrurugi sent with a shared archive but this build has no field for.
     /// Kept verbatim so an upgrade can use them, and so a rewrite does not silently drop them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -151,6 +155,7 @@ impl Sidecar {
             primary_source: None,
             page_dimensions: None,
             patch_page_dimensions: None,
+            former_ids: Vec::new(),
             extras: BTreeMap::new(),
         })
     }

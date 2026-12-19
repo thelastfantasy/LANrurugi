@@ -103,10 +103,13 @@ pub async fn audit_sidecars(
                         .blake3
                         .clone()
                         .or_else(|| previous.as_ref().and_then(|s| s.blake3.clone()));
-                    sidecar.primary_source = archive
-                        .primary_source
-                        .clone()
-                        .or_else(|| previous.and_then(|s| s.primary_source));
+                    if let Some(previous) = previous {
+                        sidecar.primary_source =
+                            archive.primary_source.clone().or(previous.primary_source);
+                        sidecar.former_ids = previous.former_ids;
+                    } else {
+                        sidecar.primary_source = archive.primary_source.clone();
+                    }
                     Ok(sidecar)
                 })
                 .await;
