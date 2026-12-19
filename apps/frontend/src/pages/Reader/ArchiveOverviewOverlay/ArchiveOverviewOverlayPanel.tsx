@@ -282,7 +282,6 @@ export function ArchiveOverviewOverlay({
   resolvePage,
   tankChapters,
   tankPages,
-  hasTankSplitCandidates,
   onOpenTankSplit,
   onShare,
   headless = false,
@@ -308,8 +307,6 @@ export function ArchiveOverviewOverlay({
   tankChapters?: TankoubonChapter[]
   /** Tankoubon mode only: the concatenated multi-archive page list, passed to `PageLightbox`. */
   tankPages?: ArchivePage[]
-  /** Tankoubon mode only: whether at least one member archive has a split suggestion. */
-  hasTankSplitCandidates?: boolean
   /** Opens the Tankoubon batch split modal. */
   onOpenTankSplit?: () => void
   /** Opens the share dialog for this archive or tankoubon (017). */
@@ -934,7 +931,7 @@ export function ArchiveOverviewOverlay({
                       <FaClone /> {t("reader.duplicatePagesCheck")}
                     </Button>
                   )}
-                  {isTank && hasTankSplitCandidates && onOpenTankSplit && (
+                  {isTank && onOpenTankSplit && (
                     supportsHover ? (
                       <Tooltip
                         label={

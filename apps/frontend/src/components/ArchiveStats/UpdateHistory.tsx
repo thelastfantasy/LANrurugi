@@ -33,6 +33,7 @@ const TANKOUBON_HISTORY_TYPES = [
   "tankoubon.member_add",
   "tankoubon.member_remove",
   "tankoubon.member_replace",
+  "tankoubon.member_split",
 ]
 
 /** Archive ids mentioned by a Tankoubon history entry, so member names can be shown instead of
@@ -47,6 +48,7 @@ function collectMemberIds(entries: ActivityEntry[]): string[] {
           ? entry.before
           : entry.action_type === "tankoubon.metadata_update" ||
               entry.action_type === "tankoubon.member_replace" ||
+              entry.action_type === "tankoubon.member_split" ||
               entry.action_type === "tankoubon.create"
             ? entry.after
             : null

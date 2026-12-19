@@ -29,7 +29,8 @@ export async function createTankoubonFrom(
   if (ai) {
     try {
       const result = await sendJson<TankoubonAiRenameResponse>("POST", `/tankoubons/${id}/ai/rename-suggestions`)
-      const suggestion = result.suggestions[0]
+      // Short chapter labels: the full-title variant is for renaming the archives themselves.
+      const suggestion = result.suggestions.find((s) => !s.full_titles) ?? result.suggestions[0]
       if (suggestion) {
         const chapterNames: { id: string; name: string }[] = []
         const reordered: string[] = []

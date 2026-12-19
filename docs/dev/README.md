@@ -8,6 +8,7 @@
 - [外部资源访问规范：资源只经所属模块访问](resource-access.md)
 - [档案与单行本的生命周期：只经书库修改](library-lifecycle.md)
 - [删除安全网：台账 / 自动快照 / 批量删除守卫](deletion-safety-net.md)
+- [前端组件：优先用 common-ui，而不是 HTML 原生控件](frontend-components.md)
 - [Issue / PR 标签](labels.md)
 - [提交消息（决定更新说明的内容）](commits.md)
 - [发布新版本](release.md)
