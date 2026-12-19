@@ -273,6 +273,8 @@ jobs:
           done
           curl -fsS http://127.0.0.1:3000/api/info
           systemctl is-active lanrurugi
+          # The runner has Deno only in its own PATH, so the service must have been given a copy.
+          sudo grep -q "^LANRURUGI_DENO_BIN=/opt/lanrurugi/deno/deno$" /var/lib/lanrurugi/lanrurugi.env
       - uses: actions/upload-artifact@v7
         with:
           name: package-linux-${{ matrix.arch }}

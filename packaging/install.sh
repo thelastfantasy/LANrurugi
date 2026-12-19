@@ -87,6 +87,8 @@ confirm() {
 
 need() { command -v "$1" >/dev/null 2>&1; }
 fetch() { curl -fsSL --retry 3 "$1" -o "$2"; }
+# A Deno in the user's own PATH (~/.deno/bin, mise) is invisible to systemd's default PATH.
+service_has_deno() { PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin command -v deno >/dev/null 2>&1; }
 
 # --- dependencies -----------------------------------------------------------------------------
 pm=""
@@ -186,7 +188,7 @@ for old in "$prefix"/*/; do
 done
 current="$prefix/current"
 
-if [ -n "$deno_local" ] && ! need deno && [ ! -x "$prefix/deno/deno" ]; then
+if [ -n "$deno_local" ] && ! service_has_deno && [ ! -x "$prefix/deno/deno" ]; then
     case "$platform" in
         linux-x86_64) deno_target=x86_64-unknown-linux-gnu ;;
         linux-aarch64) deno_target=aarch64-unknown-linux-gnu ;;
@@ -244,7 +246,7 @@ if [ -n "$service" ]; then
     elif [ -n "$library$port" ]; then
         warn "已有配置，--library / --port 没有改动；要修改请编辑 $data/lanrurugi.env"
     fi
-    if [ -x "$prefix/deno/deno" ] && ! need deno; then
+    if [ -x "$prefix/deno/deno" ] && ! service_has_deno; then
         set_env LANRURUGI_DENO_BIN "$prefix/deno/deno"
     fi
     [ -n "$library" ] && [ -n "$first_install" ] && $SUDO mkdir -p "$library"
