@@ -142,6 +142,7 @@ flowchart LR
 | `TANK_<时间戳>` | 0 | Zset | 单行本：分数 0/-1/-2/-3 存标题、简介、标签、进度，成员档案按 1…N 排顺序（沿用旧版格式） | `storage::repository` |
 | `STAMPS_<页>_<毫秒>` | 0 | Hash | 一个图章（内容、位置、选框、页身份） | `storage::repository` |
 | `LANRURUGI_ARCHIVE_VERSION_HISTORY_<id>` | 0 | String | 该档案的版本链（E-Hentai 父子修订） | `storage::repository` |
+| `LANRURUGI_ARCHIVE_SUCCESSORS` / `LANRURUGI_ARCHIVE_PREDECESSORS` | 0 | Hash | 被替换的档案 ID → 接替它的最新档案（新版、去重重写、改动文件、拆包各卷），及反向表；`LANRURUGI_ARCHIVE_SUCCESSORS_BACKFILL` 标记从活动记录的补录已完成；当前档案的旧 ID 也写进其 sidecar 的 `former_ids`，从磁盘重建时恢复 | `storage::archive_successors` |
 | `LANRURUGI_RECYCLE_BIN` / `LANRURUGI_DELETION_JOURNAL` | 0 | Hash | 回收站、删除台账（028） | `storage::recycle`、`api::deletions` |
 | `LANRURUGI_PENDING_VISIBILITY` | 0 | Set | 入库中、暂不可见的档案（025） | `api::visibility` |
 | `LANRURUGI_REVISION_DIFFS` | 0 | Hash | 新版档案 ID → 与被它替换的旧版相比内容不同的页（按页文件 SHA-1，不看文件名和顺序） | `api::revision_diff` |
@@ -382,6 +383,12 @@ sequenceDiagram
   检查结果、历史弹窗每 2 秒轮询 `/revisions`，拿到链后自动收起加载状态。已有完整链时不重复走站点。
   没有版本链（本地与站点都无历史）的档案，阅读页不显示更新组件。新版被删或进回收站后，旧版自动接替为要检查
   的那一版。点「下载新版本」只是把它加进下载队列，后面照常走上面的覆盖流程。
+- **旧地址跟随**（`api::successors`）：新版覆盖、档案内去重、文件被改动后重新计算 ID、拆包删除源文件时，
+  记下「旧 ID → 新 ID」，并把以前指向旧 ID 的记录一起改指新 ID，所以多次更新后任何旧 ID 都一步到最新。
+  `GET /archives/{id}/metadata` 对已不存在的档案回 404 时附带 `successor`（`replaced` / `split` / `gone`，
+  只列调用者能看的档案），阅读页、编辑页据此跳到新档案或列出拆出的各卷。
+  这张表出现之前的替换，启动时从活动记录（含已归档的月份文件）按时间顺序补录一次
+  （`successors::backfill_once`，完成标记 `LANRURUGI_ARCHIVE_SUCCESSORS_BACKFILL`）。
 - **自动更新**（`api::auto_update`，`LANRURUGI_AUTO_UPDATES`）：每分钟一轮，到点的档案走上面的检查，
   有新版就入队并开始下载，写活动记录 `auto_update.start`；之后每轮看那一行队列是否结束，结束时写 `auto_update.finish`。
   手动开启、修改、关闭分别写 `auto_update.set` / `auto_update.off`（前后的检查时间）。

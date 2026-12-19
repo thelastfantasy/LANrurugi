@@ -579,6 +579,10 @@ async fn catalogue_new_archive(
         .and_then(Path::parent)
         .filter(|library| lanrurugi_storage::paths::is_hash_layout_path(library, path, id.as_str()))
         .and_then(|library| lanrurugi_storage::sidecar::read(library, id.as_str()));
+    let former_ids = sidecar
+        .as_ref()
+        .map(|s| s.former_ids.clone())
+        .unwrap_or_default();
     let name = sidecar
         .as_ref()
         .and_then(|s| Path::new(&s.original_filename).file_stem())
@@ -687,6 +691,12 @@ async fn catalogue_new_archive(
     };
     // The record and every index it belongs in, together (spec 036).
     library.put_archive(&archive).await?;
+    // Rebuilt from a sidecar after Redis was lost: links to the ids it replaced lead here again.
+    if !former_ids.is_empty()
+        && let Err(e) = library.successors().restore(id.as_str(), &former_ids).await
+    {
+        tracing::warn!(%id, error = %e, "could not restore an archive's former ids");
+    }
     // The sidecar is written after the record exists and the bytes are final, never before: a
     // snapshot of an archive nobody can open would be worse than no snapshot. Only hash-layout
     // archives get one (020) — by-name archives carry their original name in the name itself.
@@ -727,6 +737,7 @@ async fn catalogue_new_archive(
                 // `FileDimensions::describes` checks whenever they are read.
                 sidecar.page_dimensions = previous.page_dimensions;
                 sidecar.patch_page_dimensions = previous.patch_page_dimensions;
+                sidecar.former_ids = previous.former_ids;
             }
             Ok(sidecar)
         })

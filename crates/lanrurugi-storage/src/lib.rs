@@ -7,6 +7,7 @@ pub mod activity;
 pub mod activity_dedup;
 pub mod api_tokens;
 pub mod archive_split_suggestions;
+pub mod archive_successors;
 pub mod bookmarks;
 pub mod bootstrap;
 pub mod device_info;
