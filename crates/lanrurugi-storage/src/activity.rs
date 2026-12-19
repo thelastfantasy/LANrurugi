@@ -155,6 +155,8 @@ pub mod action_types {
     pub const TANKOUBON_MEMBER_REMOVE: &str = "tankoubon.member_remove";
     /// A Tankoubon member archive was replaced in place by a rewritten or newer archive.
     pub const TANKOUBON_MEMBER_REPLACE: &str = "tankoubon.member_replace";
+    /// A Tankoubon member archive was split, and the split volumes took its place.
+    pub const TANKOUBON_MEMBER_SPLIT: &str = "tankoubon.member_split";
     /// `PUT /tankoubons/{id}` (`tankoubons.rs::update_tankoubon`) — name/summary/tags/chapter
     /// names/member-list edits, the Tankoubon equivalent of `ARCHIVE_METADATA_UPDATE`. This
     /// endpoint recorded no activity at all until this constant existed — a real, pre-existing

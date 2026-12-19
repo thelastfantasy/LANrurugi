@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
 import { IconButton } from "@/components/common-ui/Form"
@@ -38,6 +38,27 @@ export function Modal({
   // not dim again: two stacked 60% backdrops turned the modal underneath nearly black. A shadow sets
   // it apart from the modal below instead.
   const [stacked] = useState(modalAlreadyOpen)
+  const layerRef = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
+  // Escape closes the topmost layer only. Taken in the capture phase so a page shortcut behind the
+  // modal (the reader closing its overview, for one) never sees the keystroke; an open dropdown or
+  // menu inside the modal still gets it first.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented) return
+      const layers = document.querySelectorAll('[data-overlay="modal"]')
+      if (layers[layers.length - 1] !== layerRef.current) return
+      if ((e.target as HTMLElement | null)?.closest?.('[role="listbox"],[role="menu"],[aria-expanded="true"]')) return
+      e.preventDefault()
+      e.stopPropagation()
+      onCloseRef.current()
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [])
   // Rendered into `body` rather than where it was declared. A fixed-position overlay still obeys an
   // ancestor's `display: none`, `overflow` or `transform`, so a modal opened from inside a collapsible
   // panel vanished — or collapsed to zero width — when that panel was closed.
@@ -51,6 +72,7 @@ export function Modal({
         // Marks the layer for anything portalled out of a dialog's contents but needing to sit above
         // it — `Select` reads this to lift its own popup (see its own docs).
         data-overlay="modal"
+        ref={layerRef}
         style={{
           position: "fixed",
           inset: 0,

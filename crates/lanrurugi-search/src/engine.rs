@@ -599,6 +599,27 @@ fn archive_rows_wanted(filter: &str) -> ArchiveRows {
     }
 }
 
+/// Whether the filter itself asks about reading progress (`is:completed`, `is:reading`, `read:…`,
+/// `progress:…`). Hiding completed archives would then empty or quietly shrink exactly what was
+/// asked for, so such a search ignores `hidecompleted`. The library page's `asksAboutProgress`
+/// (`apps/frontend/src/lib/searchQuery.ts`) mirrors this to explain it; change both together.
+fn asks_about_progress(filter: &str) -> bool {
+    filter
+        .split_whitespace()
+        .filter(|term| !term.starts_with('"'))
+        .map(|term| term.trim_matches(|c| c == '(' || c == ')' || c == '-'))
+        .filter_map(|term| term.split_once(':'))
+        .any(|(namespace, value)| {
+            let namespace = namespace.to_ascii_lowercase();
+            is_progress_namespace(&namespace)
+                || (namespace == "is"
+                    && matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "completed" | "incomplete" | "reading" | "read" | "unread"
+                    ))
+        })
+}
+
 pub async fn search(
     archive_pool: &Pool,
     search_pool: &Pool,
@@ -606,6 +627,16 @@ pub async fn search(
     bookmarks: &BookmarksRepository,
     params: &SearchParams,
 ) -> Result<SearchResult> {
+    let unhidden;
+    let params = if params.hidecompleted && asks_about_progress(&params.filter) {
+        unhidden = SearchParams {
+            hidecompleted: false,
+            ..params.clone()
+        };
+        &unhidden
+    } else {
+        params
+    };
     // `is:archive` and `in:tank` ask for archives as such: folded back into their tankoubons'
     // rows they would come back as exactly what was excluded, so such a search lists them flat.
     // `is:archive` keeps the grouped library's own rule that an archive inside a tankoubon is
@@ -4563,6 +4594,22 @@ mod tests {
                 .zrem(TITLES_FOLDED_KEY, format!("{folded}\0{id}"))
                 .await
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn progress_questions_are_recognised_for_hidecompleted() {
+        for filter in [
+            "is:completed",
+            "IS:Reading artist:foo",
+            "read:>=100*",
+            "(progress:<50*)",
+            "-is:unread",
+        ] {
+            assert!(asks_about_progress(filter), "{filter}");
+        }
+        for filter in ["", "artist:foo", "is:tank", "\"read:me\"", "pages:>100"] {
+            assert!(!asks_about_progress(filter), "{filter}");
         }
     }
 

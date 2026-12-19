@@ -235,7 +235,12 @@ async fn ai_order(
         members.push((id.0.clone(), title));
     }
     let suggestion = match crate::tankoubons::request_rename(state, &folder.name, &members).await {
-        Ok(response) => response.suggestions.into_iter().next(),
+        // Chapter labels, not the full-title variant: the archives keep their own titles here.
+        Ok(response) => {
+            let mut suggestions = response.suggestions;
+            let short = suggestions.iter().position(|s| !s.full_titles).unwrap_or(0);
+            (!suggestions.is_empty()).then(|| suggestions.swap_remove(short))
+        }
         Err(e) => {
             tracing::info!(
                 class = e.class().as_str(),

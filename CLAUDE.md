@@ -381,6 +381,10 @@ actually been run and the values shown to agree — not assumed, not eyeballed f
   (only shrinks; `mise run resource-baseline` after fixing some).
 - `docs/dev/library-lifecycle.md` — archives and Tankoubons change only through `state.lifecycle`
   (`lanrurugi-library`), which rewrites derived data from the whole record and checks it at start-up.
+- `docs/dev/frontend-components.md` — UI controls come from `apps/frontend/src/components/common-ui/`
+  (`Checkbox`/`CheckboxField`, `RadioGroup`, `Select`, `Switch`, `Input`, `Button`, `Modal`, `Tooltip`…),
+  not native `<input type="checkbox">`/`<select>`/`<textarea>`; extend a common-ui component rather than
+  hand-writing a variant.
 - `docs/dev/release.md` — the release order (Dependabot, version bump, `dev` → `main`, tag,
   post-release checks).
 - `docs/dev/labels.md` — every issue and PR gets one `type:` label and at least one `area:` label;

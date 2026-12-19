@@ -578,6 +578,29 @@ export function OperationDescription({
     }
   }
 
+  if (entry.action_type === "tankoubon.member_split") {
+    const sourceId = readMemberArchiveId(entry.after) ?? readMemberArchiveId(entry.before)
+    const source =
+      readMemberArchiveTitle(entry.after) ?? (sourceId ? archiveTitles?.get(sourceId) : undefined) ?? sourceId ?? ""
+    const after = (entry.after ?? {}) as { members_added?: unknown; member_titles?: unknown }
+    const added = Array.isArray(after.members_added)
+      ? after.members_added.filter((id): id is string => typeof id === "string")
+      : []
+    const titles = (after.member_titles && typeof after.member_titles === "object"
+      ? after.member_titles
+      : {}) as Record<string, unknown>
+    const volumes = added
+      .map((id) => (typeof titles[id] === "string" ? (titles[id] as string) : archiveTitles?.get(id) ?? id))
+      .join("、")
+    return (
+      <>
+        <TargetTitle entry={entry} title={title} />
+        {" — "}
+        {t("activity.tankoubonMemberSplit", { archive: source, count: added.length, volumes })}
+      </>
+    )
+  }
+
   if (
     entry.action_type === "archive.duplicate_pages_delete" ||
     entry.action_type === "tankoubon.member_replace"

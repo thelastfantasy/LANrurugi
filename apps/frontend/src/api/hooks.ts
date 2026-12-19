@@ -977,6 +977,8 @@ export interface TankoubonAiRenameResponse {
   suggestions: {
     tank_name: string
     chapters: { original_index: number; sorted_index: number; name: string }[]
+    /** Every chapter name is a whole archive title, meant to be written back to the archives. */
+    full_titles?: boolean
   }[]
   original_member_names: { id: string; title: string; index: number }[]
 }
