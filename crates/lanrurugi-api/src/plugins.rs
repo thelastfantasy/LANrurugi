@@ -3288,6 +3288,14 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                         replaced_by = ?ids,
                                         "removed archive superseded by a newer revision"
                                     );
+                                    if let Some(new_id) = ids.first() {
+                                        crate::successors::record(
+                                            &state_for_task,
+                                            &lanrurugi_core::ids::ArchiveId(superseded.clone()),
+                                            &[lanrurugi_core::ids::ArchiveId(new_id.clone())],
+                                        )
+                                        .await;
+                                    }
                                     crate::revision_diff::remove(&state_for_task, &superseded)
                                         .await;
                                     if let (Some(diff), Some(new_id)) = (&diff, ids.first()) {

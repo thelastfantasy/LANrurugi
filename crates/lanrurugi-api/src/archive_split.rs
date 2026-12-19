@@ -1688,6 +1688,7 @@ async fn run_split_job(
             }
             _ => {
                 source_deleted = true;
+                crate::successors::record(state, archive_id, &new_ids).await;
                 // A multivolume source's record points at one volume; the rest are this job's
                 // own leftovers, and nothing else knows they belong together.
                 if original_path != original_file_path {

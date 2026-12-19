@@ -15,6 +15,7 @@ import {
 import type { ArchiveMetadata } from "@/api/types"
 import { Tooltip } from "@/components/common-ui/Display"
 import { CheckboxField } from "@/components/common-ui/Form"
+import { archiveSuccessor, ArchiveSuccessorPage } from "@/components/Display"
 import { TagInput } from "@/components/Form"
 import { confirmDialog } from "@/dialog"
 import { useDocumentTitle } from "@/hooks/useDocumentTitle"
@@ -47,6 +48,9 @@ export function Edit() {
       </div>
     )
   }
+
+  const successor = archiveSuccessor(metadata.error)
+  if (successor) return <ArchiveSuccessorPage successor={successor} to={routes.edit} />
 
   if (metadata.isError || !metadata.data) {
     return (

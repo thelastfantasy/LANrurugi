@@ -425,6 +425,36 @@ pub(crate) async fn guest_scope_denies(
     }
 }
 
+/// The metadata 404. For an archive that no longer exists, it also says where the work went (a
+/// newer revision, a split's volumes), so the reader and editor can follow it instead of dead-ending.
+/// An archive that exists but is hidden (guest scope, pending ingest) gets the plain answer.
+async fn metadata_not_found(
+    state: &AppState,
+    auth: Option<&crate::auth_context::AuthContext>,
+    id: &lanrurugi_core::ids::ArchiveId,
+) -> Response {
+    let message = format!("{id} does not exist.");
+    let missing = matches!(state.repos.archives.get(id).await, Ok(None));
+    let successor = if missing {
+        crate::successors::resolve(state, auth, id).await
+    } else {
+        None
+    };
+    match successor {
+        Some(successor) => (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({
+                "operation": "get_archive_metadata",
+                "error": message,
+                "success": 0,
+                "successor": successor,
+            })),
+        )
+            .into_response(),
+        None => not_found("get_archive_metadata", message),
+    }
+}
+
 /// Same `TANK_`-prefix resolution as `search::resolve_search_entry` — before this, a `TANK_` id
 /// here always hit `state.repos.archives.get`, which never has a matching key, so a single
 /// Tankoubon's own metadata could never be fetched by ID at all (only ever seen indirectly via a
@@ -436,7 +466,7 @@ async fn get_archive_metadata(
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
 ) -> Response {
     if read_denied(&state, auth.as_deref(), &id).await {
-        return not_found("get_archive_metadata", format!("{id} does not exist."));
+        return metadata_not_found(&state, auth.as_deref(), &id).await;
     }
     match crate::search::resolve_search_entry(&state, id.as_str()).await {
         Some(mut json) => {
@@ -459,7 +489,7 @@ async fn get_archive_metadata(
             }
             axum::Json(json).into_response()
         }
-        None => not_found("get_archive_metadata", format!("{id} does not exist.")),
+        None => metadata_not_found(&state, auth.as_deref(), &id).await,
     }
 }
 

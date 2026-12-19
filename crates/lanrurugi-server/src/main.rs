@@ -1541,6 +1541,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
+    // Old links to archives replaced before the successor store existed: recovered from the log.
+    tokio::spawn(lanrurugi_api::successors::backfill_once(state.clone()));
+
     // Activity log housekeeping: drop the per-file scanner records an older build wrote, then
     // enforce the retention window (the primary key's TTL cannot reach the shared indexes, so
     // without this sweep they would point at expired records forever). Both are batched and
