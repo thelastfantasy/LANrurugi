@@ -449,6 +449,9 @@ key-literal = 2
 ["crates/lanrurugi-server/src/cli/bench.rs"]
 fs-write = 7
 
+["crates/lanrurugi-server/src/cli/doctor.rs"]
+key-literal = 8
+
 ["crates/lanrurugi-server/src/cli/eval_grouping.rs"]
 key-literal = 1
 

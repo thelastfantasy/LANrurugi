@@ -21,7 +21,7 @@
   推荐缓存里的它一并清掉，删除日志也只写编号；同一内容重新入库后不会被启动时的回收站修复误删。删除后的提示
   里撤销按钮带倒计时。
 - **原生安装包（不需要容器）。** 除 Docker 镜像外，每个版本提供 Linux（x86_64 / aarch64）、macOS（Apple Silicon）
-  和 FreeBSD 的原生安装包（`specs/015-native-platforms/`；FreeBSD 自 1.0.0-beta.9 起暂停发布）：解压即可运行，程序按自身位置找到前端、插件、文档、
+  和 FreeBSD 的原生安装包（`specs/015-native-platforms/`；`curl -fsSL https://lrrg.dev/install.sh | sh` 一行安装，`lanrurugi-server doctor` 自检）：解压即可运行，程序按自身位置找到前端、插件、文档、
   自带的 PDFium/ONNX Runtime 和模型，不需要设置一串路径；附带模型下载脚本和 systemd / launchd / rc.d 服务定义。
   Redis、Deno 等由系统包管理器安装；缺少可选组件时服务照常启动，启动日志列出不可用的功能。
 - **分享与跨实例导入**（`specs/017-archive-sharing/`）。管理员可把任意档案、单行本（可混选）分享出去：

@@ -117,6 +117,17 @@ if [ -n "${SMOKE_LIBRARY:-}" ]; then
     fi
 fi
 
+# The install check must run, see this Redis and this library, and pass the required items.
+"$prefix/bin/lanrurugi-server" doctor \
+    --redis-url "redis://127.0.0.1:$redis_port" \
+    --library-path "$data/content" --thumb-dir "$data/thumb" \
+    --temp-dir "$data/temp" --log-dir "$data/log" \
+    --bind "127.0.0.1:$http_port" >"$work/doctor.txt" 2>&1 || {
+    cat "$work/doctor.txt" >&2
+    fail "doctor reported a failed required item"
+}
+grep -q 'Redis' "$work/doctor.txt" || fail "doctor printed no report"
+
 echo "smoke-native: OK — $(basename "$package")"
 echo "$summary"
 plain | grep 'unavailable on this system' | head -n 1 || true

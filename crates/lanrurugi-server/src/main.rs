@@ -40,6 +40,9 @@ enum Command {
     /// Run the concurrency/throughput benchmark against a synthetic library (User Story 8 — not
     /// yet implemented).
     Bench(BenchArgs),
+    /// Check a native install: database, data directories, port and every optional component, with
+    /// the command that installs each missing one.
+    Doctor(lanrurugi_server::cli::doctor::DoctorArgs),
     /// Census the library's page formats and report the ones nothing can display (a format no
     /// mainstream browser renders *and* this server cannot decode).
     Formats(lanrurugi_server::cli::formats::FormatsArgs),
@@ -287,6 +290,8 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             telemetry::init(Some(&args.log_dir));
             lanrurugi_api::resources::heap_profile::start(&args.log_dir);
         }
+        // The report is the output: no log lines in front of it.
+        Command::Doctor(_) => {}
         _ => telemetry::init(None),
     }
     for (variable, path) in &from_install_prefix {
@@ -298,6 +303,7 @@ async fn run(from_install_prefix: Vec<(&'static str, PathBuf)>) -> anyhow::Resul
             lanrurugi_server::capabilities::log_summary(&args.deno_bin);
             serve(args).await
         }
+        Command::Doctor(args) => lanrurugi_server::cli::doctor::run(args).await,
         Command::ResetSafetyPassword(args) => reset_safety_password(args).await,
         Command::EvalGrouping(args) => lanrurugi_server::cli::eval_grouping::run(args).await,
         Command::ShareNode(args) => lanrurugi_server::cli::share_node::run(args).await,

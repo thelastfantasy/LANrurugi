@@ -298,6 +298,8 @@ for (const file of STATIC_FILES) {
   if (!existsSync(join(SRC, file))) throw new Error(`missing static file src/${file}`);
   copyFileSync(join(SRC, file), join(DIST, file));
 }
+// The native installer, so `curl -fsSL https://lrrg.dev/install.sh | sh` always runs main's copy.
+copyFileSync(join(ROOT, "..", "packaging", "install.sh"), join(DIST, "install.sh"));
 for (const file of GENERATED_FILES) {
   if (existsSync(join(SRC, file))) copyFileSync(join(SRC, file), join(DIST, file));
   else if (!process.env.HOMEPAGE_SKIP_OG) throw new Error(`missing src/${file} — run node homepage/tools/og.mjs`);

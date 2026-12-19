@@ -125,6 +125,30 @@ pub fn pool_for_url(url: &str, max_size: Option<usize>) -> Result<Pool, RedisPoo
         .map_err(|e| RedisPoolError::Build(deadpool_redis::CreatePoolError::Build(e)))
 }
 
+/// The Redis server's version (`INFO server`), for `doctor`. Connects once, within `timeout`.
+pub async fn server_version(
+    base_url: &str,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let pool = pool_for_db(base_url, DB_CONFIG, Some(1)).map_err(|e| e.to_string())?;
+    let probe = async {
+        let mut conn = pool.get().await.map_err(|e| e.to_string())?;
+        let info: String = deadpool_redis::redis::cmd("INFO")
+            .arg("server")
+            .query_async(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(info
+            .lines()
+            .find_map(|line| line.strip_prefix("redis_version:"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default())
+    };
+    tokio::time::timeout(timeout, probe)
+        .await
+        .map_err(|_| "timed out".to_string())?
+}
+
 fn pool_for_db(base_url: &str, db: u8, max_size: Option<usize>) -> Result<Pool, RedisPoolError> {
     let url = format!("{}/{db}", base_url.trim_end_matches('/'));
     pool_for_url(&url, max_size)
