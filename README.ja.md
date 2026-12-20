@@ -50,8 +50,8 @@ LANraragi からの移行は、LANraragi でバックアップ JSON を書き出
   ローカルモデルの利用状況、キューの段階別所要時間、Redis のカウンタを 1 画面に。各数値には観測窓と取得元が付き、
   読めない値は 0 ではなく `—` と表示されます。不具合報告のパッケージに同じスナップショット（`resources.json`、
   マスク済み）を含められ、debug ビルドではプロセス名に `(debug)` が付きます。
-- **ネイティブパッケージ**：Linux（x86_64 / aarch64）、macOS（Apple Silicon）（FreeBSD 版は一時停止中、インストールガイド参照）。展開するだけで動き、
-  コンテナは不要です。
+- **ネイティブパッケージ**：Linux（x86_64 / aarch64）、macOS（Apple Silicon）、FreeBSD。
+  コマンド 1 行でインストールでき（`curl -fsSL https://lrrg.dev/install.sh | sh`）、自己診断コマンドも付属。コンテナは不要です。
 
 ## クイックスタート
 
