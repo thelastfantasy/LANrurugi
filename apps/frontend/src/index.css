@@ -4293,12 +4293,17 @@ body div.ido {
  * Letting them share the row only below the phone breakpoint keeps the desktop pair legacy-sized.
  * `!important` because an archive with a patch passes its own inline `min-width: 110px`. */
 @media (max-width: 768px) {
-  .admin-actions > .stdbtn {
-    flex: 1 1 0;
+  /* Two to a row: a basis under half fits two, and growing fills the rest. */
+  .admin-actions > * {
+    flex: 1 1 40%;
     min-width: 0 !important;
   }
+  .admin-actions > * > .stdbtn {
+    width: 100%;
+  }
   /* An icon-only button keeps its own width instead of taking a share of the row. */
-  .admin-actions > .stdbtn.admin-icon-btn {
+  .admin-actions > .admin-icon-btn,
+  .admin-actions > :has(> .admin-icon-btn) {
     flex: 0 0 auto;
   }
 }

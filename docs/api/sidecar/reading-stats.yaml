@@ -100,19 +100,6 @@
     responses:
       "200": { description: The statistics. }
       "404": { description: No such tankoubon. }
-"/api/archives/{id}/related":
-  get:
-    operationId: getRelatedArchives
-    summary: Archives sharing an artist, circle, cosplayer or tankoubon
-    description: |
-      Up to three values per namespace, each with up to 12 archives, its total and the search
-      `query` that lists them all; then every tankoubon holding this archive.
-    tags: [stats]
-    parameters:
-      - { name: id, in: path, required: true, schema: { type: string } }
-    responses:
-      "200": { description: "`{ groups: [{ kind, value, query?, id?, total, archives }] }`." }
-      "404": { description: No such archive. }
 "/api/stats/archives":
   post:
     operationId: getBatchReadingStats

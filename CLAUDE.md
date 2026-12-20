@@ -151,7 +151,7 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   `POST /archives/{id}/read-events` (session / token / guest, never touching progress) into
   `LANRURUGI_READSTAT:<id>[:<date>]` (`lanrurugi_storage::read_stats`, Lua write, 50-guest cap,
   `guest_read_stats` off by default). `crates/lanrurugi-api/src/read_stats.rs` serves the
-  「统计信息」 modal (file facts + reading), tankoubon, batch, related and CSV/XLSX export. See its
+  「统计信息」 modal (file facts + reading), tankoubon, batch and CSV/XLSX export (the related-archives section was removed 2026-12-20). See its
   `tasks.md` Implementation Record for what was verified.
 
 - **Code implemented, NAS verification outstanding**: `036-resource-access-discipline`

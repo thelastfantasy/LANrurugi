@@ -477,7 +477,9 @@ mod tests {
             eprintln!("skipping: LANRURUGI_TEST_REDIS_URL not set");
             return;
         };
-        let id = "f".repeat(40);
+        // Not `"f".repeat(40)`: `engine.rs` tests use that id against the same Redis in parallel and
+        // remove it from the untagged set in their cleanup.
+        let id = "1dea5eed".repeat(5);
         let eq = test_eq();
         index_new_archive(&pool, &eq, &id, "My Title")
             .await

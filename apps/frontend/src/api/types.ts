@@ -1227,6 +1227,8 @@ export interface ArchiveDuplicatePagesReport {
 /** `GET /archives/{id}/duplicate-pages` — for a TANK_ id each member archive is checked on its own. */
 export interface ArchiveDuplicatePagesResponse {
   archives: ArchiveDuplicatePagesReport[]
+  /** Archives with no earlier result, when asked with `scan=false`. */
+  unchecked?: { archive_id: string; title: string }[]
   total_groups: number
   total_extra_pages: number
   total_extra_bytes: number
@@ -2586,15 +2588,6 @@ export interface ArchiveStats {
   identities: StatsIdentity[]
   pages: StatsPage[]
   members?: { id: string; title: string; size: number; pagecount: number; page_offset: number; chapters: number; info: ArchiveInfo }[]
-}
-
-export interface RelatedGroup {
-  kind: "artist" | "group" | "cosplayer" | "tankoubon"
-  value: string
-  query?: string
-  id?: string
-  total: number
-  archives: { id: string; title: string }[]
 }
 
 export type StatsByKind = Partial<Record<"session" | "token" | "guest", number>>

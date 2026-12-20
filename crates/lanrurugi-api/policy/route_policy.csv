@@ -344,13 +344,13 @@ p, token_guest, /api/archives/:id/origin, *, deny
 p, token_guest, /api/tankoubons/:id/origins, *, deny
 p, token_guest, /api/archives/:id/stats, *, deny
 p, token_guest, /api/tankoubons/:id/stats, *, deny
-p, token_guest, /api/archives/:id/related, *, deny
 p, token_guest, /api/stats/archives, *, deny
 p, token_guest, /api/stats/export, *, deny
 p, token_guest, /api/stats/guests, *, deny
 
 # Within-archive duplicate page check is an admin/management tool, not part of the read-only API.
 p, token_guest, /api/archives/:id/duplicate-pages, GET, deny
+p, token_guest, /api/archives/:id/duplicate-pages, DELETE, deny
 p, token_guest, /api/archives/:id/duplicate-pages/delete, POST, deny
 p, token_guest, /api/archives/:id/duplicate-pages/delete-batch, POST, deny
 p, token_guest, /api/archives/:id/duplicate-pages/delete-batch/stream, GET, deny

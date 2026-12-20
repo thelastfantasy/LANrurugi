@@ -32,7 +32,6 @@ import type {
   ArchiveStats,
   BatchStats,
   DeleteDuplicatePagesResponse,
-  RelatedGroup,
   StatsWindow,
 } from "./types"
 import type {
@@ -707,16 +706,35 @@ export function useArchiveSplitSuggestion(id: string | null) {
 }
 
 /** Within-archive duplicate page check; runs on demand (`enabled`), never cached across opens. */
-export function useDuplicatePages(id: string | null, enabled = true) {
+/** `scan: false` reads earlier results only (never-scanned archives come back in `unchecked`). */
+export function useDuplicatePages(id: string | null, enabled = true, scan = true) {
   return useQuery({
-    queryKey: ["archive-duplicate-pages", id],
+    queryKey: ["archive-duplicate-pages", id, scan],
     queryFn: () => {
       if (id === null) throw new Error("duplicate pages need an archive id")
-      return fetchJson<ArchiveDuplicatePagesResponse>(`/archives/${encodeURIComponent(id)}/duplicate-pages`)
+      return fetchJson<ArchiveDuplicatePagesResponse>(
+        `/archives/${encodeURIComponent(id)}/duplicate-pages${scan ? "" : "?scan=false"}`,
+      )
     },
     enabled: id !== null && enabled,
     staleTime: 0,
     retry: false,
+    // Starting a scan swaps the key; the earlier answer stays on screen until it lands.
+    placeholderData: (previous) => previous,
+  })
+}
+
+/** Forgets the duplicate-page results and the "has duplicate pages" mark of an archive or
+ * Tankoubon; nothing is rescanned until asked. */
+export function useClearDuplicatePages() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => sendJson("DELETE", `/archives/${encodeURIComponent(id)}/duplicate-pages`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["archive-duplicate-pages"] })
+      void queryClient.invalidateQueries({ queryKey: ["archive"] })
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "search" })
+    },
   })
 }
 
@@ -3599,14 +3617,6 @@ export function useArchiveStats(id: string, window: StatsWindow) {
       fetchJson<ArchiveStats>(
         isTankoubonId(id) ? `/tankoubons/${id}/stats?window=${window}` : `/archives/${id}/stats?window=${window}`,
       ),
-  })
-}
-
-export function useRelatedArchives(id: string | null) {
-  return useQuery({
-    queryKey: ["archive-related", id],
-    queryFn: () => fetchJson<{ groups: RelatedGroup[] }>(`/archives/${id}/related`),
-    enabled: id !== null,
   })
 }
 
