@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { fetchJson, sendJson } from "@/api/client";
 import {
+  type ArchiveReadState,
   useCategories,
   useFilterCounts,
   useForgetSearch,
@@ -461,8 +462,8 @@ const { t } = useTranslation();
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const setArchiveReadState = useSetArchiveReadState();
-  function handleSetReadState(archiveId: string, read: boolean) {
-    setArchiveReadState.mutate({ id: archiveId, read });
+  function handleSetReadState(archiveId: string, state: ArchiveReadState) {
+    setArchiveReadState.mutate({ id: archiveId, state });
   }
 
   useEffect(() => {

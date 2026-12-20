@@ -1003,6 +1003,23 @@ impl ArchiveRepository {
         Ok(())
     }
 
+    /// "Start again from page 1": only the current page moves. The furthest page and read time
+    /// stay, so the archive is still read and keeps its place in reading history. `furthest` is
+    /// written too, for a record saved before `furthest_page` existed.
+    pub async fn restart_reading(&self, id: &ArchiveId, furthest: u32) -> Result<()> {
+        let _guard = crate::record_lock::lock(&format!("archive:{id}")).await;
+        let mut conn = self.pool.get().await?;
+        let mut pipe = deadpool_redis::redis::pipe();
+        pipe.hset_multiple(
+            id.as_str(),
+            &[("progress", 1), ("furthest_page", furthest.max(1))],
+        )
+        .ignore();
+        pipe.hdel(id.as_str(), "progress_pages").ignore();
+        let _: () = pipe.query_async(&mut conn).await?;
+        Ok(())
+    }
+
     pub async fn rename_id(&self, old_id: &ArchiveId, new_id: &ArchiveId) -> Result<()> {
         let mut conn = self.pool.get().await?;
         let _: () = deadpool_redis::redis::cmd("RENAME")

@@ -615,7 +615,13 @@ fn asks_about_progress(filter: &str) -> bool {
                 || (namespace == "is"
                     && matches!(
                         value.to_ascii_lowercase().as_str(),
-                        "completed" | "incomplete" | "reading" | "read" | "unread"
+                        "completed"
+                            | "incomplete"
+                            | "reading"
+                            | "rereading"
+                            | "inprogress"
+                            | "read"
+                            | "unread"
                     ))
         })
 }
@@ -1144,6 +1150,26 @@ async fn state_filter(
                 let completed = pagecount > 0
                     && (progress as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
                 if progress > 0 && !completed {
+                    ids.insert(id);
+                }
+            }
+            Ok(ids)
+        }
+        // Finished once (by the furthest page) and now back behind it: "reset to page 1" or a
+        // jump back. Outside the unread / reading / completed partition, which goes by the
+        // furthest page alone; `inprogress` is reading plus this, the "what am I in the middle
+        // of" list.
+        "rereading" | "inprogress" => {
+            let with_reading = value == "inprogress";
+            let mut ids = HashSet::new();
+            for (id, row) in archive_fields(archive_conn, scope, PROGRESS_FIELDS).await {
+                let (furthest, pagecount) = progress_of(&row);
+                let current = parse_u32(&row[0]);
+                let completed = pagecount > 0
+                    && (furthest as f64 / pagecount as f64) > HIDE_COMPLETED_THRESHOLD;
+                let rereading = completed && current > 0 && current < furthest;
+                let reading = furthest > 0 && !completed;
+                if rereading || (with_reading && reading) {
                     ids.insert(id);
                 }
             }
@@ -4053,15 +4079,16 @@ mod tests {
         let eq = test_eq();
         let mut aconn = archive_pool.get().await.unwrap();
 
-        // (id, progress, pagecount)
-        let cases: [(&str, u32, u32); 4] = [
-            ("1", 0, 100),   // unread
-            ("2", 10, 100),  // started
-            ("3", 45, 100),  // mid — inside the 40-50 band
-            ("4", 100, 100), // finished
+        // (id, progress, furthest page, pagecount)
+        let cases: [(&str, u32, u32, u32); 5] = [
+            ("1", 0, 0, 100),     // unread
+            ("2", 10, 10, 100),   // started
+            ("3", 45, 45, 100),   // mid — inside the 40-50 band
+            ("4", 100, 100, 100), // finished
+            ("5", 1, 100, 100),   // finished, then reset to page 1
         ];
         let mut ids = Vec::new();
-        for (suffix, progress, pagecount) in cases {
+        for (suffix, progress, furthest, pagecount) in cases {
             let id = format!("progress-filter-{suffix}").repeat(3)[..40].to_string();
             let _: () = aconn
                 .hset_multiple(
@@ -4070,6 +4097,7 @@ mod tests {
                         ("tags", stored(format!("artist:progresstest{suffix}"))),
                         ("pagecount", pagecount.to_string()),
                         ("progress", progress.to_string()),
+                        ("furthest_page", furthest.to_string()),
                     ],
                 )
                 .await
@@ -4093,7 +4121,8 @@ mod tests {
             .unwrap();
             ids.push(id);
         }
-        let (unread, started, mid, finished) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+        let (unread, started, mid, finished, reread) =
+            (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
         let scope: HashSet<lanrurugi_core::ids::ArchiveId> = ids
             .iter()
             .map(|id| lanrurugi_core::ids::ArchiveId(id.clone()))
@@ -4183,6 +4212,8 @@ mod tests {
             .await,
             vec![unread.clone()]
         );
+        let mut completed = vec![finished.clone(), reread.clone()];
+        completed.sort();
         assert_eq!(
             run(
                 &archive_pool,
@@ -4193,7 +4224,35 @@ mod tests {
                 "is:completed"
             )
             .await,
-            vec![finished.clone()]
+            completed,
+            "a re-read keeps counting as completed"
+        );
+        assert_eq!(
+            run(
+                &archive_pool,
+                &search_pool,
+                &eq,
+                &bookmarks,
+                &scope,
+                "is:rereading"
+            )
+            .await,
+            vec![reread.clone()]
+        );
+        let mut in_progress = vec![started.clone(), mid.clone(), reread.clone()];
+        in_progress.sort();
+        assert_eq!(
+            run(
+                &archive_pool,
+                &search_pool,
+                &eq,
+                &bookmarks,
+                &scope,
+                "is:inprogress"
+            )
+            .await,
+            in_progress,
+            "is:inprogress is reading plus rereading"
         );
 
         // Cleanup, per-archive and targeted (the file's other tests share this Redis).

@@ -3032,14 +3032,19 @@ async fn update_progress(
 
 #[derive(Debug, Deserialize)]
 struct ReadStateBody {
+    #[serde(default)]
     read: bool,
+    /// Back to page 1 without forgetting it was read; `read` is ignored.
+    #[serde(default)]
+    restart: bool,
 }
 
-/// "Mark as read" / "mark as unread". Unlike a page turn it counts towards no reading statistic:
-/// nobody read a page.
+/// "Mark as read" / "mark as unread" / "start again from page 1". Unlike a page turn it counts
+/// towards no reading statistic: nobody read a page.
 async fn set_read_state(
     State(state): State<AppState>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
+    auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     axum::Json(body): axum::Json<ReadStateBody>,
 ) -> Response {
     let Some(archive) = state.repos.archives.get(&id).await.ok().flatten() else {
@@ -3049,19 +3054,47 @@ async fn set_read_state(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    match state
-        .repos
-        .archives
-        .set_read_state(&id, body.read, archive.pagecount, now)
-        .await
-    {
-        Ok(()) => axum::Json(json!({
-            "operation": "set_read_state",
-            "id": id,
-            "read": body.read,
-            "success": 1,
-        }))
-        .into_response(),
+    let repo = &state.repos.archives;
+    let (result, label) = if body.restart {
+        (
+            repo.restart_reading(&id, archive.furthest()).await,
+            "restart",
+        )
+    } else {
+        let result = repo
+            .set_read_state(&id, body.read, archive.pagecount, now)
+            .await;
+        (result, if body.read { "read" } else { "unread" })
+    };
+    match result {
+        Ok(()) => {
+            crate::activity::record_manual(
+                &state,
+                auth.as_ref().map(|e| &e.0),
+                lanrurugi_storage::activity::action_types::ARCHIVE_READ_STATE,
+                lanrurugi_storage::activity::ActivityTarget {
+                    id: Some(id.to_string()),
+                    label: Some(archive.title.clone()),
+                    kind: Some("archive".to_string()),
+                },
+                lanrurugi_storage::activity::Outcome::Success,
+                Some(json!({
+                    "progress": archive.lastreadpage,
+                    "furthest_page": archive.furthest(),
+                    "pagecount": archive.pagecount,
+                })),
+                Some(json!({ "state": label })),
+            )
+            .await;
+            axum::Json(json!({
+                "operation": "set_read_state",
+                "id": id,
+                "read": !body.restart && body.read,
+                "restart": body.restart,
+                "success": 1,
+            }))
+            .into_response()
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "set_read_state",
