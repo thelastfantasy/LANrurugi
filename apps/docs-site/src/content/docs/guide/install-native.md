@@ -10,15 +10,64 @@ description: 不用容器，直接在 Linux、Apple Silicon Mac 或 FreeBSD 上�
 | `lanrurugi-<版本>-linux-x86_64.tar.gz` | 64 位 Linux（glibc 2.35 及以上：Debian 12、Ubuntu 22.04、Fedora 36、Arch 等） |
 | `lanrurugi-<版本>-linux-aarch64.tar.gz` | ARM64 Linux（同上，例如树莓派 5、ARM 服务器） |
 | `lanrurugi-<版本>-macos-arm64.tar.gz` | Apple Silicon Mac（macOS 13 及以上） |
-| `lanrurugi-<版本>-freebsd-x86_64.tar.gz` | FreeBSD（**1.0.0-beta.9 起暂停发布**，见下方说明） |
+| `lanrurugi-<版本>-freebsd-x86_64.tar.gz` | FreeBSD 14 |
 
-> FreeBSD 安装包从 1.0.0-beta.9 起暂停发布：上游 ONNX Runtime 的 GitHub 仓库 2026-11-18 被删后，FreeBSD 的 `latest` 软件源里暂时没有 `onnxruntime`，构建无法完成验证。需要 FreeBSD 的话可以先用 [1.0.0-beta.8 的安装包](https://github.com/thelastfantasy/LANrurugi/releases/tag/v1.0.0-beta.8)，下面的 FreeBSD 步骤仍然适用。
+> FreeBSD 安装包在 1.0.0-beta.9 到 1.0.0-beta.22 之间暂停过（FreeBSD 软件源里一度没有 `onnxruntime`），从 1.0.0-beta.23 起恢复。
 
 安装包在 GitHub 的 [Releases](https://github.com/thelastfantasy/LANrurugi/releases) 页面，`SHA256SUMS` 里有每个文件的校验值。
 
-不想管理依赖的话，Docker 仍然是最省事的方式；Windows 用户请使用 Docker Desktop。
+Windows 用户请使用 Docker Desktop。
 
-## 1. 安装依赖
+## 一行命令安装（推荐）
+
+```sh
+curl -fsSL https://lrrg.dev/install.sh | sh
+```
+
+脚本会：
+
+1. 按系统和架构选安装包，核对校验值；
+2. 用系统的包管理器装好依赖（Redis、Deno、DjVu 工具、字体；Debian / Ubuntu / Fedora 上 Deno 会单独下载到程序目录）；
+3. 解压到 `/opt/lanrurugi/<版本>`，`/opt/lanrurugi/current` 指向它（macOS：`~/.local/opt/lanrurugi`）；
+4. 装好并启动系统服务和 Redis，数据放在 `/var/lib/lanrurugi`（macOS：`~/LANrurugi`）；
+5. 运行一次自检，告诉你打开哪个地址。
+
+装依赖之前会先问一次。常用选项放在 `sh -s --` 后面：
+
+```sh
+curl -fsSL https://lrrg.dev/install.sh | sh -s -- --library /srv/manga --port 8080 --yes
+```
+
+| 选项 | 作用 |
+| --- | --- |
+| `--library <目录>` | 书库位置（默认 `<数据目录>/content`，只在第一次安装时生效） |
+| `--port <端口>` | 监听端口（默认 3000，只在第一次安装时生效） |
+| `--data-dir <目录>`、`--prefix <目录>` | 数据目录、程序目录 |
+| `--with-models` | 顺便下载页面翻译模型（几百 MB） |
+| `--version <版本>` | 安装指定版本（默认最新版，包括 beta） |
+| `--no-deps`、`--no-service` | 不装依赖、只解压不装服务 |
+| `--yes` | 不询问，直接安装依赖 |
+
+**升级**：再运行一次同一条命令。数据、配置和已下载的模型都会保留，上一个版本留在 `/opt/lanrurugi/` 下以便回退。
+
+## 自检
+
+```sh
+/opt/lanrurugi/current/bin/lanrurugi-server doctor
+```
+
+逐项列出数据库能否连上、各个目录、监听端口，以及每个可选组件（插件、PDF、DjVu、翻译模型、字体、证书）找到没有。缺了的会直接给出这台机器上的安装命令。必需项不满足时退出码为 1。
+作为服务运行时，先读入服务的配置再检查，结果才和服务一致：
+
+```sh
+sudo sh -c 'set -a; . /var/lib/lanrurugi/lanrurugi.env; /opt/lanrurugi/current/bin/lanrurugi-server doctor'
+```
+
+## 手动安装
+
+不想用安装脚本时，按下面几步来。
+
+### 1. 安装依赖
 
 数据库、插件运行环境、DjVu 工具和字体由系统的包管理器安装，安装包里不附带：
 
@@ -38,7 +87,7 @@ description: 不用容器，直接在 Linux、Apple Silicon Mac 或 FreeBSD 上�
 ² 较新的 Fedora 实际安装的是兼容 Redis 的 Valkey，用于新书库没有问题，但它读不了 Redis 7.4 写出的数据文件。
 ³ 精简系统（最小化容器、虚拟机）可能没有装。不装也能运行：程序找不到系统证书时，HTTPS 会改用内置的 Mozilla 根证书，启动日志里的 `tls_roots=bundled` 表示这种情况。装上系统证书则跟随系统更新，也能识别你自己添加的证书。
 
-## 2. 解压并启动
+### 2. 解压并启动
 
 ```sh
 tar -xzf lanrurugi-<版本>-<平台>.tar.gz
@@ -61,7 +110,7 @@ redis-server --daemonize yes      # 或启用系统自带的 Redis 服务
 用 `--bind` 或环境变量 `LANRURUGI_BIND` 改，值是一整个 `地址:端口`：`0.0.0.0:8080` 监听所有 IPv4 网卡，
 `127.0.0.1:3000` 只给本机或前面的反向代理；只写 `:8080` 不行。
 
-## 3. 下载翻译模型（可选）
+### 3. 下载翻译模型（可选）
 
 ```sh
 ./fetch-models.sh                  # 文字识别与擦除模型，几百 MB
@@ -70,7 +119,7 @@ redis-server --daemonize yes      # 或启用系统自带的 Redis 服务
 
 不下载也能正常使用书库和阅读器；没有对话框分割模型时，翻译用矩形框擦除原文。
 
-## 4. 作为系统服务运行
+### 4. 作为系统服务运行
 
 ```sh
 sudo ./install-service.sh /var/lib/lanrurugi   # Linux（systemd）、FreeBSD（rc.d）

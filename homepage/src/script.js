@@ -110,6 +110,32 @@ for (const button of document.querySelectorAll(".copy-btn")) {
   });
 }
 
+/* ---- deployment method: Docker / native ------------------------------------------------- */
+
+const deployTabs = [...document.querySelectorAll(".deploy-tab")];
+
+function showDeploy(tab, focus = false) {
+  for (const other of deployTabs) {
+    const active = other === tab;
+    other.classList.toggle("active", active);
+    other.setAttribute("aria-selected", String(active));
+    other.tabIndex = active ? 0 : -1;
+    document.getElementById(other.getAttribute("aria-controls")).hidden = !active;
+  }
+  if (focus) tab.focus();
+}
+
+for (const [i, tab] of deployTabs.entries()) {
+  tab.addEventListener("click", () => showDeploy(tab));
+  // Arrow keys move between tabs, as a tablist is expected to.
+  tab.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    showDeploy(deployTabs[(i + step + deployTabs.length) % deployTabs.length], true);
+  });
+}
+
 /* ---- compose block: stable / beta image channel ------------------------------------------ */
 
 const composeTabs = document.querySelectorAll(".compose-tab");

@@ -10,21 +10,71 @@ Besides the [Docker image](../install/), every release ships native packages for
 | `lanrurugi-<version>-linux-x86_64.tar.gz` | 64-bit Linux with glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Fedora 36, Arch, …) |
 | `lanrurugi-<version>-linux-aarch64.tar.gz` | ARM64 Linux, same baseline (e.g. Raspberry Pi 5, ARM servers) |
 | `lanrurugi-<version>-macos-arm64.tar.gz` | Apple Silicon Macs, macOS 13 or newer |
-| `lanrurugi-<version>-freebsd-x86_64.tar.gz` | FreeBSD (**paused from 1.0.0-beta.9**, see below) |
+| `lanrurugi-<version>-freebsd-x86_64.tar.gz` | FreeBSD 14 |
 
-> The FreeBSD package is paused from 1.0.0-beta.9: since the upstream ONNX Runtime GitHub repository
-> was deleted on 2026-11-18, FreeBSD's `latest` package branch has no `onnxruntime`, so the build
-> cannot be verified. On FreeBSD, use the
-> [1.0.0-beta.8 package](https://github.com/thelastfantasy/LANrurugi/releases/tag/v1.0.0-beta.8) for now;
-> the FreeBSD steps below still apply.
+> The FreeBSD package was paused from 1.0.0-beta.9 to 1.0.0-beta.22 (FreeBSD's package branches had no
+> `onnxruntime` for a while) and is back from 1.0.0-beta.23.
 
 Download them from the GitHub [Releases](https://github.com/thelastfantasy/LANrurugi/releases) page;
 `SHA256SUMS` lists every file's checksum.
 
-Docker remains the least work if you would rather not manage dependencies; on Windows, use Docker
-Desktop.
+On Windows, use Docker Desktop.
 
-## 1. Install the prerequisites
+## One-line install (recommended)
+
+```sh
+curl -fsSL https://lrrg.dev/install.sh | sh
+```
+
+The script:
+
+1. picks the package for your system and architecture and verifies its checksum;
+2. installs the dependencies with your package manager (Redis, Deno, DjVuLibre, fonts; on Debian,
+   Ubuntu and Fedora, Deno is downloaded into the program folder instead);
+3. unpacks to `/opt/lanrurugi/<version>` with `/opt/lanrurugi/current` pointing at it (macOS:
+   `~/.local/opt/lanrurugi`);
+4. installs and starts the service and Redis, with data in `/var/lib/lanrurugi` (macOS: `~/LANrurugi`);
+5. runs the install check and tells you which address to open.
+
+It asks once before installing dependencies. Options go after `sh -s --`:
+
+```sh
+curl -fsSL https://lrrg.dev/install.sh | sh -s -- --library /srv/manga --port 8080 --yes
+```
+
+| Option | Effect |
+| --- | --- |
+| `--library <dir>` | library folder (default `<data-dir>/content`; first install only) |
+| `--port <port>` | listening port (default 3000; first install only) |
+| `--data-dir <dir>`, `--prefix <dir>` | data folder, program folder |
+| `--with-models` | also download the page translation models (a few hundred MB) |
+| `--version <version>` | install a specific version (default: the newest, betas included) |
+| `--no-deps`, `--no-service` | skip dependencies; unpack only, no service |
+| `--yes` | install dependencies without asking |
+
+**Upgrading**: run the same command again. Data, settings and downloaded models carry over; the
+previous version stays under `/opt/lanrurugi/` for a rollback.
+
+## Install check
+
+```sh
+/opt/lanrurugi/current/bin/lanrurugi-server doctor
+```
+
+It lists, item by item, whether the database is reachable, the data directories, the listening port,
+and every optional component (plugins, PDF, DjVu, translation models, fonts, certificates). Anything
+missing comes with the command that installs it on this machine. It exits with 1 when a required
+item fails. To check with the service's own settings, load them first:
+
+```sh
+sudo sh -c 'set -a; . /var/lib/lanrurugi/lanrurugi.env; /opt/lanrurugi/current/bin/lanrurugi-server doctor'
+```
+
+## Manual install
+
+Without the script, follow these steps.
+
+### 1. Install the prerequisites
 
 The database server, plugin runtime, DjVu tools and fonts come from your system's package manager
 and are not in the package:
@@ -50,7 +100,7 @@ certificates are found, HTTPS falls back to the Mozilla roots built into the bin
 log reports as `tls_roots=bundled`. System certificates follow your OS's updates and also trust any
 certificate you add yourself.
 
-## 2. Unpack and start
+### 2. Unpack and start
 
 ```sh
 tar -xzf lanrurugi-<version>-<platform>.tar.gz
@@ -76,7 +126,7 @@ It listens on `[::]:3000` by default — one dual-stack socket, IPv4 and IPv6 al
 `address:port`: `0.0.0.0:8080` for all IPv4 interfaces, `127.0.0.1:3000` for loopback alone behind a
 reverse proxy. A bare port is not accepted.
 
-## 3. Translation models (optional)
+### 3. Translation models (optional)
 
 ```sh
 ./fetch-models.sh                  # text recognition and removal, several hundred MB
@@ -86,7 +136,7 @@ reverse proxy. A bare port is not accepted.
 The library and reader work without them; without the bubble model, translation erases text with
 rectangles.
 
-## 4. Run as a service
+### 4. Run as a service
 
 ```sh
 sudo ./install-service.sh /var/lib/lanrurugi   # Linux (systemd), FreeBSD (rc.d)
