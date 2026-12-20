@@ -533,6 +533,26 @@ jobs:
               docker.io/$DOCKERHUB_IMAGE:${{ env.STAGING }}-arm64
           fi
 
+      # A stable release is also what `:beta` users should run next, but the stable image defaults
+      # to the stable update track, which would hide the next beta from them. `:beta` gets the same
+      # image plus one metadata layer putting it back on the beta track (no build, no emulation).
+      - name: Publish stable release under beta
+        if: steps.channel.outputs.channel == 'latest'
+        env:
+          VERSION: ${{ steps.channel.outputs.version }}
+        run: |
+          set -euo pipefail
+          ctx=$(mktemp -d)
+          publish_beta() {
+            printf 'FROM %s:%s\nENV LANRURUGI_RELEASE_TRACK=beta\n' "$1" "$VERSION" > "$ctx/Dockerfile"
+            docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+              -t "$1:beta" --push "$ctx"
+          }
+          publish_beta ghcr.io/thelastfantasy/lanrurugi
+          if [ -n "$DOCKERHUB_IMAGE" ] && [ "$HAS_DOCKERHUB_TOKEN" = true ]; then
+            publish_beta "docker.io/$DOCKERHUB_IMAGE"
+          fi
+
       # A manifest that lost a platform, or a `:<version>` tag pointing somewhere other than the
       # channel tag, is invisible until someone pulls it — check both while this run can still fail.
       - name: Verify the published tags
@@ -549,6 +569,14 @@ jobs:
             exit 1
           fi
           echo "$version_raw" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=sorted(m["platform"]["os"]+"/"+m["platform"]["architecture"] for m in d.get("manifests",[])); print("platforms:", " ".join(p)); sys.exit(0 if {"linux/amd64","linux/arm64"} <= set(p) else "missing platform")'
+          if [ "$CHANNEL" = latest ]; then
+            for platform in linux/amd64 linux/arm64; do
+              track=$(docker buildx imagetools inspect "$ref:beta" --format "{{json (index .Image \"$platform\").Config.Env}}" \
+                | python3 -c 'import json,sys; print(next((e.split("=",1)[1] for e in json.load(sys.stdin) if e.startswith("LANRURUGI_RELEASE_TRACK=")), ""))')
+              echo "beta $platform track: $track"
+              [ "$track" = beta ] || { echo "::error::$ref:beta ($platform) is not on the beta track"; exit 1; }
+            done
+          fi
 
       # The release body *is* the changelog: the app's own upgrade overlay renders it
       # (`GET /api/version?since=`), so it is generated here from the commits this tag contains.
