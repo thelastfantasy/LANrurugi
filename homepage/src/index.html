@@ -523,8 +523,19 @@
       <section id="start" class="chapter start">
         <header class="chapter-head">
           <p class="chapter-no">最終話</p>
-          <h2 data-i18n="start.title">用 Docker Compose 部署</h2>
+          <h2 data-i18n="start.title">选一种方式部署</h2>
         </header>
+        <div class="deploy-tabs" role="tablist" aria-label="{{t:start.tabsLabel}}">
+          <button type="button" role="tab" id="tab-docker" aria-controls="deploy-docker" aria-selected="true" class="deploy-tab active">
+            <strong data-i18n="start.tab.docker">Docker</strong>
+            <span data-i18n="start.tab.dockerSub">任何能跑 Docker 的系统，包括群晖等 NAS</span>
+          </button>
+          <button type="button" role="tab" id="tab-native" aria-controls="deploy-native" aria-selected="false" class="deploy-tab" tabindex="-1">
+            <strong data-i18n="start.tab.native">原生安装</strong>
+            <span data-i18n="start.tab.nativeSub">Linux、macOS、FreeBSD，不用 Docker</span>
+          </button>
+        </div>
+        <div id="deploy-docker" class="deploy-panel" role="tabpanel" aria-labelledby="tab-docker">
         <div class="start-grid">
           <ol class="howto">
             <li>
@@ -592,10 +603,42 @@
           </div>
         </details>
 
-        <div class="native-note">
-          <h3 data-i18n="start.native.title">不用 Docker</h3>
-          <p data-i18n="start.native.body">Linux（x86_64 / ARM64）、Apple Silicon Mac 和 FreeBSD 有原生安装包：运行 curl -fsSL https://lrrg.dev/install.sh | sh，依赖、系统服务一次装好，再运行一次就是升级。Windows 请使用 Docker Desktop。</p>
-          <a href="{{t:link.nativeHref}}" data-i18n="start.native.link">原生安装指南 →</a>
+        </div>
+        <div id="deploy-native" class="deploy-panel" role="tabpanel" aria-labelledby="tab-native" hidden>
+          <div class="start-grid">
+            <ol class="howto">
+              <li>
+                <h3 data-i18n="start.native.s1.title">运行安装命令</h3>
+                <p data-i18n="start.native.s1.body">点右边的「复制」，粘贴到终端运行。</p>
+              </li>
+              <li>
+                <h3 data-i18n="start.s3.title">打开浏览器</h3>
+                <p class="howto-cmd"><code>http://&lt;server&gt;:3000</code></p>
+                <p data-i18n="start.s3.body">首次打开时，设置向导会引导你修改默认密码、填写 AI 功能所需的 API 密钥，并导入 LANraragi 备份。</p>
+              </li>
+              <li>
+                <h3 data-i18n="start.native.s3.title">升级与自检</h3>
+                <p data-i18n="start.native.s3.body">升级：再运行一次同一条命令。</p>
+              </li>
+            </ol>
+            <div class="code-wrap">
+              <button type="button" class="copy-btn" data-target="native-cmd" data-copied="{{t:start.copied}}">
+                <span data-i18n="start.copy">复制</span>
+              </button>
+              <!-- 「复制」只复制第一条命令（#native-cmd）；后两段是示例。 -->
+              <pre class="code" tabindex="0"><span class="c-dim" data-i18n="start.native.cmdNote"># 安装，或升级到最新版</span>
+<code id="native-cmd">curl -fsSL https://lrrg.dev/install.sh | sh</code>
+
+<span class="c-dim" data-i18n="start.native.optNote"># 指定书库位置和端口，顺便下载翻译模型</span>
+<code>curl -fsSL https://lrrg.dev/install.sh | sh -s -- \
+  --library /srv/manga --port 8080 --with-models</code>
+
+<span class="c-dim" data-i18n="start.native.doctorNote"># 自检</span>
+<code>/opt/lanrurugi/current/bin/lanrurugi-server doctor</code></pre>
+              <p class="code-note" data-i18n="start.native.platforms">支持 Linux、Apple Silicon Mac 和 FreeBSD 14。</p>
+              <p class="code-note"><a href="{{t:link.nativeHref}}" data-i18n="start.native.link">原生安装指南 →</a></p>
+            </div>
+          </div>
         </div>
         <nav class="doc-links" aria-label="{{t:a11y.docs}}">
           <a href="{{t:link.docsHref}}">
