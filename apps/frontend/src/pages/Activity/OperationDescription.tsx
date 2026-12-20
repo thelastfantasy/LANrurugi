@@ -552,6 +552,20 @@ export function OperationDescription({
     }
   }
 
+  if (entry.action_type === "archive.read_state") {
+    const state = (entry.after as { state?: string } | null)?.state
+    const before = entry.before as { progress?: number } | null
+    if (state === "read" || state === "unread" || state === "restart") {
+      return (
+        <>
+          <TargetTitle entry={entry} title={title} />
+          {": "}
+          {t(`activity.readState.${state}`, { page: before?.progress ?? 0 })}
+        </>
+      )
+    }
+  }
+
   if (entry.action_type === "archive.rating_update" || entry.action_type === "tankoubon.rating_update") {
     const newRatingTag = readRatingTag(entry.after)
     const oldRatingTag = readRatingTag(entry.before)

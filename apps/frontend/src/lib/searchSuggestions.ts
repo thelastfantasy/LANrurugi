@@ -421,6 +421,8 @@ export interface QuickFilter {
 export function isProgressQuickFilter(token: string): boolean {
   return (
     token === "is:reading" ||
+    token === "is:rereading" ||
+    token === "is:inprogress" ||
     token === "is:read" ||
     token === "is:unread" ||
     token === "is:completed" ||
@@ -435,6 +437,8 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   // never-opened archive counts (`is:read` vs `is:completed`, `is:unread` vs `is:incomplete`).
   { token: "is:new", hint: "library.quickFilterHintIsNew" },
   { token: "is:reading", hint: "library.quickFilterHintIsReading" },
+  { token: "is:rereading", hint: "library.quickFilterHintIsRereading" },
+  { token: "is:inprogress", hint: "library.quickFilterHintIsInprogress" },
   { token: "is:read", hint: "library.quickFilterHintIsRead" },
   { token: "is:unread", hint: "library.quickFilterHintIsUnread" },
   { token: "is:completed", hint: "library.quickFilterHintIsCompleted" },
