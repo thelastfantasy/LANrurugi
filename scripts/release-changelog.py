@@ -139,8 +139,11 @@ def repo_slug() -> str:
 
 def tags_by_version() -> list[str]:
     """Release tags reachable from HEAD, newest version first. `--merged HEAD` keeps a tag from a
-    side branch out of the range arithmetic."""
-    out = run("git", "tag", "--sort=-v:refname", "--merged", "HEAD", "--list", "v*").stdout
+    side branch out of the range arithmetic. `versionsort.suffix=-` sorts `1.0.0-beta.24` below
+    `1.0.0`; git's default puts a suffixed version above its release."""
+    out = run(
+        "git", "-c", "versionsort.suffix=-", "tag", "--sort=-v:refname", "--merged", "HEAD", "--list", "v*"
+    ).stdout
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
