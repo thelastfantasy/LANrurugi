@@ -344,7 +344,6 @@ p, token_guest, /api/archives/:id/origin, *, deny
 p, token_guest, /api/tankoubons/:id/origins, *, deny
 p, token_guest, /api/archives/:id/stats, *, deny
 p, token_guest, /api/tankoubons/:id/stats, *, deny
-p, token_guest, /api/archives/:id/related, *, deny
 p, token_guest, /api/stats/archives, *, deny
 p, token_guest, /api/stats/export, *, deny
 p, token_guest, /api/stats/guests, *, deny

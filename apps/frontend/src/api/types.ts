@@ -2590,15 +2590,6 @@ export interface ArchiveStats {
   members?: { id: string; title: string; size: number; pagecount: number; page_offset: number; chapters: number; info: ArchiveInfo }[]
 }
 
-export interface RelatedGroup {
-  kind: "artist" | "group" | "cosplayer" | "tankoubon"
-  value: string
-  query?: string
-  id?: string
-  total: number
-  archives: { id: string; title: string }[]
-}
-
 export type StatsByKind = Partial<Record<"session" | "token" | "guest", number>>
 
 export interface BatchStatsItem {
