@@ -61,18 +61,16 @@ differences), see [docs/comparison-with-lanraragi.md](./docs/comparison-with-lan
 ```sh
 docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/manga:/home/koyomi/lanrurugi/content \
-  -v /path/to/thumb:/home/koyomi/lanrurugi/thumb \
-  -v /path/to/cache:/home/koyomi/lanrurugi/cache \
-  -v /path/to/database:/home/koyomi/lanrurugi/database \
-  ghcr.io/thelastfantasy/lanrurugi:beta
+  -v /path/to/lanrurugi-data:/data \
+  -e LANRURUGI_DATA_DIR=/data \
+  ghcr.io/thelastfantasy/lanrurugi:latest
 ```
 
 Open `http://<host>:3000`. The image bundles Redis, so no separate database container is needed; a fuller
 compose file (NAS panels, reverse proxy, migrating from LANraragi) is in the
 [docs](https://docs.lrrg.dev/en/guide/install/).
 
-<!-- `:latest` is only pushed by a final release and does not exist before 1.0, hence `:beta` above for now. Switch it back at the 1.0 release; see docs/dev/release.md. -->
-Three image channels: `:latest` follows final releases (available once 1.0 ships), `:beta` follows pre-releases,
+Three image channels: `:latest` follows final releases, `:beta` follows pre-releases (and final releases too),
 and `:edge` follows the head of the `dev` branch (it can break — don't point a real library at it).
 
 > **The default admin password is `kamimamita`** (same as LANraragi). Change it in Settings right after the

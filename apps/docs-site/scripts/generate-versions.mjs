@@ -29,7 +29,8 @@ function currentVersion() {
 
 let tags = []
 try {
-  tags = git(['tag', '--list', 'v*', '--sort=-v:refname']).split('\n').filter(Boolean)
+  // `versionsort.suffix=-` sorts `1.0.0-beta.24` below `1.0.0`; git's default puts it above.
+  tags = git(['-c', 'versionsort.suffix=-', 'tag', '--list', 'v*', '--sort=-v:refname']).split('\n').filter(Boolean)
 } catch {
   // Not a git checkout (a packaged copy of the repo): fall through to the manifest answer.
 }
