@@ -63,7 +63,7 @@ services:
     restart: unless-stopped
 
   lanrurugi:
-    image: ghcr.io/thelastfantasy/lanrurugi:beta
+    image: ghcr.io/thelastfantasy/lanrurugi:latest
     container_name: lanrurugi
     # 关键一行：与 vpn 容器共享同一个网络命名空间，出站流量因此只能走隧道
     network_mode: "service:vpn"

@@ -67,22 +67,24 @@ def compose_facts(text):
 
 
 def check_compose():
-    print("2. 首页 compose 与文档站安装页是否一致")
+    print("2. 首页 compose 与文档站安装页（各通道）是否一致")
     copy = (ROOT / "homepage/src/copy.mjs").read_text()
     homepage = [json.loads(m) for m in re.findall(r'"start\.compose":\s*("(?:[^"\\]|\\.)*")', copy)]
     install = (ROOT / "apps/docs-site/src/content/docs/guide/install.mdx").read_text()
-    beta = re.search(r'```yaml title="beta"\n(.*?)```', install, re.S)
-    if not homepage or not beta:
+    # Every channel tab (stable, beta) must match: they differ only in the image tag.
+    tabs = re.findall(r'```yaml title="(stable|beta)"\n(.*?)```', install, re.S)
+    if not homepage or not tabs:
         print("   读不到首页或安装页的 compose 文本，脚本需要跟着页面结构更新")
         return True
-    want = compose_facts(beta.group(1))
     bad = False
-    for lang, text in zip(["zh", "en", "ja"], homepage):
-        got = compose_facts(text)
-        if got != want:
-            bad = True
-            print(f"   首页 {lang}: 挂载 {sorted(got[0])} 变量 {sorted(got[1])}")
-            print(f"   安装页:   挂载 {sorted(want[0])} 变量 {sorted(want[1])}")
+    for title, tab in tabs:
+        want = compose_facts(tab)
+        for lang, text in zip(["zh", "en", "ja"], homepage):
+            got = compose_facts(text)
+            if got != want:
+                bad = True
+                print(f"   首页 {lang}: 挂载 {sorted(got[0])} 变量 {sorted(got[1])}")
+                print(f"   安装页 {title}: 挂载 {sorted(want[0])} 变量 {sorted(want[1])}")
     print("   一致" if not bad else "")
     return bad
 

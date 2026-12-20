@@ -72,7 +72,7 @@ services:
     restart: unless-stopped
 
   lanrurugi:
-    image: ghcr.io/thelastfantasy/lanrurugi:beta
+    image: ghcr.io/thelastfantasy/lanrurugi:latest
     container_name: lanrurugi
     # The key line: shares the vpn container's network namespace, so outbound traffic can only be tunnelled
     network_mode: "service:vpn"

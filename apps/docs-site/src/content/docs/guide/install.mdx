@@ -26,10 +26,6 @@ AI 推理在按需启动的子进程里运行。它有自己的数据库，不�
 
 <div class="lr-code-tabs">
 
-{/*
-  暂时注释掉 stable：`:latest` 只在发布正式版时才会打上，1.0 正式版之前它不存在，照抄会拉取失败。
-  发布 1.0 时取消注释（放回 beta 前面作为默认页），并把本页其余的 `:beta` 改回 `:latest`，见 docs/dev/release.md。
-
 ```yaml title="stable"
 services:
   lanrurugi:
@@ -47,7 +43,7 @@ services:
       - LANRURUGI_FORCE_SECURE_COOKIES=false
     restart: unless-stopped
 ```
-*/}
+
 ```yaml title="beta"
 services:
   lanrurugi:
@@ -96,7 +92,7 @@ docker run -d --name lanrurugi -p 3000:3000 \
   -v /path/to/library:/home/koyomi/lanrurugi/content \
   -v /path/to/data:/data \
   -e LANRURUGI_DATA_DIR=/data \
-  ghcr.io/thelastfantasy/lanrurugi:beta
+  ghcr.io/thelastfantasy/lanrurugi:latest
 ```
 
 ## 换一个端口
@@ -113,7 +109,7 @@ docker run -d --name lanrurugi -p 3000:3000 \
 `-e LANRURUGI_BIND=0.0.0.0:8080` **不会生效**。
 
 ```sh
-docker run -d -p 8080:8080 ... ghcr.io/thelastfantasy/lanrurugi:beta \
+docker run -d -p 8080:8080 ... ghcr.io/thelastfantasy/lanrurugi:latest \
   serve --bind 0.0.0.0:8080
 ```
 
