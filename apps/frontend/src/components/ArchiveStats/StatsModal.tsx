@@ -2,13 +2,12 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 
-import { useArchiveStats, useExportStats, useRelatedArchives } from "@/api/hooks"
+import { useArchiveStats, useExportStats } from "@/api/hooks"
 import type { ArchiveStats, StatsPage, StatsWindow } from "@/api/types"
 import { AccordionRow, Modal } from "@/components/common-ui/Display"
 import { Tabs } from "@/components/common-ui/Tabs"
 import { VersionSummary } from "@/components/Display/ArchiveUpdate"
 import { routes } from "@/lib/routes"
-import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { toast } from "@/toast"
 
 import { ArchiveInfoList, infoFields } from "./ArchiveInfo"
@@ -144,38 +143,7 @@ function MemberTable({ tankId, members }: { tankId: string; members: NonNullable
   )
 }
 
-function Related({ id }: { id: string }) {
-  const { t } = useTranslation()
-  const related = useRelatedArchives(id)
-  if (related.isPending) return <p>{t("common.loading")}</p>
-  const groups = related.data?.groups ?? []
-  if (groups.length === 0) return <p style={{ opacity: 0.7 }}>{t("readStats.noRelated")}</p>
-  return (
-    <div>
-      {groups.map((g) => (
-        <div key={`${g.kind}-${g.value}`} style={{ marginBottom: 6 }}>
-          <div>
-            <b>{t(`readStats.related.${g.kind}`)}</b> {g.value} ({g.total})
-            {g.query && (
-              <Link to={`${routes.library()}?q=${encodeURIComponent(g.query)}`} style={{ marginLeft: 6 }}>
-                {t("readStats.showAllInLibrary")}
-              </Link>
-            )}
-          </div>
-          <ul style={{ margin: "2px 0 0 18px" }}>
-            {g.archives.map((a) => (
-              <li key={a.id}>
-                <Link to={routes.readerOverview(a.id)}>{a.title}</Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** One archive's or tankoubon's reading statistics, origin and related works (035). */
+/** One archive's or tankoubon's reading statistics and origin (035). */
 export function StatsModal({ id, onClose }: { id: string; onClose: () => void }) {
   const { t } = useTranslation()
   const [window, setWindow] = useState<StatsWindow>("30d")
@@ -274,12 +242,6 @@ export function StatsModal({ id, onClose }: { id: string; onClose: () => void })
 
       <UpdateHistory id={id} />
 
-      {!isTankoubonId(id) && (
-        <>
-          <h3 style={{ margin: "12px 0 4px", fontSize: "1em" }}>{t("readStats.relatedTitle")}</h3>
-          <Related id={id} />
-        </>
-      )}
       </div>
     </Modal>
   )

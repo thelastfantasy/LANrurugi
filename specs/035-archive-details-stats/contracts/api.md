@@ -42,7 +42,7 @@ Body `{ "ids": [...], "window": "30d" }`（档案与单行本 id 混合，≤ 20
   "items": [{ "id", "kind", "title", "views", "dwell_ms", "size", "pagecount", "chapters", "by_kind" }] }
 ```
 
-### `GET /archives/{id}/related`
+### `GET /archives/{id}/related`（2026-12-20 已移除：只是作者标签链接加标题列表，标签搜索已能做到）
 `{ "groups": [{ "kind": "artist|group|cosplayer|tankoubon", "value": "...", "query": "...", "total": 30,
                "archives": [{ "id", "title" }] }] }`
 

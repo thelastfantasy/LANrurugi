@@ -10,7 +10,6 @@ use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
 use lanrurugi_core::entities::Archive;
 use lanrurugi_core::ids::{ArchiveId, TankId};
-use lanrurugi_search::engine::{search, SearchParams};
 use lanrurugi_storage::read_stats::{Increment, ReadStatsRepository, Totals, Window};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -27,8 +26,6 @@ const MAX_EVENTS: usize = 32;
 const MAX_DWELL_MS: u64 = 10 * 60 * 1000;
 /// Ids one batch read or export may name.
 const MAX_BATCH: usize = 2000;
-/// Archives listed per related group.
-const RELATED_LIMIT: usize = 12;
 
 pub fn repo(state: &AppState) -> ReadStatsRepository {
     ReadStatsRepository::new(state.redis.config.clone())
@@ -39,7 +36,6 @@ pub fn router() -> Router<AppState> {
         .route("/archives/{id}/read-events", post(read_events))
         .route("/archives/{id}/stats", get(archive_stats))
         .route("/tankoubons/{id}/stats", get(tankoubon_stats))
-        .route("/archives/{id}/related", get(related))
         .route("/stats/archives", post(batch_stats))
         .route("/stats/export", post(export::export))
         .route("/stats/guests", delete(clear_guests))
@@ -852,87 +848,6 @@ async fn clear_guests(State(state): State<AppState>) -> Response {
     }
 }
 
-/// A search term matching exactly `namespace:value`.
-fn exact_tag_query(namespace: &str, value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("{namespace}:\"{escaped}\"")
-}
-
-/// `GET /archives/{id}/related` — same artist, circle or cosplayer, and the same tankoubons.
-async fn related(State(state): State<AppState>, Path(id): Path<ArchiveId>) -> Response {
-    let archive = match state.repos.archives.get(&id).await {
-        Ok(Some(a)) => a,
-        Ok(None) => return not_found("related", format!("{id} doesn't exist")),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, "related", e.to_string()),
-    };
-    let mut groups = Vec::new();
-    for namespace in ["artist", "group", "cosplayer"] {
-        let prefix = format!("{namespace}:");
-        let values: Vec<String> = archive
-            .tags
-            .iter()
-            .filter_map(|t| t.tag.trim().strip_prefix(&prefix).map(str::to_string))
-            .take(3)
-            .collect();
-        for value in values {
-            let query = exact_tag_query(namespace, &value);
-            let params = SearchParams {
-                filter: query.clone(),
-                ..Default::default()
-            };
-            let Ok(result) = search(
-                &state.redis.archive,
-                &state.redis.search,
-                &state.equivalence,
-                &state.bookmarks,
-                &params,
-            )
-            .await
-            else {
-                continue;
-            };
-            let others: Vec<&String> = result.ids.iter().filter(|i| *i != id.as_str()).collect();
-            if others.is_empty() {
-                continue;
-            }
-            let mut listed = Vec::new();
-            for other in others.iter().take(RELATED_LIMIT) {
-                if let Ok(Some(a)) = state.repos.archives.get(&ArchiveId((*other).clone())).await {
-                    listed.push(json!({ "id": a.id, "title": a.title }));
-                }
-            }
-            groups.push(json!({
-                "kind": namespace, "value": value, "query": query,
-                "total": others.len(), "archives": listed,
-            }));
-        }
-    }
-    for tank in state
-        .repos
-        .groupings
-        .for_archive(&id)
-        .await
-        .unwrap_or_default()
-    {
-        let mut listed = Vec::new();
-        for member in tank
-            .archives
-            .iter()
-            .filter(|m| **m != id)
-            .take(RELATED_LIMIT)
-        {
-            if let Ok(Some(a)) = state.repos.archives.get(member).await {
-                listed.push(json!({ "id": a.id, "title": a.title }));
-            }
-        }
-        groups.push(json!({
-            "kind": "tankoubon", "value": tank.name, "id": tank.tankid,
-            "total": tank.archives.len().saturating_sub(1), "archives": listed,
-        }));
-    }
-    axum::Json(json!({ "groups": groups })).into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,10 +894,5 @@ mod tests {
         member.page_views.insert(2, 5);
         let moved = shifted(&member, 40);
         assert_eq!(moved.page_views.get(&42), Some(&5));
-    }
-
-    #[test]
-    fn exact_tag_queries_escape_quotes() {
-        assert_eq!(exact_tag_query("artist", "a\"b"), "artist:\"a\\\"b\"");
     }
 }

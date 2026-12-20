@@ -32,7 +32,6 @@ import type {
   ArchiveStats,
   BatchStats,
   DeleteDuplicatePagesResponse,
-  RelatedGroup,
   StatsWindow,
 } from "./types"
 import type {
@@ -3599,14 +3598,6 @@ export function useArchiveStats(id: string, window: StatsWindow) {
       fetchJson<ArchiveStats>(
         isTankoubonId(id) ? `/tankoubons/${id}/stats?window=${window}` : `/archives/${id}/stats?window=${window}`,
       ),
-  })
-}
-
-export function useRelatedArchives(id: string | null) {
-  return useQuery({
-    queryKey: ["archive-related", id],
-    queryFn: () => fetchJson<{ groups: RelatedGroup[] }>(`/archives/${id}/related`),
-    enabled: id !== null,
   })
 }
 
