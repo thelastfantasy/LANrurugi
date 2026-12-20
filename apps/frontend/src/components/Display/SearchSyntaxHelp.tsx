@@ -80,7 +80,8 @@ export function SearchSyntaxHelp() {
         </li>
         <li style={{ listStyleType: "disc", marginBottom: 6 }}>
           {t("library.searchSyntaxAttributes")} <SyntaxExample>is:new</SyntaxExample>,{" "}
-          <SyntaxExample>is:reading</SyntaxExample>, <SyntaxExample>is:completed</SyntaxExample>,{" "}
+          <SyntaxExample>is:reading</SyntaxExample>, <SyntaxExample>is:inprogress</SyntaxExample>,{" "}
+          <SyntaxExample>is:completed</SyntaxExample>,{" "}
           <SyntaxExample>has:patch</SyntaxExample>, <SyntaxExample>has:chapters</SyntaxExample>,{" "}
           <SyntaxExample>is:archive</SyntaxExample>, <SyntaxExample>is:tankoubon</SyntaxExample>,{" "}
           <SyntaxExample>in:tank</SyntaxExample>

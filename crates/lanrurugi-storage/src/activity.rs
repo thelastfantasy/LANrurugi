@@ -60,6 +60,9 @@ pub mod action_types {
     /// "updated metadata"/tag-diff entry buried the fact that it was *just* a rating, not a real
     /// edit — see `archives.rs::update_archive_metadata`'s own detection logic.
     pub const ARCHIVE_RATING_UPDATE: &str = "archive.rating_update";
+    /// Marked read, marked unread, or sent back to page 1 by hand (`after.state`: `read` /
+    /// `unread` / `restart`; `before` holds the progress it replaced).
+    pub const ARCHIVE_READ_STATE: &str = "archive.read_state";
     pub const ARCHIVE_PATCH_DELETE: &str = "archive.patch_delete";
     /// Pages from another copy were merged into an archive's `.patch.zip` (duplicate review).
     pub const ARCHIVE_PATCH_CREATE: &str = "archive.patch_create";

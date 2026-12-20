@@ -6758,6 +6758,14 @@ div.gt.gt-single > span {
   padding: 0 12px;
   margin: 0;
 }
+/* The manage dialog's presets: separated from the list above, badges left-aligned beside the label. */
+.saved-search-presets {
+  margin-top: 14px;
+}
+.saved-search-presets .saved-search-bar {
+  flex: 1 1 0;
+  justify-content: flex-start;
+}
 .saved-search-actions,
 .category-order-actions {
   display: flex;

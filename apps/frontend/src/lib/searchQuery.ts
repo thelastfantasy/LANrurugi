@@ -140,7 +140,7 @@ export function asksAboutProgress(query: string): boolean {
       return (
         namespace === "read" ||
         namespace === "progress" ||
-        (namespace === "is" && ["completed", "incomplete", "reading", "read", "unread"].includes(value))
+        (namespace === "is" && ["completed", "incomplete", "reading", "rereading", "inprogress", "read", "unread"].includes(value))
       )
     })
 }

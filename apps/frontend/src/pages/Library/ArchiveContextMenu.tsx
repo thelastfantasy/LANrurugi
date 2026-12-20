@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 
 import { startDownload } from "@/api/download";
-import { useCreateCategory } from "@/api/hooks";
+import { type ArchiveReadState, useCreateCategory } from "@/api/hooks";
 import type { ArchiveMetadata } from "@/api/types";
 import {
   BottomSheet,
@@ -86,7 +86,7 @@ export function ArchiveContextMenu({
   isSelected: boolean;
   /** Mutation lives in the parent, not here — `onClose()` unmounts this menu immediately, which
    * would tear down a locally-owned mutation before its callback ever fires. */
-  onSetReadState: (archiveId: string, read: boolean) => void;
+  onSetReadState: (archiveId: string, state: ArchiveReadState) => void;
   /** 017: opens the share dialog for this item (the parent widens it to the whole selection). */
   onShare: (archiveId: string) => void;
   /** 035: opens the reading-statistics modal, which the parent owns for the same reason. */
@@ -276,8 +276,16 @@ export function ArchiveContextMenu({
             "progress",
             everRead ? "fa-eye-slash" : "fa-eye",
             everRead ? t("library.markAsUnread") : t("library.markAsRead"),
-            () => onSetReadState(archive.arcid, !everRead),
+            () => onSetReadState(archive.arcid, everRead ? "unread" : "read"),
           ),
+          // Starting over keeps it read and in reading history; only the resume page moves.
+          ...(archive.progress > 1
+            ? [
+                act("restart", "fa-rotate-left", t("library.restartReading"), () =>
+                  onSetReadState(archive.arcid, "restart"),
+                ),
+              ]
+            : []),
         ]
       : []),
     ...(loggedIn

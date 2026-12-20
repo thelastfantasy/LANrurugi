@@ -67,12 +67,15 @@
 "/api/archives/{id}/read-state":
   put:
     operationId: setArchiveReadState
-    summary: Mark an archive as read or unread
+    summary: Mark an archive as read or unread, or send it back to page 1
     description: |
       LANrurugi only. `read: true` marks the archive finished now: its progress and furthest page
       become its page count and its last-read time the current server time. `read: false` returns
-      it to never opened: progress, furthest page and last-read time are all cleared. Neither counts
-      towards the reading statistics, since no page was read.
+      it to never opened: progress, furthest page and last-read time are all cleared.
+      `restart: true` (which ignores `read`) moves only the progress back to page 1: the furthest
+      page and last-read time stay, so the archive still counts as read and stays in reading
+      history. None of these counts towards the reading statistics, since no page was read; each
+      is recorded in the activity log as `archive.read_state`.
     tags: [archives]
     parameters:
       - name: id
@@ -86,9 +89,9 @@
         application/json:
           schema:
             type: object
-            required: [read]
             properties:
-              read: { type: boolean }
+              read: { type: boolean, default: false }
+              restart: { type: boolean, default: false }
     responses:
       "200":
         description: Saved.

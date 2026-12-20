@@ -565,11 +565,18 @@ export function useUpdateProgress(id: string | null) {
 
 /** "Mark as read" / "mark as unread" — not a page turn, so no reading statistic counts it; also
  *  invalidates `['search', ...]` queries via predicate. */
+/** `restart` sends it back to page 1 but keeps it read; `unread` forgets it was ever read. */
+export type ArchiveReadState = "read" | "unread" | "restart"
+
 export function useSetArchiveReadState() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, read }: { id: string; read: boolean }) =>
-      sendJson("PUT", `/archives/${id}/read-state`, { read }),
+    mutationFn: ({ id, state }: { id: string; state: ArchiveReadState }) =>
+      sendJson(
+        "PUT",
+        `/archives/${id}/read-state`,
+        state === "restart" ? { restart: true } : { read: state === "read" },
+      ),
     onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({ queryKey: ["archive", id] })
       queryClient.invalidateQueries({ queryKey: ["archives"] })
