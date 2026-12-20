@@ -427,6 +427,9 @@
       the rest are suggested for removal. No page is removed by this endpoint. When `id` is a
       Tankoubon id (`TANK_...`), every member archive is checked on its own; non-archive book
       files and missing members are skipped.
+
+      Results are kept per archive until its file changes. `scan=false` answers from those kept
+      results only and lists the archives that have none in `unchecked`, without scanning.
     tags: [archives]
     parameters:
       - name: id
@@ -434,6 +437,11 @@
         required: true
         schema: { type: string }
         description: Archive id, or a Tankoubon id (`TANK_...`).
+      - name: scan
+        in: query
+        required: false
+        schema: { type: boolean, default: true }
+        description: "`false` returns kept results only; archives never scanned are listed in `unchecked`."
     responses:
       "200":
         description: Duplicate page groups for the archive (or each Tankoubon member).
@@ -473,6 +481,14 @@
                               type: array
                               items:
                                 $ref: "#/components/schemas/DuplicatePage"
+                unchecked:
+                  type: array
+                  description: Archives with no kept result, when `scan=false`; empty otherwise.
+                  items:
+                    type: object
+                    properties:
+                      archive_id: { type: string }
+                      title: { type: string }
                 total_groups: { type: integer }
                 total_extra_pages: { type: integer }
                 total_extra_bytes: { type: integer }
@@ -482,6 +498,26 @@
                 running_job_id:
                   type: [string, "null"]
                   description: The background job id of the running batch, for resuming its progress after a reload.
+      "404":
+        description: No archive or Tankoubon with this id.
+  delete:
+    operationId: clearArchiveDuplicatePages
+    summary: Forget duplicate-page results
+    description: |
+      LANrurugi only. Drops the kept duplicate-page results of the archive (or of every member of
+      a Tankoubon) and clears its `has:duplicate-pages` mark, for pages the user does not consider
+      duplicates. Nothing is rescanned until `GET /archives/{id}/duplicate-pages` is called with
+      scanning on. No page is touched.
+    tags: [archives]
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Archive id, or a Tankoubon id (`TANK_...`).
+    responses:
+      "200":
+        description: Cleared; `cleared` is how many archives it covered.
       "404":
         description: No archive or Tankoubon with this id.
 "/api/archives/{id}/duplicate-pages/delete":

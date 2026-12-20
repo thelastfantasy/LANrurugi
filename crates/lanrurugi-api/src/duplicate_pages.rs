@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -35,14 +35,17 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 use crate::archive_replace::{ExactPages, Replacement};
-use crate::common::{error, not_found, ok};
+use crate::common::{error, ok};
 use crate::AppState;
 
 const OPERATION: &str = "duplicate_pages";
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/archives/{id}/duplicate-pages", get(get_duplicate_pages))
+        .route(
+            "/archives/{id}/duplicate-pages",
+            get(get_duplicate_pages).delete(clear_duplicate_pages),
+        )
         .route(
             "/archives/{id}/duplicate-pages/delete",
             post(delete_duplicate_pages),
@@ -143,21 +146,27 @@ pub fn prune_cache(cache_dir: &Path, keep: &HashSet<String>, settle: Duration) -
     DuplicatePagesCache::new(cache_dir).prune(keep, settle)
 }
 
-async fn get_duplicate_pages(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-) -> Response {
-    let running_job_id = state
-        .duplicate_delete_progress_tx
-        .lock()
-        .await
-        .get(&id)
-        .map(|(_, job_id)| job_id.clone());
-    let running = running_job_id.is_some();
+#[derive(Debug, Deserialize)]
+struct DuplicatePagesQuery {
+    /// `false` answers from earlier scans only; archives never scanned come back in `unchecked`.
+    #[serde(default = "default_scan")]
+    scan: bool,
+}
+
+fn default_scan() -> bool {
+    true
+}
+
+/// The archives a duplicate-page check covers, as (id, title, file): the archive itself, or every
+/// live member of a Tankoubon. Books are skipped: their pages are rendered, not stored.
+async fn check_targets(
+    state: &AppState,
+    id: &str,
+) -> Result<Vec<(String, String, String)>, (StatusCode, String)> {
     let mut targets: Vec<(String, String, String)> = Vec::new();
-    let grouping = match state.repos.groupings.get_if_tank(&id).await {
+    let grouping = match state.repos.groupings.get_if_tank(id).await {
         Ok(grouping) => grouping,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
     if let Some(grouping) = grouping {
         for member in grouping.archives {
@@ -174,25 +183,50 @@ async fn get_duplicate_pages(
             ));
         }
     } else {
-        let archive_id = ArchiveId::from(id.clone());
+        let archive_id = ArchiveId::from(id.to_string());
         let archive = match state.repos.archives.get(&archive_id).await {
             Ok(Some(archive)) => archive,
-            Ok(None) => return not_found(OPERATION, format!("{id} does not exist.")),
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
+            Ok(None) => return Err((StatusCode::NOT_FOUND, format!("{id} does not exist."))),
+            Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
         };
         if !archive.file.is_empty() && !archive_format::is_book(Path::new(&archive.file)) {
-            targets.push((id, archive.title, archive.file));
+            targets.push((id.to_string(), archive.title, archive.file));
         }
     }
+    Ok(targets)
+}
+
+async fn get_duplicate_pages(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(query): Query<DuplicatePagesQuery>,
+) -> Response {
+    let running_job_id = state
+        .duplicate_delete_progress_tx
+        .lock()
+        .await
+        .get(&id)
+        .map(|(_, job_id)| job_id.clone());
+    let running = running_job_id.is_some();
+    let targets = match check_targets(&state, &id).await {
+        Ok(targets) => targets,
+        Err((status, message)) => return error(status, OPERATION, message),
+    };
 
     let store = FingerprintStore::new(&state.library.cache_dir);
     let cache = DuplicatePagesCache::new(&state.library.cache_dir);
+    let scan = query.scan;
     let inspected = tokio::task::spawn_blocking(move || {
         let mut reports = Vec::with_capacity(targets.len());
+        let mut unchecked = Vec::new();
         for (archive_id, title, file) in targets {
             let path = Path::new(&file);
             if let Some(report) = cache.load(&archive_id, path, &title) {
                 reports.push(report);
+                continue;
+            }
+            if !scan {
+                unchecked.push(json!({ "archive_id": archive_id, "title": title }));
                 continue;
             }
             match inspect_archive(&store, &archive_id, &title, path) {
@@ -203,11 +237,11 @@ async fn get_duplicate_pages(
                 Err(e) => tracing::warn!(archive = %archive_id, error = %e, "could not check duplicate pages"),
             }
         }
-        reports
+        (reports, unchecked)
     })
     .await;
-    let archives = match inspected {
-        Ok(reports) => reports,
+    let (archives, unchecked) = match inspected {
+        Ok(found) => found,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string()),
     };
     // Keep the searchable "has duplicate pages" property in step with what this inspection found.
@@ -230,6 +264,7 @@ async fn get_duplicate_pages(
         OPERATION,
         [
             ("archives", json!(archives)),
+            ("unchecked", json!(unchecked)),
             ("total_groups", json!(total_groups)),
             ("total_extra_pages", json!(total_extra_pages)),
             ("total_extra_bytes", json!(total_extra_bytes)),
@@ -237,6 +272,33 @@ async fn get_duplicate_pages(
             ("running_job_id", json!(running_job_id)),
         ],
     )
+}
+
+/// `DELETE /archives/{id}/duplicate-pages`: forgets the scan results and drops the "has duplicate
+/// pages" mark, for pages the user does not consider duplicates. Nothing is rescanned until asked.
+async fn clear_duplicate_pages(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let targets = match check_targets(&state, &id).await {
+        Ok(targets) => targets,
+        Err((status, message)) => return error(status, OPERATION, message),
+    };
+    let cache = DuplicatePagesCache::new(&state.library.cache_dir);
+    for (archive_id, _, _) in &targets {
+        cache.remove(archive_id);
+        let archive_id = ArchiveId::from(archive_id.as_str());
+        if let Ok(Some(current)) = state.repos.archives.get(&archive_id).await
+            && current.has_duplicate_pages
+            && let Err(e) = state
+                .lifecycle
+                .update_archive(&archive_id, |a| a.has_duplicate_pages = false)
+                .await
+        {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, OPERATION, e.to_string());
+        }
+    }
+    ok(OPERATION, [("cleared", json!(targets.len()))])
 }
 
 /// Groups the archive's own pages into exact byte-duplicate sets. SHA-1 is only computed for pages

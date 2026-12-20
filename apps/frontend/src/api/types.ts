@@ -1227,6 +1227,8 @@ export interface ArchiveDuplicatePagesReport {
 /** `GET /archives/{id}/duplicate-pages` — for a TANK_ id each member archive is checked on its own. */
 export interface ArchiveDuplicatePagesResponse {
   archives: ArchiveDuplicatePagesReport[]
+  /** Archives with no earlier result, when asked with `scan=false`. */
+  unchecked?: { archive_id: string; title: string }[]
   total_groups: number
   total_extra_pages: number
   total_extra_bytes: number

@@ -5,7 +5,12 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { fetchJson } from "@/api/client"
-import { useDeleteDuplicatePages, useDeleteDuplicatePagesBatch, useDuplicatePages } from "@/api/hooks"
+import {
+  useClearDuplicatePages,
+  useDeleteDuplicatePages,
+  useDeleteDuplicatePagesBatch,
+  useDuplicatePages,
+} from "@/api/hooks"
 import type {
   ArchiveDuplicatePagesReport,
   DeleteDuplicatePagesBatchEvent,
@@ -14,7 +19,7 @@ import type {
   DuplicatePageInfo,
 } from "@/api/types"
 import { Disclosure, Modal, ProgressBar } from "@/components/common-ui/Display"
-import { Checkbox, CheckboxField } from "@/components/common-ui/Form"
+import { Button, Checkbox, CheckboxField } from "@/components/common-ui/Form"
 import { confirmDialog } from "@/dialog"
 import { formatBytes } from "@/lib/formatBytes"
 import { routes } from "@/lib/routes"
@@ -472,7 +477,12 @@ export function DuplicatePagesModal({
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { data, isPending, isError, error } = useDuplicatePages(id, true)
+  // Opening shows the last scan's results only; scanning is the user's call.
+  const [scan, setScan] = useState(false)
+  const { data, isPending, isFetching, isError, error } = useDuplicatePages(id, true, scan)
+  const clear = useClearDuplicatePages()
+  const scanning = scan && isFetching
+  const unchecked = data?.unchecked ?? []
   const deleteBatch = useDeleteDuplicatePagesBatch()
   const failureText = error instanceof Error ? error.message : String(error ?? "")
   const [selectedByArchive, setSelectedByArchive] = useState<Record<string, Set<number>>>({})
@@ -800,6 +810,42 @@ export function DuplicatePagesModal({
         {t("reader.duplicatePagesTitle")}
       </h2>
       <p className="duplicate-pages-hint">{t("reader.duplicatePagesHint")}</p>
+      <div className="duplicate-pages-actions">
+        <Button
+          variant="stdbtn"
+          disabled={scanning || batchRunning || clear.isPending}
+          onClick={() => {
+            if (scan) void queryClient.invalidateQueries({ queryKey: ["archive-duplicate-pages", id, true] })
+            else setScan(true)
+          }}
+        >
+          <i className={`fas ${scanning ? "fa-spinner fa-spin" : "fa-magnifying-glass"}`} aria-hidden="true" />{" "}
+          {t(scanning ? "reader.duplicatePagesScanning" : "reader.duplicatePagesScan")}
+        </Button>
+        <Button
+          variant="stdbtn"
+          title={t("reader.duplicatePagesClearHint") ?? undefined}
+          disabled={scanning || batchRunning || clear.isPending || !data || (data.archives.length === 0 && !scan)}
+          onClick={() =>
+            clear.mutate(id, {
+              onSuccess: () => {
+                setScan(false)
+                setSelectedByArchive({})
+                setCheckedArchives(new Set())
+              },
+            })
+          }
+        >
+          <i className="fas fa-eraser" aria-hidden="true" /> {t("reader.duplicatePagesClear")}
+        </Button>
+      </div>
+      {unchecked.length > 0 && !scanning && (
+        <p className="duplicate-pages-status">
+          {t(data?.archives.length ? "reader.duplicatePagesSomeUnscanned" : "reader.duplicatePagesUnscanned", {
+            count: unchecked.length,
+          })}
+        </p>
+      )}
       {isPending && (
         <p className="duplicate-pages-status">
           <i className="fas fa-spinner fa-spin" aria-hidden="true" /> {t("reader.duplicatePagesLoading")}
@@ -812,7 +858,8 @@ export function DuplicatePagesModal({
       )}
       {data && (
         <>
-          {data.archives.length === 0 || data.total_groups === 0 ? (
+          {data.archives.length === 0 && unchecked.length > 0 ? null : data.archives.length === 0 ||
+            data.total_groups === 0 ? (
             <p className="duplicate-pages-status">{t("reader.duplicatePagesNone")}</p>
           ) : (
             <p className="duplicate-pages-status">
