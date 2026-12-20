@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react"
+import { Fragment, type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 
@@ -93,18 +93,18 @@ function OriginDetails({ origin, refs = {} }: { origin: ArchiveOrigin; refs?: Or
       {subscriptionOpen && origin.subscription_id && (
         <SubscriptionsModal initialSubscription={origin.subscription_id} onClose={() => setSubscriptionOpen(false)} />
       )}
-      <table className="origin-table" style={{ width: "100%", fontSize: "0.9em" }}>
-        <tbody>
-          {rows.map(([label, value]) => (
-            <tr key={label}>
-              <td style={{ whiteSpace: "nowrap", opacity: 0.75, paddingRight: 8, verticalAlign: "top" }}>{label}</td>
-              <td style={{ wordBreak: "break-all" }}>
-                {value}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {/* The label column only as wide as its longest label, so values sit right beside it. */}
+      <div
+        className="origin-table"
+        style={{ display: "grid", gridTemplateColumns: "max-content minmax(0, 1fr)", columnGap: 16, rowGap: 2, fontSize: "0.9em" }}
+      >
+        {rows.map(([label, value]) => (
+          <Fragment key={label}>
+            <div style={{ whiteSpace: "nowrap", opacity: 0.75 }}>{label}</div>
+            <div style={{ wordBreak: "break-all" }}>{value}</div>
+          </Fragment>
+        ))}
+      </div>
       {(origin.updates ?? []).length > 0 && (
         <div style={{ marginTop: 4, fontSize: "0.9em" }}>
           {t("origin.updates", { count: origin.updates?.length ?? 0 })}

@@ -838,6 +838,7 @@
   "common.pageN": "第 {{n}} 页",
   "jobs.pageNOfTotal": "第 {{n}} / {{total}} 页",
   "reader.pages": "页面",
+  "reader.totalPagesLine": "共 {{count}} 页",
   "settings.pagesOverTheSizeThreshold": "页面会按浏览器支持的格式重新编码（JXL > WebP，动图仍为 WebP），不受下方阈值限制；短边超过 1064px 的页面还会缩放到 1064px。阈值只决定「本来就是该格式」或 SVG 的页面是否需要降采样。",
   "Pages read / Total pages": "已读页数 / 总页数",
   "Pages read / Total pages / Archives in Tankoubon": "已读页数 / 总页数 / 单行本档案数",

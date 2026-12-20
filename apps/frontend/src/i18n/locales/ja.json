@@ -432,6 +432,7 @@
   "reader.pageRendering": "ページ描画",
   "Page \\${page}": "ページ ${page}",
   "reader.pages": "ページ",
+  "reader.totalPagesLine": "全 {{count}} ページ",
   "Pages read / Total pages": "読了ページ数 / 総ページ数",
   "Pages read / Total pages / Archives in Tankoubon": "読了ページ数 / 総ページ数 / 単行本内のアーカイブ数",
   "categories.pinThisCategory": "このカテゴリをピン留めする",

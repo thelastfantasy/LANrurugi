@@ -743,6 +743,7 @@ export function ArchiveOverviewOverlay({
     replacementVersion,
   )
   const pageCount = archive.pagecount
+  const totalPageCount = loadedTotal || pageCount || 0
 
   const singlePagesForPatch = useArchivePages(isTank ? null : archive.arcid)
   const overviewPages = isTank ? tankPages : singlePagesForPatch.data?.pages
@@ -1586,6 +1587,11 @@ export function ArchiveOverviewOverlay({
           </div>
         </div>
 
+        {totalPageCount > 0 && (
+          <div style={{ textAlign: "center", fontSize: FONT_SIZE_SM, opacity: 0.7, margin: "0 0 8px" }}>
+            {t("reader.totalPagesLine", { count: totalPageCount })}
+          </div>
+        )}
         {(filterChanged || highlightChanged) && revisionDiff && (
           <div style={{ textAlign: "center", fontSize: FONT_SIZE_SM, marginBottom: 8 }}>
             {/* Sentence spacing lives in each language's own strings: none between CJK sentences. */}
@@ -1609,7 +1615,7 @@ export function ArchiveOverviewOverlay({
               />
             </div>
           )}
-          {Array.from({ length: loadedTotal || pageCount || 0 }, (_, i) => i + 1).map((page) => {
+          {Array.from({ length: totalPageCount }, (_, i) => i + 1).map((page) => {
             const meta = pageMeta.get(page)
             if (meta) {
               const isStamped = stampedPageSet.has(String(page))
@@ -1653,6 +1659,11 @@ export function ArchiveOverviewOverlay({
             )
           })}
         </div>
+        {totalPageCount > 0 && (
+          <div style={{ textAlign: "center", fontSize: FONT_SIZE_SM, opacity: 0.7, margin: "8px 0 0" }}>
+            {t("reader.totalPagesLine", { count: totalPageCount })}
+          </div>
+        )}
         <ScrollToTopFab onJump={() => setScrollAnchor(1)} />
       </div>
 

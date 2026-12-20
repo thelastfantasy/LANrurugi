@@ -804,6 +804,7 @@
   "common.pageN": "Page {{n}}",
   "jobs.pageNOfTotal": "Page {{n}} of {{total}}",
   "reader.pages": "Pages",
+  "reader.totalPagesLine": "{{count}} pages",
   "settings.pagesOverTheSizeThreshold": "Pages are re-encoded to the format the browser supports (JXL > WebP; animations stay WebP) regardless of the threshold below. A page whose short edge exceeds 1064px is also downscaled to 1064px. The threshold only decides whether a page already in that format (or an SVG) is downscaled.",
   "Pages read / Total pages": "Pages read / Total pages",
   "Pages read / Total pages / Archives in Tankoubon": "Pages read / Total pages / Archives in Tankoubon",
