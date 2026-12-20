@@ -132,13 +132,13 @@ git tag v1.2.3 origin/main
 git push origin v1.2.3
 ```
 
-`release.yml` 会先检查 tag 和 `Cargo.toml` 版本一致，不一致直接失败。之后构建镜像和各平台安装包，全部成功后才发布 Release。带预发布后缀（如 `-beta.7`）的版本推到镜像的 `beta` tag，Release 标为 pre-release；正式版推到 `latest`。
+`release.yml` 会先检查 tag 和 `Cargo.toml` 版本一致，不一致直接失败。之后构建镜像和各平台安装包，全部成功后才发布 Release。带预发布后缀（如 `-beta.7`）的版本推到镜像的 `beta` tag，Release 标为 pre-release；正式版推到 `latest`，同时也推到 `beta`，让跟 `beta` 的用户升到正式版。正式版镜像默认的更新渠道是「正式」，原样推到 `beta` 会让没手动设过渠道的 beta 用户从此收不到下一个 beta 的提示，所以 `beta` 上的是同一个镜像加一层 `ENV LANRURUGI_RELEASE_TRACK=beta`（不重新编译），`release.yml` 会核对两个平台的渠道都是 beta。原生安装包没有分渠道的下载地址，不受影响。
 
 ### 6. 发布后检查
 
 - GitHub Release：`SHA256SUMS`、`docs-<版本号>.zip`、各平台的 `lanrurugi-<版本号>-*.tar.gz` 都在（`release.yml` 最后一步也会核对，FreeBSD 也在内）；
-- 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`。Docker Hub 的仓库名取自仓库变量 `DOCKERHUB_IMAGE`（当前是 `jade913/lanrurugi`），不要按 GitHub 的组织名去猜；
-- **第一个正式版（1.0）**：`latest` 这时才第一次出现。在 `latest` 能拉取之后，把文档里暂时写成 `:beta` 的示例改回 `:latest`：三份 README 的「快速开始」（并删掉旁边的注释）、文档站中英文 `guide/install.mdx`（取消 stable 那段的注释，放回 beta 前面作为默认页）、`guide/reverse-proxy.md`，以及首页（`homepage/src/index.html` 取消 stable 标签页的注释并设为默认，`homepage/src/copy.mjs` 三种语言 compose 里的 `:beta`）；
+- 镜像：`ghcr.io/thelastfantasy/lanrurugi` 和 Docker Hub 上有 `<版本号>` 和 `beta`/`latest`（正式版两个都有）。Docker Hub 的仓库名取自仓库变量 `DOCKERHUB_IMAGE`（当前是 `jade913/lanrurugi`），不要按 GitHub 的组织名去猜；
+- **发版后才能改的文档**：首页、文档站、API 和 SDK 站只在推送到 `main` 时发布。要等镜像或安装包真的能拉取后才能写进文档的内容（例如 1.0 时把示例从 `:beta` 改回 `:latest`、取消首页和安装页 stable 标签页的注释），在 tag 的 release 成功后按普通改动开 PR 合进 `dev`，再开一次 `dev` → `main` 的 PR 合并（标题 `docs: …`，不改版本号、不打 tag），线上才会更新。这次合并同样要等 `Docs (build + publish all three)` 通过。
 - 文档站：`docs.lrrg.dev/` 是新版本（版本选择器选中它），`/v<新版本号>/` 跳到根路径，上一个版本在 `/v<上一版本号>/` 可以打开；API 站 `openapi.json` 的 `info.version` 是新版本号；SDK 站（`sdk.lrrg.dev`）右上角的版本是代码里的 `SDK_VERSION`；首页（`lrrg.dev`）的 compose 文本是第 1 步核对过的那份。
 
 ## 出问题时
