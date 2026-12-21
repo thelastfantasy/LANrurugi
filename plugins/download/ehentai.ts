@@ -43,7 +43,7 @@ export function pluginInfo() {
     login_from: "ehlogin",
     url_pattern: "e-?hentai\\.org|exhentai\\.org",
     domain_match: ["e-hentai.org", "exhentai.org"],
-    capabilities: ["check_revisions"],
+    capabilities: ["check_revisions", "quick_view"],
   };
 }
 
@@ -471,3 +471,113 @@ export async function execDownload(
     version_history,
   };
 }
+
+// ── 038 quick view ────────────────────────────────────────────────────────────────────────────
+// A gallery is read page by page: its listing pages link every page's view page, and a view page
+// names the image. The host fetches the images itself.
+
+/** Cookie header for `url` from the login plugin's cookies, plus `nw=1` (skip the content warning). */
+function quickViewCookie(args: QuickViewArgs, url: string): string {
+  const host = new URL(url).hostname;
+  const pairs = (args.user_agent_cookies ?? [])
+    .filter((c) => {
+      const domain = String(c.domain ?? "").replace(/^\./, "");
+      return !domain || host === domain || host.endsWith(`.${domain}`);
+    })
+    .map((c) => `${c.name}=${c.value}`);
+  pairs.push("nw=1");
+  return pairs.join("; ");
+}
+
+async function quickViewText(args: QuickViewArgs, url: string): Promise<string> {
+  const response = await fetch(url, {
+    headers: { ...(args.user_agent_headers ?? {}), Cookie: quickViewCookie(args, url) },
+  });
+  const body = await response.text();
+  if (!response.ok) {
+    const reason = body.match(/<p>([^<]{1,200})<\/p>/)?.[1]?.trim();
+    throw new Error(`${new URL(url).hostname} answered ${response.status}${reason ? `: ${reason}` : ""}`);
+  }
+  return body;
+}
+
+/** The gallery's own address (`/g/{gid}/{token}/`), whatever page or query the pasted link had. */
+function quickViewGalleryUrl(url: string): string {
+  const parsed = new URL(url);
+  const match = parsed.pathname.match(/\/g\/(\d+)\/([0-9a-f]+)/i);
+  if (!match) throw new Error("Not an E-Hentai gallery link (expected /g/<id>/<token>/)");
+  return `${parsed.origin}/g/${match[1]}/${match[2]}/`;
+}
+
+function quickViewPageLinks(html: string): string[] {
+  const found = html.match(/https?:\/\/(?:e-|ex)hentai\.org\/s\/[0-9a-f]{10}\/\d+-\d+/g) ?? [];
+  return [...new Set(found)];
+}
+
+function quickViewDecode(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .trim();
+}
+
+/** Listing pages already read, per gallery: page links by listing page number. */
+const quickViewListings = new Map<string, Map<number, string[]>>();
+
+interface QuickViewState {
+  gallery: string;
+  per_page: number;
+}
+
+/** SDK `OpenGallery`: title, tags and page count from the gallery's first listing page. */
+export async function openGallery(args: QuickViewArgs): Promise<QuickViewGallery> {
+  const gallery = quickViewGalleryUrl(args.url);
+  const html = await quickViewText(args, gallery);
+  if (/Gallery Not Available|This gallery has been removed/i.test(html)) {
+    throw new Error("Gallery Not Available");
+  }
+  const links = quickViewPageLinks(html);
+  const count = Number(html.match(/>(\d+) pages?</)?.[1] ?? links.length);
+  if (links.length === 0 || !count) {
+    throw new Error("No pages found on the gallery page (a login may be needed)");
+  }
+  const title = quickViewDecode(
+    html.match(/<h1 id="gn">([^<]*)<\/h1>/)?.[1] || html.match(/<h1 id="gj">([^<]*)<\/h1>/)?.[1] || "",
+  );
+  const tags = [...html.matchAll(/id="td_([^"]+)"/g)]
+    .map((m) => quickViewDecode(m[1]).replace(/_/g, " "))
+    .join(", ");
+  quickViewListings.set(gallery, new Map([[0, links]]));
+  const state: QuickViewState = { gallery, per_page: links.length };
+  return { title, tags, pages: { kind: "lazy", count, state } };
+}
+
+/** SDK `ResolvePage`: the view page for `index`, read from its listing page, names the image. */
+export async function resolvePage(
+  args: QuickViewArgs & { index: number; count: number; state?: unknown },
+): Promise<QuickViewPageRef> {
+  const state = args.state as QuickViewState | undefined;
+  const gallery = state?.gallery ?? quickViewGalleryUrl(args.url);
+  const perPage = Math.max(1, state?.per_page ?? 20);
+  const listing = Math.floor(args.index / perPage);
+  let listings = quickViewListings.get(gallery);
+  if (!listings) {
+    listings = new Map();
+    quickViewListings.set(gallery, listings);
+  }
+  let links = listings.get(listing);
+  if (!links) {
+    links = quickViewPageLinks(await quickViewText(args, listing === 0 ? gallery : `${gallery}?p=${listing}`));
+    listings.set(listing, links);
+  }
+  const view = links[args.index % perPage];
+  if (!view) throw new Error(`Page ${args.index + 1} is not on its listing page`);
+  const html = await quickViewText(args, view);
+  const image = html.match(/<img id="img" src="([^"]+)"/)?.[1];
+  if (!image) throw new Error(`No image on the view page of page ${args.index + 1}`);
+  return { url: quickViewDecode(image) };
+}
+

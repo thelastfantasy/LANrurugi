@@ -187,7 +187,7 @@ flowchart TB
         c2["duplicate-pages/&lt;ab&gt;/&lt;id&gt;.json<br/>档案内重复页检查报告"]
         c3["以后：search/ 搜索索引、lexicon/ 分词词表（#444）…"]
     end
-    temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染"]
+    temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染、快速查看原始页"]
     models["模型目录<br/>OCR / 去字 / 推荐向量"]
     log["日志目录"]
 ```
@@ -201,6 +201,7 @@ flowchart TB
   删的是容器内部那份，挂回原来的目录后靠这一步清掉。缓存目录没挂载且管理员没表态时，指纹的生成全部暂停
   （`storage_warnings::hold_cache_work_if_unmounted`，`POST /storage/cache-unmounted` 放行，可选记住）。
 - **临时目录**有容量上限（`tempmaxsize`），会被清理，不要放需要保留的东西。
+- **快速查看**（038）的会话只在服务进程内存里（`api::quick_view`，闲置 2 小时或重启即失效），不写 Redis；取回的原始页放在 `<temp>/quickview/<会话>/`（所有会话合计只留最近 100 张），转码结果和普通页面一样进 `resize_page/`，看过的页优先从转码结果出，都计入 `tempmaxsize`。
 
 ---
 

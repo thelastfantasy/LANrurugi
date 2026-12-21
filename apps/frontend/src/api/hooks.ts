@@ -12,6 +12,7 @@ import { clearDiagnosticsDevice } from "@/diagnostics/device"
 import { startDiagnostics } from "@/diagnostics/sdk"
 import { takeInitialSearch } from "@/lib/initialSearch"
 import { type SearchOptions, searchParams } from "@/lib/librarySearch"
+import { archiveApiBase, isQuickViewId } from "@/lib/quickView"
 import { buildChanged, type BuildIdentity,readSeenBuild, sinceIdentity, writeSeenBuild } from "@/lib/seenBuild"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
 import { clearSearchNavigationState } from "@/pages/Reader/crossArchiveNav"
@@ -499,7 +500,7 @@ export function useFilterCounts(filters: readonly string[], base: SearchOptions)
 export function useArchiveMetadata(id: string | null, enabled = true) {
   return useQuery({
     queryKey: ["archive", id],
-    queryFn: () => fetchJson<ArchiveMetadata>(`/archives/${id}/metadata`),
+    queryFn: () => fetchJson<ArchiveMetadata>(`${archiveApiBase(id ?? "")}/metadata`),
     enabled: id !== null && enabled,
   })
 }
@@ -517,7 +518,7 @@ export function useArchivesMetadata(ids: string[]) {
 export function useArchivePages(id: string | null) {
   return useQuery({
     queryKey: ["archive-pages", id],
-    queryFn: () => fetchJson<ArchiveFilesResponse>(`/archives/${id}/files`),
+    queryFn: () => fetchJson<ArchiveFilesResponse>(`${archiveApiBase(id ?? "")}/files`),
     enabled: id !== null,
   })
 }
@@ -527,7 +528,8 @@ export function usePageDimensions(id: string | null, count: number, enabled: boo
   return useQuery({
     queryKey: ["archive-page-dimensions", id, count],
     queryFn: () => fetchJson<PageDimensionsResponse>(`/archives/${id}/page-dimensions?count=${count}`),
-    enabled: enabled && id !== null && count > 0,
+    // A quick-view gallery's pages are not on disk yet; their sizes arrive with each page.
+    enabled: enabled && id !== null && !isQuickViewId(id) && count > 0,
   })
 }
 
@@ -2021,7 +2023,7 @@ export function useStampsForPage(id: string | null, page: number) {
           ? `/tankoubons/${id}/stamps/${page}`
           : `/archives/${id}/stamps/${page}`,
       ),
-    enabled: id !== null && page > 0,
+    enabled: id !== null && !isQuickViewId(id) && page > 0,
   })
 }
 
@@ -2759,6 +2761,22 @@ export function useLibraryStatus() {
     queryKey: ["library-status"],
     queryFn: () => fetchJson<LibraryStatus>("/settings/library-status"),
     staleTime: 30_000,
+  })
+}
+
+/** 038: what `POST /quickview` answers. */
+export interface QuickViewSession {
+  id: string
+  title: string
+  pagecount: number
+  plugin: string
+  url: string
+}
+
+/** Opens a gallery for quick view; the reader then reads it at `/reader/{id}`. */
+export function useStartQuickView() {
+  return useMutation({
+    mutationFn: (url: string) => sendJson<QuickViewSession>("POST", "/quickview", { url }),
   })
 }
 

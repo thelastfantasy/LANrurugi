@@ -57,6 +57,7 @@ pub mod plugin_wizard;
 pub mod plugins;
 pub mod preferences;
 pub mod procedure;
+pub mod quick_view;
 pub mod read_stats;
 pub mod recommend;
 pub mod recommend_llm;
@@ -130,6 +131,7 @@ pub fn router() -> Router<AppState> {
         .merge(api_tokens::router())
         .merge(archive_split::router())
         .merge(archives::router())
+        .merge(quick_view::router())
         .merge(origin::router())
         .merge(read_stats::router())
         .merge(integrity_backfill::router())

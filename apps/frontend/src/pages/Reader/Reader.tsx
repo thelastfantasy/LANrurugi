@@ -89,6 +89,7 @@ import { useSwallowMenuDismissClick } from "@/hooks/useSwallowMenuDismissClick";
 import { useSwipeToDismiss } from "@/hooks/useSwipeToDismiss";
 import { useTankoubonReading } from "@/hooks/useTankoubonReading";
 import { mapDuplicatePageAfterRemoval, mapTankPageAfterDuplicateBatch } from "@/lib/duplicatePageMap";
+import { archiveThumbUrl, isQuickViewId } from "@/lib/quickView";
 import { coalesceSends, postReadEvents, ReadTracker, visitorId } from "@/lib/readEvents";
 import { routes } from "@/lib/routes";
 import { getTagSearchURL } from "@/lib/tagFormat";
@@ -136,6 +137,7 @@ import {
 } from "./FitMenuButton";
 import { MarkerLayer } from "./MarkerLayer";
 import { MarksPanel } from "./MarksPanel";
+import { QuickViewBar } from "./QuickViewBar";
 import { ReaderMagnifier } from "./ReaderMagnifier";
 import { ReaderSkeleton } from "./ReaderSkeleton";
 import { SettingsOverlay } from "./SettingsOverlay";
@@ -557,7 +559,11 @@ export function Reader() {
   useDocumentTitle(metadata.data?.title);
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
-  const { isAuthenticated: loggedIn, isPending: sessionPending } = useSession();
+  const { isAuthenticated: sessionLoggedIn, isPending: sessionPending } = useSession();
+  // 038: a quick-view gallery is not in the library, so everything that writes to an archive
+  // (bookmarks, stamps, edits, sharing, progress) is offered exactly as it is to a guest: not at all.
+  const quickView = isQuickViewId(archiveId);
+  const loggedIn = sessionLoggedIn && !quickView;
   // Opening a reader page checks the source site (asking for the full revision chain, which fills
   // histories imported without one), so the overview (and the library card) can say which volumes
   // have a newer revision or version history. Cached for an hour, and shared with the overview
@@ -569,7 +575,7 @@ export function Reader() {
       : [];
   useArchiveUpdates(updateCheckIds, loggedIn, true);
   const categories = useCategories();
-  const singleBookmarks = useBookmarksForArchive(isTank ? null : archiveId);
+  const singleBookmarks = useBookmarksForArchive(isTank || quickView ? null : archiveId);
   const tankBookmarks = useBookmarksForTankoubon(isTank ? archiveId : null);
   const bookmarks = isTank ? tankBookmarks : singleBookmarks;
   const addBookmark = useAddBookmark();
@@ -643,7 +649,9 @@ export function Reader() {
   // while reading a Tankoubon) can't be used directly for translation.
   const translationArchiveId = isTank
     ? tankReading.getArchiveForPage(currentPage)?.arcId ?? null
-    : archiveId;
+    : quickView
+      ? null
+      : archiveId;
   // The chapter a page belongs to, for headless mode's bottom-left line and the phone toolbar's
   // page row. Chapters have two sources and both count: a Tankoubon's member archives, and a plain
   // archive's own ToC.
@@ -759,7 +767,7 @@ export function Reader() {
     return ticks;
   }, [totalPages, chapterGroups, metadata.data?.toc]);
   // Bookmarks above the G scrubber's track and stamps below it, as icons outside the track.
-  const stampedPages = useStampedPageSet(archiveId, isTank ? tankReading.chapters : null);
+  const stampedPages = useStampedPageSet(quickView ? null : archiveId, isTank ? tankReading.chapters : null);
   const scrubberMarks = useMemo((): SliderMark[] => {
     const marks: SliderMark[] = (bookmarks.data ?? []).map((bookmark) => ({
       value: bookmark.page,
@@ -1844,6 +1852,7 @@ export function Reader() {
 
   useEffect(() => {
     if (!archiveId || totalPages === 0 || pageOverride === null || replacingArchive) return;
+    if (quickView) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {
@@ -1858,14 +1867,14 @@ export function Reader() {
   // (the server drops a guest's events unless the setting is on), and it never moves progress.
   const readTracker = useMemo(
     () =>
-      sessionPending
+      sessionPending || quickView
         ? null
         : new ReadTracker(
             coalesceSends(postReadEvents(loggedIn ? undefined : visitorId())),
             undefined,
             document.visibilityState === "visible",
           ),
-    [loggedIn, sessionPending],
+    [loggedIn, sessionPending, quickView],
   );
   useEffect(() => {
     if (!readTracker) return;
@@ -2383,7 +2392,8 @@ export function Reader() {
   }
 
   useEffect(() => {
-    if (!archiveId) return;
+    // A quick-view gallery is not in the library, so nothing can be recommended against it.
+    if (!archiveId || quickView) return;
     void queryClient.prefetchQuery({
       queryKey: RECS_QUERY_KEY(archiveId),
       staleTime: 60_000,
@@ -2393,7 +2403,7 @@ export function Reader() {
           `/api/reader/recommendations/${encodeURIComponent(archiveId)}?limit=10`,
         ).then((r) => (r.ok ? r.json() : null)),
     });
-  }, [archiveId, queryClient, isTank]);
+  }, [archiveId, queryClient, isTank, quickView]);
 
   function startArchiveTransition(direction: "prev" | "next") {
     // Queued key presses belonged to the archive being left.
@@ -2418,7 +2428,7 @@ export function Reader() {
       unratedAtOpen: currentRating(metadata.data?.tags ?? "") === 0,
       recommendations: cached?.recommendations ?? null,
     });
-    if (!archiveId || cached) return;
+    if (!archiveId || cached || quickView) return;
     void queryClient
       .fetchQuery({
         queryKey: RECS_QUERY_KEY(archiveId),
@@ -5091,6 +5101,9 @@ export function Reader() {
         {!headless && !readerSettings.hideHeader && (
           <div id="i2">
             <h1 id="archive-title">{archiveHeading}</h1>
+            {metadata.data.quick_view && (
+              <QuickViewBar url={metadata.data.quick_view.url} plugin={metadata.data.quick_view.plugin} />
+            )}
             {pagesel}
             {arrows}
             {fileinfo}
@@ -5753,7 +5766,7 @@ export function Reader() {
                         {target && (
                           <img
                             key={`${target.arcId}-${target.localPage}`}
-                            src={`/api/archives/${target.arcId}/thumbnail?page=${target.localPage}`}
+                            src={archiveThumbUrl(target.arcId, target.localPage)}
                             alt=""
                           />
                         )}

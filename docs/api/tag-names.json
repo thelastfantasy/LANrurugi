@@ -12,6 +12,13 @@
     "en": "Archive API"
   },
   {
+    "key": "quick-view",
+    "zh": "快速查看",
+    "en": "Quick View",
+    "description_zh": "不下载就用阅读器读第三方画廊（spec 038）：由声明了 `quick_view` 的下载插件解析画廊，服务端按页或按段取图。仅限登录会话。",
+    "description_en": "Read a third-party gallery in the reader without downloading it (spec 038): a download plugin declaring `quick_view` describes the gallery and the server fetches pages or archive ranges. Login sessions only."
+  },
+  {
     "key": "recycle-bin",
     "zh": "回收站 API",
     "en": "Recycle Bin API",

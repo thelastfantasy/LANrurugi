@@ -6,6 +6,7 @@ import type { ArchivePage } from "@/api/types"
 import { ImagePlaceholder, Tooltip } from "@/components/common-ui/Display"
 import { useBackToClose, useHorizontalScroll, useSupportsHover, useSwipeToDismiss } from "@/hooks"
 import { useMenuPalette } from "@/hooks/useMenuPalette"
+import { archiveThumbUrl } from "@/lib/quickView"
 import { fetchContentLengthKb } from "@/lib/utils/imageMeta"
 import { displayTocName, TOC_IDENTIFIER_TABLE_OF_CONTENTS, tocChapterIdentifier } from "@/lib/utils/tocValidation"
 import { Z_OVERLAY_ABOVE_LEGACY_MODAL } from "@/theme"
@@ -60,7 +61,7 @@ function LightboxFilmstripFrame({
       >
         {!loaded && <ImagePlaceholder />}
         <img
-          src={`/api/archives/${archiveId}/thumbnail?page=${page}`}
+          src={archiveThumbUrl(archiveId, page)}
           alt={`${page}`}
           loading="lazy"
           onLoad={() => setLoaded(true)}

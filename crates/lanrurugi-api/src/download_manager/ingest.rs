@@ -1026,7 +1026,13 @@ pub async fn sweep_resize_cache_size(state: &AppState) {
     let mut entries = Vec::new();
     // Merged patch copies and bao outboards are regenerable, so they join the reclaimable set;
     // `<temp>/share/import` is deliberately absent — those are resumable partial transfers.
-    for dir in ["resize_page", "book", "share/merged", "share/outboards"] {
+    for dir in [
+        "resize_page",
+        "book",
+        "share/merged",
+        "share/outboards",
+        crate::quick_view::CACHE_DIR,
+    ] {
         if let Some(found) = list_resize_cache_entries(&state.library.temp_dir.join(dir)).await {
             entries.extend(found);
         }

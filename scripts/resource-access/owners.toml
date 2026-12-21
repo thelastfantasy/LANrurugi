@@ -25,3 +25,5 @@
 "crates/lanrurugi-llm/src/lib.rs" = ["http-client"]
 "crates/lanrurugi-api/src/job_worker.rs" = ["subprocess"]
 "crates/lanrurugi-api/src/plugins.rs" = ["plugin-pool"]
+# 038: the quick-view page cache (<temp>/quickview/) is written only here.
+"crates/lanrurugi-api/src/quick_view/cache.rs" = ["fs-write"]

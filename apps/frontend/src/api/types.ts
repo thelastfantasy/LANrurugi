@@ -48,6 +48,8 @@ export interface ArchiveMetadata {
   cover_version?: string | null
   /** LANrurugi-only: whether an Archive split suggestion exists for this archive. */
   has_split_suggestion?: boolean
+  /** 038: set only for a quick-view gallery (`QV…` id): where it came from. */
+  quick_view?: { url: string; plugin: string }
   /** LANrurugi-only, present only when `true`: the file is known to be unreadable (#291). */
   damaged?: boolean
   /** Only on a Tankoubon row that matched because of its members rather than its own record
