@@ -604,6 +604,11 @@ export function Reader() {
   const params = new URLSearchParams(window.location.search);
   const startPage = Number(params.get("p")) || null;
   const startWithOverview = params.get("overview") === "1";
+  // Captured once: the query string is cleaned up after mount, and a later archive in the same
+  // reader saves progress as usual.
+  const [keepProgressFor] = useState(() =>
+    params.get("keepProgress") === "1" ? archiveId : null,
+  );
   const [pageOverride, setPageOverride] = useState<number | null>(startPage);
   const [replacingArchive, setReplacingArchive] = useState(false);
   const [replacementVersion, setReplacementVersion] = useState(0);
@@ -918,10 +923,11 @@ export function Reader() {
   }, [overlay, activeChapterPage]);
 
   useEffect(() => {
-    if (!startPage && !startWithOverview) return;
+    if (!startPage && !startWithOverview && !keepProgressFor) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("p");
     url.searchParams.delete("overview");
+    url.searchParams.delete("keepProgress");
     window.history.replaceState(null, "", url);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1844,6 +1850,7 @@ export function Reader() {
 
   useEffect(() => {
     if (!archiveId || totalPages === 0 || pageOverride === null || replacingArchive) return;
+    if (keepProgressFor === archiveId) return;
     if (usesLocalReaderProgress(loggedIn, settings.data)) {
       localStorage.setItem(`${archiveId}-reader`, String(currentPage));
     } else if (isTank) {

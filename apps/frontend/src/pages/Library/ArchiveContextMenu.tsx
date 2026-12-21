@@ -76,7 +76,7 @@ export function ArchiveContextMenu({
     currentlyIn: boolean,
   ) => void;
   onDelete: (archiveId: string, isTank: boolean) => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, fromStart?: boolean) => void;
   onRatingChange: (
     archiveId: string,
     isTank: boolean,
@@ -268,6 +268,14 @@ export function ArchiveContextMenu({
   const everRead = Math.max(archive.furthest_page ?? 0, archive.progress) > 0
   const primaryActions: Action[] = [
     act("read", "fa-book-open", t("common.read"), () => onOpen(archive.arcid)),
+    // A guest's progress lives in this browser, so the card cannot tell whether it is past page 1.
+    ...(!loggedIn || archive.progress > 1
+      ? [
+          act("from-start", "fa-backward-step", t("library.readFromFirstPage"), () =>
+            onOpen(archive.arcid, true),
+          ),
+        ]
+      : []),
     ...(loggedIn && !isTank && archive.pagecount > 0
       ? [
           // Read means read at some point (the furthest page), so a re-read work still offers

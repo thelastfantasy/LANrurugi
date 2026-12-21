@@ -1063,6 +1063,7 @@
   "library.markAsRead": "既読にする",
   "library.markAsUnread": "未読にする",
   "library.restartReading": "1 ページ目に戻す",
+  "library.readFromFirstPage": "1 ページ目から読む",
   "Merge into Tankoubon": "単行本にまとめる",
   "Minion Console is not available in this port.": "この移植版では Minion コンソールは利用できません。",
   "logs.httpLogsWonTTell": "デバッグモードで実行していない限り、HTTPリクエストログにはあまり情報がありません。",
