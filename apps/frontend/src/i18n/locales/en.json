@@ -680,6 +680,7 @@
   "library.markAsRead": "Mark as Read",
   "library.markAsUnread": "Mark as Unread",
   "library.restartReading": "Reset to Page 1",
+  "library.readFromFirstPage": "Read from Page 1",
   "upload.matchedRulePattern": "Matched rule: {{pattern}}",
   "pluginOptions.maxConcurrent": "Max Concurrent",
   "pluginOptions.maxKbS": "Max KB/s",
