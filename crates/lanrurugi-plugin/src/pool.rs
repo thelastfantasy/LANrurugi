@@ -987,6 +987,26 @@ impl PluginPool {
         Ok(Some(serde_json::from_value(value)?))
     }
 
+    /// 038: a download plugin's `openGallery` — `None` when the plugin has no such export.
+    pub async fn open_gallery(
+        &self,
+        namespace: &str,
+        args: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        let value = self.execute(namespace, "open_gallery", args).await?;
+        Ok((!value.is_null()).then_some(value))
+    }
+
+    /// 038: a download plugin's `resolvePage` for one page of a `lazy` gallery.
+    pub async fn resolve_page(
+        &self,
+        namespace: &str,
+        args: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        let value = self.execute(namespace, "resolve_page", args).await?;
+        Ok((!value.is_null()).then_some(value))
+    }
+
     /// Executes `method` against `namespace`'s persistent worker, starting it (with exactly its
     /// declared permissions) on first use, and respawning it if the plugin file's [`PluginStamp`]
     /// has changed since (a running worker never reloads its module on its own).

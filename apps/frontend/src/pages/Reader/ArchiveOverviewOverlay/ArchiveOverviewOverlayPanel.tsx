@@ -48,6 +48,7 @@ import { useStampedPageSet } from "@/hooks/useStampedPageSet"
 import { useSupportsHover } from "@/hooks/useSupportsHover"
 import type { TankoubonChapter } from "@/hooks/useTankoubonReading"
 import { deleteArchiveToBin, sourceTagFrom } from "@/lib/deleteArchive"
+import { archiveApiBase, archiveThumbUrl, isQuickViewId } from "@/lib/quickView"
 import { routes } from "@/lib/routes"
 import { isBookExtension } from "@/lib/utils/bookFormats"
 import { isTankoubonId } from "@/lib/utils/isTankoubonId"
@@ -56,6 +57,7 @@ import { displayTocName, isReservedTocIdentifier, tocIdentifierFromTitle } from 
 import { useDuplicateMark } from "@/pages/Library/ArchiveMarks"
 import { DeleteConfirmDialog } from "@/pages/Library/DeleteConfirmDialog"
 import { TankDeleteChoiceDialog } from "@/pages/Library/TankDeleteChoiceDialog"
+import { QuickViewBar } from "@/pages/Reader/QuickViewBar"
 import { TitleLockIcon } from "@/pages/Reader/TitleLockIcon"
 import { EntryTreePopover } from "@/pages/Upload/EntryTreePopover"
 import { FONT_SIZE_SM } from "@/theme"
@@ -343,6 +345,7 @@ export function ArchiveOverviewOverlay({
       fetchJson<{ categories: { id: string; name: string; dynamic?: boolean }[] }>(
         `/archives/${archive.arcid}/categories`,
       ),
+    enabled: !isQuickViewId(archive.arcid),
     select: (data) => data.categories.filter((c) => c.dynamic),
   }).data
   const isTank = isTankoubonId(archive.arcid)
@@ -356,13 +359,15 @@ export function ArchiveOverviewOverlay({
 
   // Legacy's `#filter-stamped` — marks stamped thumbnails and toggles a stamped-only view.
   // Tankoubon mode merges stamped pages across members, converted to global page numbers.
-  const stampedPageSet = useStampedPageSet(archive.arcid, isTank ? (tankChapters ?? []) : null)
+  // 038: a quick-view gallery has no library record behind it to ask about.
+  const quickView = isQuickViewId(archive.arcid)
+  const stampedPageSet = useStampedPageSet(quickView ? null : archive.arcid, isTank ? (tankChapters ?? []) : null)
   const [filterStamped, setFilterStamped] = useState(false)
   const [statsOpen, setStatsOpen] = useState(false)
   const [duplicatePagesOpen, setDuplicatePagesOpen] = useState(false)
   // Pages this revision changed against the one it replaced, by file content (names and order
   // ignored, so a gallery that renamed everything shows only its real additions).
-  const revisionDiff = useRevisionDiff(archive.arcid, !isTank && loggedIn).data
+  const revisionDiff = useRevisionDiff(archive.arcid, !isTank && !quickView && loggedIn).data
   const changedPageSet = useMemo(() => new Set(revisionDiff?.changed ?? []), [revisionDiff])
   const [filterChanged, setFilterChanged] = useState(false)
   const [highlightChanged, setHighlightChanged] = useState(false)
@@ -439,8 +444,8 @@ export function ArchiveOverviewOverlay({
   const deleteTankoubon = useDeleteTankoubon()
   const [tankDeleteOpen, setTankDeleteOpen] = useState(false)
   const [archiveDeleteOpen, setArchiveDeleteOpen] = useState(false)
-  const splitSuggestion = useArchiveSplitSuggestion(!isTank ? archive.arcid : null)
-  const archiveTanks = useArchiveTankoubons(isTank ? null : archive.arcid)
+  const splitSuggestion = useArchiveSplitSuggestion(!isTank && !quickView ? archive.arcid : null)
+  const archiveTanks = useArchiveTankoubons(isTank || quickView ? null : archive.arcid)
   const inTankoubon = (archiveTanks.data?.tankoubons.length ?? 0) > 0
   const showCreateTankoubon = !inTankoubon && !archiveTanks.isLoading
   const analyzeSplit = useAnalyzeArchiveSplit()
@@ -872,6 +877,11 @@ export function ArchiveOverviewOverlay({
           {archive.title}
           {archive.title_locked && <TitleLockIcon />}
         </div>
+        {archive.quick_view && (
+          <div style={{ textAlign: "center" }}>
+            <QuickViewBar url={archive.quick_view.url} plugin={archive.quick_view.plugin} />
+          </div>
+        )}
         {loggedIn && !isTank && (
           <div style={{ width: tagBoxWidth ?? undefined, maxWidth: "100%", margin: "0 auto" }}>
             <RevisionUpdateNotice archiveId={archive.arcid} />
@@ -894,7 +904,7 @@ export function ArchiveOverviewOverlay({
             <div className="id3 nocrop reader-thumbnail" style={{ maxWidth: 200 }}>
               <img
                 alt=""
-                src={`${isTank ? `/api/tankoubons/${archive.arcid}/thumbnail` : `/api/archives/${archive.arcid}/thumbnail`}${thumbnailVersion > 0 ? `?v=${thumbnailVersion}` : ""}`}
+                src={`${isTank ? `/api/tankoubons/${archive.arcid}/thumbnail` : `/api${archiveApiBase(archive.arcid)}/thumbnail`}${thumbnailVersion > 0 ? `?v=${thumbnailVersion}` : ""}`}
                 style={{ maxWidth: "100%" }}
               />
             </div>
@@ -1628,7 +1638,7 @@ export function ArchiveOverviewOverlay({
                   isStamped={isStamped}
                   loggedIn={loggedIn}
                   highlighted={page === highlightedPage}
-                  thumbnailSrc={`/api/archives/${meta.arcId}/thumbnail?page=${meta.localPage}`}
+                  thumbnailSrc={archiveThumbUrl(meta.arcId, meta.localPage)}
                   onSelectPage={onSelectPage}
                   onSetThumbnail={handleSetThumbnail}
                   onAddToc={handleAddToc}

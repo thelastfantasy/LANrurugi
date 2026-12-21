@@ -174,6 +174,14 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
   Fetch APIs (`lanrurugi_llm::web`). `CallSpec.effort` (default `DEFAULT_EFFORT`) sets DeepSeek's
   top-level `reasoning_effort` per call. Read-only. Unit tests compiled, not run; no live model run yet.
 
+- **Code implemented, idle-cleanup check outstanding**: `038-quick-view` (issue #320; 31/32). Read a
+  third-party gallery without downloading it: a download plugin declaring `quick_view` answers
+  `openGallery`, and `crates/lanrurugi-api/src/quick_view/` serves pages to the reader (`QV…` session ids,
+  memory-only sessions, 2 h idle) from page URLs, per-page `resolvePage`, or a remote ZIP read by byte
+  range (`remote_zip.rs`). At most 100 originals are kept across sessions; a page read before is served
+  from the conversion cache (`archives::cached_rendering`) instead of fetched again. Session-only in
+  `route_policy.csv`. E-Hentai and chaika verified live; the api crate's new unit tests compiled, not run.
+
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging
 ingestion, third-party API compatibility, plugin metadata enrichment, backup/export, duplicate

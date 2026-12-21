@@ -515,6 +515,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_view_routes_are_session_only() {
+        let e = route_enforcer().await;
+        let id = "QV0123456789abcdef0123456789abcdef";
+        let paths = [
+            ("/api/quickview".to_string(), "POST"),
+            (format!("/api/quickview/{id}"), "DELETE"),
+            (format!("/api/quickview/{id}/metadata"), "GET"),
+            (format!("/api/quickview/{id}/files"), "GET"),
+            (format!("/api/quickview/{id}/page"), "GET"),
+            (format!("/api/quickview/{id}/thumbnails"), "GET"),
+            (format!("/api/quickview/{id}/thumbnail"), "GET"),
+        ];
+        for (path, method) in &paths {
+            assert!(
+                check_route(&e, Some(&session_auth()), path, method),
+                "a session must reach {method} {path}"
+            );
+            assert!(
+                !check_route(&e, Some(&token_auth(TokenRole::Admin)), path, method),
+                "an admin token must not reach {method} {path}"
+            );
+            assert!(
+                !check_route(&e, Some(&token_auth(TokenRole::Guest)), path, method),
+                "a guest token must not reach {method} {path}"
+            );
+            assert!(
+                !check_route(&e, Some(&guest_visitor_auth()), path, method),
+                "a guest must not reach {method} {path}"
+            );
+            assert!(
+                !check_route(&e, Some(&anonymous_auth()), path, method),
+                "an anonymous caller must not reach {method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn admin_token_may_not_call_any_session_only_route() {
         let e = route_enforcer().await;
         let admin = token_auth(TokenRole::Admin);

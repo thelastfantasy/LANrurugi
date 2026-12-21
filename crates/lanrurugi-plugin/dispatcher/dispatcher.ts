@@ -1128,6 +1128,13 @@ async function handleRequest(req: PluginRequest) {
           : null;
         break;
       }
+      case "open_gallery":
+        // Optional, declared through `pluginInfo().capabilities` ("quick_view").
+        result = typeof mod.openGallery === "function" ? await mod.openGallery(req.args) : null;
+        break;
+      case "resolve_page":
+        result = typeof mod.resolvePage === "function" ? await mod.resolvePage(req.args) : null;
+        break;
       case "exec_metadata":
         result = await mod.execMetadata(req.args);
         break;

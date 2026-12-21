@@ -92,6 +92,9 @@
  *
  * ## Versions
  *
+ * - **2.7.0** — {@linkcode OpenGallery} and {@linkcode ResolvePage} (capability `"quick_view"`): a
+ *   download plugin can let the reader open a gallery without downloading it. The plugin only
+ *   describes the gallery; the host fetches every page or the archive by byte range.
  * - **2.5.0** — {@linkcode RevisionCheck.has_other_revisions}: a revision check can say whether the
  *   site knows other revisions of a work at all, so the reader shows its update controls for a work
  *   with earlier revisions even when the library has no record of them. With
@@ -129,7 +132,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.6.0";
+export const SDK_VERSION = "2.7.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -260,7 +263,8 @@ export interface PluginInfoResult {
   /** Optional calls this plugin answers, declared rather than detected. `"refresh_sources"`: exports
    * `refreshSources(args)`, which takes the discovery criteria plus `sources: string[]` and returns a
    * {@linkcode DiscoveryResult} for just those works, read without paging a listing.
-   * `"check_revisions"` (download plugins): exports {@linkcode CheckRevisions}. */
+   * `"check_revisions"` (download plugins): exports {@linkcode CheckRevisions}.
+   * `"quick_view"` (download plugins): exports {@linkcode OpenGallery} and {@linkcode ResolvePage}. */
   capabilities?: string[];
   /** Host-computed arguments this plugin's calls need, by name. A plugin runs without storage
    * access, so anything it needs from the library has to be handed to it — but naming it here is
@@ -553,6 +557,60 @@ export interface RevisionCheck {
  * Declare it as `export async function checkRevisions(args: CheckRevisionsArgs): Promise<{ results:
  * RevisionCheck[] }>`. */
 export type CheckRevisions = (args: CheckRevisionsArgs) => Promise<{ results: RevisionCheck[] }>;
+
+/** Arguments for {@linkcode OpenGallery} and {@linkcode ResolvePage}: the same URL, settings and
+ * login result `execDownload` receives. Since 2.7.0. */
+export interface QuickViewArgs {
+  /** The gallery URL the user pasted. */
+  url: string;
+  /** This plugin's saved settings, as for `execDownload`. */
+  customargs: unknown[];
+  /** Cookies from the plugin's `login_from` login plugin. */
+  user_agent_cookies?: { name: string; value: string; domain: string; path: string }[];
+  /** Headers from the plugin's `login_from` login plugin. */
+  user_agent_headers?: Record<string, string>;
+}
+
+/** Where one page's bytes are. The host fetches it, adding `headers` as given. Since 2.7.0. */
+export interface QuickViewPageRef {
+  url: string;
+  headers?: Record<string, string>;
+}
+
+/** A gallery described for the reader. Since 2.7.0. */
+export interface QuickViewGallery {
+  title: string;
+  /** Comma-separated, like a metadata result's `tags`. */
+  tags?: string;
+  /** How the host gets each page:
+   * - `list`: every page's address is known now;
+   * - `lazy`: only the count is known; the host asks {@linkcode ResolvePage} for each page it needs,
+   *   passing `state` back unchanged;
+   * - `archive`: a ZIP the host reads by byte range (the server must answer `Range` with 206). */
+  pages:
+    | { kind: "list"; pages: QuickViewPageRef[] }
+    | { kind: "lazy"; count: number; state?: unknown }
+    | { kind: "archive"; url: string; headers?: Record<string, string> };
+}
+
+/** Opens a gallery for the reader without downloading it. Optional; a plugin that exports it lists
+ * `"quick_view"` in {@linkcode PluginInfoResult.capabilities}. Describe the gallery only — never
+ * fetch the images, the host does that within this plugin's domain rules. Throw a
+ * {@linkcode PluginErrorException} for a gallery the site will not show; its message reaches the
+ * user.
+ *
+ * Declare it as `export async function openGallery(args: QuickViewArgs): Promise<QuickViewGallery>`. */
+export type OpenGallery = (args: QuickViewArgs) => Promise<QuickViewGallery>;
+
+/** One page of a `lazy` gallery: `index` counts from 0. Called on demand, one page at a time, as
+ * the reader reaches it; caching what a call learned (say, a listing page of page links) in module
+ * scope is fine, but the worker can be restarted at any time, so the cache must not be required.
+ *
+ * Declare it as `export async function resolvePage(args: QuickViewArgs & { index: number; count:
+ * number; state?: unknown }): Promise<QuickViewPageRef>`. */
+export type ResolvePage = (
+  args: QuickViewArgs & { index: number; count: number; state?: unknown },
+) => Promise<QuickViewPageRef>;
 
 /** What a subscription is looking for, handed to {@linkcode discover} (issue #55).
  *

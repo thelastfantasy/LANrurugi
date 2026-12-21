@@ -139,6 +139,14 @@ p, guest_visitor, /api/archives/:id/auto-update, *, deny
 p, token_guest, /api/resources/*, *, deny
 p, guest_visitor, /api/resources, *, deny
 p, guest_visitor, /api/resources/*, *, deny
+# 038: quick view makes this server fetch from third-party sites on the caller's behalf, and its
+# sessions belong to a login. A real login session only.
+p, token_admin, /api/quickview, *, deny
+p, token_admin, /api/quickview/*, *, deny
+p, token_guest, /api/quickview, *, deny
+p, token_guest, /api/quickview/*, *, deny
+p, guest_visitor, /api/quickview, *, deny
+p, guest_visitor, /api/quickview/*, *, deny
 p, token_admin, /api/activity, DELETE, deny
 p, token_admin, /api/activity/:id, DELETE, deny
 p, token_admin, /api/activity/retention, PUT, deny

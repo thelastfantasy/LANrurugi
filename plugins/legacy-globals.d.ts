@@ -463,6 +463,30 @@ interface DownloadHostArgs {
   customargs: CustomArgValue[];
 }
 
+/** `openGallery`/`resolvePage` arguments (038 quick view) — see `plugin-sdk.ts`'s `QuickViewArgs`. */
+interface QuickViewArgs {
+  url: string;
+  customargs: CustomArgValue[];
+  user_agent_cookies?: LegacyCookie[];
+  user_agent_headers?: Record<string, string>;
+}
+
+/** One page's address for the host to fetch — see `plugin-sdk.ts`'s `QuickViewPageRef`. */
+interface QuickViewPageRef {
+  url: string;
+  headers?: Record<string, string>;
+}
+
+/** What `openGallery` returns — see `plugin-sdk.ts`'s `QuickViewGallery`. */
+interface QuickViewGallery {
+  title: string;
+  tags?: string;
+  pages:
+    | { kind: "list"; pages: QuickViewPageRef[] }
+    | { kind: "lazy"; count: number; state?: unknown }
+    | { kind: "archive"; url: string; headers?: Record<string, string> };
+}
+
 /** A plugin-authored error, structurally identical to `plugin-sdk.ts`'s own `PluginError` — see
  * that interface for the full `error_code`-as-i18n-key convention. Declared here (not only there)
  * for the same zero-boilerplate reason as {@linkcode DownloadHostArgs}: it appears in the return

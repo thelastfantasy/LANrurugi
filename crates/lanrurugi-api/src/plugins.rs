@@ -3957,6 +3957,80 @@ pub(crate) async fn resolve_download_plugin_for_url(
     find_matching_plugin(state, &namespaces, url).await
 }
 
+/// 038: the download plugin owning `url`, when it declares `quick_view`.
+pub(crate) async fn quick_view_plugin_for(
+    state: &AppState,
+    url: &str,
+) -> Option<(String, lanrurugi_plugin::protocol::PluginInfo)> {
+    resolve_download_plugin_for_url(state, url)
+        .await
+        .filter(|(_, info)| info.has_capability("quick_view"))
+}
+
+/// What `openGallery`/`resolvePage` receive: the same URL, settings and login result as
+/// `execDownload`.
+async fn quick_view_args(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+) -> Value {
+    let customargs = get_plugin_customargs(state, namespace, &info.parameters).await;
+    with_login_cookies(state, info, json!({ "url": url, "customargs": customargs })).await
+}
+
+/// 038: a plugin's `openGallery`. `Ok(None)` when it declares the capability but has no export.
+pub(crate) async fn quick_view_open(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+) -> Result<Option<Value>, String> {
+    let args = quick_view_args(state, namespace, info, url).await;
+    state
+        .plugins
+        .open_gallery(namespace, args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 038: a plugin's `resolvePage` for page `index` (from 0) of a `lazy` gallery.
+pub(crate) async fn quick_view_resolve(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+    index: usize,
+    count: usize,
+    page_state: Option<&Value>,
+) -> Result<Option<Value>, String> {
+    let mut args = quick_view_args(state, namespace, info, url).await;
+    args["index"] = json!(index);
+    args["count"] = json!(count);
+    if let Some(page_state) = page_state {
+        args["state"] = page_state.clone();
+    }
+    state
+        .plugins
+        .resolve_page(namespace, args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 038: the plugin's domain rules as a download would apply them (declared, then the user's
+/// override), so quick view respects the same per-site caps.
+pub(crate) async fn quick_view_domain_rules(state: &AppState, namespace: &str) -> Vec<DomainRule> {
+    let (declared, _) = fetch_declared_options(state, namespace)
+        .await
+        .unwrap_or_default();
+    let override_ = state
+        .plugin_options
+        .get(namespace)
+        .await
+        .unwrap_or_default();
+    resolve_domain_rules(&declared, override_.as_ref())
+}
+
 /// The same question asked about a bare domain rather than a full URL — used to *name* the download
 /// plugin a source would use, before any concrete URL exists (`subscriptions::api`'s source list).
 /// Domain semantics matter here for the same reason [`find_plugin_by_domain`]'s own docs give.

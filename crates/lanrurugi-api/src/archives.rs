@@ -3561,14 +3561,14 @@ async fn update_archive_metadata(
 
 #[derive(Debug, Deserialize)]
 pub struct PageParams {
-    path: String,
+    pub(crate) path: String,
     /// `"patch"` when this page comes from the archive's own sidecar `.patch.zip`
     /// (`lanrurugi_scanner::patch`) rather than the archive file itself — set on the URL
     /// `/files` itself already generated for a patched page (see [`get_files`]'s own doc comment),
     /// so this endpoint doesn't need to re-derive it. Absent/anything else means "read `path` from
     /// the archive file, as before patches existed."
     #[serde(default)]
-    source: Option<String>,
+    pub(crate) source: Option<String>,
     /// `"1"`/`"true"` explicitly asks for the resize/format-optimized variant (`/files` sets this
     /// on every URL it generates when `enableresize` is on). Depending on the source and the
     /// caller's advertised capabilities this can be a WebP re-encode, a JXL-native passthrough, or
@@ -3576,26 +3576,26 @@ pub struct PageParams {
     /// optimized variants as distinct resources. Absent means "serve the original bytes" (reader
     /// "view original" affordances and non-reader callers).
     #[serde(default)]
-    optimize: Option<String>,
+    pub(crate) optimize: Option<String>,
     /// Frontend hint for the server-side reader page queue: `"1"`/`"current"` means this is the
     /// page the reader is showing now (jump ahead), `"prefetch"`/`"0"` means it is only a
     /// speculative preload (go behind real page requests). Absent means normal/default handling.
     #[serde(default)]
-    priority: Option<String>,
+    pub(crate) priority: Option<String>,
     /// `"tiny"`/`"preview"` asks for a much smaller WebP preview of this page. It is not used for
     /// final display metadata (the UI deliberately does not show its size/dimensions); when the
     /// full-resolution blob finishes loading, the reader swaps it in seamlessly.
     #[serde(default)]
-    variant: Option<String>,
+    pub(crate) variant: Option<String>,
     /// Optional device-derived short-edge cap for the full re-encoded variant (clamped server-side).
     /// Lets a phone send its actual DPR/viewport-derived target instead of relying on UA alone.
     #[serde(default)]
-    max_short_edge: Option<u32>,
+    pub(crate) max_short_edge: Option<u32>,
     /// Explicit image-format capability override used by tests/API clients:
     /// `jxl`, `webp`, or `source`. Normally absent, in which case
     /// [`ClientImageSupport::from_request`] reads the frontend's capability cookie/header.
     #[serde(default)]
-    format: Option<String>,
+    pub(crate) format: Option<String>,
 }
 
 impl PageParams {
@@ -3612,6 +3612,14 @@ impl PageParams {
             variant: None,
             max_short_edge: None,
             format: None,
+        }
+    }
+
+    /// The small preview variant of `entry` — 038's quick-view overview thumbnails.
+    pub(crate) fn preview(entry: String) -> Self {
+        Self {
+            variant: Some("tiny".to_string()),
+            ..Self::optimized(entry)
         }
     }
 }
@@ -3891,6 +3899,71 @@ fn page_flight_key(
         // the same page handed that GET zero bytes — a broken image in the reader.
         if head_only { ":head" } else { "" },
     )
+}
+
+/// What a page request asks for, read once from its query and headers.
+#[derive(Clone, Copy)]
+pub(crate) struct PageRequest {
+    pub(crate) optimize: bool,
+    pub(crate) mobile: bool,
+    pub(crate) prefetch: bool,
+    pub(crate) preview_variant: bool,
+    pub(crate) requested_short_edge: Option<u32>,
+    pub(crate) client_support: ClientImageSupport,
+    pub(crate) head_only: bool,
+}
+
+impl PageRequest {
+    pub(crate) fn from_request(params: &PageParams, headers: &HeaderMap, head_only: bool) -> Self {
+        let user_agent = headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        Self {
+            optimize: matches!(params.optimize.as_deref(), Some("1" | "true")),
+            client_support: ClientImageSupport::from_request(headers, params.format.as_deref()),
+            // Mobile user-agents get an aggressive resize threshold so reader pages are transferred
+            // as compact WebP instead of multi-hundred-KB originals. On a phone over WiFi this is
+            // usually the dominant factor in "images load one by one / slowly".
+            mobile: user_agent.contains("mobile") || user_agent.contains("android"),
+            prefetch: headers
+                .get("x-lrr-priority")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("prefetch"))
+                || matches!(params.priority.as_deref(), Some("0" | "prefetch" | "low")),
+            preview_variant: matches!(params.variant.as_deref(), Some("tiny" | "preview")),
+            // Device-requested full-res cap. 800 is a sane floor and 1600 a generous ceiling;
+            // values outside that range are ignored so a client cannot force huge encodes.
+            requested_short_edge: params.max_short_edge.filter(|v| (800..=1600).contains(v)),
+            head_only,
+        }
+    }
+
+    pub(crate) fn flight_key(&self, path: &str, is_patch: bool) -> String {
+        page_flight_key(
+            path,
+            is_patch,
+            self.optimize,
+            self.mobile,
+            self.preview_variant,
+            self.requested_short_edge,
+            self.client_support,
+            self.head_only,
+        )
+    }
+
+    /// A JXL preview is only worth its extra CPU when threaded (one thread costs ~12 ms more than
+    /// WebP for half the bytes); a prefetch or a HEAD stays on one thread.
+    pub(crate) fn jxl_threads(&self) -> usize {
+        if self.preview_variant {
+            page_encode_threads()
+        } else if self.prefetch || self.head_only {
+            1
+        } else {
+            page_encode_threads()
+        }
+    }
 }
 
 /// How long a warming request waits before it starts: the visible page must win the CPU first.
@@ -4205,36 +4278,20 @@ pub(crate) async fn serve_page(
     }
 
     let is_patch = params.source.as_deref() == Some("patch");
-    let optimize = matches!(params.optimize.as_deref(), Some("1" | "true"));
-    let client_support = ClientImageSupport::from_request(headers, params.format.as_deref());
-    // Mobile user-agents get an aggressive resize threshold so reader pages are transferred as
-    // compact WebP instead of multi-hundred-KB originals. On a phone over WiFi this is usually the
-    // dominant factor in "images load one by one / slowly" — the LAN itself is not the bottleneck.
-    let mobile = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .contains("mobile")
-        || headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .contains("android");
-    let prefetch = headers
-        .get("x-lrr-priority")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("prefetch"))
-        || matches!(params.priority.as_deref(), Some("0" | "prefetch" | "low"));
-    let preview_variant = matches!(params.variant.as_deref(), Some("tiny" | "preview"));
+    let request = PageRequest::from_request(&params, headers, head_only);
+    let PageRequest {
+        optimize,
+        mobile,
+        prefetch,
+        preview_variant,
+        requested_short_edge,
+        client_support,
+        ..
+    } = request;
     let preview_request = headers
         .get("x-lrr-priority")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("preview"));
-    // Device-requested full-res cap. 800 is a sane floor and 1600 a generous ceiling; values
-    // outside that range are ignored so a malicious client cannot force huge server-side encodes.
-    let requested_short_edge = params.max_short_edge.filter(|v| (800..=1600).contains(v));
     tracing::info!(
         %id,
         path = %params.path,
@@ -4277,16 +4334,7 @@ pub(crate) async fn serve_page(
     // `client_support.key()` is part of the key for the same reason: whether a JXL source page is
     // served as-is or converted to WebP changes the bytes/Content-Type entirely, so a JXL-capable
     // request and a WebP-only request for the same entry must not collapse onto each other.
-    let cache_key_path = page_flight_key(
-        &params.path,
-        is_patch,
-        optimize,
-        mobile,
-        preview_variant,
-        requested_short_edge,
-        client_support,
-        head_only,
-    );
+    let cache_key_path = request.flight_key(&params.path, is_patch);
     // The flight runs in its own task. A reader who flips past a page before it finishes drops
     // this handler, and a dropped handler cancelled the conversion with it — the cache entry was
     // never written, so every revisit (and every flip back) paid the full conversion again.
@@ -4314,16 +4362,7 @@ pub(crate) async fn serve_page(
                         requested_short_edge,
                         client_support,
                         head_only,
-                        // A JXL preview is only worth its extra CPU when threaded (one thread
-                        // costs ~12 ms more than WebP for half the bytes); see the format choice
-                        // in `fetch_page`.
-                        if preview_variant {
-                            page_encode_threads()
-                        } else if prefetch || head_only {
-                            1
-                        } else {
-                            page_encode_threads()
-                        },
+                        request.jxl_threads(),
                     )
                     .await
                 })
@@ -4356,6 +4395,24 @@ pub(crate) async fn serve_page(
         );
     }
 
+    page_response(result, headers, &params.path, &request).await
+}
+
+/// The HTTP answer for a rendered page — shared by `/archives/{id}/page` and 038's quick view,
+/// so both carry the same headers the reader reads (served size, dimensions, preview box).
+pub(crate) async fn page_response(
+    result: Result<FetchedPage, String>,
+    headers: &HeaderMap,
+    path: &str,
+    request: &PageRequest,
+) -> Response {
+    let PageRequest {
+        mobile,
+        preview_variant,
+        requested_short_edge,
+        head_only,
+        ..
+    } = *request;
     match result {
         Ok(page) => {
             let mut header_map = header::HeaderMap::new();
@@ -4386,7 +4443,7 @@ pub(crate) async fn serve_page(
             // header only supplies the name a save-as would use — see `served_page_filename`.
             header_map.insert(
                 header::CONTENT_DISPOSITION,
-                disposition_header(&page_disposition_for(&params.path, page.content_type)),
+                disposition_header(&page_disposition_for(path, page.content_type)),
             );
             // An archive-supplied SVG is markup, not pixels: opened directly it runs in *this*
             // origin's context, and SVG can carry `<script>`. `sandbox` (with no `allow-scripts`)
@@ -4606,6 +4663,10 @@ fn patch_entry_key(path: &str) -> String {
 /// the placeholder above instead of repeating the failed decode — the same sticky list
 /// `generate_page_thumbnails` fills in bulk (see `Archive::corrupted_pages`).
 async fn mark_page_corrupted(state: &AppState, id: &str, entry: &str) {
+    // A quick-view page has no archive record to remember it on.
+    if crate::quick_view::is_session_id(id) {
+        return;
+    }
     let archive_id = ArchiveId(id.to_string());
     let updated = state
         .lifecycle
@@ -4732,7 +4793,37 @@ async fn fetch_page(
     // this function may still have to serve them (the unchanged and the failed-conversion paths),
     // and cloning a `Vec` for that would copy the whole page.
     let raw = bytes::Bytes::from(raw);
+    render_raw_page(
+        state,
+        id,
+        path,
+        archive_file,
+        raw,
+        optimize,
+        mobile,
+        preview,
+        requested_short_edge,
+        client_support,
+        head_only,
+        jxl_threads,
+    )
+    .await
+}
 
+/// The resize/encode parameters one page request gets from the settings and its own flags.
+struct EncodeSettings {
+    enable_resize: bool,
+    threshold: i64,
+    max_short_edge: u32,
+    quality: i64,
+}
+
+async fn encode_settings(
+    state: &AppState,
+    preview: bool,
+    mobile: bool,
+    requested_short_edge: Option<u32>,
+) -> Result<EncodeSettings, String> {
     let mut conn = state.redis.config.get().await.map_err(|e| e.to_string())?;
     // Only the three fields this path reads: the config hash carries every setting in the app, and
     // `HGETALL` would allocate a `String` pair for each of them on every single page request.
@@ -4774,6 +4865,107 @@ async fn fetch_page(
     // Preview quality can be lower than the final 85: it is only a transient fast placeholder, so
     // a small, quick file matters more than preserving every detail. The final page still uses 85.
     let effective_quality = if preview { quality.min(35) } else { quality };
+    Ok(EncodeSettings {
+        enable_resize,
+        threshold: effective_threshold,
+        max_short_edge: effective_max_short_edge,
+        quality: effective_quality,
+    })
+}
+
+/// 038: a rendering of `path` already in the conversion cache, found without the page's original
+/// bytes — quick view keeps only a few originals, so a page read earlier is served from here
+/// rather than fetched from the site again. Tries every cache key the conversion could have used.
+pub(crate) async fn cached_rendering(
+    state: &AppState,
+    id: &str,
+    path: &str,
+    request: &PageRequest,
+) -> Option<FetchedPage> {
+    if !request.optimize {
+        return None;
+    }
+    let settings = encode_settings(
+        state,
+        request.preview_variant,
+        request.mobile,
+        request.requested_short_edge,
+    )
+    .await
+    .ok()?;
+    let still_format = if request.client_support.jxl {
+        EncodeFormat::Jxl
+    } else if request.client_support.webp {
+        EncodeFormat::Webp
+    } else {
+        return None;
+    };
+    // A still page converted from another format was keyed with threshold 0; one already in the
+    // output format, with the threshold; an animation always as WebP with the threshold.
+    let candidates = [
+        (0, still_format, false),
+        (settings.threshold, still_format, false),
+        (settings.threshold, EncodeFormat::Webp, true),
+    ];
+    for (threshold, format, animated) in candidates {
+        let cached = resize_cache_path(
+            &state.library.temp_dir,
+            id,
+            path,
+            threshold,
+            settings.max_short_edge,
+            settings.quality,
+            false,
+            format,
+            animated,
+        );
+        if tokio::fs::metadata(&cached).await.is_err() {
+            continue;
+        }
+        let dims = read_cache_dims(&cached, format).await;
+        let key = if animated {
+            "webp-anim"
+        } else {
+            format.content_type()
+        };
+        let etag = page_file_etag(&cached.to_string_lossy(), key).await;
+        return Some(FetchedPage {
+            content_type: format.content_type(),
+            body: crate::state::PageBody::File(cached),
+            resized: true,
+            orig_size: 0,
+            orig_width: dims.map(|d| d.0).unwrap_or(0),
+            orig_height: dims.map(|d| d.1).unwrap_or(0),
+            etag,
+        });
+    }
+    None
+}
+
+/// Everything [`fetch_page`] does once it holds a page's original bytes: the codec choice,
+/// resize, conversion cache and passthrough rules. `archive_file` only names the file a
+/// passthrough page's ETag is derived from — 038's quick view passes its raw-page cache file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn render_raw_page(
+    state: &AppState,
+    id: &str,
+    path: &str,
+    archive_file: &str,
+    raw: bytes::Bytes,
+    optimize: bool,
+    mobile: bool,
+    preview: bool,
+    requested_short_edge: Option<u32>,
+    client_support: ClientImageSupport,
+    head_only: bool,
+    jxl_threads: usize,
+) -> Result<FetchedPage, String> {
+    let EncodeSettings {
+        enable_resize,
+        threshold: effective_threshold,
+        max_short_edge: effective_max_short_edge,
+        quality: effective_quality,
+    } = encode_settings(state, preview, mobile, requested_short_edge).await?;
     // Tiny preview is NOT upscaled server-side: the small file stays small. Instead the response
     // carries the full WebP's target dimensions so the frontend can keep the img element's box
     // identical during the seamless swap.

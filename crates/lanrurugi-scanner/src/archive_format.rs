@@ -782,8 +782,11 @@ fn read_entries_via_zip(path: &Path, entry_names: &[String]) -> Option<Vec<Optio
 /// every name this module reports. Looking names up here rather than with `zip`'s own
 /// `by_name` matters for a non-UTF-8 (say Shift-JIS) zip: `zip` decodes those names differently,
 /// so `by_name` reported a page that exists as missing.
-struct ZipIndex {
-    archive: zip::ZipArchive<std::fs::File>,
+///
+/// Generic over the reader so a ZIP that is not a local file (038's remote archive, read by byte
+/// range) is listed and read by exactly the same code as the library's own files.
+struct ZipIndex<R: std::io::Read + std::io::Seek = std::fs::File> {
+    archive: zip::ZipArchive<R>,
     /// Every entry in the order its data sits in the file, which is the order a forward scan meets
     /// them.
     entries: Vec<ZipIndexEntry>,
@@ -797,29 +800,80 @@ struct ZipIndexEntry {
     is_regular_file: bool,
     size: u64,
     crc32: u32,
+    /// Where the entry's local header starts, and the bytes from there through its data, not
+    /// counting the local header's own extra field (which the central directory does not give).
+    span: (u64, u64),
 }
 
 /// `zip` could not decompress an entry (encrypted, an unsupported method, a damaged stream): the
 /// caller falls back to libarchive for the whole call.
 struct ZipUnreadable;
 
+/// Why a ZIP read through [`zip_pages_from`] / [`zip_entry_from`] failed. `Io` carries the
+/// reader's own error untouched, so a reader that fails on purpose (a range not fetched yet) can
+/// recognise its error and retry.
+#[derive(Debug)]
+pub enum ZipSourceError {
+    Io(std::io::Error),
+    Unreadable(String),
+}
+
+impl std::fmt::Display for ZipSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Unreadable(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<zip::result::ZipError> for ZipSourceError {
+    fn from(error: zip::result::ZipError) -> Self {
+        match error {
+            zip::result::ZipError::Io(e) => Self::Io(e),
+            other => Self::Unreadable(other.to_string()),
+        }
+    }
+}
+
+/// Size of a local file header before its name and extra field.
+const ZIP_LOCAL_HEADER_LEN: u64 = 30;
+/// A data descriptor after the data, at its largest (signature + CRC + two 64-bit sizes).
+const ZIP_DATA_DESCRIPTOR_MAX: u64 = 24;
+
 impl ZipIndex {
     /// `None` when `zip` cannot read this file's central directory.
     fn open(path: &Path) -> Option<Self> {
-        let file = std::fs::File::open(path).ok()?;
-        let mut archive = zip::ZipArchive::new(file).ok()?;
+        Self::from_reader(std::fs::File::open(path).ok()?).ok()
+    }
+}
+
+impl<R: std::io::Read + std::io::Seek> ZipIndex<R> {
+    /// Reads only the end record and the central directory: `by_index_data` never touches a local
+    /// header, so opening costs the same however many entries there are.
+    fn from_reader(reader: R) -> std::result::Result<Self, ZipSourceError> {
+        let archive = zip::ZipArchive::new(reader)?;
         let mut located = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
-            let entry = archive.by_index_raw(index).ok()?;
+            let entry = archive.by_index_data(index)?;
+            let name_raw = entry.name_raw().to_vec();
+            let span = (
+                entry.header_start(),
+                ZIP_LOCAL_HEADER_LEN
+                    + name_raw.len() as u64
+                    + entry.compressed_size()
+                    + ZIP_DATA_DESCRIPTOR_MAX,
+            );
             located.push((
                 entry.header_start(),
-                entry.name_raw().to_vec(),
+                name_raw,
                 ZipIndexEntry {
                     index,
                     name: String::new(),
                     is_regular_file: !entry.is_dir() && !entry.is_symlink(),
                     size: entry.size(),
                     crc32: entry.crc32(),
+                    span,
                 },
             ));
         }
@@ -836,11 +890,23 @@ impl ZipIndex {
         for (position, entry) in entries.iter().enumerate() {
             positions.entry(entry.name.clone()).or_insert(position);
         }
-        Some(Self {
+        Ok(Self {
             archive,
             entries,
             positions,
         })
+    }
+
+    /// Image entries in page order — the same filter and sort as [`list_pages`].
+    fn page_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_regular_file && is_image_name(&entry.name))
+            .map(|entry| entry.name.clone())
+            .collect();
+        names.sort_by_key(|n| natural_key(n));
+        names
     }
 
     /// The named entry's bytes, at most `limit` of them; `Ok(None)` when there is no such entry.
@@ -849,14 +915,19 @@ impl ZipIndex {
         name: &str,
         limit: Option<u64>,
     ) -> std::result::Result<Option<Vec<u8>>, ZipUnreadable> {
+        self.read_detailed(name, limit).map_err(|_| ZipUnreadable)
+    }
+
+    fn read_detailed(
+        &mut self,
+        name: &str,
+        limit: Option<u64>,
+    ) -> std::result::Result<Option<Vec<u8>>, ZipSourceError> {
         use std::io::Read;
         let Some(&position) = self.positions.get(name) else {
             return Ok(None);
         };
-        let entry = self
-            .archive
-            .by_index(self.entries[position].index)
-            .map_err(|_| ZipUnreadable)?;
+        let entry = self.archive.by_index(self.entries[position].index)?;
         let cap = limit
             .unwrap_or(u64::MAX)
             .min(entry.size())
@@ -865,9 +936,39 @@ impl ZipIndex {
         entry
             .take(limit.unwrap_or(u64::MAX))
             .read_to_end(&mut bytes)
-            .map_err(|_| ZipUnreadable)?;
+            .map_err(ZipSourceError::Io)?;
         Ok(Some(bytes))
     }
+}
+
+/// A ZIP's page names read through any `Read + Seek`, with the filter, name decoding and order
+/// [`list_pages`] gives the same file on disk.
+pub fn zip_pages_from<R: std::io::Read + std::io::Seek>(
+    reader: R,
+) -> std::result::Result<Vec<String>, ZipSourceError> {
+    Ok(ZipIndex::from_reader(reader)?.page_names())
+}
+
+/// One entry's bytes from a ZIP behind any `Read + Seek`; `Ok(None)` when there is no such entry.
+pub fn zip_entry_from<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    name: &str,
+) -> std::result::Result<Option<Vec<u8>>, ZipSourceError> {
+    ZipIndex::from_reader(reader)?.read_detailed(name, None)
+}
+
+/// Each page's `(local header offset, length through its data)`, keyed by page name — what a
+/// reader that fetches by range needs to ask for a page in one request. The length leaves out the
+/// local extra field, which only the local header records.
+pub fn zip_entry_spans_from<R: std::io::Read + std::io::Seek>(
+    reader: R,
+) -> std::result::Result<std::collections::HashMap<String, (u64, u64)>, ZipSourceError> {
+    let index = ZipIndex::from_reader(reader)?;
+    Ok(index
+        .entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.span))
+        .collect())
 }
 
 /// Reads the raw bytes of a single named entry (used for thumbnail extraction and every reader
@@ -2344,5 +2445,68 @@ mod tests {
 
         // A file shorter than the MOBI header must not be indexed past its end.
         assert_eq!(sniff_extension(&[0u8; 64]), None);
+    }
+
+    #[test]
+    fn a_zip_behind_any_reader_lists_and_reads_like_the_file_on_disk() {
+        let file = make_test_zip_with_ext("zip", &["10.jpg", "2.jpg", "notes.txt", "1.png"]);
+        let bytes = std::fs::read(file.path()).unwrap();
+
+        let pages = zip_pages_from(std::io::Cursor::new(bytes.clone())).unwrap();
+        assert_eq!(pages, list_pages(file.path()).unwrap());
+        assert_eq!(pages, vec!["1.png", "2.jpg", "10.jpg"]);
+
+        let entry = zip_entry_from(std::io::Cursor::new(bytes.clone()), "10.jpg").unwrap();
+        assert_eq!(entry.as_deref(), Some(b"content of 10.jpg".as_slice()));
+        assert!(
+            zip_entry_from(std::io::Cursor::new(bytes.clone()), "missing.jpg")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_entry_span_covers_its_header_and_data() {
+        // Stored, so the entry's bytes appear as written and the window can be searched for them.
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for name in ["a.jpg", "b.jpg"] {
+                writer.start_file(name, options).unwrap();
+                writer
+                    .write_all(format!("content of {name}").as_bytes())
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let bytes = out.into_inner();
+        let spans = zip_entry_spans_from(std::io::Cursor::new(bytes.clone())).unwrap();
+        let (start, len) = spans["b.jpg"];
+        let end = ((start + len) as usize).min(bytes.len());
+        let window = &bytes[start as usize..end];
+        assert!(window.starts_with(b"PK\x03\x04"));
+        let needle = b"content of b.jpg";
+        assert!(window.windows(needle.len()).any(|w| w == needle));
+    }
+
+    #[test]
+    fn a_reader_error_comes_back_untouched() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("not fetched yet"))
+            }
+        }
+        impl std::io::Seek for Failing {
+            fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+                Ok(100)
+            }
+        }
+        match zip_pages_from(Failing) {
+            Err(ZipSourceError::Io(e)) => assert_eq!(e.to_string(), "not fetched yet"),
+            other => panic!("expected the reader's own error, got {other:?}"),
+        }
     }
 }
