@@ -6,6 +6,8 @@ export const routes = {
   reader: (archiveId: string) => `/reader/${archiveId}`,
   // `?overview=1` opens straight into the archive overview overlay (`Reader.tsx`'s `startWithOverview`).
   readerOverview: (archiveId: string) => `/reader/${archiveId}?overview=1`,
+  // `keepProgress=1`: this visit starts at page 1 and saves no progress (#180).
+  readerFromStart: (archiveId: string) => `/reader/${archiveId}?p=1&keepProgress=1`,
   edit: (archiveId: string) => `/edit/${archiveId}`,
   tankoubonEdit: (tankId: string) => `/tankoubon/${tankId}/edit`,
   upload: () => "/upload",

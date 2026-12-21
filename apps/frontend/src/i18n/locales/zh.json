@@ -721,6 +721,7 @@
   "library.markAsRead": "标记为已读",
   "library.markAsUnread": "标记为未读",
   "library.restartReading": "重置到第一页",
+  "library.readFromFirstPage": "从第一页阅读",
   "upload.matchedRulePattern": "匹配规则：{{pattern}}",
   "pluginOptions.maxConcurrent": "最大并发数",
   "pluginOptions.maxKbS": "最大 KB/秒",

@@ -1062,7 +1062,7 @@ const { t } = useTranslation();
     navigateSearch({ appliedFilter: namespacedTag, page: 0 });
   }
 
-  function handleOpenArchive(id: string) {
+  function handleOpenArchive(id: string, fromStart = false) {
     recordSearchNavigation(
       shown.map((a) => a.arcid),
       page + 1,
@@ -1076,7 +1076,7 @@ const { t } = useTranslation();
         hidecompleted: hideCompleted,
       },
     );
-    navigate(routes.reader(id));
+    navigate(fromStart ? routes.readerFromStart(id) : routes.reader(id));
   }
 
   return {
