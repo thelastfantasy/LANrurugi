@@ -73,6 +73,35 @@ fn tankoubon_summary_json_with(g: &Grouping, archives: &[ArchiveId]) -> serde_js
     })
 }
 
+/// The archives a guest visitor may read (spec 007), or `None` for any other caller. Fails closed:
+/// a scope that cannot be computed is empty.
+async fn guest_scope(state: &AppState, auth: Option<&AuthContext>) -> Option<HashSet<ArchiveId>> {
+    if !matches!(
+        auth.map(|a| &a.method),
+        Some(crate::auth_context::AuthMethod::GuestVisitor)
+    ) {
+        return None;
+    }
+    Some(
+        crate::search::guest_readable_archive_ids(state)
+            .await
+            .unwrap_or_default(),
+    )
+}
+
+/// The `members` a guest may read; `None` when none are, since a guest must not be able to tell
+/// such a tankoubon from one that does not exist.
+fn visible_members(
+    scope: Option<&HashSet<ArchiveId>>,
+    members: Vec<ArchiveId>,
+) -> Option<Vec<ArchiveId>> {
+    let Some(scope) = scope else {
+        return Some(members);
+    };
+    let visible: Vec<ArchiveId> = members.into_iter().filter(|m| scope.contains(m)).collect();
+    (!visible.is_empty()).then_some(visible)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -264,9 +293,20 @@ pub struct PageParam {
     page: Option<i64>,
 }
 
-async fn list_tankoubons(State(state): State<AppState>, Query(q): Query<PageParam>) -> Response {
+async fn list_tankoubons(
+    State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
+    Query(q): Query<PageParam>,
+) -> Response {
+    let scope = guest_scope(&state, auth.as_deref()).await;
     match state.repos.groupings.list_all().await {
         Ok(mut groupings) => {
+            if let Some(scope) = &scope {
+                groupings.retain_mut(|g| {
+                    g.archives.retain(|m| scope.contains(m));
+                    !g.archives.is_empty()
+                });
+            }
             groupings.sort_by(|a, b| a.tankid.cmp(&b.tankid));
             let total = groupings.len();
             let page = q.page.unwrap_or(0);
@@ -558,7 +598,13 @@ async fn get_tankoubon_files(
         Ok(None) => return not_found(OP, format!("{id} doesn't exist in the database!")),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
     };
-    let members = live_members(&state, &grouping.archives).await;
+    let scope = guest_scope(&state, auth.as_deref()).await;
+    let Some(members) = visible_members(
+        scope.as_ref(),
+        live_members(&state, &grouping.archives).await,
+    ) else {
+        return not_found(OP, format!("{id} doesn't exist in the database!"));
+    };
     let auth = auth.map(|a| a.0);
     let listed: Vec<serde_json::Value> = stream::iter(members)
         .map(|member| {
@@ -604,8 +650,15 @@ async fn get_tankoubon_stamped_pages(
         Ok(None) => return not_found(OP, format!("{id} doesn't exist in the database!")),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, OP, e.to_string()),
     };
+    let scope = guest_scope(&state, auth.as_deref()).await;
+    let Some(visible) = visible_members(
+        scope.as_ref(),
+        live_members(&state, &grouping.archives).await,
+    ) else {
+        return not_found(OP, format!("{id} doesn't exist in the database!"));
+    };
     let mut members = Vec::new();
-    for member in live_members(&state, &grouping.archives).await {
+    for member in visible {
         if crate::archives::read_denied(&state, auth.as_deref(), &member).await {
             continue;
         }
@@ -620,6 +673,7 @@ async fn get_tankoubon_stamped_pages(
 
 async fn get_tankoubon_full(
     State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
     Path(id): Path<TankId>,
     Query(q): Query<PageParam>,
 ) -> Response {
@@ -642,7 +696,16 @@ async fn get_tankoubon_full(
 
     // The stored list may still name archives that are only in the recycle bin (or whose purge
     // raced the marker); a reader asked for the tank's archives, not for the file ids.
-    let members = live_members(&state, &grouping.archives).await;
+    let scope = guest_scope(&state, auth.as_deref()).await;
+    let Some(members) = visible_members(
+        scope.as_ref(),
+        live_members(&state, &grouping.archives).await,
+    ) else {
+        return not_found(
+            "get_tankoubon_full",
+            format!("{id} doesn't exist in the database!"),
+        );
+    };
     let member_ids: std::collections::HashSet<String> =
         members.iter().map(|id| id.to_string()).collect();
     let total = members.len();
@@ -754,10 +817,23 @@ pub(crate) fn tankoubon_cover_path(
 
 async fn get_tankoubon_thumbnail(
     State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<AuthContext>>,
     Path(id): Path<TankId>,
     Query(params): Query<GetTankoubonThumbnailParams>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Some(scope) = guest_scope(&state, auth.as_deref()).await {
+        let members = match state.repos.groupings.get(&id).await {
+            Ok(Some(g)) => g.archives,
+            _ => Vec::new(),
+        };
+        if visible_members(Some(&scope), members).is_none() {
+            return not_found(
+                "get_tankoubon_thumbnail",
+                format!("{id} doesn't exist in the database!"),
+            );
+        }
+    }
     // See `is_valid_tankoubon_id`'s docs: this endpoint (like `archives::get_archive_thumbnail`)
     // builds a filesystem path directly from `id` without a repository lookup first, so an
     // unvalidated value containing `/` or `..` would otherwise escape `thumb_dir`.
