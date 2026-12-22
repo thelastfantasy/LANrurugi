@@ -140,6 +140,7 @@ export default defineConfig({
           translations: { en: 'Writing Plugins' },
           items: [
             { label: '入门', translations: { en: 'Getting started' }, slug: 'plugin/getting-started' },
+            { label: '转交下载', translations: { en: 'Handing off downloads' }, slug: 'plugin/handoff' },
             // A content page rather than `link: '<base>sdk/'`: Starlight locale-prefixes sidebar
             // `link` values, so a raw path produced `/en/sdk/` — 43 dead links, since the
             // generated reference is a `public/` asset and exists only at `/sdk/`. The page links

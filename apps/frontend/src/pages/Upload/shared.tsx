@@ -119,6 +119,17 @@ export function findMatchingPlugin(plugins: PluginInfo[] | undefined, url: strin
   return plugins?.find((p) => matchesPattern(p, url)) ?? null
 }
 
+/** Whether quick view can open `url`, judged as the server does: the download plugin that owns it
+ *  (a bare host gets `https://`, like the server adds) must declare `quick_view`. `null` while
+ *  the plugin list is not loaded, so the button is not greyed out on a guess. */
+export function quickViewSupported(plugins: PluginInfo[] | undefined, url: string): boolean | null {
+  if (!plugins) return null
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  return findMatchingPlugin(plugins, withScheme)?.capabilities?.includes("quick_view") ?? false
+}
+
 /** The metadata plugin one of an archive's `source:` tags belongs to, and that tag as a URL — the
  *  first part of "auto scrape" (Edit page and batch); without one the enabled chain runs instead. */
 export function findSourcePlugin(
@@ -210,6 +221,7 @@ export function needsDecision(item: DownloadQueueItem): boolean {
   return (
     item.state === "error" ||
     item.state === "awaiting_revision_confirmation" ||
+    item.state === "awaiting_selection" ||
     !!item.pending_revision_confirmation
   )
 }

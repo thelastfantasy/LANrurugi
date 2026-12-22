@@ -80,6 +80,9 @@ pub struct ResponseError {
     /// Where the plugin says this error is fixed (`plugin-sdk.ts`'s `PluginError.settings`).
     #[serde(default, deserialize_with = "lenient_settings_target")]
     pub settings: Option<PluginSettingsTarget>,
+    /// 039: the login behind this call has expired; the host logs in again and retries once.
+    #[serde(default)]
+    pub relogin: bool,
 }
 
 /// A plugin's `settings` hint; any value other than `"self"`/`"login"` reads as no hint, so a
@@ -320,6 +323,17 @@ pub struct PluginOptionsResult {
     /// floor the host enforces; see `CheckIntervalOption`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_interval: Option<CheckIntervalOption>,
+    /// 039: a plugin that returns `options` names its download sources' default order here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffDeclaration>,
+}
+
+/// Mirrors `plugin-sdk.ts`'s `PluginOptionsResult.handoff`: the download sources the plugin's
+/// pages offer, in its suggested order.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct HandoffDeclaration {
+    #[serde(default)]
+    pub sources: Vec<HandoffSource>,
 }
 
 /// Mirrors `plugin-sdk.ts`'s `PluginOptionsResult.check_interval` field-for-field.
@@ -512,6 +526,9 @@ pub struct PluginError {
         Option<std::collections::HashMap<String, lanrurugi_core::queue_error::PluginErrorValue>>,
     #[serde(default, deserialize_with = "lenient_settings_target")]
     pub settings: Option<PluginSettingsTarget>,
+    /// 039: the login behind this call has expired; the host logs in again and retries once.
+    #[serde(default)]
+    pub relogin: bool,
 }
 
 /// A single cookie exactly as `plugin-sdk.ts`'s `LegacyCookie`/`plugins/legacy-globals.d.ts`
@@ -622,6 +639,94 @@ pub struct DownloadResult {
     pub version_history: Option<Vec<VersionHistoryEntry>>,
     #[serde(default)]
     pub error: Option<PluginError>,
+    /// 039: links for other download plugins, one queue item per entry.
+    #[serde(default)]
+    pub handoff: Option<Vec<HandoffItem>>,
+    /// 039: choices to make before anything is handed off.
+    #[serde(default)]
+    pub options: Option<HandoffOptions>,
+}
+
+/// One entry of [`DownloadResult::handoff`] (SDK `HandoffItem`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffItem {
+    pub key: String,
+    pub label: String,
+    pub source: String,
+    pub parts: Vec<HandoffPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// One file of a [`HandoffItem`] (SDK `HandoffPart`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffPart {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// [`DownloadResult::options`] (SDK `HandoffOptions`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffOptions {
+    pub title: String,
+    pub sources: Vec<HandoffSource>,
+    pub items: Vec<HandoffOptionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffSource {
+    pub id: String,
+    pub name: String,
+    /// Any one of this source's links: which plugin handles the source is read from it.
+    pub sample_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffOptionItem {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<VolumeRange>,
+    #[serde(default)]
+    pub variant: bool,
+    pub sources: std::collections::BTreeMap<String, HandoffOptionCell>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VolumeRange {
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffOptionCell {
+    #[serde(default = "one_part")]
+    pub parts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+fn one_part() -> u32 {
+    1
+}
+
+/// A login plugin's `testLogin` answer (SDK `TestLoginResult`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TestLoginResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<TestLoginDetail>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TestLoginDetail {
+    pub label: String,
+    pub value: String,
 }
 
 /// A download plugin's `checkRevisions` answer for one asked source (SDK `RevisionCheck`).

@@ -5,6 +5,10 @@
 /// alphabetical title index (`Utils/Database.pm::add_to_indexes`'s `LRR_TITLES` zset).
 pub const TITLES_KEY: &str = "LRR_TITLES";
 
+/// Sorted set of `"<natural sort key>\x00<id>"` members, score 0 — the order "sort by title"
+/// walks: numbers by value, kana by gojūon ([`crate::sort_key`]).
+pub const TITLES_SORT_KEY: &str = "LRR_TITLES_SORT";
+
 /// Set of archive IDs with no tags at all.
 pub const UNTAGGED_KEY: &str = "LRR_UNTAGGED";
 /// Archives carrying at least one `source:` tag — `has:source`. Maintained next to

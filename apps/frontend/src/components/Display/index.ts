@@ -24,6 +24,8 @@ export * from "./IpGeoLink"
 
 export * from "./MemberTitleFilter"
 
+export * from "./TopPager"
+
 export * from "./ImportLegacySummary"
 
 export * from "./JobProgress"

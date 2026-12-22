@@ -85,6 +85,8 @@ p, guest_visitor, /api/version, GET, allow
 p, guest_visitor, /api/categories, GET, allow
 p, guest_visitor, /api/tankoubons, GET, allow
 p, guest_visitor, /api/tankoubons/:id/full, GET, allow
+p, guest_visitor, /api/tankoubons/:id/files, GET, allow
+p, guest_visitor, /api/tankoubons/:id/stamped-pages, GET, allow
 p, guest_visitor, /api/tankoubons/:id/thumbnail, GET, allow
 p, guest_visitor, /api/settings, GET, allow
 p, guest_visitor, /api/database/stats, GET, allow
@@ -139,6 +141,18 @@ p, guest_visitor, /api/archives/:id/auto-update, *, deny
 p, token_guest, /api/resources/*, *, deny
 p, guest_visitor, /api/resources, *, deny
 p, guest_visitor, /api/resources/*, *, deny
+# 038: quick view makes this server fetch from third-party sites on the caller's behalf, and its
+# sessions belong to a login. A real login session only.
+p, token_admin, /api/quickview, *, deny
+p, token_admin, /api/quickview/*, *, deny
+p, token_guest, /api/quickview, *, deny
+p, token_guest, /api/quickview/*, *, deny
+p, guest_visitor, /api/quickview, *, deny
+p, guest_visitor, /api/quickview/*, *, deny
+# 039: a login test runs a login plugin against its site with the saved credentials.
+p, token_admin, /api/plugins/test-login, *, deny
+p, token_guest, /api/plugins/test-login, *, deny
+p, guest_visitor, /api/plugins/test-login, *, deny
 p, token_admin, /api/activity, DELETE, deny
 p, token_admin, /api/activity/:id, DELETE, deny
 p, token_admin, /api/activity/retention, PUT, deny

@@ -92,6 +92,18 @@
  *
  * ## Versions
  *
+ * - **2.9.0** — {@linkcode fetchWithRetry}: `fetch` that asks again after a wait while the site
+ *   turns the request away, for sites that refuse reads for a few seconds at a time.
+ * - **2.8.0** — {@linkcode DownloadResult.handoff} and {@linkcode DownloadResult.options}: a
+ *   download plugin can hand links to whichever download plugin handles them (one level only), or
+ *   first offer items and sources to choose from; the host passes the choice back as
+ *   `selection`. {@linkcode PluginError.relogin} asks for a fresh login and one retry.
+ *   {@linkcode PluginParameter.type} gains `"password"` (never shown back, never logged), and a
+ *   login plugin can export {@linkcode TestLogin} (capability `"test_login"`) for a "Test" button.
+ *   A metadata plugin declaring `"queue_preview"` is asked for a queued URL's title right away.
+ * - **2.7.0** — {@linkcode OpenGallery} and {@linkcode ResolvePage} (capability `"quick_view"`): a
+ *   download plugin can let the reader open a gallery without downloading it. The plugin only
+ *   describes the gallery; the host fetches every page or the archive by byte range.
  * - **2.5.0** — {@linkcode RevisionCheck.has_other_revisions}: a revision check can say whether the
  *   site knows other revisions of a work at all, so the reader shows its update controls for a work
  *   with earlier revisions even when the library has no record of them. With
@@ -129,7 +141,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.6.0";
+export const SDK_VERSION = "2.9.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -163,7 +175,9 @@ export interface PluginParameter {
    * parameters had none of this field before now and were already correctly rendered/used as plain
    * text inputs — matching legacy's silly color-picker default would have turned every one of
    * those already-working parameters into a broken control instead of leaving them unaffected. */
-  type?: "string" | "bool" | "int";
+  type?: "string" | "bool" | "int" | "password";
+  // `"password"` (2.8.0): reaches this plugin like a string, but the host never sends it back to a
+  // browser and writes it as `***` in the activity log.
 }
 
 /** What a plugin is allowed to touch — enforced by starting its Deno subprocess with exactly the
@@ -260,7 +274,12 @@ export interface PluginInfoResult {
   /** Optional calls this plugin answers, declared rather than detected. `"refresh_sources"`: exports
    * `refreshSources(args)`, which takes the discovery criteria plus `sources: string[]` and returns a
    * {@linkcode DiscoveryResult} for just those works, read without paging a listing.
-   * `"check_revisions"` (download plugins): exports {@linkcode CheckRevisions}. */
+   * `"check_revisions"` (download plugins): exports {@linkcode CheckRevisions}.
+   * `"quick_view"` (download plugins): exports {@linkcode OpenGallery} and {@linkcode ResolvePage}.
+   * `"test_login"` (login plugins): exports {@linkcode TestLogin}.
+   * `"queue_preview"` (metadata plugins): `execMetadata` can describe a bare URL with one cheap
+   * request, so the host asks it as soon as a URL is queued and the row shows the title at once
+   * (other metadata plugins are asked only when the row starts). Since 2.8.0. */
   capabilities?: string[];
   /** Host-computed arguments this plugin's calls need, by name. A plugin runs without storage
    * access, so anything it needs from the library has to be handed to it — but naming it here is
@@ -309,6 +328,9 @@ export interface PluginError {
    * straight to that plugin's settings. Leave it out for anything else (a network failure, a
    * gallery that no longer exists), where a settings link would only mislead. */
   settings?: "self" | "login";
+  /** The login behind this call has expired (a token the site no longer accepts): the host logs
+   * in again and retries the call once. Since 2.8.0. */
+  relogin?: boolean;
 }
 
 /** Throw this (instead of a plain `throw new Error(...)`) to report a {@linkcode PluginError}
@@ -325,6 +347,8 @@ export class PluginErrorException extends Error {
     public data?: Record<string, string | number>,
     /** See {@linkcode PluginError.settings}. */
     public settings?: "self" | "login",
+    /** See {@linkcode PluginError.relogin}. */
+    public relogin?: boolean,
   ) {
     super(error_code);
   }
@@ -346,6 +370,38 @@ export class PluginSkipException extends PluginErrorException {
     this.name = "PluginSkipException";
     this.message = reason;
   }
+}
+
+/** How {@linkcode fetchWithRetry} retries. Since 2.9.0. */
+export interface FetchRetryOptions {
+  /** Milliseconds to wait before each further try; its length is the number of retries. Default
+   * `[2000, 5000, 10000]`. */
+  waits_ms?: number[];
+  /** Whether an answer is worth asking again. Default: any answer that is not 2xx, except 404. */
+  retry_on?: (response: Response) => boolean;
+}
+
+/**
+ * `fetch`, asked again after a wait while the site turns the request away — for a site that
+ * refuses reads for a few seconds at a time. Returns the last answer, retried or not, so the
+ * caller still checks `response.ok`. A thrown network error is not retried. A request body must be
+ * re-sendable (a string, not a stream). Available to plugins as a global. Since 2.9.0.
+ */
+export async function fetchWithRetry(
+  input: string | URL | Request,
+  init?: RequestInit,
+  options: FetchRetryOptions = {},
+): Promise<Response> {
+  const waits = options.waits_ms ?? [2000, 5000, 10000];
+  const retryOn = options.retry_on ?? ((r: Response) => !r.ok && r.status !== 404);
+  let response = await fetch(input instanceof Request ? input.clone() : input, init);
+  for (const wait of waits) {
+    if (!retryOn(response)) break;
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    response = await fetch(input instanceof Request ? input.clone() : input, init);
+  }
+  return response;
 }
 
 /** `execMetadata`'s return shape. This is the real, verified-against-every-converted-plugin
@@ -489,7 +545,89 @@ export interface DownloadResult {
    * none (e.g. a first-ever upload with no parent and no later revision). */
   version_history?: VersionHistoryEntry[];
   error?: PluginError;
+  /** Links this plugin cannot download itself: the host gives each to the download plugin whose
+   * `url_pattern` matches it, and each entry becomes its own queue row. One level only — an entry
+   * handed to a plugin that hands it off again fails. Since 2.8.0. */
+  handoff?: HandoffItem[];
+  /** Items and sources to choose from before anything is handed off. The host asks the user (or
+   * picks by the user's source order) and calls `execDownload` again with
+   * {@linkcode DownloadSelectionArgs.selection}; answer that call with {@linkcode handoff}. Since
+   * 2.8.0. */
+  options?: HandoffOptions;
 }
+
+/** One entry of {@linkcode DownloadResult.handoff}. Since 2.8.0. */
+export interface HandoffItem {
+  /** Stable within the work (`"v05"`, `"v01-04b"`): the host builds the archive's source from it
+   * and a subscription deduplicates by it. */
+  key: string;
+  /** Shown on the queue row. */
+  label: string;
+  /** The download source's id, as in {@linkcode HandoffOptions.sources}; shown as "via …". */
+  source: string;
+  /** One element for a single file; a multi-part archive lists its parts in order. */
+  parts: HandoffPart[];
+  /** The archive's password, read from the page. */
+  password?: string;
+}
+
+/** One file of a {@linkcode HandoffItem}. */
+export interface HandoffPart {
+  url: string;
+  /** The same file on the same source, tried in order when `url` fails. */
+  mirrors?: string[];
+  /** Bytes, when known. */
+  size?: number;
+}
+
+/** {@linkcode DownloadResult.options}. Since 2.8.0. */
+export interface HandoffOptions {
+  /** The work's title, shown on the waiting row and the group heading. */
+  title: string;
+  /** Download sources in this plugin's suggested order. `sample_url` is any one of the source's
+   * links: the host tells from it which plugin handles the source and whether its account is set
+   * up. */
+  sources: { id: string; name: string; sample_url: string }[];
+  items: HandoffOptionItem[];
+}
+
+/** One choosable item: one file (or one set of parts) on the site, which may be one volume,
+ * several, or a re-upload of one already listed. */
+export interface HandoffOptionItem {
+  key: string;
+  label: string;
+  /** Volumes it holds, both ends included; omit for an item with no volume number. */
+  volumes?: { from: number; to: number };
+  /** Another release of volumes already listed (a re-upload, a fixed version): not ticked by
+   * default. */
+  variant?: boolean;
+  /** This item on each source, keyed by source id; a source without it is simply absent. */
+  sources: Record<string, { parts: number; size?: number }>;
+}
+
+/** Added to `execDownload`'s arguments on the call after a choice was made. Since 2.8.0. */
+export interface DownloadSelectionArgs {
+  /** The chosen items and their sources. Answer with one {@linkcode HandoffItem} per chosen item
+   * still on the page, and no `options`. */
+  selection?: { item: string; source: string }[];
+}
+
+/** A login plugin's `testLogin` answer. Since 2.8.0. */
+export interface TestLoginResult {
+  ok: boolean;
+  /** Why it failed, or a one-line conclusion; shown as is. */
+  message?: string;
+  /** e.g. `[{label: "Account", value: "Premium"}, {label: "Traffic left", value: "812 GB"}]`. */
+  details?: { label: string; value: string }[];
+}
+
+/** Checks the saved credentials for the settings page's "Test" button. Optional; a plugin that
+ * exports it lists `"test_login"` in {@linkcode PluginInfoResult.capabilities}. Called with the
+ * same arguments as `execLogin`.
+ *
+ * Declare it as `export async function testLogin(args: { customargs: unknown[] }):
+ * Promise<TestLoginResult>`. Since 2.8.0. */
+export type TestLogin = (args: { customargs: unknown[] }) => Promise<TestLoginResult>;
 
 /** One node of a {@linkcode DownloadResult.version_history} chain — a single known revision of the
  * series, as the plugin's site reports it. */
@@ -553,6 +691,60 @@ export interface RevisionCheck {
  * Declare it as `export async function checkRevisions(args: CheckRevisionsArgs): Promise<{ results:
  * RevisionCheck[] }>`. */
 export type CheckRevisions = (args: CheckRevisionsArgs) => Promise<{ results: RevisionCheck[] }>;
+
+/** Arguments for {@linkcode OpenGallery} and {@linkcode ResolvePage}: the same URL, settings and
+ * login result `execDownload` receives. Since 2.7.0. */
+export interface QuickViewArgs {
+  /** The gallery URL the user pasted. */
+  url: string;
+  /** This plugin's saved settings, as for `execDownload`. */
+  customargs: unknown[];
+  /** Cookies from the plugin's `login_from` login plugin. */
+  user_agent_cookies?: { name: string; value: string; domain: string; path: string }[];
+  /** Headers from the plugin's `login_from` login plugin. */
+  user_agent_headers?: Record<string, string>;
+}
+
+/** Where one page's bytes are. The host fetches it, adding `headers` as given. Since 2.7.0. */
+export interface QuickViewPageRef {
+  url: string;
+  headers?: Record<string, string>;
+}
+
+/** A gallery described for the reader. Since 2.7.0. */
+export interface QuickViewGallery {
+  title: string;
+  /** Comma-separated, like a metadata result's `tags`. */
+  tags?: string;
+  /** How the host gets each page:
+   * - `list`: every page's address is known now;
+   * - `lazy`: only the count is known; the host asks {@linkcode ResolvePage} for each page it needs,
+   *   passing `state` back unchanged;
+   * - `archive`: a ZIP the host reads by byte range (the server must answer `Range` with 206). */
+  pages:
+    | { kind: "list"; pages: QuickViewPageRef[] }
+    | { kind: "lazy"; count: number; state?: unknown }
+    | { kind: "archive"; url: string; headers?: Record<string, string> };
+}
+
+/** Opens a gallery for the reader without downloading it. Optional; a plugin that exports it lists
+ * `"quick_view"` in {@linkcode PluginInfoResult.capabilities}. Describe the gallery only — never
+ * fetch the images, the host does that within this plugin's domain rules. Throw a
+ * {@linkcode PluginErrorException} for a gallery the site will not show; its message reaches the
+ * user.
+ *
+ * Declare it as `export async function openGallery(args: QuickViewArgs): Promise<QuickViewGallery>`. */
+export type OpenGallery = (args: QuickViewArgs) => Promise<QuickViewGallery>;
+
+/** One page of a `lazy` gallery: `index` counts from 0. Called on demand, one page at a time, as
+ * the reader reaches it; caching what a call learned (say, a listing page of page links) in module
+ * scope is fine, but the worker can be restarted at any time, so the cache must not be required.
+ *
+ * Declare it as `export async function resolvePage(args: QuickViewArgs & { index: number; count:
+ * number; state?: unknown }): Promise<QuickViewPageRef>`. */
+export type ResolvePage = (
+  args: QuickViewArgs & { index: number; count: number; state?: unknown },
+) => Promise<QuickViewPageRef>;
 
 /** What a subscription is looking for, handed to {@linkcode discover} (issue #55).
  *
@@ -771,6 +963,13 @@ export interface PluginOptionsResult {
     minimum_secs: number;
     /** Human-readable explanation shown in the settings UI. */
     description: string;
+  };
+  /** For a plugin that returns {@linkcode DownloadResult.options}: the download sources its pages
+   * offer, best first (same shape as {@linkcode HandoffOptions.sources}). The settings page then
+   * offers source order, automatic selection and which volumes to take; the host does the
+   * choosing. Since 2.8.0. */
+  handoff?: {
+    sources: { id: string; name: string; sample_url: string }[];
   };
 }
 

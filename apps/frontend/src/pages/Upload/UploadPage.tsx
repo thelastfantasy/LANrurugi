@@ -6,7 +6,7 @@ import { fetchJson } from "@/api/client"
 import { useAddToQueue, useCategories, useCreateCategory, usePlugins } from "@/api/hooks"
 import type { PluginInfo } from "@/api/types"
 import { Drawer, Tooltip } from "@/components/common-ui/Display"
-import { Select } from "@/components/common-ui/Form"
+import { Button, Input, Select } from "@/components/common-ui/Form"
 import { STATE_COLOR } from "@/components/Display"
 import { reportWarning } from "@/diagnostics/sdk"
 import { newCategoryDialog } from "@/dialog"
@@ -21,7 +21,7 @@ import { enqueueUploads } from "@/upload/uploadManager"
 
 import { DownloadQueuePanel } from "./DownloadQueuePanel"
 import { type DroppedFiles, isUploadable } from "./dropEntries"
-import { findMatchingPlugin, findPluginByDomain } from "./shared"
+import { findMatchingPlugin, findPluginByDomain, quickViewSupported } from "./shared"
 import { SubscriptionStatus } from "./SubscriptionStatus"
 import { useFileDrop } from "./useFileDrop"
 
@@ -116,6 +116,23 @@ export function Upload() {
   const dragging = useFileDrop(uploadDropped)
 
   const addToQueue = useAddToQueue()
+
+  const [quickViewUrl, setQuickViewUrl] = useState("")
+  const quickViewable = quickViewSupported(downloadPlugins.data, quickViewUrl)
+  // The download plugins that declare `quick_view`, by name: which sites the box can open.
+  const quickViewSites = (downloadPlugins.data ?? [])
+    .filter((p) => p.capabilities?.includes("quick_view"))
+    .map((p) => p.name)
+  // Said only once something is typed: an empty box is not a mistake.
+  const quickViewRefused = quickViewUrl.trim() !== "" && quickViewable === false
+
+  /** 038: reads one gallery without downloading it. The quick-view page opens it and says why
+   *  when it cannot, so this only goes there. */
+  function handleQuickView() {
+    const url = quickViewUrl.trim()
+    if (!url || quickViewRefused) return
+    navigate(routes.quickView(url))
+  }
 
   function hostnameOfUrl(url: string): string {
     try {
@@ -341,6 +358,37 @@ export function Upload() {
         <br />
         <span>{t("upload.addToQueue")}</span>
       </span>
+
+      <br />
+      <br />
+      <label htmlFor="quickViewUrl">{t("upload.quickViewLabel")}</label>
+      <div style={{ display: "flex", gap: 6, justifyContent: "center", marginTop: 4 }}>
+        <Input
+          id="quickViewUrl"
+          value={quickViewUrl}
+          onValueChange={setQuickViewUrl}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") handleQuickView()
+          }}
+          placeholder="https://"
+          style={{ width: 320, maxWidth: "100%" }}
+        />
+        <Button
+          disabled={!quickViewUrl.trim() || quickViewRefused}
+          onClick={() => handleQuickView()}
+        >
+          <i className="fas fa-book-open" aria-hidden="true" />{" "}
+          {t("upload.quickView")}
+        </Button>
+      </div>
+      {quickViewRefused && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginTop: 4 }}>{t("quickView.error.no_plugin")}</div>
+      )}
+      {quickViewSites.length > 0 && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginTop: 4 }}>
+          {t("quickView.supportedSites", { sites: quickViewSites.join(t("common.listSeparator")) })}
+        </div>
+      )}
 
       {pluginListFailed && (
         <div style={{ marginTop: 12, textAlign: "left", color: STATE_COLOR.failed }}>

@@ -21,6 +21,8 @@ fn entries() -> Vec<(&'static str, String)> {
             "ORT_DYLIB_PATH",
             format!("lib/{DLL_PREFIX}onnxruntime{DLL_SUFFIX}"),
         ),
+        // 039: the bundled 7-Zip, for joining and extracting multi-part downloads.
+        (lanrurugi_unpack::TOOL_ENV, "bin/7zz".into()),
         (
             "LANRURUGI_MANGA_OCR_MODEL_DIR",
             "share/lanrurugi/models/manga-ocr".into(),
@@ -112,7 +114,7 @@ mod tests {
                 "share/lanrurugi/models/inpaint",
                 "share/lanrurugi/models/bubble-seg",
             ],
-            &[&ort, &pdfium],
+            &[&ort, &pdfium, "bin/7zz"],
         );
         assert_eq!(defaults_for(root.path(), |_| false).len(), entries().len());
         let empty = tempfile::tempdir().unwrap();

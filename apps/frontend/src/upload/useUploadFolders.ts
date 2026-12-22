@@ -14,7 +14,10 @@ export interface UploadFolderInfo {
   tankoubon_id?: string
   tankoubon_name?: string
   /** `too_few` when fewer than two archives came of it, else the error. */
-  reason?: string
+  reason?: string  /** `local` for a dropped folder, `handoff` for a 039 hand-off group. */
+  kind?: "local" | "handoff"
+  source_url?: string
+  plugin?: string
 }
 
 /** The given folders, re-read every two seconds while any is still going up or being made into a

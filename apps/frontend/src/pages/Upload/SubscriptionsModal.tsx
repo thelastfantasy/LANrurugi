@@ -117,6 +117,7 @@ function outcomeOf(entry: HistoryEntry): { key: string; band: keyof typeof ROW_C
     case "cancelled":
       return { key: "upload.cancelled", band: "excluded" }
     case "awaiting_revision_confirmation":
+    case "awaiting_selection":
       return { key: "subscriptions.verdictAwaitingApproval", band: "waiting" }
   }
   // Nothing in the queue speaks for this row any more (the retained rows age out, a deleted one is
@@ -142,6 +143,8 @@ const DOWNLOAD_STATE_ICON: Record<string, string> = {
   error: "fa-exclamation-triangle",
   cancelled: "fa-ban",
   awaiting_revision_confirmation: "fa-question-circle",
+  awaiting_selection: "fa-list-check",
+  handed_off: "fa-share",
 }
 
 const ROW_CLASS = {
@@ -162,7 +165,10 @@ function stateLabel(state: string, t: TFunction) {
     case "error":
       return t("subscriptions.recordFailed")
     case "awaiting_revision_confirmation":
+    case "awaiting_selection":
       return t("subscriptions.recordNeedsDecision")
+    case "handed_off":
+      return t("handoff.stateHandedOff")
     case "queued":
     case "waiting":
       return t("upload.waiting")

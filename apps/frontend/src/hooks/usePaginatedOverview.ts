@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { fetchJson } from "@/api/client"
+import { archiveApiBase } from "@/lib/quickView"
 
 interface PageMeta {
   page: number
@@ -38,7 +39,7 @@ export function usePaginatedOverview(
       setLoadingDir(from <= anchorPage ? "up" : "down")
       try {
         const data = await fetchJson<ThumbnailBatch>(
-          `/archives/${archiveId}/thumbnails?from=${from}&count=${count}`,
+          `${archiveApiBase(archiveId)}/thumbnails?from=${from}&count=${count}`,
         )
         setLoadedPages((prev) => {
           const next = new Map(prev)

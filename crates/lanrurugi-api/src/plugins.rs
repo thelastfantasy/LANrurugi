@@ -147,13 +147,17 @@ pub(crate) fn named_plugin_parameters(info: &PluginInfo, values: &[Value]) -> Va
     }
     let mut map = serde_json::Map::new();
     for (i, value) in values.iter().enumerate() {
-        let key = info
-            .parameters
-            .get(i)
+        let param = info.parameters.get(i);
+        let key = param
             .map(|p| p.name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| format!("arg{i}"));
-        map.insert(key, value.clone());
+        let value = if param.is_some_and(|p| p.param_type.as_deref() == Some("password")) {
+            Value::String("***".into())
+        } else {
+            value.clone()
+        };
+        map.insert(key, value);
     }
     Value::Object(map)
 }
@@ -168,6 +172,42 @@ pub(crate) fn plugin_activity_fields(info: &PluginInfo) -> Value {
         "name": info.name,
         "type": info.kind,
     })
+}
+
+/// 039: a `password` parameter as a browser may see it — whether one is saved, never its value.
+fn mask_secrets(
+    parameters: &[lanrurugi_plugin::protocol::PluginParameter],
+    args: Vec<Value>,
+) -> Vec<Value> {
+    args.into_iter()
+        .enumerate()
+        .map(|(i, value)| match parameters.get(i) {
+            Some(p) if p.param_type.as_deref() == Some("password") => {
+                json!({ "set": value.as_str().is_some_and(|v| !v.is_empty()) })
+            }
+            _ => value,
+        })
+        .collect()
+}
+
+/// 039: a submitted `password` slot still holding the `{"set": …}` placeholder keeps what is
+/// stored; a string replaces it (an empty one clears it).
+fn merge_secrets(
+    parameters: &[lanrurugi_plugin::protocol::PluginParameter],
+    stored: &[Value],
+    submitted: Vec<Value>,
+) -> Vec<Value> {
+    submitted
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| match parameters.get(i) {
+            Some(p) if p.param_type.as_deref() == Some("password") && !value.is_string() => stored
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+            _ => value,
+        })
+        .collect()
 }
 
 fn default_customarg(param_type: Option<&str>) -> Value {
@@ -339,6 +379,64 @@ fn login_cache_get(key: &str) -> Option<Value> {
     }
 }
 
+/// 039: drops every cached login of `login_ns`, so the next call logs in again.
+fn login_cache_forget(login_ns: &str) {
+    let prefix = format!("{login_ns}\u{0}");
+    if let Ok(mut cache) = login_cache().lock() {
+        cache.retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
+/// 039: whether a plugin's answer says its login expired (`PluginError.relogin`), returned or thrown.
+fn wants_relogin(result: &Result<Value, lanrurugi_plugin::pool::PoolError>) -> bool {
+    match result {
+        Ok(value) => value
+            .pointer("/error/relogin")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        Err(lanrurugi_plugin::pool::PoolError::PluginError(e)) => e.relogin,
+        Err(_) => false,
+    }
+}
+
+/// Calls `function` with the login of `info.login_from` folded into `args`; when the plugin says
+/// that login expired, logs in again and calls it once more (039).
+pub(crate) async fn execute_with_login(
+    state: &AppState,
+    namespace: &str,
+    info: &PluginInfo,
+    function: &str,
+    args: Value,
+) -> Result<Value, lanrurugi_plugin::pool::PoolError> {
+    let first = state
+        .plugins
+        .execute(
+            namespace,
+            function,
+            with_login_cookies(state, info, args.clone()).await,
+        )
+        .await;
+    if !wants_relogin(&first) {
+        return first;
+    }
+    let Some(login_from) = &info.login_from else {
+        return first;
+    };
+    let Some((login_ns, _)) = resolve_declared_namespace(state, login_from).await else {
+        return first;
+    };
+    tracing::info!(plugin = namespace, login = %login_ns, "login expired; logging in again");
+    login_cache_forget(&login_ns);
+    state
+        .plugins
+        .execute(
+            namespace,
+            function,
+            with_login_cookies(state, info, args).await,
+        )
+        .await
+}
+
 fn login_cache_put(key: String, value: Value) {
     if let Ok(mut cache) = login_cache().lock() {
         // Bounded: entries are keyed by one login plugin's configured values, and a stale entry is
@@ -426,6 +524,7 @@ pub fn router() -> Router<AppState> {
             get(get_plugin_settings).put(put_plugin_settings),
         )
         .route("/plugins/priority", post(put_plugin_priority))
+        .route("/plugins/test-login", post(test_login))
         .route("/plugins/canonicalize-source", post(canonicalize_source))
         .route("/plugins/auto", post(run_auto_plugins))
         .route("/download_url", post(download_url))
@@ -449,6 +548,39 @@ pub struct PluginSettingsQuery {
     namespace: String,
 }
 
+/// `POST /plugins/test-login?namespace=…` (039) — a login plugin's `testLogin` with its saved
+/// settings, for the settings page's "Test" button.
+async fn test_login(
+    State(state): State<AppState>,
+    Query(query): Query<PluginSettingsQuery>,
+) -> Response {
+    const OP: &str = "test_login";
+    let info = match state.plugins.plugin_info(&query.namespace).await {
+        Ok(info) if info.has_capability("test_login") => info,
+        Ok(_) => return error(StatusCode::NOT_FOUND, OP, "this plugin has no login test"),
+        Err(e) => return error(StatusCode::NOT_FOUND, OP, e.to_string()),
+    };
+    let customargs = get_plugin_customargs(&state, &query.namespace, &info.parameters).await;
+    match state
+        .plugins
+        .test_login(&query.namespace, json!({ "customargs": customargs }))
+        .await
+    {
+        Ok(Some(value)) => {
+            match serde_json::from_value::<lanrurugi_plugin::protocol::TestLoginResult>(value) {
+                Ok(result) => axum::Json(result).into_response(),
+                Err(e) => error(
+                    StatusCode::BAD_GATEWAY,
+                    OP,
+                    format!("malformed answer: {e}"),
+                ),
+            }
+        }
+        Ok(None) => error(StatusCode::NOT_FOUND, OP, "this plugin has no login test"),
+        Err(e) => error(StatusCode::BAD_GATEWAY, OP, e.to_string()),
+    }
+}
+
 /// `GET /plugins/settings?namespace=...` — the plugin's currently persisted `customargs` (padded/
 /// truncated to exactly its own declared `parameters.len()` — a stale saved array longer/shorter
 /// than the plugin's current declaration, e.g. after the plugin was upgraded to add/remove a
@@ -467,6 +599,7 @@ async fn get_plugin_settings(
         }
     };
     let customargs = get_plugin_customargs(&state, &query.namespace, &parameters).await;
+    let customargs = mask_secrets(&parameters, customargs);
     let enabled = get_plugin_enabled(&state, &query.namespace).await;
     axum::Json(json!({ "customargs": customargs, "enabled": enabled })).into_response()
 }
@@ -493,12 +626,17 @@ async fn put_plugin_settings(
     Query(query): Query<PluginSettingsQuery>,
     axum::Json(body): axum::Json<PutPluginSettingsBody>,
 ) -> Response {
-    let customargs = match body
-        .customargs
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-    {
+    let submitted = match (
+        body.customargs,
+        state.plugins.plugin_info(&query.namespace).await,
+    ) {
+        (Some(values), Ok(info)) => {
+            let stored = get_plugin_customargs(&state, &query.namespace, &info.parameters).await;
+            Some(merge_secrets(&info.parameters, &stored, values))
+        }
+        (values, _) => values,
+    };
+    let customargs = match submitted.as_ref().map(serde_json::to_string).transpose() {
         Ok(encoded) => encoded,
         Err(e) => {
             return error(
@@ -911,12 +1049,13 @@ async fn get_plugin_options(
             )
         }
     };
-    let effective = merge(
+    let mut effective = merge(
         &query.namespace,
         &declared,
         override_.as_ref(),
         supports_version_history,
     );
+    effective.handoff = crate::handoff::select::settings_view(&state, &query.namespace).await;
     axum::Json(effective).into_response()
 }
 
@@ -932,6 +1071,12 @@ pub struct PutPluginOptionsBody {
     relative_newer_policy: Option<lanrurugi_storage::plugin_options::RelativeNewerPolicyOverride>,
     #[serde(default)]
     relative_older_policy: Option<lanrurugi_storage::plugin_options::RelativeOlderPolicyOverride>,
+    #[serde(default)]
+    handoff_source_order: Option<Vec<String>>,
+    #[serde(default)]
+    handoff_auto_select: Option<bool>,
+    #[serde(default)]
+    handoff_volume_policy: Option<lanrurugi_storage::plugin_options::HandoffVolumePolicy>,
 }
 
 /// FR-014: a concurrency/rate-limit value, if present at all, must be a positive integer — a `0`
@@ -1006,6 +1151,15 @@ async fn put_plugin_options(
     if body.relative_older_policy.is_some() {
         override_.relative_older_policy = body.relative_older_policy;
     }
+    if body.handoff_source_order.is_some() {
+        override_.handoff_source_order = body.handoff_source_order;
+    }
+    if body.handoff_auto_select.is_some() {
+        override_.handoff_auto_select = body.handoff_auto_select;
+    }
+    if body.handoff_volume_policy.is_some() {
+        override_.handoff_volume_policy = body.handoff_volume_policy;
+    }
 
     if let Err(e) = state
         .plugin_options
@@ -1025,12 +1179,13 @@ async fn put_plugin_options(
         .plugin_options_generation
         .fetch_add(1, std::sync::atomic::Ordering::Release);
 
-    let effective = merge(
+    let mut effective = merge(
         &query.namespace,
         &declared,
         Some(&override_),
         supports_version_history,
     );
+    effective.handoff = crate::handoff::select::settings_view(&state, &query.namespace).await;
     axum::Json(effective).into_response()
 }
 
@@ -1352,6 +1507,7 @@ async fn list_plugins(State(state): State<AppState>, Path(kind): Path<String>) -
                 "url_pattern": info.url_pattern,
                 "domain_match": info.domain_match,
                 "generated_by_wizard": info.generated_by_wizard,
+                "capabilities": info.capabilities,
                 "priority": priority,
                 "parameters": info.parameters.iter().map(|p| json!({
                     "name": p.name,
@@ -2450,6 +2606,33 @@ async fn download_url(
     .into_response()
 }
 
+/// Ends a download with `error` on its queue row (039's hand-off paths share it).
+async fn fail_queue_item(
+    state: &AppState,
+    queue_link: Option<&(
+        Arc<lanrurugi_storage::download_queue::DownloadQueueRepository>,
+        String,
+    )>,
+    jobs: &lanrurugi_core::jobs::JobRegistry,
+    job_id: &str,
+    error: lanrurugi_core::queue_error::QueueError,
+) {
+    if let Some((repo, item_id)) = queue_link {
+        update_queue_item_state(
+            repo,
+            state.download_queue_tx.as_ref(),
+            item_id,
+            lanrurugi_storage::download_queue::DownloadQueueState::Error,
+            None,
+            Some(error.clone()),
+            None,
+        )
+        .await;
+    }
+    crate::diagnostics::download_trace::fail(job_id, &format!("{error:?}"));
+    jobs.fail(job_id, format!("{error:?}")).await;
+}
+
 /// Ends a download whose token was cancelled, as `Paused` or `Cancelled`. Pause and Stop cancel the
 /// same token; the pause handler writes `Paused` before cancelling, so which state to keep is read
 /// back here rather than guessed. Overwriting a paused item with `Cancelled` would lose the
@@ -2524,7 +2707,6 @@ pub(crate) async fn start_download(
 ) -> String {
     let job_id = state.jobs.create("download_url").await;
     let jobs = state.jobs.clone();
-    let plugins = state.plugins.clone();
     let job_id_for_task = job_id.clone();
     let state_for_task = state.clone();
     let plugin_namespace_for_task = plugin_namespace.clone();
@@ -2554,9 +2736,8 @@ pub(crate) async fn start_download(
         }
         None => (None, now_ms() as f64),
     };
-    let job_turn = download_manager_for(&state, &plugin_namespace)
-        .await
-        .take_job_turn(line_key, line_position);
+    let line_manager = download_manager_for(&state, &plugin_namespace).await;
+    let job_turn = line_manager.take_job_turn(line_key, line_position);
     let queue_link_for_cleanup = queue_link.clone();
     // A separate clone (not derived from `queue_link_for_cleanup` inside the inner task body)
     // specifically because that one is captured by the inner `async move` block below and must
@@ -2725,7 +2906,14 @@ pub(crate) async fn start_download(
                     .await;
                 }
             let args = json!({ "url": url, "category": category, "customargs": customargs });
-            let args = with_login_cookies(&state_for_task, &info, args).await;
+            // 039: a handed-off row resolves each of its parts through its own plugin instead of
+            // making one plain call.
+            let handoff_child = match &queue_link {
+                Some((repo, item_id)) => repo.get(item_id).await.ok().flatten().and_then(|i| i.handoff),
+                None => None,
+            };
+            let mut handoff_run: Option<crate::handoff::child::HandoffRun> = None;
+            let mut handoff_downloads: Option<Vec<PluginDownloadRequest>> = None;
             // Diagnostic only: this call covers the whole `Starting` phase (the plugin's own
             // `execDownload` body — its own network requests, if any, plus Deno worker
             // spawn/IPC round-trip) with previously zero visibility into where time actually
@@ -2759,6 +2947,11 @@ pub(crate) async fn start_download(
                         return;
                     }
                 };
+                // Its place among the jobs that will want a transfer slot, taken before the plugin
+                // call so a sibling whose call returns first cannot go ahead of it.
+                if let Some((_, item_id)) = &queue_link {
+                    negotiation_manager.arrive(item_id, line_position);
+                }
                 // Holding the plugin's own slot means the queuing is over: what follows is the
                 // plugin's negotiation with the source site, not a wait this host imposed.
                 jobs.end_phase(&job_id_for_task).await;
@@ -2781,9 +2974,52 @@ pub(crate) async fn start_download(
                         )
                         .await;
                     }
-                plugins
-                    .execute(&plugin_namespace_for_task, "exec_download", args)
-                    .await
+                match handoff_child.clone() {
+                    Some(child) => {
+                        jobs.end_phase(&job_id_for_task).await;
+                        jobs.begin_phase(&job_id_for_task, lanrurugi_core::jobs::PHASE_RESOLVE)
+                            .await;
+                        let item_id = queue_item_id_for_task.clone().unwrap_or_default();
+                        match crate::handoff::child::resolve(
+                            &state_for_task,
+                            &item_id,
+                            &plugin_namespace_for_task,
+                            &info,
+                            &customargs,
+                            child,
+                        )
+                        .await
+                        {
+                            crate::handoff::child::Resolved::Ready(downloads, run) => {
+                                handoff_downloads = Some(downloads);
+                                handoff_run = Some(run);
+                                Ok(json!({}))
+                            }
+                            crate::handoff::child::Resolved::Failed(queue_error) => {
+                                fail_queue_item(&state_for_task, queue_link.as_ref(), &jobs, &job_id_for_task, queue_error).await;
+                                return;
+                            }
+                            crate::handoff::child::Resolved::Exhausted(queue_error) => {
+                                fail_queue_item(&state_for_task, queue_link.as_ref(), &jobs, &job_id_for_task, queue_error).await;
+                                let state = state_for_task.clone();
+                                tokio::spawn(async move {
+                                    crate::handoff::switch_source(&state, &item_id).await;
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    None => {
+                        execute_with_login(
+                            &state_for_task,
+                            &plugin_namespace_for_task,
+                            &info,
+                            "exec_download",
+                            args,
+                        )
+                        .await
+                    }
+                }
             };
             let plugin_result = match plugin_call {
                 Ok(data) => {
@@ -2827,7 +3063,7 @@ pub(crate) async fn start_download(
                 lanrurugi_core::jobs::PHASE_WAITING,
             );
 
-            let parsed: PluginDownloadResult = match serde_json::from_value(plugin_result) {
+            let mut parsed: PluginDownloadResult = match serde_json::from_value(plugin_result) {
                 Ok(p) => p,
                 Err(e) => {
                     let queue_error =
@@ -2873,6 +3109,62 @@ pub(crate) async fn start_download(
                 jobs.fail(&job_id_for_task, err.error_code).await;
                 return;
             }
+
+            if let Some(downloads) = handoff_downloads.take() {
+                parsed.downloads = Some(downloads);
+            }
+            if let Some(items) = parsed.handoff.take() {
+                let item_id = queue_item_id_for_task.clone().unwrap_or_default();
+                let title = match &queue_link {
+                    Some((repo, id)) => repo.get(id).await.ok().flatten().and_then(|i| i.title),
+                    None => None,
+                };
+                let (page, _) = crate::handoff::split_item_url(&source_url);
+                let handoff = crate::handoff::Handoff {
+                    title: title.unwrap_or_else(|| page.to_string()),
+                    page: page.to_string(),
+                    items,
+                    make_tankoubon: false,
+                    fallbacks: Default::default(),
+                    refused: Vec::new(),
+                };
+                match crate::handoff::create_children(&state_for_task, &item_id, handoff).await {
+                    Ok((group, children)) => {
+                        jobs.finish(&job_id_for_task, json!({ "handoff_group": group, "children": children }))
+                            .await;
+                    }
+                    Err(message) => {
+                        tracing::warn!(plugin = %plugin_namespace_for_task, error = %message, "hand-off refused");
+                        let queue_error = lanrurugi_core::queue_error::QueueError::MalformedPluginResponse {
+                            plugin: plugin_namespace_for_task.clone(),
+                        };
+                        fail_queue_item(&state_for_task, queue_link.as_ref(), &jobs, &job_id_for_task, queue_error).await;
+                    }
+                }
+                return;
+            }
+            if let Some(options) = parsed.options.take() {
+                let item_id = queue_item_id_for_task.clone().unwrap_or_default();
+                match crate::handoff::receive_options(
+                    &state_for_task,
+                    &item_id,
+                    &plugin_namespace_for_task,
+                    &info,
+                    options,
+                )
+                .await
+                {
+                    Ok(()) => jobs.finish(&job_id_for_task, json!({ "options": true })).await,
+                    Err(queue_error) => {
+                        fail_queue_item(&state_for_task, queue_link.as_ref(), &jobs, &job_id_for_task, queue_error).await;
+                    }
+                }
+                return;
+            }
+            let source_url = handoff_run
+                .as_ref()
+                .map(|run| run.source.clone())
+                .unwrap_or(source_url);
 
             // Issue #107: decide whether this download supersedes (or is superseded by) something
             // already in the library, *before* any bytes move — that ordering is what lets the
@@ -3050,7 +3342,10 @@ pub(crate) async fn start_download(
                 }
             }
 
-            if let Some(downloads) = parsed.downloads.filter(|d| !d.is_empty()) {
+            if let Some(downloads) = parsed
+                .downloads
+                .filter(|d| !d.is_empty() || handoff_run.is_some())
+            {
                 // A download that ends on a network error is not necessarily a failed download:
                 // the bytes already on disk are kept in a `.part` file and the next attempt
                 // resumes from them (issue #88). Retrying here is what turns "the VPN reconnected
@@ -3073,7 +3368,7 @@ fn retryable_download_error(error: &lanrurugi_core::queue_error::QueueError) -> 
 const MAX_DOWNLOAD_RETRIES: u32 = 4;
                 let mut attempt = 0u32;
                 let outcome = loop {
-                    match run_managed_downloads(
+                    match Box::pin(run_managed_downloads(
                         state_for_task.clone(),
                         plugin_namespace_for_task.clone(),
                         downloads.clone(),
@@ -3085,7 +3380,8 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                         queue_item_id_for_task.as_deref(),
                         queue_link.clone(),
                         auth.clone(),
-                    )
+                        handoff_run.clone(),
+                    ))
                     .await
                     {
                         Err(error)
@@ -3462,6 +3758,15 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                                 Some(ids.clone()),
                             )
                             .await;
+                            if let Ok(Some(item)) = repo.get(item_id).await {
+                                crate::handoff::child_finished(
+                                    &state_for_task,
+                                    auth.as_ref(),
+                                    &item,
+                                    ids.first().map(String::as_str),
+                                )
+                                .await;
+                            }
                         }
                         // Patches the `download_queue.start` entry this download was launched
                         // from (see `start_download`'s own docs) with the real result now that
@@ -3578,6 +3883,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
         .await;
 
         if let Some((_, item_id)) = &queue_link_for_cleanup {
+            line_manager.leave_arrival(item_id);
             state_for_cleanup
                 .download_cancellations
                 .lock()
@@ -3608,7 +3914,7 @@ fn plugin_declined(e: &lanrurugi_plugin::pool::PoolError) -> bool {
 /// `ResponseError` carries a real `error_code` (the plugin itself threw a structured
 /// `PluginErrorException`), `QueueError::PluginExecutionFailed` for everything else (a crash,
 /// timeout, or unstructured throw — nothing translatable to extract).
-fn queue_error_from_pool_error(
+pub(crate) fn queue_error_from_pool_error(
     plugin: &str,
     e: &lanrurugi_plugin::pool::PoolError,
 ) -> lanrurugi_core::queue_error::QueueError {
@@ -3632,7 +3938,7 @@ fn queue_error_from_pool_error(
 /// Builds a `QueueError::PluginReported` from a plugin's own `{error_code, data}` payload (the
 /// `PluginError` a metadata/download/script plugin `return`s rather than throws — see
 /// `plugin-sdk.ts`'s `MetadataResult.error`/`DownloadResult.error` docs).
-fn queue_error_from_plugin_error(
+pub(crate) fn queue_error_from_plugin_error(
     plugin: &str,
     err: &PluginError,
 ) -> lanrurugi_core::queue_error::QueueError {
@@ -3957,6 +4263,97 @@ pub(crate) async fn resolve_download_plugin_for_url(
     find_matching_plugin(state, &namespaces, url).await
 }
 
+/// 039: a plugin's `pluginInfo()`, for modules outside this one.
+pub(crate) async fn info_of(state: &AppState, namespace: &str) -> Result<PluginInfo, String> {
+    state
+        .plugins
+        .plugin_info(namespace)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 039: a plugin's `pluginOptions()`, `None` when it has none or it fails.
+pub(crate) async fn declared_options_of(
+    state: &AppState,
+    namespace: &str,
+) -> Option<lanrurugi_plugin::protocol::PluginOptionsResult> {
+    state.plugins.plugin_options(namespace).await.ok().flatten()
+}
+
+/// 038: the download plugin owning `url`, when it declares `quick_view`.
+pub(crate) async fn quick_view_plugin_for(
+    state: &AppState,
+    url: &str,
+) -> Option<(String, lanrurugi_plugin::protocol::PluginInfo)> {
+    resolve_download_plugin_for_url(state, url)
+        .await
+        .filter(|(_, info)| info.has_capability("quick_view"))
+}
+
+/// What `openGallery`/`resolvePage` receive: the same URL, settings and login result as
+/// `execDownload`.
+async fn quick_view_args(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+) -> Value {
+    let customargs = get_plugin_customargs(state, namespace, &info.parameters).await;
+    with_login_cookies(state, info, json!({ "url": url, "customargs": customargs })).await
+}
+
+/// 038: a plugin's `openGallery`. `Ok(None)` when it declares the capability but has no export.
+pub(crate) async fn quick_view_open(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+) -> Result<Option<Value>, String> {
+    let args = quick_view_args(state, namespace, info, url).await;
+    state
+        .plugins
+        .open_gallery(namespace, args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 038: a plugin's `resolvePage` for page `index` (from 0) of a `lazy` gallery.
+pub(crate) async fn quick_view_resolve(
+    state: &AppState,
+    namespace: &str,
+    info: &lanrurugi_plugin::protocol::PluginInfo,
+    url: &str,
+    index: usize,
+    count: usize,
+    page_state: Option<&Value>,
+) -> Result<Option<Value>, String> {
+    let mut args = quick_view_args(state, namespace, info, url).await;
+    args["index"] = json!(index);
+    args["count"] = json!(count);
+    if let Some(page_state) = page_state {
+        args["state"] = page_state.clone();
+    }
+    state
+        .plugins
+        .resolve_page(namespace, args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 038: the plugin's domain rules as a download would apply them (declared, then the user's
+/// override), so quick view respects the same per-site caps.
+pub(crate) async fn quick_view_domain_rules(state: &AppState, namespace: &str) -> Vec<DomainRule> {
+    let (declared, _) = fetch_declared_options(state, namespace)
+        .await
+        .unwrap_or_default();
+    let override_ = state
+        .plugin_options
+        .get(namespace)
+        .await
+        .unwrap_or_default();
+    resolve_domain_rules(&declared, override_.as_ref())
+}
+
 /// The same question asked about a bare domain rather than a full URL — used to *name* the download
 /// plugin a source would use, before any concrete URL exists (`subscriptions::api`'s source list).
 /// Domain semantics matter here for the same reason [`find_plugin_by_domain`]'s own docs give.
@@ -4208,11 +4605,17 @@ pub(crate) async fn ensure_metadata_cached(
         "archive_title": "",
         "thumbnail_hash": "",
     });
-    let result = state
+    let result = match state
         .plugins
         .execute(&plugin_ns, "exec_metadata", args)
         .await
-        .ok()?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            tracing::warn!(item_id = %item.id, plugin = %plugin_ns, error = %e, "queue metadata preview failed");
+            return None;
+        }
+    };
 
     let title = result
         .get("title")
@@ -4281,6 +4684,38 @@ pub(crate) async fn ensure_metadata_cached(
     Some(result)
 }
 
+/// 039: fills in the title of freshly queued rows whose metadata plugin declares `queue_preview`
+/// (it can describe a URL with one cheap request), so a row reads as the work rather than its URL
+/// before it is started. One row at a time; other plugins are only asked when the row starts.
+pub(crate) async fn preview_queued(state: &AppState, ids: &[String]) {
+    let namespaces = discover_namespaces(&state.plugins_dir).await;
+    let mut previewers = Vec::new();
+    for ns in &namespaces {
+        if let Ok(info) = state.plugins.plugin_info(ns).await
+            && info.kind == "metadata"
+            && info.has_capability("queue_preview")
+        {
+            previewers.push(ns.clone());
+        }
+    }
+    if previewers.is_empty() {
+        return;
+    }
+    for id in ids {
+        let Ok(Some(mut item)) = state.download_queue.get(id).await else {
+            continue;
+        };
+        if item.title.is_some()
+            || find_matching_plugin(state, &previewers, &item.url)
+                .await
+                .is_none()
+        {
+            continue;
+        }
+        ensure_metadata_cached(state, &mut item).await;
+    }
+}
+
 /// Merges `metadata_tags` into an archive's existing tag string — appends tags that aren't
 /// already present, leaves existing ones untouched. Updates the archive record + search index.
 pub(crate) async fn apply_metadata_tags(state: &AppState, archive_id: &str, metadata_tags: &str) {
@@ -4332,6 +4767,9 @@ async fn run_managed_downloads(
     // to the operator who started the download (`None` only for callers with no request identity
     // — the `/download_url` path passes its own, and the direct-call unit test passes `None`).
     auth: Option<crate::auth_context::AuthContext>,
+    // 039: a handed-off row's parts — which part each download is, the parts already on disk, and
+    // whether the whole is extracted before it is catalogued.
+    handoff: Option<crate::handoff::child::HandoffRun>,
 ) -> Result<Vec<String>, lanrurugi_core::queue_error::QueueError> {
     let manager = download_manager_for(&state, &plugin_namespace).await;
     let (declared, _supports_version_history) = fetch_declared_options(&state, &plugin_namespace)
@@ -4422,8 +4860,10 @@ async fn run_managed_downloads(
         }
     }
 
-    let should_bundle =
-        downloads.len() > 1 && resolve_bundle_as_archive(&declared, override_.as_ref());
+    let should_bundle = handoff.is_none()
+        && downloads.len() > 1
+        && resolve_bundle_as_archive(&declared, override_.as_ref());
+    let unpacking = handoff.as_ref().is_some_and(|h| h.unpack);
 
     // spec FR-003: combined progress across every resource as one indicator for this job, not one
     // per resource — `download_one` deliberately reports only its own resource's byte counts (via
@@ -4454,6 +4894,7 @@ async fn run_managed_downloads(
     let downloading_state_set = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let mut downloaded_files = Vec::new();
+    let mut downloaded_parts: Vec<u32> = Vec::new();
     for (index, req) in downloads.into_iter().enumerate() {
         let stream_req = StreamDownloadRequest {
             url: req.url,
@@ -4607,7 +5048,13 @@ async fn run_managed_downloads(
         // isn't queue-tracked at all (`queue_item_id` is `None` for a one-off, non-queue-tracked
         // caller, if any ever uses this path) — nothing to resume across since there's no stable
         // identity to key a `.part` file off of.
-        let resume_key = queue_item_id.map(|id| format!("{id}-{index}"));
+        // A hand-off part keeps its own number, so a retry that skips finished parts still finds
+        // the right partial file.
+        let part = handoff
+            .as_ref()
+            .and_then(|h| h.part_indexes.get(index).copied())
+            .unwrap_or(index as u32);
+        let resume_key = queue_item_id.map(|id| format!("{id}-{part}"));
 
         // Real `Waiting` starts here — right before the call that may actually block acquiring a
         // per-domain concurrency permit (`DownloadManager::acquire`, inside `download_one`). Skips
@@ -4649,7 +5096,7 @@ async fn run_managed_downloads(
                 .map_or_else(|| now_ms() as f64, |item| item.position),
             None => now_ms() as f64,
         };
-        let downloaded_result = download_one(
+        let downloaded_result = Box::pin(download_one(
             &manager,
             &rules,
             &stream_req,
@@ -4661,7 +5108,7 @@ async fn run_managed_downloads(
             resume_key.as_deref(),
             queue_link.as_ref().map(|(_, id)| id.as_str()),
             queue_position,
-        )
+        ))
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
         // Reclaim `known_totals` from the drain task (it owned the only mutable copy while
@@ -4672,6 +5119,10 @@ async fn run_managed_downloads(
         })?;
 
         base_downloaded += downloaded_result.bytes_downloaded;
+        if unpacking && let Some(item_id) = queue_item_id {
+            crate::handoff::child::record_part(&state, item_id, part, &downloaded_result).await;
+        }
+        downloaded_parts.push(part);
         downloaded_files.push(downloaded_result);
     }
 
@@ -4695,23 +5146,59 @@ async fn run_managed_downloads(
     // bookmarks and stamps (031). A failure before that publishes them as these guards drop.
     let mut archive_ids = Vec::new();
     let mut held: Vec<crate::visibility::PendingGuard> = Vec::new();
-    if should_bundle {
+    let mut unpacked_leftovers: Option<crate::download_manager::unpack::Unpacked> = None;
+    let combined = if should_bundle {
         let bundle_filename =
             crate::download_manager::bundle::bundle_archive_filename(&plugin_namespace);
-        let bundled = crate::download_manager::bundle::bundle_into_one_archive(
-            &state.library.temp_dir,
-            downloaded_files,
-            &bundle_filename,
+        Some(
+            Box::pin(crate::download_manager::bundle::bundle_into_one_archive(
+                &state.library.temp_dir,
+                std::mem::take(&mut downloaded_files),
+                &bundle_filename,
+            ))
+            .await
+            .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?,
         )
-        .await
-        .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
-        let ingest_result = ingest_downloaded_file_held(
+    } else if let Some(run) = handoff.as_ref().filter(|h| h.unpack) {
+        let mut parts: Vec<(u32, crate::download_manager::stream::DownloadedFile)> =
+            run.staged.clone();
+        parts.extend(
+            downloaded_parts
+                .into_iter()
+                .zip(std::mem::take(&mut downloaded_files)),
+        );
+        parts.sort_by_key(|(part, _)| *part);
+        state.jobs.end_phase(&job_id).await;
+        state
+            .jobs
+            .begin_phase(&job_id, lanrurugi_core::jobs::PHASE_UNPACK)
+            .await;
+        let unpacked = Box::pin(crate::download_manager::unpack::unpack(
+            &state,
+            queue_item_id.unwrap_or(&job_id),
+            parts.into_iter().map(|(_, file)| file).collect(),
+            run.password.as_deref(),
+        ))
+        .await?;
+        state.jobs.end_phase(&job_id).await;
+        state
+            .jobs
+            .begin_phase(&job_id, lanrurugi_core::jobs::PHASE_INGEST)
+            .await;
+        let file = unpacked.file.clone();
+        unpacked_leftovers = Some(unpacked);
+        Some(file)
+    } else {
+        None
+    };
+    if let Some(bundled) = combined {
+        let ingest_result = Box::pin(ingest_downloaded_file_held(
             &state,
             &bundled,
             overwrite,
             Some(source_url),
             queue_item_id,
-        )
+        ))
         .await;
         crate::download_queue::keep_failed_download(
             &state,
@@ -4720,7 +5207,7 @@ async fn run_managed_downloads(
             &ingest_result,
         )
         .await;
-        let ingested = crate::download_manager::ingest::record_ingest_result(
+        let ingested = Box::pin(crate::download_manager::ingest::record_ingest_result(
             &state,
             auth.as_ref(),
             "download",
@@ -4731,7 +5218,7 @@ async fn run_managed_downloads(
                 "queue_item_id": queue_item_id,
             }),
             ingest_result,
-        )
+        ))
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
         if let Some(catid) = &category {
@@ -4743,15 +5230,18 @@ async fn run_managed_downloads(
             &ingested.archive_id,
         ));
         archive_ids.push(ingested.archive_id);
+        if let Some(unpacked) = unpacked_leftovers.take() {
+            unpacked.clean_up().await;
+        }
     } else {
         for downloaded_result in downloaded_files {
-            let ingest_result = ingest_downloaded_file_held(
+            let ingest_result = Box::pin(ingest_downloaded_file_held(
                 &state,
                 &downloaded_result,
                 overwrite,
                 Some(source_url),
                 queue_item_id,
-            )
+            ))
             .await;
             crate::download_queue::keep_failed_download(
                 &state,
@@ -4760,7 +5250,7 @@ async fn run_managed_downloads(
                 &ingest_result,
             )
             .await;
-            let ingested = crate::download_manager::ingest::record_ingest_result(
+            let ingested = Box::pin(crate::download_manager::ingest::record_ingest_result(
                 &state,
                 auth.as_ref(),
                 "download",
@@ -4771,7 +5261,7 @@ async fn run_managed_downloads(
                     "queue_item_id": queue_item_id,
                 }),
                 ingest_result,
-            )
+            ))
             .await
             .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
             if let Some(catid) = &category {
@@ -5112,6 +5602,7 @@ pub(crate) mod tests {
             error_code: Some(PLUGIN_SKIP_CODE.to_string()),
             data: None,
             settings: None,
+            relogin: false,
         }));
         assert!(plugin_declined(&declined));
 
@@ -5122,6 +5613,7 @@ pub(crate) mod tests {
             error_code: Some("Search gallery by title failed".to_string()),
             data: None,
             settings: None,
+            relogin: false,
         }));
         assert!(!plugin_declined(&failed));
         let crashed = PoolError::PluginError(Box::new(ResponseError {
@@ -5130,6 +5622,7 @@ pub(crate) mod tests {
             error_code: None,
             data: None,
             settings: None,
+            relogin: false,
         }));
         assert!(!plugin_declined(&crashed));
     }
@@ -5632,6 +6125,7 @@ pub(crate) mod tests {
                     overwrite_on_duplicate: None,
                     relative_newer_policy: None,
                     relative_older_policy: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -5725,6 +6219,7 @@ pub(crate) mod tests {
                     queue_link,
                     // No `AuthContext` in this direct-call test — it drives
                     // `run_managed_downloads` without a real HTTP request.
+                    None,
                     None,
                 )
                 .await

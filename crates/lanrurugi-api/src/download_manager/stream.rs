@@ -239,7 +239,7 @@ impl From<&DownloadError> for lanrurugi_core::queue_error::QueueError {
 }
 
 /// Result of a single successful streaming download.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DownloadedFile {
     /// The staged file's path (caller is responsible for `ingest_file`-ing it, per
     /// `upload.rs::upload_archive`'s own established staging pattern).

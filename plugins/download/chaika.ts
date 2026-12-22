@@ -8,13 +8,15 @@ export function pluginInfo() {
     type: "download" as const,
     parameters: [
     ],
-    declared_permissions: { net: [], read: false, write: false },
+    // `panda.chaika.moe` only for quick view's title lookup; downloads make no request of their own.
+    declared_permissions: { net: ["panda.chaika.moe"], read: false, write: false },
     name: "Chaika.moe Downloader",
     author: "thelastfantasy",
     description: "Downloads the given chaika.moe URL and adds it to LANraragi. No support for gallery links for now!",
     version: "0.1",
     url_pattern: "chaika\\.moe",
     domain_match: ["chaika.moe"],
+    capabilities: ["quick_view"],
   };
 }
 
@@ -62,3 +64,31 @@ export async function execDownload(
   }
   return { downloads: [{ url: new URL(`/archive/${archiveId}/download/`, parsed.origin).href }] };
 }
+
+/** SDK `OpenGallery` (038): chaika serves the archive itself, so the host reads that ZIP by byte
+ * range. The title comes from the archive page when it can be read; the archive alone still works. */
+export async function openGallery(args: QuickViewArgs): Promise<QuickViewGallery> {
+  const parsed = new URL(args.url);
+  const archiveId = /^\/archive\/(\d+)(?:\/|$)/.exec(parsed.pathname)?.[1];
+  if (!archiveId) {
+    throw new Error(`Not a chaika.moe archive link (expected /archive/<id>/): ${args.url}`);
+  }
+  let title = `chaika ${archiveId}`;
+  let tags = "";
+  try {
+    const response = await fetch(`https://panda.chaika.moe/jsearch/?archive=${archiveId}`);
+    if (response.ok) {
+      const body = await response.json() as { title?: string; tags?: string[] };
+      if (body.title) title = body.title;
+      if (Array.isArray(body.tags)) tags = body.tags.map((t) => String(t).replace(/_/g, " ")).join(", ");
+    }
+  } catch {
+    // The reader only needs the pages; a missing title is not worth failing over.
+  }
+  return {
+    title,
+    tags,
+    pages: { kind: "archive", url: new URL(`/archive/${archiveId}/download/`, parsed.origin).href },
+  };
+}
+

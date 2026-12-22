@@ -436,7 +436,19 @@ type BodyProps = {
 };
 
 /** The title line every state but "done" starts with. */
+/** A row's URL as a person reads it: percent-escapes decoded (a Japanese path stays readable). */
+function readableUrl(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    return url;
+  }
+}
+
 function RowTitle({ item, block = false }: { item: DownloadQueueItem; block?: boolean }) {
+  // A download's URL is not a filename: split at its last dot, the "extension" was the whole
+  // path, which cannot shrink and ran out of the row.
+  const isUrl = !item.title && /^https?:\/\//i.test(item.url);
   return (
     <span
       style={{
@@ -446,7 +458,11 @@ function RowTitle({ item, block = false }: { item: DownloadQueueItem; block?: bo
       }}
       title={item.metadata_preview ? undefined : item.url}
     >
-      <TruncatedFilename text={item.title ?? item.url} isFilename={!item.title} />
+      <TruncatedFilename
+        text={item.title ?? (isUrl ? readableUrl(item.url) : item.url)}
+        isFilename={!item.title && !isUrl}
+        style={{ minWidth: 0 }}
+      />
     </span>
   );
 }
@@ -465,7 +481,7 @@ function ActiveBody({ item, job, ingesting, rank }: BodyProps & { ingesting: boo
         }}
         title={item.metadata_preview ? undefined : item.url}
       >
-        {item.title ?? item.url}
+        {item.title ?? readableUrl(item.url)}
       </span>
       {ingesting ? (
         <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.85 }}>{t("upload.ingestingHint")}</div>
@@ -654,6 +670,27 @@ function RowNotes({ item }: { item: DownloadQueueItem }) {
           >
             {newerRevisionId}
           </a>
+        </div>
+      )}
+      {item.state === "awaiting_selection" && item.selection_summary && (
+        <div style={{ fontSize: FONT_SIZE_XS, color: "#c79121" }}>
+          {t("handoff.waitingForChoice", { title: item.selection_summary.title, count: item.selection_summary.items })}
+        </div>
+      )}
+      {item.state === "handed_off" && item.upload_folder && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75 }}>
+          {t("handoff.handedOffNote", { count: item.upload_folder.index })}
+        </div>
+      )}
+      {item.handoff && item.handoff.source_id && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75 }}>
+          {t("handoff.via", { source: item.handoff.source_id })}
+          {item.handoff.parts.length > 1 &&
+            ` · ${t("handoff.partsDone", {
+              done: item.handoff.parts.filter((p) => p.done).length,
+              total: item.handoff.parts.length,
+            })}`}
+          {item.handoff.has_password && ` · ${t("handoff.hasPassword")}`}
         </div>
       )}
       {item.recycle_match && item.recycle_match.state !== "dismissed" && (

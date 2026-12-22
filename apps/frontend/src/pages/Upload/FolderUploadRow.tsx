@@ -16,10 +16,12 @@ export const FolderUploadRow = memo(function FolderUploadRow({ folder }: { folde
   return (
     <div className="folder-upload-row">
       <div className="folder-upload-head">
-        <i className="fa fa-folder" aria-hidden="true" />
+        <i className={folder.kind === "handoff" ? "fa fa-share-nodes" : "fa fa-folder"} aria-hidden="true" />
         <span className="folder-upload-name">{folder.name}</span>
         <span style={{ fontSize: FONT_SIZE_XS, opacity: 0.75 }}>
-          {t("upload.folderProgress", { done: folder.done, total: folder.total })}
+          {folder.kind === "handoff"
+            ? t("handoff.groupProgress", { done: folder.done, total: folder.total })
+            : t("upload.folderProgress", { done: folder.done, total: folder.total })}
         </span>
       </div>
       <CheckboxField
@@ -27,7 +29,7 @@ export const FolderUploadRow = memo(function FolderUploadRow({ folder }: { folde
         disabled={!open}
         onCheckedChange={(value) => void setMakeTankoubon(folder.id, value)}
       >
-        {t("upload.folderMakeTankoubon")}
+        {folder.kind === "handoff" ? t("handoff.makeTankoubon") : t("upload.folderMakeTankoubon")}
       </CheckboxField>
       {folder.state === "creating" && (
         <div style={{ fontSize: FONT_SIZE_XS }}>

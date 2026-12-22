@@ -12,6 +12,7 @@ path = "src/main.rs"
 jiff.workspace = true
 socket2.workspace = true
 lanrurugi-book.workspace = true
+lanrurugi-unpack.workspace = true
 lanrurugi-core.workspace = true
 lanrurugi-storage.workspace = true
 lanrurugi-api.workspace = true

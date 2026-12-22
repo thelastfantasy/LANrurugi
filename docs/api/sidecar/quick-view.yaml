@@ -1,0 +1,110 @@
+# 038: quick view. A session lives in server memory and belongs to the login that opened it; any
+# other caller gets 404. Login sessions only: API tokens and guests are refused.
+"/api/quickview":
+  post:
+    operationId: startQuickView
+    summary: Open a gallery for quick view
+    description: |
+      Finds the download plugin owning `url` that declares `quick_view`, asks it to describe the
+      gallery, and opens a session whose pages are served under `/quickview/{id}`. Opening the same URL
+      again from the same login returns the existing session, which is how the web app's
+      `/quickview/<gallery URL>` address survives a reload. Nothing is written to the library.
+    tags: [quick-view]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [url]
+            properties:
+              url: { type: string }
+    responses:
+      "200": { description: "`{ id, title, pagecount, plugin, url }`; `id` is `QV` plus 32 hex digits." }
+      "400": { description: "`code=invalid_url`." }
+      "404": { description: "`code=no_plugin`: no download plugin offers quick view for this site." }
+      "422": { description: "`code=unsupported`: not a ZIP, no range support, or no pages." }
+      "502": { description: "`code=plugin_error` or `code=network`, with the reason in `error`." }
+"/api/quickview/{id}":
+  delete:
+    operationId: closeQuickView
+    summary: End a quick-view session
+    description: Drops the session and its cached pages. Succeeds for an unknown id too.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ success: 1 }`." }
+"/api/quickview/{id}/metadata":
+  get:
+    operationId: getQuickViewMetadata
+    summary: A quick-view gallery's metadata
+    description: |
+      The fields of `GET /api/archives/{id}/metadata` the reader reads (`progress` is always 0), plus
+      `quick_view: { url, plugin }`.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: Metadata. }
+      "404": { description: No such session for this login. }
+"/api/quickview/{id}/files":
+  get:
+    operationId: getQuickViewFiles
+    summary: A quick-view gallery's page URLs
+    description: Same shape as `GET /api/archives/{id}/files`.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ job: 0, pages: [{ url, is_patch: false }] }`." }
+      "404": { description: No such session for this login. }
+"/api/quickview/{id}/page":
+  get:
+    operationId: getQuickViewPage
+    summary: One page of a quick-view gallery
+    description: |
+      Same parameters and response headers as `GET /api/archives/{id}/page`. The page's original
+      bytes are fetched from the site on first request (within the plugin's per-site limit, at most 3
+      at once) and cached under the server's temporary directory, then converted like any page. A
+      HEAD answers headers only.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: path, in: query, required: true, schema: { type: string } }
+      - { name: optimize, in: query, schema: { type: string } }
+      - { name: variant, in: query, schema: { type: string } }
+      - { name: max_short_edge, in: query, schema: { type: integer } }
+      - { name: format, in: query, schema: { type: string } }
+      - { name: priority, in: query, schema: { type: string } }
+    responses:
+      "200": { description: The page image. }
+      "404": { description: No such session or page. }
+      "502": { description: The site did not give this page; other pages are unaffected. }
+"/api/quickview/{id}/thumbnails":
+  get:
+    operationId: getQuickViewThumbnails
+    summary: The overview's page window for a quick-view gallery
+    description: Same shape as `GET /api/archives/{id}/thumbnails`.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: from, in: query, schema: { type: integer, minimum: 1 } }
+      - { name: count, in: query, schema: { type: integer, minimum: 1 } }
+    responses:
+      "200": { description: "`{ pages: [{ page, arcId, localPage, name }], total }`." }
+      "404": { description: No such session for this login. }
+"/api/quickview/{id}/thumbnail":
+  get:
+    operationId: getQuickViewThumbnail
+    summary: A fetched page's preview
+    description: |
+      The small preview of page `page` (default 1), only once the reader has fetched that page: an
+      overview of a long gallery must not turn into a request per page to the site.
+    tags: [quick-view]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+    responses:
+      "200": { description: "The preview image; a plain uncached tile while the page has not been fetched." }
+      "404": { description: No such session or page. }

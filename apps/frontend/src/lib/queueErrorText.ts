@@ -81,6 +81,31 @@ export function queueErrorSummary(error: QueueError, t: TFunction): string {
       return String(
         t("components.layout.verifyReadbackMismatch", { offset: error.offset, len: error.len }),
       )
+    case "no_plugin_for_url":
+      return String(t("handoff.errorNoPlugin", { url: error.url }))
+    case "handoff_too_deep":
+      return String(t("handoff.errorTooDeep", { plugin: error.plugin }))
+    case "handoff_item_gone":
+      return String(t("handoff.errorItemGone", { item: error.item }))
+    case "handoff_source_unusable":
+      return String(t("handoff.errorSourceUnusable", { source: error.source }))
+    case "archive_password_required":
+      return String(t("handoff.errorPasswordRequired"))
+    case "archive_password_wrong":
+      return String(t("handoff.errorPasswordWrong"))
+    case "unpack_failed":
+      return String(t("handoff.errorUnpackFailed", { detail: error.detail }))
+    case "unpack_no_images":
+      return String(t("handoff.errorUnpackNoImages"))
+    case "unpack_no_space":
+      return String(
+        t("handoff.errorUnpackNoSpace", {
+          needed: formatBytes(error.needed),
+          available: formatBytes(error.available),
+        }),
+      )
+    case "unpack_tool_missing":
+      return String(t("handoff.errorUnpackToolMissing"))
     case "downloaded_not_archive":
       return String(
         error.page_excerpt

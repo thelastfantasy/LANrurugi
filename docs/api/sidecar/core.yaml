@@ -2736,6 +2736,33 @@
           application/json:
             schema:
               $ref: '#/components/schemas/OperationResponse'
+/api/tankoubons/{id}/stamped-pages:
+  get:
+    operationId: getTankoubonStampedPages
+    summary: Every member's stamped pages at once
+    description: 'Each member archive''s `GET /api/archives/{id}/stamps` list (its own page numbers),
+      in member order, as `{ members: [{ id, result }] }`.'
+    tags:
+    - tankoubons
+    responses:
+      '200':
+        description: The members' stamped pages.
+      '404':
+        description: No such tankoubon.
+/api/tankoubons/{id}/files:
+  get:
+    operationId: getTankoubonFiles
+    summary: Every member's page list at once
+    description: 'Each member archive''s `GET /api/archives/{id}/files` answer, in member order, as
+      `{ members: [{ id, job, pages, patch_damage }] }`; a member that cannot be listed carries
+      `{ id, status, error }` instead. Lets a reader open a long tankoubon with one request.'
+    tags:
+    - tankoubons
+    responses:
+      '200':
+        description: The members' page lists.
+      '404':
+        description: No such tankoubon.
 /api/tankoubons/{id}/full:
   get:
     operationId: getTankoubonFull

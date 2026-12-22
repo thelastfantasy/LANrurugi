@@ -1,0 +1,96 @@
+# 039: download plugins handing links to each other. A plugin that returns `options` leaves its queue
+# row in `awaiting_selection`; these two endpoints read the choices and hand off what was chosen.
+"/api/download_queue/{id}/selection":
+  get:
+    operationId: getHandoffSelection
+    summary: What a waiting queue row offers to choose from
+    description: |
+      Only for a row in `awaiting_selection`. Lists the plugin's items and download sources, with
+      what the host found out itself: each source's `status` (`ready`, `needs_account` with the
+      `login_plugin` to set up, `no_plugin`), each item's `owned` (already in the library) and `queued` (an earlier hand-off of the page
+      queued it and it has not failed), and the
+      `suggested` source the dialog starts with (`null` = not ticked). Sources come in the user's
+      order for this plugin.
+    tags: [download_queue]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ title, url, plugin, sources, items, auto_select, volume_policy, make_tankoubon, error }`." }
+      "404": { description: No such queue row. }
+      "409": { description: The row is not waiting for a choice. }
+  post:
+    operationId: submitHandoffSelection
+    summary: Hand off the chosen items of a waiting row
+    description: |
+      Asks the plugin again with the choice (`selection`), queues one row per item it returns under a
+      group headed by this row (now `handed_off`), and starts them. A chosen item the page no longer
+      offers becomes a failed row (`handoff_item_gone`). On a plugin failure the row goes back to
+      `awaiting_selection` with the error.
+    tags: [download_queue]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [choices]
+            properties:
+              choices:
+                type: array
+                items:
+                  type: object
+                  required: [item, source]
+                  properties:
+                    item: { type: string }
+                    source: { type: string }
+              make_tankoubon: { type: boolean, default: false }
+    responses:
+      "200": { description: "`{ group, children }`: the group id (an `/upload-folders` record of kind `handoff`) and the new rows." }
+      "400": { description: "`code=invalid_choice`: an unknown item or source, an item chosen twice, or nothing chosen." }
+      "404": { description: No such queue row. }
+      "409": { description: The row is not waiting for a choice. }
+      "502": { description: "`code=plugin_error`: the plugin's second call failed." }
+"/api/download_queue/{id}/selection/more":
+  post:
+    operationId: pickMoreHandoffItems
+    summary: Choose again from a handed-off group head's page
+    description: |
+      Only for a `handed_off` group head. The head waits for a choice again (`awaiting_selection`) on
+      the options it was handed off from, without reading the page; what is then chosen joins its
+      group (and its tankoubon, if one was made). A head from before those options were kept reads the
+      page now and stays as it was if that fails. Items already in the library or queued start
+      unticked.
+    tags: [download_queue]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ id, waiting: true }`: the head now waits for a choice." }
+      "404": { description: No such queue row. }
+      "409": { description: The row is not a handed-off group head. }
+      "502": { description: "`code=plugin_error` with `queue_error`: reading the page again failed; the head is unchanged." }
+  delete:
+    operationId: cancelPickMoreHandoffItems
+    summary: Put a group head asked again back to handed off
+    tags: [download_queue]
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ id }`." }
+      "404": { description: No such queue row. }
+      "409": { description: The row is not a group head waiting for a choice. }
+"/api/plugins/test-login":
+  post:
+    operationId: testPluginLogin
+    summary: Test a login plugin's saved settings
+    description: |
+      Runs the login plugin's `testLogin` with its saved settings (save first). Login sessions only:
+      API tokens and guests are refused.
+    tags: [plugins]
+    parameters:
+      - { name: namespace, in: query, required: true, schema: { type: string } }
+    responses:
+      "200": { description: "`{ ok, message?, details?: [{ label, value }] }`." }
+      "404": { description: No such plugin, or it declares no `test_login`. }
+      "502": { description: The plugin call failed. }

@@ -46,7 +46,7 @@
  * boundary doesn't cover it.
  */
 
-import { PluginErrorException, PluginSkipException } from "./plugin-sdk.ts";
+import { fetchWithRetry, PluginErrorException, PluginSkipException } from "./plugin-sdk.ts";
 
 interface PluginRequest {
   request_id: string;
@@ -587,6 +587,8 @@ globalThis.legacyCompat = {
 globalThis.PluginErrorException = PluginErrorException;
 // Same reason: `throw new PluginSkipException("this is not a Chaika archive")` from a plugin file.
 globalThis.PluginSkipException = PluginSkipException;
+// Same reason: `await fetchWithRetry(url)` from a plugin file.
+globalThis.fetchWithRetry = fetchWithRetry;
 
 const [pluginsDir, namespace] = Deno.args;
 if (!pluginsDir || !namespace) {
@@ -1128,6 +1130,17 @@ async function handleRequest(req: PluginRequest) {
           : null;
         break;
       }
+      case "open_gallery":
+        // Optional, declared through `pluginInfo().capabilities` ("quick_view").
+        result = typeof mod.openGallery === "function" ? await mod.openGallery(req.args) : null;
+        break;
+      case "resolve_page":
+        result = typeof mod.resolvePage === "function" ? await mod.resolvePage(req.args) : null;
+        break;
+      case "test_login":
+        // Optional, declared through `pluginInfo().capabilities` ("test_login").
+        result = typeof mod.testLogin === "function" ? await mod.testLogin(req.args) : null;
+        break;
       case "exec_metadata":
         result = await mod.execMetadata(req.args);
         break;
@@ -1168,10 +1181,11 @@ async function handleRequest(req: PluginRequest) {
           ? (withCode.data as Record<string, string | number> | undefined)
           : undefined;
     const settings = e instanceof PluginErrorException ? e.settings : undefined;
+    const relogin = e instanceof PluginErrorException ? e.relogin === true : false;
     writeLine({
       request_id: req.request_id,
       ok: false,
-      error: { message, kind: "plugin_error", error_code, data, settings },
+      error: { message, kind: "plugin_error", error_code, data, settings, relogin },
     });
   }
 }

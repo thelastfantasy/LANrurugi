@@ -4,7 +4,7 @@
 #
 # Usage: smoke-native.sh <package.tar.gz>
 #   SMOKE_EXPECT   space-separated components the start-up summary must report as found
-#                  (pdfium onnxruntime djvulibre deno); default: none
+#                  (pdfium onnxruntime djvulibre deno sevenzip); default: none
 #   SMOKE_LIBRARY  directory copied into the library before start (optional); the test then waits
 #                  for the start-up scan and prints the files whose pages cannot be listed
 #   SMOKE_STRICT   non-empty: any such file fails the test

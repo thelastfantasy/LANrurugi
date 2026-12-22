@@ -825,6 +825,7 @@ async fn search_syntax_matrix_covers_every_operator_and_its_combinations() {
                 created_at: 1_700_000_000,
                 split_groups: vec![],
                 warnings: vec![],
+                basis: None,
             },
         )
         .await

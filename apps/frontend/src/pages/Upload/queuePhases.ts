@@ -26,6 +26,10 @@ const PHASE_KEY: Record<DownloadPhaseName, PhaseKey> = {
   transfer: "transfer",
   ingest: "ingest",
   publish: "ingest",
+  // 039: asking a file host for the real link is still waiting on a site; joining and extracting
+  // parts is cataloguing work.
+  resolve: "queued",
+  unpack: "ingest",
 }
 
 /** Whether there is a timeline to read at all — a maintenance job, an older server and an empty

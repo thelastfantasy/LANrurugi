@@ -89,6 +89,7 @@ flowchart LR
 | `lanrurugi-plugin` | Deno 插件进程池（`pool.rs`）、权限、插件 SDK 分发器 |
 | `lanrurugi-plugin-converter` | 把 LANraragi 的 Perl 插件转成 TS 插件的工具 |
 | `lanrurugi-book` / `-book-worker` | 电子书（PDF/EPUB/MOBI/DjVu/FB2/TXT）：客户端与渲染子进程 |
+| `lanrurugi-unpack` | 调用随附的 7-Zip（`7zz`）合并解压分卷或带密码的下载（039），以及它在 `<temp>/handoff/` 的工作目录 |
 | `lanrurugi-imgcompare` | 页面感知哈希、两档案逐页对齐（重复档案比较） |
 | `lanrurugi-anchoring` | 页面特征定位：书签、图章、目录条目在版本更新后的四级重定位（内容 → 图片 → 名字 → 页数不变时的页码） |
 | `lanrurugi-recommend` / `-embed-ipc` / `-embed-worker` | 阅读推荐：本地向量 + LLM 精排 |
@@ -125,7 +126,7 @@ flowchart LR
 | **db0** archive | 主数据 | 档案记录（键 = 档案 ID）、分类 `SET_*`、单行本 `TANK_*`、图章 `STAMPS_*`、版本链、回收站、删除台账 |
 | db1 minion | 旧版任务队列 | LANrurugi 不用（任务在内存里） |
 | **db2** config | 配置与各功能状态 | `LRR_CONFIG`、`LRR_FILEMAP`，以及几乎所有 `LANRURUGI_*` 键 |
-| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_SUMMARIES_FOLDED`… |
+| **db3** search | 搜索索引 | `INDEX_<tag>`、`LRR_TITLES(_FOLDED|_SORT)`、`LRR_NEW`、`LRR_UNTAGGED`、`LRR_SUMMARIES_FOLDED`… |
 | db4 metrics | 旧版指标 | LANrurugi 不用 |
 
 **db3 可以整个重建**（`rebuild_folded_indexes` 从 db0 的档案记录重算），所以**不能**把"唯一一份"的数据放进 db3。
@@ -162,6 +163,7 @@ flowchart LR
 | `LANRURUGI_READSTAT:<档案ID>` / `…:<YYYY-MM-DD>` | 2 | Hash | 阅读统计（035）：按读者（`s:<登录设备>` / `t:<令牌>` / `g:<访客编号>` / `g:other`）的打开次数 `v:` 与停留毫秒 `a:`，按页的进入次数 `p:` 与停留 `d:`；全部时间一份不过期，按设置时区的日期一份 35 天过期。每档案最多区分 50 个访客；只经 `POST /archives/{id}/read-events` 写，不碰进度 | `storage::read_stats`、`api::read_stats` |
 | `INDEX_<命名空间:值>` | 3 | Set | 带该标签的档案 | `search::indexer` |
 | `LRR_TITLES` / `LRR_TITLES_FOLDED` | 3 | Zset | 标题索引（原样 / 折叠后） | `search::indexer` |
+| `LRR_TITLES_SORT` | 3 | Zset | 「按标题排序」走的顺序：数字按大小（含汉字数字）、假名按五十音（`search::sort_key`） | `library::derived` |
 
 **一次性迁移的完成标记**也在 db2，名字一般带版本或功能号，如 `LANRURUGI_PAGE_ANCHORS_034`、
 `LANRURUGI_REPLACED_AT_BACKFILLED`、`LANRURUGI_DIAGNOSTICS_REPAIRED_V2`、
@@ -187,7 +189,7 @@ flowchart TB
         c2["duplicate-pages/&lt;ab&gt;/&lt;id&gt;.json<br/>档案内重复页检查报告"]
         c3["以后：search/ 搜索索引、lexicon/ 分词词表（#444）…"]
     end
-    temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染"]
+    temp["临时目录 LANRURUGI_TEMP_DIR<br/>下载暂存、页面转换缓存、电子书渲染、快速查看原始页、转交分卷解压"]
     models["模型目录<br/>OCR / 去字 / 推荐向量"]
     log["日志目录"]
 ```
@@ -201,6 +203,9 @@ flowchart TB
   删的是容器内部那份，挂回原来的目录后靠这一步清掉。缓存目录没挂载且管理员没表态时，指纹的生成全部暂停
   （`storage_warnings::hold_cache_work_if_unmounted`，`POST /storage/cache-unmounted` 放行，可选记住）。
 - **临时目录**有容量上限（`tempmaxsize`），会被清理，不要放需要保留的东西。
+- **转交分卷解压**（039）：一个条目的分卷下完后在 `<temp>/handoff/<队列项>/` 里合并解压（`parts/` 放按真名链接的分卷，
+  `out/` 放解压结果），入库成功或删除该行后整个目录删掉；失败时分卷保留，重试只重下缺的分卷。
+- **快速查看**（038）的会话只在服务进程内存里（`api::quick_view`，闲置 2 小时或重启即失效），不写 Redis；网页端的阅读地址是 `/quickview/<画廊网址>`，打开时向服务端要（或重新打开）这个网址的会话，所以刷新、重启后照样能读；取回的原始页放在 `<temp>/quickview/<会话>/`（所有会话合计只留最近 100 张），转码结果和普通页面一样进 `resize_page/`，看过的页优先从转码结果出，都计入 `tempmaxsize`。
 
 ---
 
@@ -401,6 +406,15 @@ sequenceDiagram
 - **回收站里有同一个文件**：入库后若回收站还有同 ID（且整文件哈希一致）的条目，下载直接把旧记录合并进来
   （`api::recycle_merge`：只有旧记录有的标签、书签、分类、图章、进度、补丁文件补回，两边都有的以新的为准，
   标题只在新的只是文件名时用旧的），队列行注明；上传只在队列行上提示，由用户决定。合并后条目移出回收站。
+
+- **插件之间转交**（039，`api::handoff`）：下载插件可以不返回 `downloads`，而返回 `handoff`（要交给别的插件的
+  链接）或 `options`（先让用户选条目和下载源）。程序按 `url_pattern` 为每个链接找负责的下载插件（带它自己的
+  `login_from`），每个条目建一行子项，原来那行变成组头（`handed_off`），组记录复用 `upload_folders`（`kind=handoff`，
+  最后一项完成时可建单行本）。只转交一层。`options` 让那一行停在 `awaiting_selection`，`GET/POST
+  /download_queue/{id}/selection` 读可选项（程序自己判断各下载源可不可用、哪些条目已在书库）并带着选择再调一次插件；
+  插件设置开了自动选择时按下载源优先级直接选。子项启动时逐个分卷向网盘插件换真实地址（失效链接换镜像，
+  自动选择的子项镜像用尽再换下一个源），多分卷或带密码的条目下完用 7-Zip 合并解压后入库，档案来源记为
+  `<作品页>#<条目键>`。登录凭据过期时插件返回 `relogin`，程序清掉登录缓存重登一次。
 
 ### 5.3 上传入库
 
