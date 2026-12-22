@@ -92,6 +92,8 @@
  *
  * ## Versions
  *
+ * - **2.9.0** — {@linkcode fetchWithRetry}: `fetch` that asks again after a wait while the site
+ *   turns the request away, for sites that refuse reads for a few seconds at a time.
  * - **2.8.0** — {@linkcode DownloadResult.handoff} and {@linkcode DownloadResult.options}: a
  *   download plugin can hand links to whichever download plugin handles them (one level only), or
  *   first offer items and sources to choose from; the host passes the choice back as
@@ -139,7 +141,7 @@
 
 /** This SDK's version ({@link https://semver.org semver}): a minor step adds optional fields a plugin
  * may use, a major step changes what an existing plugin has to do. See the module docs' changelog. */
-export const SDK_VERSION = "2.8.0";
+export const SDK_VERSION = "2.9.0";
 
 /** The four plugin categories the host recognizes (`lanrurugi-api::plugins::PLUGIN_CATEGORIES`) —
  * also the fixed set of subdirectories under `plugins/` (`metadata/`, `login/`, `download/`,
@@ -368,6 +370,38 @@ export class PluginSkipException extends PluginErrorException {
     this.name = "PluginSkipException";
     this.message = reason;
   }
+}
+
+/** How {@linkcode fetchWithRetry} retries. Since 2.9.0. */
+export interface FetchRetryOptions {
+  /** Milliseconds to wait before each further try; its length is the number of retries. Default
+   * `[2000, 5000, 10000]`. */
+  waits_ms?: number[];
+  /** Whether an answer is worth asking again. Default: any answer that is not 2xx, except 404. */
+  retry_on?: (response: Response) => boolean;
+}
+
+/**
+ * `fetch`, asked again after a wait while the site turns the request away — for a site that
+ * refuses reads for a few seconds at a time. Returns the last answer, retried or not, so the
+ * caller still checks `response.ok`. A thrown network error is not retried. A request body must be
+ * re-sendable (a string, not a stream). Available to plugins as a global. Since 2.9.0.
+ */
+export async function fetchWithRetry(
+  input: string | URL | Request,
+  init?: RequestInit,
+  options: FetchRetryOptions = {},
+): Promise<Response> {
+  const waits = options.waits_ms ?? [2000, 5000, 10000];
+  const retryOn = options.retry_on ?? ((r: Response) => !r.ok && r.status !== 404);
+  let response = await fetch(input instanceof Request ? input.clone() : input, init);
+  for (const wait of waits) {
+    if (!retryOn(response)) break;
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    response = await fetch(input instanceof Request ? input.clone() : input, init);
+  }
+  return response;
 }
 
 /** `execMetadata`'s return shape. This is the real, verified-against-every-converted-plugin

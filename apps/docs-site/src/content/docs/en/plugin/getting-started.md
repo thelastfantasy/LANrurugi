@@ -29,6 +29,22 @@ A plugin has to **declare up front** what it needs, and the host grants exactly 
 stops a misbehaving or malicious plugin from taking down the host process or reading files it should
 not. Any network or file access beyond the declaration fails.
 
+## Retrying when a site refuses for a moment
+
+Some sites turn reads away for a few seconds at a time (a 400, say) and answer normally shortly
+after. Instead of writing your own loop, call the global `fetchWithRetry` (since SDK 2.9.0; no
+`import` needed):
+
+```ts
+const response = await fetchWithRetry(url);
+if (!response.ok) throw new PluginErrorException("Could not read the page", { status: response.status });
+```
+
+By default it waits 2, 5 and 10 seconds between tries and never retries a 404. Pass a third
+argument to change that:
+`fetchWithRetry(url, undefined, { waits_ms: [1000, 3000], retry_on: (r) => r.status === 429 })`.
+It returns the last answer, so still check `response.ok`; a thrown network error is not retried.
+
 ## Debugging
 
 - The settings page's plugin list shows each plugin's `pluginInfo()` result, including its declared
