@@ -19,8 +19,9 @@ export function pluginInfo() {
     author: "LANrurugi AI Plugin Wizard",
     description:
       "Downloads nHentai galleries as zip/cbz/torrent archives using the official nHentai API v2. Requires the nHentai API Key login plugin (nhapiauth).",
-    version: "1.0",
+    version: "1.1",
     generated_by_wizard: true,
+    capabilities: ["quick_view"],
   };
 }
 
@@ -215,5 +216,43 @@ export async function execDownload(hostArgs: NHentaiDownloadHostArgs) {
   );
   return {
     downloads: [{ url: downloadUrl, filename_hint: filenameHint }],
+  };
+}
+
+/** nHentai tag types that become a namespace; plain `tag` ones stay bare. */
+const TAG_NAMESPACES = new Set(["artist", "group", "parody", "character", "language", "category"]);
+
+interface NHentaiGallery {
+  title?: { english?: string; japanese?: string; pretty?: string };
+  tags?: { type?: string; name?: string }[];
+  pages?: { number?: number; path?: string }[];
+}
+
+/** Quick view (038): the gallery's pages, straight from its public metadata (no API key needed). */
+export async function openGallery(hostArgs: NHentaiDownloadHostArgs) {
+  const idMatch = /\/g\/(\d+)/.exec(hostArgs.url);
+  if (!idMatch) {
+    throw new PluginErrorException("Not a valid nHentai gallery URL", { url: hostArgs.url });
+  }
+  const response = await fetch(`${API_BASE}/galleries/${idMatch[1]}`, {
+    headers: buildAuthHeaders(hostArgs),
+  });
+  if (!response.ok) {
+    const { error_code, data } = errorForStatus(response.status);
+    throw new PluginErrorException(error_code, data);
+  }
+  const gallery = (await response.json()) as NHentaiGallery;
+  const pages = (gallery.pages ?? [])
+    .filter((p) => p.path)
+    .sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
+    .map((p) => ({ url: `https://i.nhentai.net/${p.path!.replace(/^\/+/, "")}` }));
+  const tags = (gallery.tags ?? [])
+    .filter((t) => t.name)
+    .map((t) => (t.type && TAG_NAMESPACES.has(t.type) ? `${t.type}:${t.name}` : t.name!))
+    .join(", ");
+  return {
+    title: gallery.title?.japanese || gallery.title?.english || gallery.title?.pretty || idMatch[1],
+    tags,
+    pages: { kind: "list" as const, pages },
   };
 }

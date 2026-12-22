@@ -119,6 +119,10 @@ export function Upload() {
 
   const [quickViewUrl, setQuickViewUrl] = useState("")
   const quickViewable = quickViewSupported(downloadPlugins.data, quickViewUrl)
+  // The download plugins that declare `quick_view`, by name: which sites the box can open.
+  const quickViewSites = (downloadPlugins.data ?? [])
+    .filter((p) => p.capabilities?.includes("quick_view"))
+    .map((p) => p.name)
   // Said only once something is typed: an empty box is not a mistake.
   const quickViewRefused = quickViewUrl.trim() !== "" && quickViewable === false
 
@@ -379,6 +383,11 @@ export function Upload() {
       </div>
       {quickViewRefused && (
         <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginTop: 4 }}>{t("quickView.error.no_plugin")}</div>
+      )}
+      {quickViewSites.length > 0 && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginTop: 4 }}>
+          {t("quickView.supportedSites", { sites: quickViewSites.join(t("common.listSeparator")) })}
+        </div>
       )}
 
       {pluginListFailed && (
