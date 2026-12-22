@@ -3368,7 +3368,7 @@ fn retryable_download_error(error: &lanrurugi_core::queue_error::QueueError) -> 
 const MAX_DOWNLOAD_RETRIES: u32 = 4;
                 let mut attempt = 0u32;
                 let outcome = loop {
-                    match run_managed_downloads(
+                    match Box::pin(run_managed_downloads(
                         state_for_task.clone(),
                         plugin_namespace_for_task.clone(),
                         downloads.clone(),
@@ -3381,7 +3381,7 @@ const MAX_DOWNLOAD_RETRIES: u32 = 4;
                         queue_link.clone(),
                         auth.clone(),
                         handoff_run.clone(),
-                    )
+                    ))
                     .await
                     {
                         Err(error)
@@ -5096,7 +5096,7 @@ async fn run_managed_downloads(
                 .map_or_else(|| now_ms() as f64, |item| item.position),
             None => now_ms() as f64,
         };
-        let downloaded_result = download_one(
+        let downloaded_result = Box::pin(download_one(
             &manager,
             &rules,
             &stream_req,
@@ -5108,7 +5108,7 @@ async fn run_managed_downloads(
             resume_key.as_deref(),
             queue_link.as_ref().map(|(_, id)| id.as_str()),
             queue_position,
-        )
+        ))
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
         // Reclaim `known_totals` from the drain task (it owned the only mutable copy while
@@ -5151,11 +5151,11 @@ async fn run_managed_downloads(
         let bundle_filename =
             crate::download_manager::bundle::bundle_archive_filename(&plugin_namespace);
         Some(
-            crate::download_manager::bundle::bundle_into_one_archive(
+            Box::pin(crate::download_manager::bundle::bundle_into_one_archive(
                 &state.library.temp_dir,
                 std::mem::take(&mut downloaded_files),
                 &bundle_filename,
-            )
+            ))
             .await
             .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?,
         )
@@ -5173,12 +5173,12 @@ async fn run_managed_downloads(
             .jobs
             .begin_phase(&job_id, lanrurugi_core::jobs::PHASE_UNPACK)
             .await;
-        let unpacked = crate::download_manager::unpack::unpack(
+        let unpacked = Box::pin(crate::download_manager::unpack::unpack(
             &state,
             queue_item_id.unwrap_or(&job_id),
             parts.into_iter().map(|(_, file)| file).collect(),
             run.password.as_deref(),
-        )
+        ))
         .await?;
         state.jobs.end_phase(&job_id).await;
         state
@@ -5192,13 +5192,13 @@ async fn run_managed_downloads(
         None
     };
     if let Some(bundled) = combined {
-        let ingest_result = ingest_downloaded_file_held(
+        let ingest_result = Box::pin(ingest_downloaded_file_held(
             &state,
             &bundled,
             overwrite,
             Some(source_url),
             queue_item_id,
-        )
+        ))
         .await;
         crate::download_queue::keep_failed_download(
             &state,
@@ -5207,7 +5207,7 @@ async fn run_managed_downloads(
             &ingest_result,
         )
         .await;
-        let ingested = crate::download_manager::ingest::record_ingest_result(
+        let ingested = Box::pin(crate::download_manager::ingest::record_ingest_result(
             &state,
             auth.as_ref(),
             "download",
@@ -5218,7 +5218,7 @@ async fn run_managed_downloads(
                 "queue_item_id": queue_item_id,
             }),
             ingest_result,
-        )
+        ))
         .await
         .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
         if let Some(catid) = &category {
@@ -5235,13 +5235,13 @@ async fn run_managed_downloads(
         }
     } else {
         for downloaded_result in downloaded_files {
-            let ingest_result = ingest_downloaded_file_held(
+            let ingest_result = Box::pin(ingest_downloaded_file_held(
                 &state,
                 &downloaded_result,
                 overwrite,
                 Some(source_url),
                 queue_item_id,
-            )
+            ))
             .await;
             crate::download_queue::keep_failed_download(
                 &state,
@@ -5250,7 +5250,7 @@ async fn run_managed_downloads(
                 &ingest_result,
             )
             .await;
-            let ingested = crate::download_manager::ingest::record_ingest_result(
+            let ingested = Box::pin(crate::download_manager::ingest::record_ingest_result(
                 &state,
                 auth.as_ref(),
                 "download",
@@ -5261,7 +5261,7 @@ async fn run_managed_downloads(
                     "queue_item_id": queue_item_id,
                 }),
                 ingest_result,
-            )
+            ))
             .await
             .map_err(|e| lanrurugi_core::queue_error::QueueError::from(&e))?;
             if let Some(catid) = &category {

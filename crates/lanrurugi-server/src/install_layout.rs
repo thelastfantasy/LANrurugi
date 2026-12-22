@@ -114,7 +114,7 @@ mod tests {
                 "share/lanrurugi/models/inpaint",
                 "share/lanrurugi/models/bubble-seg",
             ],
-            &[&ort, &pdfium],
+            &[&ort, &pdfium, "bin/7zz"],
         );
         assert_eq!(defaults_for(root.path(), |_| false).len(), entries().len());
         let empty = tempfile::tempdir().unwrap();
