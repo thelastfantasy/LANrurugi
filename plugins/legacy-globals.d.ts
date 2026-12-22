@@ -289,6 +289,16 @@ declare var PluginSkipException: {
   };
 };
 
+/** `fetch`, asked again after a wait while the site turns the request away — see `fetchWithRetry`
+ * in `plugin-sdk.ts`. `waits_ms` defaults to `[2000, 5000, 10000]`; `retry_on` to "not 2xx and not
+ * 404". Returns the last answer, so the caller still checks `response.ok`. */
+// deno-lint-ignore no-var
+declare var fetchWithRetry: (
+  input: string | URL | Request,
+  init?: RequestInit,
+  options?: { waits_ms?: number[]; retry_on?: (response: Response) => boolean },
+) => Promise<Response>;
+
 // ── hostArgs protocol types (issue #86) ───────────────────────────────────────────────────────
 // `MetadataHostArgs`/`LoginHostArgs`/`ScriptHostArgs`/`DownloadHostArgs` moved here from
 // `plugin-sdk.ts` (that file's own module doc comment explains why: `lanrurugi-plugin-converter`'s

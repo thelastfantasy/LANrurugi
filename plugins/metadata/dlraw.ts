@@ -7,10 +7,6 @@
 
 const HOSTS = ["dlraw.to", "ww1.dlraw.to", "dlraw.tv", "ww1.dlraw.tv", "dlraw.ac", "dl-raw.ac", "dlraw.net"];
 
-/** Waits before asking again after a refusal: the site turns reads away for a few seconds at a
- * time, so the retries spread over about 17 seconds. */
-const RETRY_WAITS_MS = [2000, 5000, 10000];
-
 export function pluginInfo() {
   return {
     namespace: "dlrawmeta",
@@ -90,13 +86,8 @@ export async function execMetadata(hostArgs: { url?: string; arg?: string; exist
   if (!page) {
     throw new PluginSkipException("Not a DLRAW.to work page");
   }
-  let response = await fetch(page);
-  // A refusal (a 400) passes after a few seconds.
-  for (const wait of RETRY_WAITS_MS) {
-    if (response.ok || response.status === 404) break;
-    await new Promise((resolve) => setTimeout(resolve, wait));
-    response = await fetch(page);
-  }
+  // The site turns reads away (a 400) for a few seconds at a time; the SDK's default waits cover it.
+  const response = await fetchWithRetry(page);
   if (!response.ok) {
     throw new PluginErrorException("Could not read the DLRAW page", { status: response.status });
   }

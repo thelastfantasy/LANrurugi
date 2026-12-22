@@ -16,10 +16,6 @@ export const SOURCES = [
   { id: "uploady", name: "Uploady", sample_url: "https://uploady.io/0" },
 ];
 
-/** Waits before asking again after a refusal: the site turns reads away for a few seconds at a
- * time, so the retries spread over about 17 seconds. */
-const RETRY_WAITS_MS = [2000, 5000, 10000];
-
 export function pluginInfo() {
   return {
     namespace: "dlrawdl",
@@ -146,13 +142,8 @@ function pageUrl(url: string): string {
 }
 
 export async function readWorkPage(url: string): Promise<WorkPage> {
-  // A refusal (a 400) passes after a few seconds.
-  let response = await fetch(pageUrl(url));
-  for (const wait of RETRY_WAITS_MS) {
-    if (response.ok || response.status === 404) break;
-    await new Promise((resolve) => setTimeout(resolve, wait));
-    response = await fetch(pageUrl(url));
-  }
+  // The site turns reads away (a 400) for a few seconds at a time; the SDK's default waits cover it.
+  const response = await fetchWithRetry(pageUrl(url));
   if (!response.ok) {
     throw new PluginErrorException("Could not read the DLRAW page", { status: response.status });
   }

@@ -6,6 +6,7 @@
 import { candidateSource, parseWorkPage as parseInDiscovery } from "../../plugins/discovery/dlraw.ts";
 import { fileKey, parseWorkPage, sourceId, toHandoff, toOptions, workTitle } from "../../plugins/download/dlraw.ts";
 import { describePage, workPageOf } from "../../plugins/metadata/dlraw.ts";
+import { fetchWithRetry } from "../../crates/lanrurugi-plugin/dispatcher/plugin-sdk.ts";
 
 function assertEquals(actual: unknown, expected: unknown, message = "") {
   const a = JSON.stringify(actual);
@@ -93,4 +94,29 @@ Deno.test("the metadata plugin finds the work page from a URL or a source tag", 
   assertEquals(workPageOf({ url: "https://ww1.dlraw.tv/x/y/#v05" }), "https://ww1.dlraw.tv/x/y/");
   assertEquals(workPageOf({ existing_tags: "artist:a, source:ww1.dlraw.tv/x/y/#v05" }), "https://ww1.dlraw.tv/x/y/");
   assertEquals(workPageOf({ url: "https://e-hentai.org/g/1/a/" }), null);
+});
+
+/** Answers `fetch` with the given statuses in turn, counting the calls. */
+function stubStatuses(statuses: number[]): { calls: number } {
+  const seen = { calls: 0 };
+  globalThis.fetch = (() => {
+    const status = statuses[Math.min(seen.calls++, statuses.length - 1)];
+    return Promise.resolve(new Response("page", { status }));
+  }) as typeof fetch;
+  return seen;
+}
+
+Deno.test("fetchWithRetry asks again after a refusal and returns the answer that came through", async () => {
+  const seen = stubStatuses([400, 400, 200]);
+  const response = await fetchWithRetry("https://example.test/", undefined, { waits_ms: [0, 0, 0] });
+  assertEquals([response.status, seen.calls], [200, 3]);
+});
+
+Deno.test("fetchWithRetry gives up after its waits and never retries a 404", async () => {
+  const refused = stubStatuses([400]);
+  const last = await fetchWithRetry("https://example.test/", undefined, { waits_ms: [0, 0] });
+  assertEquals([last.status, refused.calls], [400, 3]);
+  const missing = stubStatuses([404]);
+  await fetchWithRetry("https://example.test/", undefined, { waits_ms: [0, 0] });
+  assertEquals(missing.calls, 1);
 });

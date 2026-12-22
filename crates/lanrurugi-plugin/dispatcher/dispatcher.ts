@@ -46,7 +46,7 @@
  * boundary doesn't cover it.
  */
 
-import { PluginErrorException, PluginSkipException } from "./plugin-sdk.ts";
+import { fetchWithRetry, PluginErrorException, PluginSkipException } from "./plugin-sdk.ts";
 
 interface PluginRequest {
   request_id: string;
@@ -587,6 +587,8 @@ globalThis.legacyCompat = {
 globalThis.PluginErrorException = PluginErrorException;
 // Same reason: `throw new PluginSkipException("this is not a Chaika archive")` from a plugin file.
 globalThis.PluginSkipException = PluginSkipException;
+// Same reason: `await fetchWithRetry(url)` from a plugin file.
+globalThis.fetchWithRetry = fetchWithRetry;
 
 const [pluginsDir, namespace] = Deno.args;
 if (!pluginsDir || !namespace) {

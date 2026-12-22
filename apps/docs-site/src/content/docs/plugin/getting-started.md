@@ -23,6 +23,20 @@ TypeScript 源码生成，所以不会和实际行为脱节。
 插件必须**预先声明**它需要什么，宿主才会授予什么。这是为了让一个行为异常或者恶意的插件没法拖垮宿主进程，
 也没法读它不该读的文件。声明之外的任何网络/文件访问都会失败。
 
+## 网站临时拒绝时重试
+
+有的网站会在几秒内拒绝读取（比如回 400），过一会儿再读就好。这时不用自己写循环，直接用全局函数
+`fetchWithRetry`（SDK 2.9.0 起），不用 `import`：
+
+```ts
+const response = await fetchWithRetry(url);
+if (!response.ok) throw new PluginErrorException("Could not read the page", { status: response.status });
+```
+
+默认在被拒后分别等 2、5、10 秒再试，404 不重试。要改等待时间或判断条件，传第三个参数：
+`fetchWithRetry(url, undefined, { waits_ms: [1000, 3000], retry_on: (r) => r.status === 429 })`。
+它返回最后一次的结果，所以仍要自己检查 `response.ok`；网络本身出错（抛异常）不会重试。
+
 ## 调试
 
 - 设置页面的插件列表会显示每个插件的 `pluginInfo()` 结果，包括它声明的权限。
