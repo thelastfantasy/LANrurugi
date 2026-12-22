@@ -11,7 +11,7 @@
       queued it and it has not failed), and the
       `suggested` source the dialog starts with (`null` = not ticked). Sources come in the user's
       order for this plugin.
-    tags: [download-queue]
+    tags: [download_queue]
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
     responses:
@@ -26,7 +26,7 @@
       group headed by this row (now `handed_off`), and starts them. A chosen item the page no longer
       offers becomes a failed row (`handoff_item_gone`). On a plugin failure the row goes back to
       `awaiting_selection` with the error.
-    tags: [download-queue]
+    tags: [download_queue]
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
     requestBody:
@@ -62,7 +62,7 @@
       group (and its tankoubon, if one was made). A head from before those options were kept reads the
       page now and stays as it was if that fails. Items already in the library or queued start
       unticked.
-    tags: [download-queue]
+    tags: [download_queue]
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
     responses:
@@ -73,7 +73,7 @@
   delete:
     operationId: cancelPickMoreHandoffItems
     summary: Put a group head asked again back to handed off
-    tags: [download-queue]
+    tags: [download_queue]
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
     responses:
