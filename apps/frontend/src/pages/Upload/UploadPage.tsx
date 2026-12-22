@@ -2,9 +2,8 @@ import { lazy, Suspense, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
-import { ApiError } from "@/api/apiError"
 import { fetchJson } from "@/api/client"
-import { useAddToQueue, useCategories, useCreateCategory, usePlugins, useStartQuickView } from "@/api/hooks"
+import { useAddToQueue, useCategories, useCreateCategory, usePlugins } from "@/api/hooks"
 import type { PluginInfo } from "@/api/types"
 import { Drawer, Tooltip } from "@/components/common-ui/Display"
 import { Button, Input, Select } from "@/components/common-ui/Form"
@@ -22,7 +21,7 @@ import { enqueueUploads } from "@/upload/uploadManager"
 
 import { DownloadQueuePanel } from "./DownloadQueuePanel"
 import { type DroppedFiles, isUploadable } from "./dropEntries"
-import { findMatchingPlugin, findPluginByDomain } from "./shared"
+import { findMatchingPlugin, findPluginByDomain, quickViewSupported } from "./shared"
 import { SubscriptionStatus } from "./SubscriptionStatus"
 import { useFileDrop } from "./useFileDrop"
 
@@ -117,25 +116,18 @@ export function Upload() {
   const dragging = useFileDrop(uploadDropped)
 
   const addToQueue = useAddToQueue()
-  const startQuickView = useStartQuickView()
 
   const [quickViewUrl, setQuickViewUrl] = useState("")
+  const quickViewable = quickViewSupported(downloadPlugins.data, quickViewUrl)
+  // Said only once something is typed: an empty box is not a mistake.
+  const quickViewRefused = quickViewUrl.trim() !== "" && quickViewable === false
 
-  /** 038: reads one gallery without downloading it. */
-  async function handleQuickView() {
+  /** 038: reads one gallery without downloading it. The quick-view page opens it and says why
+   *  when it cannot, so this only goes there. */
+  function handleQuickView() {
     const url = quickViewUrl.trim()
-    if (!url || startQuickView.isPending) return
-    try {
-      const session = await startQuickView.mutateAsync(url)
-      navigate(routes.reader(session.id))
-    } catch (e) {
-      const code = e instanceof ApiError ? (e.body as { code?: string } | undefined)?.code : undefined
-      toast({
-        heading: t(`quickView.error.${code ?? "other"}`, { defaultValue: t("quickView.error.other") }) ?? undefined,
-        text: e instanceof Error ? e.message : String(e),
-        icon: "error",
-      })
-    }
+    if (!url || quickViewRefused) return
+    navigate(routes.quickView(url))
   }
 
   function hostnameOfUrl(url: string): string {
@@ -372,16 +364,22 @@ export function Upload() {
           value={quickViewUrl}
           onValueChange={setQuickViewUrl}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void handleQuickView()
+            if (e.key === "Enter") handleQuickView()
           }}
           placeholder="https://"
           style={{ width: 320, maxWidth: "100%" }}
         />
-        <Button disabled={!quickViewUrl.trim() || startQuickView.isPending} onClick={() => void handleQuickView()}>
-          <i className={`fas ${startQuickView.isPending ? "fa-spinner fa-spin" : "fa-book-open"}`} aria-hidden="true" />{" "}
+        <Button
+          disabled={!quickViewUrl.trim() || quickViewRefused}
+          onClick={() => handleQuickView()}
+        >
+          <i className="fas fa-book-open" aria-hidden="true" />{" "}
           {t("upload.quickView")}
         </Button>
       </div>
+      {quickViewRefused && (
+        <div style={{ fontSize: FONT_SIZE_XS, opacity: 0.75, marginTop: 4 }}>{t("quickView.error.no_plugin")}</div>
+      )}
 
       {pluginListFailed && (
         <div style={{ marginTop: 12, textAlign: "left", color: STATE_COLOR.failed }}>

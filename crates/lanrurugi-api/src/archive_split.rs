@@ -584,7 +584,9 @@ async fn generate_suggestion(
             Err(_) => (lock.lock().await, true),
         };
         match split_repo(state).get(&archive_id.0).await {
-            Ok(Some(saved)) if reuse_saved || waited => Ok(Some(saved)),
+            Ok(Some(saved)) if waited || (reuse_saved && is_current(state, &saved).await) => {
+                Ok(Some(saved))
+            }
             _ => analyze(state, archive_id).await,
         }
     };
@@ -595,6 +597,35 @@ async fn generate_suggestion(
         }
     }
     result
+}
+
+/// The names a suggestion's volumes are made from: the title and the artist/group tags.
+fn naming_basis(archive: &lanrurugi_core::entities::Archive) -> String {
+    let mut creators: Vec<&str> = archive
+        .tags
+        .iter()
+        .map(|t| t.tag.as_str())
+        .filter(|t| t.starts_with("artist:") || t.starts_with("group:"))
+        .collect();
+    creators.sort_unstable();
+    format!("{}\n{}", archive.title, creators.join("\n"))
+}
+
+/// Whether a saved suggestion was made from the archive as it is now. One saved before the basis
+/// was recorded counts as current: the regenerate button remakes it on request.
+async fn is_current(state: &AppState, saved: &ArchiveSplitSuggestion) -> bool {
+    let Some(basis) = &saved.basis else {
+        return true;
+    };
+    match state
+        .repos
+        .archives
+        .get(&ArchiveId(saved.archive_id.clone()))
+        .await
+    {
+        Ok(Some(archive)) => naming_basis(&archive) == *basis,
+        _ => true,
+    }
 }
 
 async fn analyze(
@@ -677,6 +708,7 @@ async fn analyze(
             .unwrap_or(0),
         split_groups,
         warnings: response.warnings,
+        basis: Some(naming_basis(&archive)),
     };
     split_repo(state)
         .save(&suggestion)
@@ -778,8 +810,20 @@ async fn get_split_suggestion(
         return axum::Json(json!({ "suggestion": suggestion, "running": true })).into_response();
     }
     match split_repo(&state).get(&id.0).await {
-        Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
-        // Any saved suggestion will do: one may have landed while this request waited its turn.
+        Ok(Some(suggestion)) if is_current(&state, &suggestion).await => {
+            axum::Json(json!({ "suggestion": suggestion })).into_response()
+        }
+        // The title or creators changed since: the volume names are made again from the new ones,
+        // and the old suggestion still answers if that fails.
+        Ok(Some(stale)) => match generate_suggestion(&state, &id, true).await {
+            Ok(fresh) => axum::Json(json!({ "suggestion": fresh })).into_response(),
+            Err(e) => {
+                tracing::warn!(id = %id, error = %e, "archive_split: remaking a stale suggestion failed");
+                axum::Json(json!({ "suggestion": stale })).into_response()
+            }
+        },
+        // A saved suggestion made from the current archive will do: one may have landed while this
+        // request waited its turn.
         Ok(None) => match generate_suggestion(&state, &id, true).await {
             Ok(Some(suggestion)) => axum::Json(json!({ "suggestion": suggestion })).into_response(),
             Ok(None) => axum::Json(json!({ "suggestion": null })).into_response(),

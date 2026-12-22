@@ -51,8 +51,11 @@ if [ "$bundle_libs" = yes ]; then
     [ "$platform" = macos-arm64 ] && pdfium_platform=mac-arm64
     sh "$repo/scripts/fetch-pdfium.sh" "$pdfium_platform" "$libs/pdfium"
     sh "$repo/scripts/fetch-onnxruntime.sh" "$platform" "$libs/onnxruntime"
-    mkdir -p "$root/lib" "$root/share/licenses/pdfium" "$root/share/licenses/onnxruntime"
+    sh "$repo/scripts/fetch-7zip.sh" "$platform" "$libs/7zip"
+    mkdir -p "$root/lib" "$root/share/licenses/pdfium" "$root/share/licenses/onnxruntime" "$root/share/licenses/7zip"
     cp -P "$libs"/pdfium/lib/* "$libs"/onnxruntime/lib/* "$root/lib/"
+    cp "$libs/7zip/7zz" "$root/bin/7zz"
+    cp "$libs/7zip/License.txt" "$root/share/licenses/7zip/"
     cp -R "$libs/pdfium/LICENSE" "$libs/pdfium/licenses" "$root/share/licenses/pdfium/"
     cp "$libs/onnxruntime/LICENSE" "$libs/onnxruntime/ThirdPartyNotices.txt" "$root/share/licenses/onnxruntime/"
 fi

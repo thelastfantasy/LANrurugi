@@ -14,7 +14,7 @@
 
 | 数据 | 位置 | 由什么推出 |
 |---|---|---|
-| `LRR_TITLES`、`LRR_TITLES_FOLDED` | 搜索库 | 档案标题 / 单行本名 |
+| `LRR_TITLES`、`LRR_TITLES_FOLDED`、`LRR_TITLES_SORT` | 搜索库 | 档案标题 / 单行本名 |
 | `LRR_SUMMARIES_FOLDED` | 搜索库 | 摘要（空摘要没有条目） |
 | `INDEX_<tag>` | 搜索库 | 标签 |
 | `LRR_UNTAGGED`、`LRR_SOURCE_TAGGED` | 搜索库 | 标签 |

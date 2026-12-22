@@ -14,6 +14,7 @@ import { RadioGroup, RadioItem } from "@/components/common-ui/Form"
 import { NullableNumberInput } from "@/components/common-ui/Form/NumberInput"
 import { toast } from "@/toast"
 
+import { HandoffOptionsSection } from "./HandoffOptionsSection"
 import { ICON_BUTTON_STYLE } from "./Upload/shared"
 
 interface DomainRuleFormRow {
@@ -35,7 +36,12 @@ export function PluginOptionsForm({ namespace }: { namespace: string }) {
   if (!options.data) return null
 
   // Keyed by namespace so switching plugins remounts with fresh local state.
-  return <PluginOptionsFormBody key={namespace} namespace={namespace} initial={options.data} />
+  return (
+    <>
+      <PluginOptionsFormBody key={namespace} namespace={namespace} initial={options.data} />
+      {options.data.handoff && <HandoffOptionsSection namespace={namespace} handoff={options.data.handoff} />}
+    </>
+  )
 }
 
 /** Backend `max_bytes_per_sec` → KB/s display string; keeps fractional KB rather than rounding

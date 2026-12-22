@@ -14,6 +14,7 @@ pub use lanrurugi_core::rate_limit;
 pub mod resume_support;
 pub mod settings;
 pub mod stream;
+pub mod unpack;
 pub mod version_history;
 
 use std::collections::HashMap;
@@ -63,6 +64,11 @@ pub struct DownloadManager {
     /// The domain line each queue item is currently waiting on, so a queue reorder can move it
     /// there as well as in [`Self::job_line`]. In-process only, like the lines themselves.
     site_waiters: std::sync::Mutex<HashMap<String, Arc<JobLine>>>,
+    /// Jobs holding a job permit that have not reached a domain line yet, in queue order. A job
+    /// joins a domain line only as this line's head, so rows started together (a hand-off's
+    /// volumes) take transfer slots in queue order, not in the order their plugin calls return.
+    arrival_line: Arc<JobLine>,
+    arrivals: std::sync::Mutex<HashMap<String, JobTurn>>,
 }
 
 /// `f64` positions as a sortable key (`total_cmp`).
@@ -204,6 +210,47 @@ impl DownloadManager {
         join_line(&self.job_line, key, position)
     }
 
+    /// Records that queue item `key` holds a job permit and will want a transfer slot.
+    pub fn arrive(&self, key: &str, position: f64) {
+        let turn = join_line(&self.arrival_line, Some(key), position);
+        let mut arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+        arrivals.insert(key.to_string(), turn);
+    }
+
+    /// Drops `key`'s arrival turn (it joined a domain line, or ended before reaching one).
+    pub fn leave_arrival(&self, key: &str) {
+        let turn = self
+            .arrivals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        drop(turn);
+    }
+
+    /// Waits until every job ahead of `key` in the arrival line has moved on.
+    async fn wait_arrival(&self, key: &str, cancel: &tokio_util::sync::CancellationToken) {
+        loop {
+            let changed = self.arrival_line.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let head = {
+                let arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+                match arrivals.get(key) {
+                    Some(turn) => self.arrival_line.is_head(turn),
+                    None => true,
+                }
+            };
+            if head {
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                _ = &mut changed => {}
+            }
+        }
+    }
+
     /// The line for one resolved domain rule, created on first use.
     fn site_line(&self, key: &str) -> Arc<JobLine> {
         let mut lines = self.site_lines.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,7 +269,8 @@ impl DownloadManager {
             .get(key)
             .cloned();
         let site = site_line.is_some_and(|line| move_line(&line, key, position));
-        site | self.reposition_job(key, position)
+        let arriving = move_line(&self.arrival_line, key, position);
+        site | arriving | self.reposition_job(key, position)
     }
 
     /// Moves a job still waiting in the plugin's own line. `false` when none is.
@@ -460,10 +508,13 @@ impl DownloadManager {
     ) -> Result<DownloadPermit, crate::download_manager::stream::DownloadError> {
         // An unlimited domain has no slot to queue for, so a line would only add latency.
         if resolve(rules, hostname).max_concurrent.is_none() {
+            self.leave_arrival(key);
             return self.acquire(hostname, rules, cancel).await;
         }
+        self.wait_arrival(key, cancel).await;
         let line = self.site_line(&resolved_key(rules, hostname));
         let turn = join_line(&line, Some(key), position);
+        self.leave_arrival(key);
         {
             let mut waiters = self.site_waiters.lock().unwrap_or_else(|e| e.into_inner());
             waiters.insert(key.to_string(), line.clone());
@@ -679,6 +730,48 @@ mod tests {
             .collect();
         let order = serve_in_turn(mgr, turns, || cancelled.cancel()).await;
         assert_eq!(order, vec![0, 2, 3]);
+    }
+
+    /// Rows started together take a domain's free slots in queue order, even when a later row's
+    /// plugin call returns first; one that ends before reaching the domain holds nobody up.
+    #[tokio::test]
+    async fn free_slots_go_to_rows_in_queue_order_not_call_order() {
+        let mgr = Arc::new(DownloadManager::new());
+        let rules = vec![rule("example.com", 2)];
+        for i in 0..4 {
+            mgr.arrive(&format!("item-{i}"), i as f64);
+        }
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for i in [3usize, 2, 0] {
+            let (mgr, order, rules) = (mgr.clone(), order.clone(), rules.clone());
+            tasks.push(tokio::spawn(async move {
+                // Later rows' calls return first.
+                tokio::time::sleep(std::time::Duration::from_millis(5 * i as u64)).await;
+                let permit = mgr
+                    .acquire_in_turn(
+                        "example.com",
+                        &rules,
+                        &format!("item-{i}"),
+                        i as f64,
+                        &no_cancel(),
+                    )
+                    .await
+                    .unwrap();
+                order.lock().unwrap().push(i);
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                drop(permit);
+            }));
+        }
+        // Item 1 fails before it ever wants a slot.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        mgr.leave_arrival("item-1");
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let order = order.lock().unwrap().clone();
+        assert_eq!(&order[..2], &[0, 2]);
+        assert_eq!(order[2], 3);
     }
 
     /// A job moved while waiting is served at its new place; moving a job that is not waiting is

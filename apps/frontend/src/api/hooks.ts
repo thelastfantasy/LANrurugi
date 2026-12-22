@@ -33,7 +33,9 @@ import type {
   ArchiveStats,
   BatchStats,
   DeleteDuplicatePagesResponse,
+  HandoffSelection,
   StatsWindow,
+  TestLoginResult,
 } from "./types"
 import type {
   ActivityFacets,
@@ -343,13 +345,14 @@ export function useUpdatePluginSettings(namespace: string) {
   })
 }
 
-export function useStats(minWeight = 1) {
+export function useStats(minWeight = 1, enabled = true) {
   return useQuery({
     queryKey: ["stats", minWeight],
     queryFn: () =>
       fetchJson<StatTag[]>(
         `/database/stats?minweight=${minWeight}&hide_excluded_namespaces=true`,
       ),
+    enabled,
   })
 }
 
@@ -2002,13 +2005,35 @@ export function useStampedPages(id: string | null) {
   })
 }
 
-/** Parallel `useStampedPages` over many archives; shares its query keys/cache. Caller converts
- * local page numbers to Tankoubon-global numbering. */
-export function useStampedPagesForArchives(ids: string[]) {
+/** Parallel `useStampedPages` over a tankoubon's members; shares its query keys/cache. The
+ * members' lists arrive in one request (`/tankoubons/{id}/stamped-pages`) written into each
+ * member's entry, so the per-member queries only refetch a member invalidated on its own. Caller
+ * converts local page numbers to Tankoubon-global numbering. */
+export function useStampedPagesForArchives(tankId: string | null, ids: string[]) {
+  const queryClient = useQueryClient()
+  const batch = useQuery({
+    queryKey: ["tankoubon-stamped-pages", tankId, ids.join(",")],
+    queryFn: async () => {
+      const result = await fetchJson<{ members: { id: string; result: string[] }[] }>(
+        `/tankoubons/${tankId}/stamped-pages`,
+      )
+      for (const member of result.members) {
+        queryClient.setQueryData<StampedPagesResponse>(["stamped-pages", member.id], { result: member.result })
+      }
+      return true
+    },
+    enabled: tankId !== null && ids.length > 0,
+    staleTime: Infinity,
+    retry: false,
+  })
+  // A failed batch (an older server) falls back to asking each member.
+  const settled = batch.isSuccess || batch.isError
   return useQueries({
     queries: ids.map((id) => ({
       queryKey: ["stamped-pages", id],
       queryFn: () => fetchJson<StampedPagesResponse>(`/archives/${id}/stamps`),
+      enabled: settled,
+      staleTime: 5 * 60_000,
     })),
   })
 }
@@ -2773,10 +2798,18 @@ export interface QuickViewSession {
   url: string
 }
 
-/** Opens a gallery for quick view; the reader then reads it at `/reader/{id}`. */
-export function useStartQuickView() {
-  return useMutation({
-    mutationFn: (url: string) => sendJson<QuickViewSession>("POST", "/quickview", { url }),
+const quickViewKey = (url: string) => ["quick-view-open", url] as const
+
+/** The session behind a `/quickview/<url>` address; opened on first visit, after a reload or a
+ *  server restart alike. */
+export function useQuickViewSession(url: string | null) {
+  return useQuery({
+    queryKey: quickViewKey(url ?? ""),
+    queryFn: () => sendJson<QuickViewSession>("POST", "/quickview", { url }),
+    enabled: !!url,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+    retry: false,
   })
 }
 
@@ -2997,6 +3030,62 @@ export function useConfirmOlderRevision() {
       queryClient.invalidateQueries({ queryKey: ["download-queue"] })
       queryClient.invalidateQueries({ queryKey: ["jobs"] })
     },
+  })
+}
+
+/** 039: what a waiting row offers to choose from. */
+export function useHandoffSelection(id: string | null) {
+  return useQuery({
+    queryKey: ["handoff-selection", id],
+    queryFn: () => fetchJson<HandoffSelection>(`/download_queue/${encodeURIComponent(id ?? "")}/selection`),
+    enabled: !!id,
+    staleTime: 0,
+  })
+}
+
+/** 039: hands off the chosen items of a waiting row. */
+export function useSubmitHandoffSelection() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      id,
+      choices,
+      makeTankoubon,
+    }: {
+      id: string
+      choices: { item: string; source: string }[]
+      makeTankoubon: boolean
+    }) =>
+      sendJson<{ group: string; children: string[] }>(
+        "POST",
+        `/download_queue/${encodeURIComponent(id)}/selection`,
+        { choices, make_tankoubon: makeTankoubon },
+      ),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+      queryClient.invalidateQueries({ queryKey: ["upload-folders"] })
+    },
+  })
+}
+
+/** 039: a login plugin's "Test" button, run against its saved settings. */
+/** 039: a handed-off group head asked again (it then waits for a choice), or put back. */
+export function usePickMoreHandoffItems() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, cancel = false }: { id: string; cancel?: boolean }) =>
+      sendJson<{ id: string }>(
+        cancel ? "DELETE" : "POST",
+        `/download_queue/${encodeURIComponent(id)}/selection/more`,
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["download-queue"] }),
+  })
+}
+
+export function useTestLogin() {
+  return useMutation({
+    mutationFn: (namespace: string) =>
+      sendJson<TestLoginResult>("POST", `/plugins/test-login?namespace=${encodeURIComponent(namespace)}`),
   })
 }
 

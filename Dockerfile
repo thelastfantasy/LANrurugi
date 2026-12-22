@@ -145,6 +145,15 @@ FROM docker.io/library/redis:${REDIS_VERSION}-bookworm AS redis-bin
 # Apache-2.0 `manga-ocr` recognition model in its own stage so the ~460MB download is cached
 # independently of the Rust/frontend builds and never re-runs when only code changes. Detection
 # models are not fetched here — `oar-ocr` manages those itself (research.md §1).
+# 7-Zip (`7zz`) to join and extract multi-part or password-protected downloads (039), which
+# libarchive cannot read. Version and checksums are pinned in scripts/fetch-7zip.sh.
+FROM debian:bookworm-slim AS sevenzip
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-7zip.sh /tmp/fetch-7zip.sh
+RUN sh /tmp/fetch-7zip.sh "${TARGETARCH:-amd64}" /opt/7zip
+
 # PDFium (Chromium's PDF engine) for `lanrurugi-book-worker`, which loads it at runtime from
 # `LANRURUGI_PDFIUM_LIB`. Version and checksums are pinned in scripts/fetch-pdfium.sh.
 FROM debian:bookworm-slim AS pdfium
@@ -271,10 +280,11 @@ RUN deno doc --html --name="LANrurugi Plugin SDK" --output=./apps/docs-site/dist
 FROM debian:bookworm-slim AS runtime
 # Set by BuildKit per target platform; picks the matching prebuilt ONNX Runtime and geoipupdate.
 ARG TARGETARCH
-# No external `unrar`/`7z` needed: archive extraction (incl. RAR5/7z/LZH) is linked in statically
-# via libarchive (see `crates/lanrurugi-scanner/src/archive_format.rs` + `Dockerfile.build`). This
-# also drops the old `unrar-free`, whose getopt CLI never accepted the RARLAB `lb`/`p -inul` flags
-# the previous shell-out used — RAR/CBR was silently broken in production with it.
+# Reading archives (incl. RAR5/7z/LZH) needs no external program: libarchive is linked in statically
+# (see `crates/lanrurugi-scanner/src/archive_format.rs` + `Dockerfile.build`). The one exception is
+# 039's joining/extracting of multi-part or encrypted downloads, done by the bundled 7-Zip (`7zz`,
+# from the `sevenzip` stage). The old `unrar-free` stays gone: its getopt CLI never accepted the
+# RARLAB `lb`/`p -inul` flags the previous shell-out used.
 #
 # `redis-server`/`redis-cli` are bundled into this same image/container, matching legacy
 # LANraragi's own real single-container deployment convention (verified against
@@ -300,6 +310,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libacl1 \
         libssl3 \
     && rm -rf /var/lib/apt/lists/*
+
+# 039: 7-Zip on the PATH (`lanrurugi-unpack` finds `7zz` there), with its license.
+COPY --from=sevenzip /opt/7zip/7zz /usr/local/bin/7zz
+COPY --from=sevenzip /opt/7zip/License.txt /usr/local/share/doc/7zip/License.txt
 
 COPY --from=deno-bin /deno /usr/local/bin/deno
 COPY --from=redis-bin /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/

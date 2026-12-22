@@ -50,6 +50,10 @@ pub struct ArchiveSplitSuggestion {
     pub split_groups: Vec<SplitGroupSuggestion>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The archive's title and creator tags the volume names were made from; a suggestion whose
+    /// basis no longer matches the archive is made again. Absent on suggestions saved before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
 }
 
 #[derive(Clone)]

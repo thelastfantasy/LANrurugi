@@ -47,6 +47,8 @@ import {
   writeQueueScrollPosition,
   writeShareImportExpanded,
 } from "./queueViewState"
+import { SelectionModal } from "./SelectionModal/SelectionModal"
+import { useSelectionDialog } from "./SelectionModal/selectionStore"
 import { shareImportExpandedByDefault,ShareImportRow } from "./ShareImportRow"
 
 /** 017: every share import is one row under its own group. */
@@ -261,6 +263,25 @@ export function DownloadQueuePanel({
       return next
     })
   }, [items])
+  // 039: a row the user added that comes back with choices opens its selection dialog. Only on the
+  // change seen here — not for rows already waiting when the page loads, nor a subscription's.
+  const openSelection = useSelectionDialog((s) => s.open)
+  const expected = useSelectionDialog((s) => s.expected)
+  const previousStates = useRef<Map<string, DownloadQueueItem["state"]> | null>(null)
+  useEffect(() => {
+    const previous = previousStates.current
+    previousStates.current = new Map(items.map((item) => [item.id, item.state]))
+    const { itemId } = useSelectionDialog.getState()
+    if (!previous || itemId) return
+    const arrived = items.find(
+      (item) =>
+        item.state === "awaiting_selection" &&
+        (item.id === expected ||
+          (!item.subscription_id && previous.has(item.id) && previous.get(item.id) !== "awaiting_selection")),
+    )
+    if (arrived) openSelection(arrived.id)
+  }, [items, expected, openSelection])
+
   const jobById = useMemo(() => {
     const map = new Map<string, JobRecord>()
     for (const j of jobs.data ?? []) map.set(j.id, j)
@@ -300,10 +321,13 @@ export function DownloadQueuePanel({
 
   const grouped = useMemo(() => {
     const map = new Map<string, DownloadQueueItem[]>()
+    // 039: a handed-off row sits in its group head's plugin group, under the head.
+    const byId = new Map(items.map((item) => [item.id, item]))
     for (const item of items) {
-      const list = map.get(item.plugin_namespace) ?? []
+      const key = (item.handoff && byId.get(item.handoff.parent_id)?.plugin_namespace) || item.plugin_namespace
+      const list = map.get(key) ?? []
       list.push(item)
-      map.set(item.plugin_namespace, list)
+      map.set(key, list)
     }
     // The group exists while files upload even before the first of them has a queue row.
     if ((pendingUploads.length > 0 || folderUploads.length > 0) && !map.has(LOCAL_UPLOAD_NAMESPACE)) {
@@ -651,6 +675,7 @@ export function DownloadQueuePanel({
         </button>
       </div>
 
+      <SelectionModal waiting={items.filter((item) => item.state === "awaiting_selection")} />
       <ul className="collapsible extensible with-right-caret queue-groups" style={{ width: "100%" }}>
         {[...grouped.entries()]
           .sort(([a], [b]) => {
@@ -684,12 +709,29 @@ export function DownloadQueuePanel({
                 .filter((it) => it.state === "waiting" && it.waiting_on !== "site")
                 .map((it, index) => [it.id, index + 1]),
             )
-            // Rows the server knows to belong to a folder it still has a record of.
+            // Rows the server knows to belong to a folder it still has a record of; outside the local
+            // uploads, only 039 hand-off groups.
             const inFolders = new Set(
-              isLocalUpload
-                ? shown.filter((item) => item.upload_folder && folderById.has(item.upload_folder.id)).map((item) => item.id)
-                : [],
+              shown
+                .filter(
+                  (item) =>
+                    item.upload_folder &&
+                    folderById.has(item.upload_folder.id) &&
+                    (isLocalUpload || folderById.get(item.upload_folder.id)?.kind === "handoff"),
+                )
+                .map((item) => item.id),
             )
+            const handoffGroups = isLocalUpload
+              ? []
+              : [
+                  ...new Set(
+                    shown.flatMap((item) =>
+                      item.upload_folder && folderById.get(item.upload_folder.id)?.kind === "handoff"
+                        ? [item.upload_folder.id]
+                        : [],
+                    ),
+                  ),
+                ]
             const renderRow = (item: DownloadQueueItem) =>
               item.origin === "share_import" ? (
                 <ShareImportRow
@@ -843,6 +885,20 @@ export function DownloadQueuePanel({
                     pendingLoose.map((upload) => (
                       <PendingUploadRow key={upload.key} upload={upload} />
                     ))}
+                  {handoffGroups.map((id) => {
+                    const folder = folderById.get(id)
+                    // The head first, then the items in page order.
+                    const head = (item: DownloadQueueItem) => (item.handoff ? 0 : -1)
+                    const members = shown
+                      .filter((item) => item.upload_folder?.id === id)
+                      .sort((a, b) => head(a) - head(b) || (a.upload_folder?.index ?? 0) - (b.upload_folder?.index ?? 0))
+                    return (
+                      <div key={id} className="folder-upload-group">
+                        {folder && <FolderUploadRow folder={folder} />}
+                        <div className="folder-upload-members">{members.map(renderRow)}</div>
+                      </div>
+                    )
+                  })}
                   {shown.filter((item) => !inFolders.has(item.id)).map(renderRow)}
                 </QueueGroupScroll>
               </CollapsibleSection>

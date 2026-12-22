@@ -89,6 +89,33 @@ export function QueueErrorText({ error }: { error: QueueError }) {
           {t("components.layout.verifyReadbackMismatch", { offset: error.offset, len: error.len })}
         </span>
       )
+    case "no_plugin_for_url":
+      return <span>{t("handoff.errorNoPlugin", { url: error.url })}</span>
+    case "handoff_too_deep":
+      return <span>{t("handoff.errorTooDeep", { plugin: error.plugin })}</span>
+    case "handoff_item_gone":
+      return <span>{t("handoff.errorItemGone", { item: error.item })}</span>
+    case "handoff_source_unusable":
+      return <span>{t("handoff.errorSourceUnusable", { source: error.source })}</span>
+    case "archive_password_required":
+      return <span>{t("handoff.errorPasswordRequired")}</span>
+    case "archive_password_wrong":
+      return <span>{t("handoff.errorPasswordWrong")}</span>
+    case "unpack_failed":
+      return <span>{t("handoff.errorUnpackFailed", { detail: error.detail })}</span>
+    case "unpack_no_images":
+      return <span>{t("handoff.errorUnpackNoImages")}</span>
+    case "unpack_no_space":
+      return (
+        <span>
+          {t("handoff.errorUnpackNoSpace", {
+            needed: formatBytes(error.needed),
+            available: formatBytes(error.available),
+          })}
+        </span>
+      )
+    case "unpack_tool_missing":
+      return <span>{t("handoff.errorUnpackToolMissing")}</span>
     case "downloaded_not_archive":
       // The page's own words are what explain it (a "still being prepared" notice, a login wall).
       return (

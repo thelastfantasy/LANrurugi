@@ -104,6 +104,14 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/frontend/package.json apps/frontend/package.json
 RUN pnpm install --frozen-lockfile --filter lanrurugi-frontend
 
+# 7-Zip (`7zz`) to join and extract multi-part or password-protected downloads (039), which
+# libarchive cannot read. Version and checksums are pinned in scripts/fetch-7zip.sh.
+FROM debian:bookworm-slim AS sevenzip
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-7zip.sh /tmp/fetch-7zip.sh
+RUN sh /tmp/fetch-7zip.sh linux-x86_64 /opt/7zip
+
 # Same rationale as the production `Dockerfile`'s own `redis-bin` stage: the official image's
 # `-bookworm` (glibc) variant, pinned to the exact version this project's Redis data is already
 # written with.
@@ -165,6 +173,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         unzip \
         pciutils \
     && rm -rf /var/lib/apt/lists/*
+
+# 039: 7-Zip on the PATH (`lanrurugi-unpack` finds `7zz` there), with its license.
+COPY --from=sevenzip /opt/7zip/7zz /usr/local/bin/7zz
+COPY --from=sevenzip /opt/7zip/License.txt /usr/local/share/doc/7zip/License.txt
 
 COPY --from=redis-bin /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
 COPY --from=deno-bin /deno /usr/local/bin/deno

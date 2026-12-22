@@ -2539,6 +2539,7 @@ mod tests {
                 error_code: "source unreachable".into(),
                 data: None,
                 settings: None,
+                relogin: false,
             }),
             ..Default::default()
         };

@@ -72,6 +72,7 @@ pub struct Components {
     pub book_worker: Option<PathBuf>,
     pub embed_worker: Option<PathBuf>,
     pub gpu_worker: Option<PathBuf>,
+    pub sevenzip: Option<PathBuf>,
 }
 
 impl Components {
@@ -101,6 +102,7 @@ impl Components {
             book_worker: sibling_binary("lanrurugi-book-worker"),
             embed_worker: sibling_binary("lanrurugi-embed-worker"),
             gpu_worker: sibling_binary("lanrurugi-gpu-worker"),
+            sevenzip: lanrurugi_unpack::tool().filter(|p| p.is_file()),
         }
     }
 }
@@ -123,6 +125,7 @@ pub fn log_summary(deno_bin: &str) {
         book_worker = %show(&c.book_worker),
         embed_worker = %show(&c.embed_worker),
         gpu_worker = %show(&c.gpu_worker),
+        sevenzip = %show(&c.sevenzip),
         // "bundled": no system CA certificates; HTTPS trusts the Mozilla roots in the binary.
         tls_roots = lanrurugi_core::http_client::root_source().as_str(),
         "optional components"
@@ -137,6 +140,9 @@ pub fn log_summary(deno_bin: &str) {
     }
     if c.deno.is_none() {
         unavailable.push("plugins, downloads and subscriptions (Deno)");
+    }
+    if c.sevenzip.is_none() {
+        unavailable.push("multi-part and password-protected downloads (7-Zip)");
     }
     if c.onnxruntime.is_none() {
         unavailable.push("recommendations, OCR and translation (ONNX Runtime)");

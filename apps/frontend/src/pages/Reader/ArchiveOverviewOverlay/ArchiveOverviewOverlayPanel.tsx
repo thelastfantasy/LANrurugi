@@ -546,8 +546,10 @@ export function ArchiveOverviewOverlay({
   const updateTankoubon = useUpdateTankoubon(archive.arcid)
   const updateMetadata = useUpdateArchiveMetadata(archive.arcid)
   // Tag completion for each row's "+": the same `/database/stats` source the edit page's tag field
-  // uses, so a value the library already has is one arrow-key away.
-  const tagStats = useStats(1)
+  // uses, so a value the library already has is one arrow-key away. Loaded once a "+" or the split
+  // dialog opens: it is the whole library's tag list, too much to fetch with every reader.
+  const [wantTagStats, setWantTagStats] = useState(false)
+  const tagStats = useStats(1, wantTagStats || showSplitPanel)
   const manualTagSet = useMemo(
     () =>
       new Set(
@@ -1112,7 +1114,33 @@ export function ArchiveOverviewOverlay({
                 {!isTank && showSplitPanel && (
                   <Modal onClose={() => setShowSplitPanel(false)} width={720} textAlign="left">
                     <h2 style={{ textAlign: "center" }}>{t("reader.archiveSplit")}</h2>
-                    <div style={{ textAlign: "right", marginBottom: 4 }}>
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 4 }}>
+                      {/* The volume names come from the title and creators when it was made; the server
+                          remakes a suggestion once those change, and this asks for a fresh one any time. */}
+                      <Button
+                        variant="stdbtn"
+                        style={{ width: "auto" }}
+                        disabled={analyzeSplit.isPending || !!splitSuggestion.data?.running}
+                        onClick={() =>
+                          analyzeSplit.mutate(archive.arcid, {
+                            onSuccess: (data) => {
+                              if (!data.suggestion) {
+                                queryClient.invalidateQueries({ queryKey: ["archive", archive.arcid] })
+                                toast({
+                                  heading: t("reader.regenerateArchiveSplit") ?? undefined,
+                                  text: t("reader.archiveSplitNotNeeded") ?? "",
+                                  icon: "info",
+                                })
+                              }
+                            },
+                            onError: (e) =>
+                              toast({ heading: t("reader.regenerateArchiveSplit") ?? undefined, text: String(e), icon: "error" }),
+                          })
+                        }
+                      >
+                        <i className={`fas ${analyzeSplit.isPending ? "fa-spinner fa-spin" : "fa-redo"}`} aria-hidden="true" />{" "}
+                        {analyzeSplit.isPending ? t("reader.running") : t("reader.regenerateArchiveSplit")}
+                      </Button>
                       <EntryTreePopover entries={splitTree.data?.entries ?? []} />
                     </div>
                     {splitSuggestion.data?.suggestion ? (
@@ -1467,6 +1495,7 @@ export function ArchiveOverviewOverlay({
             suggestions={tagSuggestions}
             manualTags={archive.manual_tags === undefined ? undefined : manualTagSet}
             onAddTag={addTag}
+            onWantSuggestions={() => setWantTagStats(true)}
           />
 
           {loggedIn && (

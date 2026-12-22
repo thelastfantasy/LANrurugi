@@ -90,6 +90,16 @@ async fn tank_add_stamp(
 }
 
 /// `GET /archives/{id}/stamps` — pages that have at least one stamp (legacy `get_stamped_pages`).
+/// The pages of `archive` that carry a stamp, as `GET /archives/{id}/stamps` lists them.
+pub(crate) fn stamped_page_list(archive: &lanrurugi_core::entities::Archive) -> Vec<String> {
+    let pages: std::collections::BTreeSet<u32> = archive
+        .stamp_ids
+        .iter()
+        .filter_map(|stamp_id| page_of(stamp_id.as_str()))
+        .collect();
+    pages.into_iter().map(|p| p.to_string()).collect()
+}
+
 async fn stamped_pages(State(state): State<AppState>, Path(id): Path<ArchiveId>) -> Response {
     let archive = match state.repos.archives.get(&id).await {
         Ok(Some(a)) => a,
@@ -109,14 +119,7 @@ async fn stamped_pages(State(state): State<AppState>, Path(id): Path<ArchiveId>)
         }
     };
 
-    let mut pages = std::collections::BTreeSet::new();
-    for stamp_id in &archive.stamp_ids {
-        if let Some(page) = page_of(stamp_id.as_str()) {
-            pages.insert(page);
-        }
-    }
-    let result: Vec<String> = pages.into_iter().map(|p| p.to_string()).collect();
-    axum::Json(json!({ "result": result })).into_response()
+    axum::Json(json!({ "result": stamped_page_list(&archive) })).into_response()
 }
 
 pub(crate) fn page_of(stamp_id: &str) -> Option<u32> {

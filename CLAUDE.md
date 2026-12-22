@@ -177,10 +177,22 @@ and bookkeeping churn moves them, so treat a specific figure as a hint, not a fa
 - **Code implemented, idle-cleanup check outstanding**: `038-quick-view` (issue #320; 31/32). Read a
   third-party gallery without downloading it: a download plugin declaring `quick_view` answers
   `openGallery`, and `crates/lanrurugi-api/src/quick_view/` serves pages to the reader (`QV…` session ids,
-  memory-only sessions, 2 h idle) from page URLs, per-page `resolvePage`, or a remote ZIP read by byte
+  memory-only sessions, 2 h idle; the web address is `/quickview/<gallery URL>`, which reopens its session on load) from page URLs, per-page `resolvePage`, or a remote ZIP read by byte
   range (`remote_zip.rs`). At most 100 originals are kept across sessions; a page read before is served
   from the conversion cache (`archives::cached_rendering`) instead of fetched again. Session-only in
   `route_policy.csv`. E-Hentai and chaika verified live; the api crate's new unit tests compiled, not run.
+
+- **Code implemented, deployment verification outstanding**: `039-download-handoff` (issue #559; SDK 2.8.0).
+  A download plugin may return `handoff` (links for whichever download plugin's `url_pattern` matches; one
+  level only) or `options` (items × sources to choose from). `crates/lanrurugi-api/src/handoff/` queues one row
+  per item under a group head (`handed_off`, grouped through `upload_folders` kind `handoff`), parks `options`
+  as `awaiting_selection` (`GET/POST /download_queue/{id}/selection`; the host judges each source's state and
+  which items the library holds) or chooses by the plugin's source order. A handed-off row resolves each part
+  through its own plugin (mirrors, then fallback sources); multi-part or password-protected items are joined
+  and extracted by the bundled 7-Zip (`crates/lanrurugi-unpack`, `scripts/fetch-7zip.sh`, password on stdin).
+  New: `password` parameter type (never sent back, `***` in activity), `testLogin` (`POST /plugins/test-login`,
+  session only), `PluginError.relogin`. Reference plugins: rapidgator login/download, dlraw download/discovery.
+  See its `tasks.md` Implementation Record.
 
 **Phase 1 — `001-lanrurugi-full-rewrite`** (build this first): plan at
 `specs/001-lanrurugi-full-rewrite/plan.md`. User Stories 1–8 — library continuity, non-merging

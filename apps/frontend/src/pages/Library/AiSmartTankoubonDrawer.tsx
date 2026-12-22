@@ -20,7 +20,7 @@ import {
 } from "@/api/hooks"
 import { Drawer, DrawerFooter, Tooltip } from "@/components/common-ui/Display"
 import { IconButton, NumberInput } from "@/components/common-ui/Form"
-import { AiSkeleton, ArchiveChecklistItem, MemberTitleFilter } from "@/components/Display"
+import { AiSkeleton, ArchiveChecklistItem, MemberTitleFilter, TopPager } from "@/components/Display"
 import { useIsNarrowViewport } from "@/hooks"
 import { useSwipePager } from "@/hooks/useSwipePager"
 import { createTankoubonFrom } from "@/lib/createTankoubon"
@@ -181,61 +181,6 @@ function MemberTitle({ id, title, muted }: { id: string; title: string; muted: b
         {title}
       </span>
     </Tooltip>
-  )
-}
-
-/** The pager above the cards. It stays put while the cards slide beneath it. One row, always:
- * with a few hundred suggestions `space-between` wrapped the counter onto a second line. */
-function TopPager({
-  page,
-  total,
-  onPrev,
-  onNext,
-}: {
-  page: number
-  total: number
-  onPrev: () => void
-  onNext: () => void
-}) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        flexWrap: "nowrap",
-      }}
-    >
-      <button
-        type="button"
-        className="stdbtn"
-        disabled={page === 0}
-        onClick={onPrev}
-        style={{ minWidth: 28, flexShrink: 0, visibility: page === 0 ? "hidden" : undefined }}
-      >
-        <i className="fa fa-chevron-left" aria-hidden="true"></i>
-      </button>
-      <span
-        style={{
-          fontSize: 12,
-          opacity: 0.6,
-          whiteSpace: "nowrap",
-          fontVariantNumeric: "tabular-nums",
-        }}
-      >
-        {page + 1} / {total}
-      </span>
-      <button
-        type="button"
-        className="stdbtn"
-        disabled={page === total - 1}
-        onClick={onNext}
-        style={{ minWidth: 28, flexShrink: 0, visibility: page === total - 1 ? "hidden" : undefined }}
-      >
-        <i className="fa fa-chevron-right" aria-hidden="true"></i>
-      </button>
-    </div>
   )
 }
 

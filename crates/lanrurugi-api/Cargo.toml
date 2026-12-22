@@ -24,6 +24,7 @@ lanrurugi-backup.workspace = true
 lanrurugi-scanner.workspace = true
 lanrurugi-anchoring.workspace = true
 lanrurugi-book.workspace = true
+lanrurugi-unpack.workspace = true
 lanrurugi-plugin.workspace = true
 lanrurugi-bench.workspace = true
 lanrurugi-imgcompare.workspace = true

@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next"
 
+import { ApiError } from "@/api/client"
 import type { QueueMove } from "@/api/hooks"
 import {
   useConfirmOlderRevision,
@@ -7,6 +8,7 @@ import {
   useFetchQueueItemMetadata,
   useForceDownloadQueueItem,
   usePauseQueueItem,
+  usePickMoreHandoffItems,
   useReingestQueueItem,
   useReorderQueueItems,
   useStartQueueItem,
@@ -14,9 +16,11 @@ import {
   useUpdateQueueItem,
 } from "@/api/hooks"
 import type { DownloadQueueItem, PluginInfo } from "@/api/types"
+import { uploadFailureMessage } from "@/lib/queueErrorText"
 import { toast } from "@/toast"
 
 import type { RowAction } from "./RowActions"
+import { useSelectionDialog } from "./SelectionModal/selectionStore"
 import { LOCAL_UPLOAD_NAMESPACE } from "./shared"
 
 /** States whose row can be ticked for a bulk start or delete. */
@@ -67,6 +71,9 @@ export function useQueueRowActions({
   const reorder = useReorderQueueItems()
   const confirmOlder = useConfirmOlderRevision()
   const del = useDeleteQueueItem()
+  const openSelection = useSelectionDialog((s) => s.open)
+  const expectSelection = useSelectionDialog((s) => s.expect)
+  const pickMore = usePickMoreHandoffItems()
 
   const state = item.state
   const isLocalUpload = item.plugin_namespace === LOCAL_UPLOAD_NAMESPACE
@@ -98,6 +105,53 @@ export function useQueueRowActions({
       },
     )
     primary = ["download-anyway", "abandon"]
+  } else if (state === "awaiting_selection") {
+    actions.push({
+      key: "choose",
+      group: "state",
+      label: t("handoff.chooseItems"),
+      icon: "fa-list-check",
+      run: () => openSelection(item.id),
+    })
+    // A group head asked again: back to handed off, its group as it was.
+    const head = !!item.upload_folder && !item.handoff
+    if (head) {
+      actions.push({
+        key: "cancel-more",
+        group: "state",
+        label: t("handoff.cancelMore"),
+        icon: "fa-ban",
+        disabled: pickMore.isPending,
+        run: () =>
+          void pickMore
+            .mutateAsync({ id: item.id, cancel: true })
+            .catch((e: unknown) => toast({ text: String(e), icon: "error" })),
+      })
+    }
+    primary = head ? ["choose", "cancel-more"] : ["choose", "delete"]
+  } else if (state === "handed_off") {
+    // Asks this row again on the options it was handed off from; what is chosen joins its group,
+    // and what is already held or queued starts unticked.
+    actions.push({
+      key: "add-more",
+      group: "state",
+      label: t("handoff.addMore"),
+      icon: "fa-plus",
+      disabled: pickMore.isPending,
+      run: () =>
+        void pickMore
+          .mutateAsync({ id: item.id })
+          .then((r) => expectSelection(r.id))
+          .catch((e: unknown) =>
+            toast({
+              heading: t("handoff.addMore") ?? undefined,
+              // The plugin's reason when the page had to be read again and could not be.
+              text: e instanceof ApiError ? uploadFailureMessage(e.body, e.message, t) : String(e),
+              icon: "error",
+            }),
+          ),
+    })
+    primary = ["add-more", "delete"]
   } else if (isLocalUpload) {
     primary = ["delete"]
   } else if (state === "starting" || state === "waiting") {

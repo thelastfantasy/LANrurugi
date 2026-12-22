@@ -1,0 +1,69 @@
+/* 039 selection dialog: items × download sources. No colours of its own — badges and rules use the
+   theme's text colour at reduced opacity, so all five themes need nothing added. */
+.selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.selection-scroll {
+  max-height: min(60vh, 640px);
+  overflow: auto;
+}
+
+.selection-table {
+  display: grid;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.selection-head,
+.selection-source-head {
+  position: sticky;
+  top: 0;
+  padding: 4px 0;
+  font-weight: bold;
+  border-bottom: 1px solid currentColor;
+  background: inherit;
+}
+
+.selection-cell {
+  padding: 3px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  min-height: 1.6em;
+  display: flex;
+  align-items: center;
+}
+
+.selection-label {
+  gap: 6px;
+  flex-wrap: wrap;
+  word-break: break-all;
+}
+
+.selection-badge {
+  font-size: 0.8em;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  opacity: 0.7;
+}
+
+.selection-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.selection-error {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 640px) {
+  .selection-table {
+    column-gap: 6px;
+  }
+}

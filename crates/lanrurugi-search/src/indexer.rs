@@ -19,7 +19,7 @@ use lanrurugi_storage::repository::{ArchiveRepository, GroupingRepository};
 
 use crate::keys::{
     FOLD_FINGERPRINT_KEY, NEW_KEY, SOURCE_TAGGED_KEY, SOURCE_TAGGED_READY_KEY,
-    SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, TITLES_SORT_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -62,6 +62,11 @@ pub fn has_meaningful_tags(tags: &str) -> bool {
 /// Original (display/sort) title-index member.
 pub fn title_member(title: &str, id: &str) -> String {
     format!("{}\0{}", title.to_lowercase(), id)
+}
+
+/// Title-sort index member ([`crate::sort_key::natural_key`]).
+pub fn sort_title_member(eq: &Equivalence, title: &str, id: &str) -> String {
+    format!("{}\0{}", crate::sort_key::natural_key(eq, title), id)
 }
 
 /// Canonical title-index member, used only for matching.
@@ -123,6 +128,7 @@ async fn write_title_indexes(
         .atomic()
         .zadd(TITLES_KEY, title_member(title, id), 0)
         .zadd(TITLES_FOLDED_KEY, folded_title_member(eq, title, id), 0)
+        .zadd(TITLES_SORT_KEY, sort_title_member(eq, title, id), 0)
         .query_async(conn)
         .await?;
     Ok(())
@@ -285,6 +291,7 @@ pub async fn remove_archive_index(
     pipe.atomic()
         .zrem(TITLES_KEY, title_key)
         .zrem(TITLES_FOLDED_KEY, folded_title_key)
+        .zrem(TITLES_SORT_KEY, sort_title_member(eq, title, id))
         .srem(UNTAGGED_KEY, id)
         .srem(SOURCE_TAGGED_KEY, id)
         .srem(NEW_KEY, id);
@@ -311,6 +318,9 @@ pub async fn remove_title_index(
     let folded_key = folded_title_member(eq, title, id);
     let _: () = conn.zrem(TITLES_KEY, key).await?;
     let _: () = conn.zrem(TITLES_FOLDED_KEY, folded_key).await?;
+    let _: () = conn
+        .zrem(TITLES_SORT_KEY, sort_title_member(eq, title, id))
+        .await?;
     Ok(())
 }
 
@@ -385,6 +395,12 @@ pub async fn update_title_index(
     let _: () = conn.zrem(TITLES_FOLDED_KEY, old_folded_key).await?;
     let _: () = conn.zadd(TITLES_KEY, new_key, 0).await?;
     let _: () = conn.zadd(TITLES_FOLDED_KEY, new_folded_key, 0).await?;
+    let _: () = conn
+        .zrem(TITLES_SORT_KEY, sort_title_member(eq, old_title, id))
+        .await?;
+    let _: () = conn
+        .zadd(TITLES_SORT_KEY, sort_title_member(eq, new_title, id), 0)
+        .await?;
     Ok(())
 }
 

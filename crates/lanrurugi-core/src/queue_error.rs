@@ -239,6 +239,33 @@ pub enum QueueError {
         offset: u64,
         len: u64,
     },
+    /// 039: no installed download plugin handles this handed-off link.
+    NoPluginForUrl {
+        url: String,
+    },
+    /// 039: a handed-off item was handed off again, or back to the plugin that handed it off.
+    HandoffTooDeep {
+        plugin: String,
+    },
+    /// 039: the item was chosen, but the page no longer offers it.
+    HandoffItemGone {
+        item: String,
+    },
+    /// 039: the chosen source has no installed plugin or no account set up.
+    HandoffSourceUnusable {
+        source: String,
+    },
+    ArchivePasswordRequired,
+    ArchivePasswordWrong,
+    UnpackFailed {
+        detail: String,
+    },
+    UnpackNoImages,
+    UnpackNoSpace {
+        needed: u64,
+        available: u64,
+    },
+    UnpackToolMissing,
 }
 
 impl QueueError {
@@ -274,6 +301,16 @@ impl QueueError {
             QueueError::StagedContentCorrupted { .. } => 1016,
             QueueError::VerifyReadbackMismatch { .. } => 1017,
             QueueError::DownloadedNotArchive { .. } => 1018,
+            QueueError::NoPluginForUrl { .. } => 1019,
+            QueueError::HandoffTooDeep { .. } => 1020,
+            QueueError::HandoffItemGone { .. } => 1021,
+            QueueError::HandoffSourceUnusable { .. } => 1022,
+            QueueError::ArchivePasswordRequired => 1023,
+            QueueError::ArchivePasswordWrong => 1024,
+            QueueError::UnpackFailed { .. } => 1025,
+            QueueError::UnpackNoImages => 1026,
+            QueueError::UnpackNoSpace { .. } => 1027,
+            QueueError::UnpackToolMissing => 1028,
         }
     }
 
@@ -303,14 +340,24 @@ impl QueueError {
             | QueueError::DurabilityFailed { .. }
             | QueueError::StagedContentCorrupted { .. }
             | QueueError::VerifyReadbackMismatch { .. }
-            | QueueError::DownloadedNotArchive { .. } => true,
+            | QueueError::DownloadedNotArchive { .. }
+            | QueueError::HandoffSourceUnusable { .. }
+            | QueueError::ArchivePasswordRequired
+            | QueueError::ArchivePasswordWrong
+            | QueueError::UnpackFailed { .. }
+            | QueueError::UnpackNoSpace { .. }
+            | QueueError::UnpackToolMissing => true,
             QueueError::InvalidUrl { .. }
             | QueueError::InvalidHttpMethod { .. }
             | QueueError::DuplicateArchive { .. }
             | QueueError::DuplicateFilename { .. }
             | QueueError::AlreadyPatched { .. }
             | QueueError::SourceAlreadyImported { .. }
-            | QueueError::SupersededByNewerRevision { .. } => false,
+            | QueueError::SupersededByNewerRevision { .. }
+            | QueueError::NoPluginForUrl { .. }
+            | QueueError::HandoffTooDeep { .. }
+            | QueueError::HandoffItemGone { .. }
+            | QueueError::UnpackNoImages => false,
         }
     }
 }

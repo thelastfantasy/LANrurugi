@@ -467,6 +467,8 @@ export interface PluginInfo {
   /** Persisted display-order position within its `type` group; `null` when never set. */
   priority: number | null
   parameters: Array<{ name: string; desc: string; type?: string }>
+  /** Optional calls it answers (`quick_view`, `test_login`, …). */
+  capabilities?: string[]
   /** Self-declared by a wizard-generated plugin; absent/false for a hand-written one. */
   generated_by_wizard?: boolean
 }
@@ -546,6 +548,16 @@ export interface PluginOptions {
   /** Whether this plugin's source shows it reports version history at all — derived server-side by
    * static analysis, so editing a plugin file is reflected on the next load with no download run. */
   supports_version_history: boolean
+  /** 039: present for a plugin that declares `pluginOptions().handoff`. */
+  handoff?: PluginHandoffOptions
+}
+
+/** 039: a hand-off plugin's sources (in the effective order, with their state) and its choices. */
+export interface PluginHandoffOptions {
+  sources: HandoffSourceState[]
+  default_order: string[]
+  auto_select: boolean
+  volume_policy: HandoffVolumePolicy
 }
 
 /** `PUT /api/plugins/options`'s body — a partial update; an omitted field keeps its current value. */
@@ -559,6 +571,9 @@ export interface PluginOptionsUpdate {
   overwrite_on_duplicate?: boolean
   relative_newer_policy?: RelativeNewerPolicy
   relative_older_policy?: RelativeOlderPolicy
+  handoff_source_order?: string[]
+  handoff_auto_select?: boolean
+  handoff_volume_policy?: HandoffVolumePolicy
 }
 
 // ── Subscriptions (issue #55) ───────────────────────────────────────────────────────────────────
@@ -1053,6 +1068,9 @@ export type DownloadPhaseName =
   | "transfer"
   | "ingest"
   | "publish"
+  /** 039 */
+  | "resolve"
+  | "unpack"
 
 export interface JobRecord {
   id: string
@@ -1117,6 +1135,11 @@ export type DownloadQueueState =
    * in the library, and the plugin's `relative_older_policy` asks the user first (issue #107).
    * Resolved via `POST /download_queue/{id}/confirm-older`, not the ordinary Start button. */
   | "awaiting_revision_confirmation"
+  /** 039: the plugin offered items and sources to choose from; continued via
+   * `POST /download_queue/{id}/selection`. */
+  | "awaiting_selection"
+  /** 039: the head of a hand-off group, once its items are queued. Display only. */
+  | "handed_off"
 
 /** An interpolation value in a `QueueError`'s `data` map. */
 export type PluginErrorValue = string | number
@@ -1166,6 +1189,17 @@ export type QueueError =
   | { kind: "verify_readback_mismatch"; path: string; offset: number; len: number }
   /** #300: not an archive with pages — usually a web page the server sent instead of the file. */
   | { kind: "downloaded_not_archive"; detail: string; page_excerpt?: string | null }
+  /** 039: hand-off and extraction failures. */
+  | { kind: "no_plugin_for_url"; url: string }
+  | { kind: "handoff_too_deep"; plugin: string }
+  | { kind: "handoff_item_gone"; item: string }
+  | { kind: "handoff_source_unusable"; source: string }
+  | { kind: "archive_password_required" }
+  | { kind: "archive_password_wrong" }
+  | { kind: "unpack_failed"; detail: string }
+  | { kind: "unpack_no_images" }
+  | { kind: "unpack_no_space"; needed: number; available: number }
+  | { kind: "unpack_tool_missing" }
 
 /** One raw archive entry (file or directory) from a header-only walk — powers the tree-structure
  * popover in the comparison modal. */
@@ -1343,8 +1377,70 @@ export interface DownloadQueueItem {
   /** Place in its plugin's group, lowest first: the list's order, and the order waiting downloads
    *  take a free slot in. `created_at` until the row is moved. */
   position: number
-  /** The dropped folder a local upload came from and its place in it (`/upload-folders`). */
+  /** The dropped folder a local upload came from and its place in it (`/upload-folders`); for a
+   *  039 hand-off, its group (the head's `index` is the group's size). */
   upload_folder?: { id: string; index: number } | null
+  /** 039: while `awaiting_selection`, what is waiting to be chosen; the choices themselves come
+   *  from `GET /download_queue/{id}/selection`. */
+  selection_summary?: { title: string; items: number } | null
+  /** 039: set on a row another download plugin handed off. */
+  handoff?: HandoffChild | null
+}
+
+/** 039: where a handed-off row came from and its files. */
+export interface HandoffChild {
+  parent_id: string
+  source: string
+  item_key: string
+  label: string
+  /** The download source it goes through ("via …"). */
+  source_id: string
+  parts: { url: string; mirrors?: string[]; mirror_index?: number; size?: number | null; done: boolean }[]
+  has_password: boolean
+  fallback_sources?: string[]
+}
+
+/** 039: one download source's state, as the host reads it. */
+export interface HandoffSourceState {
+  id: string
+  name: string
+  status: "ready" | "needs_account" | "no_plugin"
+  plugin?: string
+  login_plugin?: string
+}
+
+export type HandoffVolumePolicy = "missing" | "all" | "latest"
+
+/** 039: `GET /download_queue/{id}/selection`. */
+export interface HandoffSelection {
+  title: string
+  url: string
+  plugin: string
+  /** In the user's order, best first. */
+  sources: HandoffSourceState[]
+  items: {
+    key: string
+    label: string
+    volumes?: { from: number; to: number } | null
+    variant: boolean
+    owned: boolean
+    /** An earlier hand-off of this page already queued it (and it has not failed). */
+    queued?: boolean
+    sources: Record<string, { parts: number; size?: number | null }>
+    /** The source the dialog starts with; `null` = not ticked. */
+    suggested: string | null
+  }[]
+  auto_select: boolean
+  volume_policy: HandoffVolumePolicy
+  make_tankoubon: boolean
+  error?: QueueError | null
+}
+
+/** 039: a login plugin's `testLogin` answer. */
+export interface TestLoginResult {
+  ok: boolean
+  message?: string
+  details?: { label: string; value: string }[]
 }
 
 export interface RecycleMatch {

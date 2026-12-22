@@ -249,7 +249,11 @@ export function PluginCard({
                     that Reset. Putting them under the Reset button would misrepresent its reach. */}
                 {hasParameters && (
                   <div className="option-flyout">
-                    <PluginParametersForm namespace={plugin.namespace} parameters={plugin.parameters} />
+                    <PluginParametersForm
+                      namespace={plugin.namespace}
+                      parameters={plugin.parameters}
+                      canTestLogin={plugin.capabilities?.includes("test_login") ?? false}
+                    />
                   </div>
                 )}
             </CollapsibleSection>

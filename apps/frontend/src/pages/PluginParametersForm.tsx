@@ -1,8 +1,9 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { usePluginSettings, useUpdatePluginSettings } from "@/api/hooks"
-import type { CustomArgValue, PluginSettings } from "@/api/types"
+import { usePluginSettings, useTestLogin, useUpdatePluginSettings } from "@/api/hooks"
+import type { CustomArgValue, PluginSettings, TestLoginResult } from "@/api/types"
+import { Button, Input } from "@/components/common-ui/Form"
 import { NullableNumberInput } from "@/components/common-ui/Form/NumberInput"
 import { cookieNameForParameter, hasCookieParameters, parseCookieHeader } from "@/lib/cookies"
 import { FONT_SIZE_XS } from "@/theme"
@@ -14,9 +15,12 @@ import { toast } from "@/toast"
 export function PluginParametersForm({
   namespace,
   parameters,
+  canTestLogin = false,
 }: {
   namespace: string
   parameters: Array<{ name: string; desc: string; type?: string }>
+  /** 039: a login plugin that declares `test_login` gets a "Test" button. */
+  canTestLogin?: boolean
 }) {
   const { t } = useTranslation()
   const settings = usePluginSettings(namespace)
@@ -28,28 +32,51 @@ export function PluginParametersForm({
       namespace={namespace}
       parameters={parameters}
       initial={settings.data}
+      canTestLogin={canTestLogin}
     />
   )
+}
+
+/** A saved `password` parameter comes back as `{ set }`, never its value. */
+function savedSecret(value: unknown): boolean {
+  return typeof value === "object" && value !== null && (value as { set?: boolean }).set === true
 }
 
 function PluginParametersFormBody({
   namespace,
   parameters,
   initial,
+  canTestLogin,
 }: {
   namespace: string
   parameters: Array<{ name: string; desc: string; type?: string }>
   initial: PluginSettings
+  canTestLogin: boolean
 }) {
   const { t } = useTranslation()
   const update = useUpdatePluginSettings(namespace)
+  const testLogin = useTestLogin()
+  const [testResult, setTestResult] = useState<TestLoginResult | null>(null)
   const [values, setValues] = useState<CustomArgValue[]>(() =>
     parameters.map((param, i) => {
       const saved = initial.customargs[i]
       if (param.type === "bool") return saved === true
+      if (param.type === "password") return ""
       return saved ?? ""
     }),
   )
+  // 039: which password parameters are saved, and which the user typed a new value into.
+  const [secretSaved, setSecretSaved] = useState<boolean[]>(() =>
+    parameters.map((param, i) => param.type === "password" && savedSecret(initial.customargs[i])),
+  )
+  const [secretTyped, setSecretTyped] = useState<boolean[]>(() => parameters.map(() => false))
+
+  /** What a save sends: an untouched saved password stays `{ set: true }`, which keeps it. */
+  function outgoing(list: CustomArgValue[]): unknown[] {
+    return list.map((value, i) =>
+      parameters[i]?.type === "password" && !secretTyped[i] && secretSaved[i] ? { set: true } : value,
+    )
+  }
   const [cookieImportOpen, setCookieImportOpen] = useState(false)
   const [cookieText, setCookieText] = useState("")
 
@@ -97,12 +124,30 @@ function PluginParametersFormBody({
   /** Saves and reports the outcome either way. A bare `.then(toast)` would leave a failed save's
    * rejection unhandled *and* silently unreported — worst of both, since this form's only feedback
    * is the toast. */
-  async function persist(customargs: CustomArgValue[]) {
+  async function persist(customargs: CustomArgValue[]): Promise<boolean> {
     try {
-      await update.mutateAsync({ customargs })
+      await update.mutateAsync({ customargs: outgoing(customargs) as CustomArgValue[] })
+      setSecretSaved(parameters.map((param, i) =>
+        param.type === "password" && (secretTyped[i] ? String(customargs[i]) !== "" : secretSaved[i]),
+      ))
+      setSecretTyped(parameters.map(() => false))
+      setValues(customargs.map((value, i) => (parameters[i]?.type === "password" ? "" : value)))
       toast({ text: t("pluginParameters.parametersSaved") ?? undefined, icon: "success" })
+      return true
     } catch {
       toast({ text: t("pluginParameters.parametersSaveFailed") ?? undefined, icon: "error" })
+      return false
+    }
+  }
+
+  /** Saves first (the test runs against saved settings), then shows what the plugin found. */
+  async function runTest() {
+    setTestResult(null)
+    if (!(await persist(values))) return
+    try {
+      setTestResult(await testLogin.mutateAsync(namespace))
+    } catch (e) {
+      setTestResult({ ok: false, message: e instanceof Error ? e.message : String(e) })
     }
   }
 
@@ -200,6 +245,26 @@ function PluginParametersFormBody({
                 />
               </td>
             </tr>
+          ) : param.type === "password" ? (
+            <tr key={param.name}>
+              <td style={{ verticalAlign: "middle" }}>
+                <b>{t(param.desc)} :</b>
+              </td>
+              <td>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  style={{ maxWidth: 200 }}
+                  size={20}
+                  value={String(values[i])}
+                  placeholder={secretSaved[i] ? (t("pluginParameters.passwordSaved") ?? undefined) : undefined}
+                  onChange={(e) => {
+                    setValue(i, e.target.value)
+                    setSecretTyped((typed) => typed.map((v, k) => (k === i ? true : v)))
+                  }}
+                />
+              </td>
+            </tr>
           ) : (
             <tr key={param.name}>
               <td style={{ verticalAlign: "middle" }}>
@@ -227,6 +292,30 @@ function PluginParametersFormBody({
                 value={t("pluginParameters.savePluginSettings") ?? undefined}
                 onClick={() => void persist(values)}
               />
+              {canTestLogin && (
+                <Button
+                  style={{ marginLeft: 8 }}
+                  disabled={update.isPending || testLogin.isPending}
+                  onClick={() => void runTest()}
+                >
+                  {testLogin.isPending ? t("pluginParameters.testing") : t("pluginParameters.testLogin")}
+                </Button>
+              )}
+            </td>
+          </tr>
+        )}
+        {testResult && (
+          <tr>
+            <td colSpan={2} style={{ fontSize: FONT_SIZE_XS }}>
+              <div>
+                <i className={testResult.ok ? "fa fa-check" : "fa fa-xmark"} aria-hidden="true" />{" "}
+                {testResult.message ? t(testResult.message) : t("pluginParameters.testOk")}
+              </div>
+              {(testResult.details ?? []).map((d) => (
+                <div key={d.label}>
+                  {t(d.label)}: {t(d.value)}
+                </div>
+              ))}
             </td>
           </tr>
         )}

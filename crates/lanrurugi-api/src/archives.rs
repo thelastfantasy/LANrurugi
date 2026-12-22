@@ -5555,60 +5555,113 @@ pub(crate) async fn get_files(
     auth: Option<axum::extract::Extension<crate::auth_context::AuthContext>>,
     Path(id): Path<lanrurugi_core::ids::ArchiveId>,
 ) -> Response {
-    if read_denied(&state, auth.as_deref(), &id).await {
-        return not_found("get_file_list", format!("{id} does not exist."));
+    match list_files(&state, auth.as_deref(), &id).await {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(response) => *response,
     }
-    let archive = match state.repos.archives.get(&id).await {
+}
+
+/// [`get_files`]'s answer for one archive, or the error response it would give. Also what
+/// `GET /tankoubons/{id}/files` returns per member (039 follow-up: a reader opening a long
+/// tankoubon used to ask for every member separately before showing a page).
+pub(crate) async fn list_files(
+    state: &AppState,
+    auth: Option<&crate::auth_context::AuthContext>,
+    id: &lanrurugi_core::ids::ArchiveId,
+) -> Result<serde_json::Value, Box<Response>> {
+    // A tankoubon has no file of its own; asking for one read its record as an archive and failed
+    // with a 500.
+    if lanrurugi_storage::repository::is_tank_id(id.as_str()) {
+        return Err(Box::new(crate::common::coded_error(
+            StatusCode::BAD_REQUEST,
+            "get_file_list",
+            "tankoubon",
+            format!("{id} is a tankoubon: its pages are at /api/tankoubons/{id}/files"),
+        )));
+    }
+    if read_denied(state, auth, id).await {
+        return Err(Box::new(not_found(
+            "get_file_list",
+            format!("{id} does not exist."),
+        )));
+    }
+    let archive = match state.repos.archives.get(id).await {
         Ok(Some(a)) => a,
-        Ok(None) => return not_found("get_file_list", format!("{id} does not exist.")),
+        Ok(None) => {
+            return Err(Box::new(not_found(
+                "get_file_list",
+                format!("{id} does not exist."),
+            )))
+        }
         Err(e) => {
-            return error(
+            return Err(Box::new(error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "get_file_list",
                 e.to_string(),
-            )
+            )))
         }
     };
     // Same window as `serve_page`: a download/upload is catalogued with an empty `file` and only
     // gets its real path after the move. Answering "still being ingested" beats a 500 whose
     // message ("unsupported archive extension") describes an implementation detail.
     if archive.file.trim().is_empty() {
-        return error(
+        return Err(Box::new(error(
             StatusCode::CONFLICT,
             "get_file_list",
             "this archive is still being ingested; try again in a moment".to_string(),
-        );
+        )));
     }
-    let archive_path = std::path::Path::new(&archive.file);
+    let archive_file = archive.file.clone();
+    let archive_path = std::path::Path::new(&archive_file);
     // `optimize=1` is stamped on every generated URL — the reader then gets whatever
     // `fetch_page` decides is best for its advertised capabilities (JXL-native passthrough,
     // WebP re-encode, or original bytes), while a caller hitting the same URL without the param
     // gets the original bytes.
     let opt_suffix = "&optimize=1";
-    match lanrurugi_scanner::archive_format::list_pages(archive_path) {
-        Ok(pages) => {
+    // Reading the archive's directory (and a patch's) blocks: off the async workers, so a batch of
+    // listings does not stall every other request.
+    let listed = {
+        let path = archive_file.clone();
+        let blake3 = archive.blake3.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = std::path::Path::new(&path);
+            lanrurugi_scanner::archive_format::list_pages(path).map(|pages| {
+                let checked = lanrurugi_scanner::patch::effective_pages_checked(
+                    path,
+                    &pages,
+                    blake3.as_deref(),
+                );
+                (pages.len(), checked)
+            })
+        })
+        .await
+        .map_err(|e| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "get_file_list",
+                e.to_string(),
+            )
+        })?
+    };
+    match listed {
+        Ok((own_count, (effective, patch_error))) => {
             // Opening an archive is the one moment every read passes through: a file that now lists
             // its pages is no longer damaged, whatever an earlier scan or read concluded. The count
             // is the archive's own — a patch's pages are merged in below, not stored on the record.
-            let own_pages = pages.len() as u32;
+            let own_pages = own_count as u32;
             if own_pages == 0 {
                 // The container opened but holds nothing: the reader has nothing to show, so this
                 // is damage like any other, and the damaged list should say so.
                 crate::integrity_scan::note_damage(
-                    &state,
+                    state,
                     &archive,
                     crate::integrity_scan::Problem::NoPages,
                     "the container lists no pages".to_string(),
                 )
                 .await;
             } else {
-                crate::integrity_scan::note_readable(&state, &archive, own_pages).await;
+                crate::integrity_scan::note_readable(state, &archive, own_pages).await;
             }
-            let (effective, patch_error) = lanrurugi_scanner::patch::effective_pages_checked(
-                archive_path,
-                &pages,
-                archive.blake3.as_deref(),
-            );
             let pages: Vec<serde_json::Value> = effective
                 .iter()
                 .map(|p| match p {
@@ -5627,7 +5680,7 @@ pub(crate) async fn get_files(
             let patch_damage = match patch_error {
                 Some(error) => {
                     crate::patch_provenance::report_damage(
-                        &state,
+                        state,
                         &archive,
                         &error,
                         pages.len() as u32,
@@ -5636,8 +5689,7 @@ pub(crate) async fn get_files(
                 }
                 None => None,
             };
-            axum::Json(json!({ "job": 0, "pages": pages, "patch_damage": patch_damage }))
-                .into_response()
+            Ok(json!({ "job": 0, "pages": pages, "patch_damage": patch_damage }))
         }
         Err(e) => {
             // Likewise the moment damage shows: record it (and clear it again on the next
@@ -5652,9 +5704,14 @@ pub(crate) async fn get_files(
                 } else {
                     crate::integrity_scan::Problem::Unreadable
                 };
-                crate::integrity_scan::note_damage(&state, &archive, problem, e.to_string()).await;
+                crate::integrity_scan::note_damage(state, &archive, problem, e.to_string()).await;
             }
-            unreadable_archive_response("get_file_list", &id, archive_path, &e)
+            Err(Box::new(unreadable_archive_response(
+                "get_file_list",
+                id,
+                archive_path,
+                &e,
+            )))
         }
     }
 }

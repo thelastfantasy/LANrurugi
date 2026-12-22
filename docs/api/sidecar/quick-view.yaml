@@ -6,8 +6,9 @@
     summary: Open a gallery for quick view
     description: |
       Finds the download plugin owning `url` that declares `quick_view`, asks it to describe the
-      gallery, and opens a session the reader reads at `/reader/{id}`. Opening the same URL again from
-      the same login returns the existing session. Nothing is written to the library.
+      gallery, and opens a session whose pages are served under `/quickview/{id}`. Opening the same URL
+      again from the same login returns the existing session, which is how the web app's
+      `/quickview/<gallery URL>` address survives a reload. Nothing is written to the library.
     tags: [quick-view]
     requestBody:
       required: true
