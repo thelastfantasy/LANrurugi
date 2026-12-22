@@ -24,3 +24,7 @@ overrides:
   minimatch@<11.0.1: 11.0.1
   # Babel still pins `semver@^6`; 6.3.1 carries a range-parsing ReDoS advisory fixed in 6.3.2.
   semver@>=6.0.0 <6.3.2: 6.3.2
+  # Only the documentation site's build pulls these (svgo → css-select, and the rehype parser);
+  # their fixes are major versions no dependent asks for yet (Dependabot, 2026-12-22).
+  css-what@<8.1.0: 8.1.0
+  parse5@<8.1.1: 8.1.1
