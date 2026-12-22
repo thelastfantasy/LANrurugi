@@ -552,6 +552,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_login_test_is_session_only() {
+        let e = route_enforcer().await;
+        let path = "/api/plugins/test-login";
+        assert!(check_route(&e, Some(&session_auth()), path, "POST"));
+        assert!(!check_route(
+            &e,
+            Some(&token_auth(TokenRole::Admin)),
+            path,
+            "POST"
+        ));
+        assert!(!check_route(
+            &e,
+            Some(&token_auth(TokenRole::Guest)),
+            path,
+            "POST"
+        ));
+        assert!(!check_route(&e, Some(&guest_visitor_auth()), path, "POST"));
+        assert!(!check_route(&e, Some(&anonymous_auth()), path, "POST"));
+    }
+
+    #[tokio::test]
     async fn admin_token_may_not_call_any_session_only_route() {
         let e = route_enforcer().await;
         let admin = token_auth(TokenRole::Admin);

@@ -268,10 +268,12 @@ declare var PluginErrorException: {
     error_code: string,
     data?: Record<string, string | number>,
     settings?: "self" | "login",
+    relogin?: boolean,
   ): Error & {
     error_code: string;
     data?: Record<string, string | number>;
     settings?: "self" | "login";
+    relogin?: boolean;
   };
 };
 
@@ -461,6 +463,43 @@ interface DownloadHostArgs {
    * rather than folding it into the info hash the way this repo does — e.g. `ehentai.ts`'s own
    * `forceresampled` toggle reads `hostArgs.customargs[0]` exactly like a metadata plugin would. */
   customargs: CustomArgValue[];
+  /** 039: the choice made from this plugin's `options` — see `plugin-sdk.ts`'s `DownloadSelectionArgs`. */
+  selection?: { item: string; source: string }[];
+}
+
+/** 039 hand-off types — see `plugin-sdk.ts`'s `HandoffItem`, `HandoffOptions`, `TestLoginResult`. */
+interface HandoffPart {
+  url: string;
+  mirrors?: string[];
+  size?: number;
+}
+
+interface HandoffItem {
+  key: string;
+  label: string;
+  source: string;
+  parts: HandoffPart[];
+  password?: string;
+}
+
+interface HandoffOptionItem {
+  key: string;
+  label: string;
+  volumes?: { from: number; to: number };
+  variant?: boolean;
+  sources: Record<string, { parts: number; size?: number }>;
+}
+
+interface HandoffOptions {
+  title: string;
+  sources: { id: string; name: string; sample_url: string }[];
+  items: HandoffOptionItem[];
+}
+
+interface TestLoginResult {
+  ok: boolean;
+  message?: string;
+  details?: { label: string; value: string }[];
 }
 
 /** `openGallery`/`resolvePage` arguments (038 quick view) — see `plugin-sdk.ts`'s `QuickViewArgs`. */
@@ -496,6 +535,8 @@ interface PluginErrorResult {
   data?: Record<string, string | number>;
   /** See `PluginError.settings` in `plugin-sdk.ts`. */
   settings?: "self" | "login";
+  /** See `PluginError.relogin` in `plugin-sdk.ts` (039). */
+  relogin?: boolean;
 }
 
 /** One resource for the host to fetch — mirrors `plugin-sdk.ts`'s `DownloadRequest`. */
@@ -628,4 +669,8 @@ interface DownloadResultShape {
    * The plugin reports only; the host decides what supersedes what (issue #107). */
   version_history?: VersionHistoryEntryResult[];
   error?: PluginErrorResult;
+  /** 039: links for whichever download plugin handles them. */
+  handoff?: HandoffItem[];
+  /** 039: items and sources to choose from first. */
+  options?: HandoffOptions;
 }

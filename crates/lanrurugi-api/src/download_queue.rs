@@ -53,6 +53,14 @@ pub fn router() -> Router<AppState> {
         .route("/download_queue/clear_completed", post(clear_completed))
         .route("/download_queue/{id}/force", post(force_start))
         .route("/download_queue/{id}/reingest", post(reingest))
+        .route(
+            "/download_queue/{id}/selection",
+            get(crate::handoff::api::get_selection).post(crate::handoff::api::post_selection),
+        )
+        .route(
+            "/download_queue/{id}/selection/more",
+            post(crate::handoff::api::more).delete(crate::handoff::api::cancel_more),
+        )
 }
 
 /// `GET /download_queue/stream` — SSE endpoint that pushes incremental queue-item state changes
@@ -72,7 +80,7 @@ async fn queue_stream(State(state): State<AppState>) -> Response {
     // and is delivered right after the `full` event, on top of an already-consistent list.
     let rx = tx.subscribe();
     let initial = match state.download_queue.list_all().await {
-        Ok(items) => serde_json::json!({ "type": "full", "items": items }),
+        Ok(items) => serde_json::json!({ "type": "full", "items": client_items(&items) }),
         Err(_) => serde_json::json!({ "type": "full", "items": [] }),
     };
     let initial_event = Event::default()
@@ -109,7 +117,9 @@ async fn queue_stream(State(state): State<AppState>) -> Response {
                 // (`Closed` isn't a variant — the stream just ends once the sender drops.)
                 Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(_)) => {
                     let full = match queue_repo.list_all().await {
-                        Ok(items) => serde_json::json!({ "type": "full", "items": items }),
+                        Ok(items) => {
+                            serde_json::json!({ "type": "full", "items": client_items(&items) })
+                        }
                         Err(_) => serde_json::json!({ "type": "full", "items": [] }),
                     };
                     let sse_event: Event = Event::default()
@@ -167,6 +177,13 @@ pub(crate) fn settle_transferring(item: &mut lanrurugi_storage::download_queue::
     }
 }
 
+/// 039: items as a browser may see them (no archive passwords, choices behind their endpoint).
+pub(crate) fn client_items(
+    items: &[lanrurugi_storage::download_queue::DownloadQueueItem],
+) -> Vec<serde_json::Value> {
+    items.iter().map(|item| item.for_client()).collect()
+}
+
 async fn list_queue(State(state): State<AppState>) -> Response {
     match state.download_queue.list_all().await {
         Ok(mut items) => {
@@ -175,7 +192,7 @@ async fn list_queue(State(state): State<AppState>) -> Response {
             for item in &mut items {
                 settle_transferring(item);
             }
-            axum::Json(json!({ "items": items })).into_response()
+            axum::Json(json!({ "items": client_items(&items) })).into_response()
         }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -324,7 +341,8 @@ async fn add_to_queue(
         {
             Ok(saved) => {
                 if let Some(tx) = &state.download_queue_tx {
-                    let _ = tx.send(serde_json::json!({ "kind": "add", "item": saved }));
+                    let _ =
+                        tx.send(serde_json::json!({ "kind": "add", "item": saved.for_client() }));
                 }
                 // `title`/`metadata` are always absent this early (no metadata fetched yet at
                 // add time), so `label` is just the url — but `after` still carries the plugin
@@ -391,6 +409,12 @@ async fn add_to_queue(
         }
     }
 
+    // 039: rows whose site describes itself cheaply get their title now, not only once started.
+    let ids: Vec<String> = added.iter().map(|item| item.id.clone()).collect();
+    if !ids.is_empty() {
+        let state = state.clone();
+        tokio::spawn(async move { crate::plugins::preview_queued(&state, &ids).await });
+    }
     axum::Json(json!({ "added": added, "rejected": rejected })).into_response()
 }
 
@@ -455,7 +479,7 @@ async fn update_queue_item(
                     "error": &item.error,
                 }));
             }
-            axum::Json(json!({ "item": item })).into_response()
+            axum::Json(json!({ "item": item.for_client() })).into_response()
         }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -513,6 +537,7 @@ async fn delete_queue_item(
             }
             if let Some(item) = &item {
                 record_subscription_deletion(&state, item).await;
+                crate::handoff::after_delete(&state, auth.as_ref().map(|e| &e.0), item).await;
             }
             record_manual(
                 &state,
@@ -2305,6 +2330,8 @@ mod tests {
             created_at: 0,
             position: 0.0,
             upload_folder: None,
+            pending_selection: None,
+            handoff: None,
         }
     }
 

@@ -36,6 +36,10 @@ pub const PHASE_WAITING: &str = "waiting";
 pub const PHASE_TRANSFER: &str = "transfer";
 pub const PHASE_INGEST: &str = "ingest";
 pub const PHASE_PUBLISH: &str = "publish";
+/// 039: asking a handed-off item's plugin for its real download links.
+pub const PHASE_RESOLVE: &str = "resolve";
+/// 039: joining and extracting a multi-part or password-protected download.
+pub const PHASE_UNPACK: &str = "unpack";
 
 /// One interval of a job's own timeline. Epoch milliseconds, the same unit as `started_at`.
 /// How much memory the whole process was using while a job ran. Process-wide: whatever else ran at

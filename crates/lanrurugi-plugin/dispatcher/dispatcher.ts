@@ -1135,6 +1135,10 @@ async function handleRequest(req: PluginRequest) {
       case "resolve_page":
         result = typeof mod.resolvePage === "function" ? await mod.resolvePage(req.args) : null;
         break;
+      case "test_login":
+        // Optional, declared through `pluginInfo().capabilities` ("test_login").
+        result = typeof mod.testLogin === "function" ? await mod.testLogin(req.args) : null;
+        break;
       case "exec_metadata":
         result = await mod.execMetadata(req.args);
         break;
@@ -1175,10 +1179,11 @@ async function handleRequest(req: PluginRequest) {
           ? (withCode.data as Record<string, string | number> | undefined)
           : undefined;
     const settings = e instanceof PluginErrorException ? e.settings : undefined;
+    const relogin = e instanceof PluginErrorException ? e.relogin === true : false;
     writeLine({
       request_id: req.request_id,
       ok: false,
-      error: { message, kind: "plugin_error", error_code, data, settings },
+      error: { message, kind: "plugin_error", error_code, data, settings, relogin },
     });
   }
 }

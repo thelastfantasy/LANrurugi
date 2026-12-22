@@ -43,6 +43,13 @@ pub struct UploadFolder {
     /// The archive each file became, by its place in the folder; `None` for one that failed.
     #[serde(skip)]
     pub archives: Vec<Option<String>>,
+    /// `local` for a dropped folder, `handoff` for a download plugin's hand-off group (039).
+    pub kind: String,
+    /// 039: the page the group was handed off from, and the plugin that read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 impl UploadFolder {
@@ -71,6 +78,12 @@ impl UploadFolder {
             tankoubon_name: fields.get("tankoubon_name").cloned(),
             reason: fields.get("reason").cloned(),
             archives,
+            kind: fields
+                .get("kind")
+                .cloned()
+                .unwrap_or_else(|| "local".to_string()),
+            source_url: fields.get("source_url").cloned(),
+            plugin: fields.get("plugin").cloned(),
         })
     }
 }
@@ -108,6 +121,64 @@ impl UploadFolderRepository {
             .query_async(&mut conn)
             .await?;
         Ok(())
+    }
+
+    /// 039: records a hand-off group of `total` items read from `source_url` by `plugin`.
+    pub async fn create_handoff(
+        &self,
+        id: &str,
+        name: &str,
+        total: u32,
+        make_tankoubon: bool,
+        source_url: &str,
+        plugin: &str,
+    ) -> Result<()> {
+        let key = upload_folder_key(id);
+        let mut conn = self.pool.get().await?;
+        let _: () = deadpool_redis::redis::pipe()
+            .atomic()
+            .hset_multiple(
+                &key,
+                &[
+                    ("name", name.to_string()),
+                    ("total", total.to_string()),
+                    ("done", "0".to_string()),
+                    ("make", if make_tankoubon { "1" } else { "0" }.to_string()),
+                    ("state", "uploading".to_string()),
+                    ("kind", "handoff".to_string()),
+                    ("source_url", source_url.to_string()),
+                    ("plugin", plugin.to_string()),
+                ],
+            )
+            .ignore()
+            .expire(&key, TTL_SECS)
+            .ignore()
+            .query_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    /// 039: adds `more` items to a hand-off group and opens it again, so it settles once they are
+    /// done too. `false` when the group is gone (expired).
+    pub async fn extend_handoff(&self, id: &str, more: u32) -> Result<bool> {
+        let key = upload_folder_key(id);
+        let mut conn = self.pool.get().await?;
+        if !conn.exists::<_, bool>(&key).await? {
+            return Ok(false);
+        }
+        let _: () = deadpool_redis::redis::pipe()
+            .atomic()
+            .hincr(&key, "total", more)
+            .ignore()
+            .hdel(&key, &["claimed", "reason"])
+            .ignore()
+            .hset(&key, "state", "uploading")
+            .ignore()
+            .expire(&key, TTL_SECS)
+            .ignore()
+            .query_async(&mut conn)
+            .await?;
+        Ok(true)
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<UploadFolder>> {

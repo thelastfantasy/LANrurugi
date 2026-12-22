@@ -193,18 +193,67 @@ async fn settle(
     if !folder.make_tankoubon {
         return ("skipped", None, None);
     }
+    // 039: a hand-off group picked from again already has its tankoubon; the new volumes join it.
+    if let Some(tank) = &folder.tankoubon_id {
+        let tank_id = lanrurugi_core::ids::TankId(tank.clone());
+        let joined = state
+            .lifecycle
+            .update_tank(&tank_id, |g| {
+                for id in &ids {
+                    if !g.archives.contains(id) {
+                        g.archives.push(id.clone());
+                    }
+                }
+            })
+            .await;
+        if let Ok(Some(grouping)) = joined {
+            return ("created", Some((grouping.tankid.0, grouping.name)), None);
+        }
+    }
     if ids.len() < 2 {
         return ("skipped", None, Some("too_few".to_string()));
     }
-    let (ordered, chapter_names) = ai_order(state, folder, ids).await;
-    match crate::tankoubons::create_with_members(state, auth, &folder.name, &ordered, chapter_names)
-        .await
+    // Made at once in the folder's order, so it is there the moment the last file is; the model's
+    // order and chapter names follow when they come.
+    match crate::tankoubons::create_with_members(state, auth, &folder.name, &ids, Vec::new()).await
     {
-        Ok(grouping) => ("created", Some((grouping.tankid.0, grouping.name)), None),
+        Ok(grouping) => {
+            let (state, folder) = (state.clone(), folder.clone());
+            let tank = grouping.tankid.clone();
+            tokio::spawn(async move { apply_ai_order(&state, &folder, &tank, ids).await });
+            ("created", Some((grouping.tankid.0, grouping.name)), None)
+        }
         Err(e) => {
             tracing::warn!(error = %e, folder = %folder.id, "upload folder: could not make its tankoubon");
             ("failed", None, Some(e))
         }
+    }
+}
+
+/// Reorders a just-made tankoubon by the model and names its chapters — unless it was changed in
+/// the meantime, when the user's edit wins.
+async fn apply_ai_order(
+    state: &AppState,
+    folder: &UploadFolder,
+    tank: &lanrurugi_core::ids::TankId,
+    ids: Vec<ArchiveId>,
+) {
+    let (ordered, names) = ai_order(state, folder, ids.clone()).await;
+    if names.is_empty() && ordered == ids {
+        return;
+    }
+    let updated = state
+        .lifecycle
+        .update_tank(tank, |g| {
+            if g.archives == ids && g.chapter_names.is_empty() {
+                g.archives = ordered;
+                g.chapter_names = names;
+            }
+        })
+        .await;
+    if let Ok(Some(grouping)) = updated {
+        crate::tankoubons::sync_tankoubon_thumbnail_with_first_archive(state, &grouping, None)
+            .await;
     }
 }
 

@@ -1,3 +1,5 @@
+import { quickViewPath } from "@/lib/quickView"
+
 /** Single source of truth for every in-app route path — build targets through these functions,
  * not a raw template string. Mirrors the route table in `App.tsx`. */
 export const routes = {
@@ -8,6 +10,8 @@ export const routes = {
   readerOverview: (archiveId: string) => `/reader/${archiveId}?overview=1`,
   // `keepProgress=1`: this visit starts at page 1 and saves no progress (#180).
   readerFromStart: (archiveId: string) => `/reader/${archiveId}?p=1&keepProgress=1`,
+  /** 038: quick-views a gallery URL; also what a user may type into the address bar. */
+  quickView: (url: string) => quickViewPath(url),
   edit: (archiveId: string) => `/edit/${archiveId}`,
   tankoubonEdit: (tankId: string) => `/tankoubon/${tankId}/edit`,
   upload: () => "/upload",

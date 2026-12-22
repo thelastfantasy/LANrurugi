@@ -182,6 +182,18 @@ export function PluginCard({
               {t("plugins.thisPluginDependsOnThe")} "{plugin.login_from}".
             </>
           )}
+          {/* 038: whether the upload page's quick view can open this plugin's site. */}
+          {plugin.type === "download" && (
+            <div style={{ opacity: plugin.capabilities?.includes("quick_view") ? 1 : 0.6 }}>
+              <i
+                className={`fa ${plugin.capabilities?.includes("quick_view") ? "fa-eye" : "fa-eye-slash"}`}
+                aria-hidden="true"
+              ></i>{" "}
+              {plugin.capabilities?.includes("quick_view")
+                ? t("plugins.quickViewSupported")
+                : t("plugins.quickViewUnsupported")}
+            </div>
+          )}
         </div>
 
         <br />
@@ -249,7 +261,11 @@ export function PluginCard({
                     that Reset. Putting them under the Reset button would misrepresent its reach. */}
                 {hasParameters && (
                   <div className="option-flyout">
-                    <PluginParametersForm namespace={plugin.namespace} parameters={plugin.parameters} />
+                    <PluginParametersForm
+                      namespace={plugin.namespace}
+                      parameters={plugin.parameters}
+                      canTestLogin={plugin.capabilities?.includes("test_login") ?? false}
+                    />
                   </div>
                 )}
             </CollapsibleSection>

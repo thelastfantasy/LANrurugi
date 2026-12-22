@@ -4153,6 +4153,7 @@ dependencies = [
  "lanrurugi-share-proto",
  "lanrurugi-storage",
  "lanrurugi-translate",
+ "lanrurugi-unpack",
  "libc",
  "libmimalloc-sys",
  "maxminddb",
@@ -4611,6 +4612,7 @@ dependencies = [
  "lanrurugi-search",
  "lanrurugi-share-proto",
  "lanrurugi-storage",
+ "lanrurugi-unpack",
  "percent-encoding",
  "pkarr",
  "rand 0.10.5",
@@ -4738,6 +4740,16 @@ dependencies = [
  "tokio",
  "tracing",
  "webpx",
+]
+
+[[package]]
+name = "lanrurugi-unpack"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+ "zip 9.9.0",
 ]
 
 [[package]]

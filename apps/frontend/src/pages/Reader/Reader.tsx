@@ -490,10 +490,13 @@ function invalidateAfterArchiveReplacement(
   }
 }
 
-export function Reader() {
+/** `id` stands in for the route's `:archiveId` where the address names something else
+ *  (`/quickview/<url>`). */
+export function Reader({ id }: { id?: string } = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { archiveId = null } = useParams<{ archiveId: string }>();
+  const routeParams = useParams<{ archiveId: string }>();
+  const archiveId = id ?? routeParams.archiveId ?? null;
   useApplyTheme();
 
   const isTank = isTankoubonId(archiveId ?? "");
@@ -3316,6 +3319,8 @@ export function Reader() {
           return;
         case "b":
         case "B":
+          // A quick-view gallery is not in the library: nothing to bookmark, no marks to list.
+          if (quickView) return;
           // Shift+B is the whole-book view; `b` writes the kind chosen in the reader options and
           // `Alt+B` always writes the other one, so picking a default never costs the other path.
           if (e.shiftKey) {
@@ -3411,7 +3416,8 @@ export function Reader() {
           return;
         case "t":
           // Headless only: with the chrome visible the overview already offers the chapter list.
-          if (!headless) return;
+          // A quick-view gallery has no chapters.
+          if (!headless || quickView) return;
           setOverlay((prev) => (prev === "chapters" ? null : "chapters"));
           return;
         default:
@@ -3448,6 +3454,7 @@ export function Reader() {
     overlay,
     helpOverOverview,
     chapterGroups,
+      quickView,
   ]);
 
   const columnMounted = pageOverride !== null;
@@ -4235,12 +4242,14 @@ export function Reader() {
               </span>
               <span>{t("reader.gGoToPageNumber")}</span>
             </li>
-            <li>
-              <span className="reader-help-keys">
-                <Key>T</Key>
-              </span>
-              <span>{t("reader.tJumpToChapter")}</span>
-            </li>
+            {!quickView && (
+              <li>
+                <span className="reader-help-keys">
+                  <Key>T</Key>
+                </span>
+                <span>{t("reader.tJumpToChapter")}</span>
+              </li>
+            )}
             <li>
               <span className="reader-help-keys">
                 <Key>Home</Key>

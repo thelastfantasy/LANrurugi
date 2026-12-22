@@ -8,3 +8,4 @@ pub mod grammar;
 pub mod grouping;
 pub mod indexer;
 pub mod keys;
+pub mod sort_key;

@@ -17,6 +17,7 @@ Full guide: <https://docs.lrrg.dev/guide/install-native/>
 | Colour emoji font | `apt install fonts-noto-color-emoji` | `dnf install google-noto-color-emoji-fonts` | `pacman -S noto-fonts-emoji` | built in | `pkg install noto-emoji` |
 | Archive codecs | built in | built in | built in | `brew install xz lz4` | `pkg install lz4` |
 | PDF books | bundled | bundled | bundled | bundled | `pkg install pdfium` |
+| Multi-part / password-protected downloads (7-Zip) | bundled | bundled | bundled | bundled | `pkg install 7-zip` |
 | OCR / translation / recommendations | bundled | bundled | bundled | bundled | `pkg install onnxruntime` |
 
 ¹ Debian 12 ships Redis 7.0 — fine for a new library; data copied from the container image needs

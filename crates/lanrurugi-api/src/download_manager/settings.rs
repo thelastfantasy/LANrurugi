@@ -132,6 +132,10 @@ pub struct EffectivePluginOptions {
     /// analysis of the plugin's own source, so editing a plugin file is reflected on the next
     /// settings-page load with no download needing to have run.
     pub supports_version_history: bool,
+    /// 039: a hand-off plugin's source order, automatic selection and volume policy, with each
+    /// source's state; filled in by the handlers (it needs the plugin lookups `merge` does not do).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<serde_json::Value>,
 }
 
 /// Merges `declared` (fresh from the plugin's own `pluginOptions()` call) with `override_`
@@ -267,6 +271,7 @@ pub fn merge(
         relative_newer_policy,
         relative_older_policy,
         supports_version_history,
+        handoff: None,
     }
 }
 
@@ -387,6 +392,7 @@ mod tests {
             relative_newer_policy: None,
             relative_older_policy: None,
             check_interval: None,
+            handoff: None,
         }
     }
 
@@ -413,6 +419,7 @@ mod tests {
             overwrite_on_duplicate: None,
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         let effective = merge(
             "pixivdl",
@@ -436,6 +443,7 @@ mod tests {
             overwrite_on_duplicate: Some(true),
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         let effective = merge("ehdl", &declared_with_one_rule(), Some(&override_), false);
         let overwrite = effective.overwrite_on_duplicate.unwrap();
@@ -471,6 +479,7 @@ mod tests {
             overwrite_on_duplicate: None,
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         let resolved = resolve_domain_rules(&declared_with_one_rule(), Some(&override_));
         assert_eq!(resolved.len(), 1);
@@ -498,6 +507,7 @@ mod tests {
             overwrite_on_duplicate: None,
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         assert!(!resolve_bundle_as_archive(
             &declared_with_one_rule(),
@@ -519,6 +529,7 @@ mod tests {
             overwrite_on_duplicate: Some(true),
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         assert_eq!(
             resolve_overwrite_on_duplicate(&declared_with_one_rule(), Some(&override_)),

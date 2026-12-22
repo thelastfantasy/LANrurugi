@@ -75,6 +75,11 @@ pub enum DownloadQueueState {
     /// Not in-flight (no background task holds it) and not startable by the ordinary Start button —
     /// resuming goes through `.../confirm-older`, which is what carries the user's decision.
     AwaitingRevisionConfirmation,
+    /// 039: the plugin returned choices (`pending_selection`) and nothing is chosen automatically.
+    /// At rest and not startable; it continues through `POST .../selection`.
+    AwaitingSelection,
+    /// 039: the head of a hand-off group, once its items are queued; display only.
+    HandedOff,
 }
 
 /// What produced this queue item — a download (the original, only kind this queue ever held) or
@@ -339,6 +344,101 @@ pub struct DownloadQueueItem {
     /// a folder's rows together and lets the server make its tankoubon (`upload_folders`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_folder: Option<UploadFolderRef>,
+    /// 039: the plugin's choices, kept as given while the item is `AwaitingSelection`. Opaque here
+    /// (`lanrurugi_plugin::protocol::HandoffOptions`, a crate this one sits below).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_selection: Option<serde_json::Value>,
+    /// 039: set on an item another download plugin handed off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffChild>,
+}
+
+/// 039: where a handed-off item came from and the files it is made of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandoffChild {
+    pub parent_id: String,
+    /// The `source:` the archive gets: the page it was handed off from, `#`, the item key.
+    pub source: String,
+    pub item_key: String,
+    pub label: String,
+    pub source_id: String,
+    pub parts: Vec<HandoffChildPart>,
+    /// Never sent to a browser; [`DownloadQueueItem::for_client`] replaces it with `has_password`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Further usable sources, best first, to switch to once every mirror of a part has failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandoffChildPart {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
+    #[serde(default)]
+    pub mirror_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// The part's bytes as they landed, kept so a retry downloads only the parts still missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<StagedDownload>,
+}
+
+impl HandoffChildPart {
+    /// The link currently in use: the original, then each mirror in turn.
+    pub fn current_url(&self) -> &str {
+        match self.mirror_index {
+            0 => &self.url,
+            i => self
+                .mirrors
+                .get(i as usize - 1)
+                .map(String::as_str)
+                .unwrap_or(&self.url),
+        }
+    }
+
+    /// Moves to the next mirror; `false` once every link has been tried.
+    pub fn next_mirror(&mut self) -> bool {
+        if (self.mirror_index as usize) < self.mirrors.len() {
+            self.mirror_index += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl DownloadQueueItem {
+    /// The item as a browser may see it: the archive password becomes `has_password`, and the
+    /// choices stay behind their own endpoint.
+    pub fn for_client(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
+        if let Some(handoff) = value.get_mut("handoff").and_then(|h| h.as_object_mut()) {
+            let has_password = handoff.remove("password").is_some();
+            handoff.insert("has_password".into(), serde_json::Value::Bool(has_password));
+            if let Some(parts) = handoff.get_mut("parts").and_then(|p| p.as_array_mut()) {
+                for part in parts.iter_mut().filter_map(|p| p.as_object_mut()) {
+                    let done = part.remove("staged").is_some();
+                    part.insert("done".into(), serde_json::Value::Bool(done));
+                }
+            }
+        }
+        if let Some(object) = value.as_object_mut()
+            && let Some(options) = object.remove("pending_selection")
+        {
+            let title = options.get("title").cloned().unwrap_or_default();
+            let items = options
+                .get("items")
+                .and_then(|i| i.as_array())
+                .map_or(0, Vec::len);
+            object.insert(
+                "selection_summary".into(),
+                serde_json::json!({ "title": title, "items": items }),
+            );
+        }
+        value
+    }
 }
 
 /// Which wait a [`DownloadQueueState::Waiting`] row is in. See [`DownloadQueueItem::waiting_on`].
@@ -507,6 +607,8 @@ impl DownloadQueueRepository {
             created_at,
             position: created_at as f64,
             upload_folder: None,
+            pending_selection: None,
+            handoff: None,
         }
     }
 
@@ -706,6 +808,8 @@ mod tests {
             recycle_match: None,
             position: created_at as f64,
             upload_folder: None,
+            pending_selection: None,
+            handoff: None,
         };
 
         let finished = |id: &str, at: i64| item(id, at);

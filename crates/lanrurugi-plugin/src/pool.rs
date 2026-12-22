@@ -916,6 +916,7 @@ impl PluginPool {
                     error_code: None,
                     data: None,
                     settings: None,
+                    relogin: false,
                 },
             )));
         }
@@ -985,6 +986,16 @@ impl PluginPool {
             return Ok(None);
         }
         Ok(Some(serde_json::from_value(value)?))
+    }
+
+    /// 039: a login plugin's `testLogin` — `None` when the plugin has no such export.
+    pub async fn test_login(
+        &self,
+        namespace: &str,
+        args: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        let value = self.execute(namespace, "test_login", args).await?;
+        Ok((!value.is_null()).then_some(value))
     }
 
     /// 038: a download plugin's `openGallery` — `None` when the plugin has no such export.
@@ -1139,6 +1150,7 @@ fn response_to_result(response: Response) -> Result<serde_json::Value> {
             error_code: None,
             data: None,
             settings: None,
+            relogin: false,
         });
         Err(PoolError::PluginError(Box::new(error)))
     }

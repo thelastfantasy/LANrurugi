@@ -55,6 +55,9 @@ const RecycleBinPage = lazy(() =>
   import("./pages/RecycleBin").then((m) => ({ default: m.RecycleBinPage })),
 )
 const Reader = lazy(() => import("./pages/Reader/Reader").then((m) => ({ default: m.Reader })))
+const QuickViewRoute = lazy(() =>
+  import("./pages/Reader/QuickViewRoute").then((m) => ({ default: m.QuickViewRoute })),
+)
 const SharePage = lazy(() => import("./share/SharePage").then((m) => ({ default: m.SharePage })))
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })))
 const Backup = lazy(() => import("./pages/Settings/Backup").then((m) => ({ default: m.Backup })))
@@ -127,6 +130,15 @@ const router = createBrowserRouter(
             <AllowGuest>
               <ReaderWithKey />
             </AllowGuest>
+          }
+        />
+        {/* 038: the gallery URL is the address, so a reload or a typed link opens it again. */}
+        <Route
+          path="/quickview/*"
+          element={
+            <RequireAuth>
+              <QuickViewRoute />
+            </RequireAuth>
           }
         />
         <Route element={<Layout />}>

@@ -31,6 +31,7 @@ pub mod embed_worker_client;
 pub mod font_pattern;
 pub mod geoip;
 pub mod gpu_worker_client;
+pub mod handoff;
 pub mod health;
 pub mod heartbeat;
 pub mod integrity_backfill;

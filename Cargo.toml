@@ -31,6 +31,7 @@ members = [
     "crates/lanrurugi-share-proto",
     "crates/lanrurugi-egress",
     "crates/lanrurugi-share",
+    "crates/lanrurugi-unpack",
 ]
 
 [workspace.package]
@@ -61,6 +62,7 @@ lanrurugi-inpaint = { path = "crates/lanrurugi-inpaint" }
 lanrurugi-gpu-ipc = { path = "crates/lanrurugi-gpu-ipc" }
 lanrurugi-embed-ipc = { path = "crates/lanrurugi-embed-ipc" }
 lanrurugi-book = { path = "crates/lanrurugi-book" }
+lanrurugi-unpack = { path = "crates/lanrurugi-unpack" }
 lanrurugi-share-proto = { path = "crates/lanrurugi-share-proto" }
 lanrurugi-share = { path = "crates/lanrurugi-share" }
 

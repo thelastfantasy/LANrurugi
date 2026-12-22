@@ -554,3 +554,6 @@ redis-conn = 7
 ["crates/lanrurugi-translate/src/settings.rs"]
 key-literal = 2
 redis-conn = 5
+
+["crates/lanrurugi-unpack/src/lib.rs"]
+key-literal = 1

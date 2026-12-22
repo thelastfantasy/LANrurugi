@@ -5,7 +5,10 @@ import type { TankoubonChapter } from "@/hooks/useTankoubonReading"
  *  global page numbers, as strings (the form the stamps endpoint lists them in). */
 export function useStampedPageSet(archiveId: string | null, tankChapters: TankoubonChapter[] | null): Set<string> {
   const single = useStampedPages(tankChapters ? null : archiveId)
-  const members = useStampedPagesForArchives(tankChapters ? tankChapters.map((c) => c.arcId) : [])
+  const members = useStampedPagesForArchives(
+    tankChapters ? archiveId : null,
+    tankChapters ? tankChapters.map((c) => c.arcId) : [],
+  )
   if (!tankChapters) return new Set(single.data?.result ?? [])
   return new Set(
     tankChapters.flatMap((chapter, i) =>

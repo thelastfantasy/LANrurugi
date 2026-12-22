@@ -255,7 +255,7 @@ jobs:
         run: ldd target/release/lanrurugi-server target/release/lanrurugi-book-worker
       - name: Smoke test
         env:
-          SMOKE_EXPECT: pdfium onnxruntime djvulibre deno
+          SMOKE_EXPECT: pdfium onnxruntime djvulibre deno sevenzip
           SMOKE_LIBRARY: smoke-library
           SMOKE_STRICT: '1'
         run: |
@@ -325,7 +325,7 @@ jobs:
         run: otool -L target/release/lanrurugi-server target/release/lanrurugi-book-worker
       - name: Smoke test
         env:
-          SMOKE_EXPECT: pdfium onnxruntime djvulibre deno
+          SMOKE_EXPECT: pdfium onnxruntime djvulibre deno sevenzip
           SMOKE_LIBRARY: smoke-library
           SMOKE_STRICT: '1'
         run: |
@@ -365,7 +365,7 @@ jobs:
             # `llvm` for bindgen (`libarchive2-sys`); `libiconv` because base only provides
             # `iconv_open`, while the static archive calls `libiconv_open`.
             pkg install -y curl git bash cmake pkgconf nasm llvm libiconv \
-              redis deno djvulibre pdfium onnxruntime \
+              redis deno djvulibre pdfium onnxruntime 7-zip \
               noto-serif-sc noto-sans-sc
             # Best-effort: base already ships `liblz4.so`/`libzstd.so` (which is what the build
             # links against), and these packages are not published for every point release — asking
@@ -413,7 +413,7 @@ jobs:
             ldd target/release/lanrurugi-server
             scripts/package-native.sh freebsd-x86_64 "${GITHUB_REF_NAME#v}" target/release native-assets dist
             scripts/smoke-sample-library.sh smoke-library
-            SMOKE_EXPECT="pdfium onnxruntime djvulibre deno" SMOKE_LIBRARY=smoke-library SMOKE_STRICT=1 \
+            SMOKE_EXPECT="pdfium onnxruntime djvulibre deno sevenzip" SMOKE_LIBRARY=smoke-library SMOKE_STRICT=1 \
               scripts/smoke-native.sh dist/*.tar.gz
       - uses: actions/upload-artifact@v7
         with:

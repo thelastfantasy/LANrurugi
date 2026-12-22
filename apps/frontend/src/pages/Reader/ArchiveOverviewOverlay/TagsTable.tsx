@@ -23,6 +23,7 @@ export function TagsTable({
   suggestions = [],
   manualTags,
   onAddTag,
+  onWantSuggestions,
 }: {
   tags: string
   /** Tags a metadata plugin added; every other tag is one a person typed, and renders marked. */
@@ -32,6 +33,8 @@ export function TagsTable({
   /** Namespace-prefixed tags (`female:big breasts`) offered by the quick-add's completion. */
   suggestions?: string[]
   onAddTag?: (tag: string) => void
+  /** A quick-add opened: the completion list is worth loading now (it is large). */
+  onWantSuggestions?: () => void
 }) {
   const settings = useSettings()
   const timezone = settings.data?.timezone ?? ""
@@ -121,6 +124,7 @@ export function TagsTable({
                   existing={byNamespace.get(namespace) ?? []}
                   suggestions={suggestions}
                   onAdd={onAddTag}
+                  onOpen={onWantSuggestions}
                 />
               )}
               </span>
@@ -139,11 +143,13 @@ function RowQuickAdd({
   existing,
   suggestions,
   onAdd,
+  onOpen,
 }: {
   namespace: string
   existing: string[]
   suggestions: string[]
   onAdd: (tag: string) => void
+  onOpen?: () => void
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -194,7 +200,10 @@ function RowQuickAdd({
       <button
         type="button"
         className="tag-quick-add"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setOpen(true)
+          onOpen?.()
+        }}
         title={t("reader.addTag", { namespace: displayNamespace(namespace) }) ?? undefined}
         aria-label={t("reader.addTag", { namespace: displayNamespace(namespace) }) ?? undefined}
       >

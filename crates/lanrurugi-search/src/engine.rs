@@ -21,7 +21,8 @@ use thiserror::Error;
 use crate::grammar::{parse_query, Expr, Field, Token};
 use crate::grouping::TankView;
 use crate::keys::{
-    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY,
+    TITLES_SORT_KEY, UNTAGGED_KEY,
 };
 
 #[derive(Debug, Error)]
@@ -2821,9 +2822,16 @@ async fn sort_ids(
         }
     }
     if sortkey == "title" {
-        let ordered: Vec<String> = search_conn
-            .zrangebyscore(TITLES_KEY, "-inf", "+inf")
-            .await?;
+        // The natural-order index, unless it is still being filled (first start after it was
+        // added): then the plain one, so no archive drops out of the result meanwhile.
+        let sort_count: i64 = search_conn.zcard(TITLES_SORT_KEY).await?;
+        let plain_count: i64 = search_conn.zcard(TITLES_KEY).await?;
+        let index = if sort_count >= plain_count {
+            TITLES_SORT_KEY
+        } else {
+            TITLES_KEY
+        };
+        let ordered: Vec<String> = search_conn.zrangebyscore(index, "-inf", "+inf").await?;
         // This is the one sort branch that walks the *index* rather than the candidate set, so it is
         // also the only place a duplicated index member can turn into a duplicated search result.
         // That is not hypothetical: `zadd` keys a member by `"<title>\0<id>"`, so an archive whose

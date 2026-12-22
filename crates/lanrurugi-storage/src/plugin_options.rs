@@ -56,6 +56,26 @@ pub struct PluginOptionsOverride {
     pub relative_newer_policy: Option<RelativeNewerPolicyOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_older_policy: Option<RelativeOlderPolicyOverride>,
+    /// 039: the user's order of a hand-off plugin's download sources (source ids, best first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_source_order: Option<Vec<String>>,
+    /// 039: pick items and sources without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_auto_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_volume_policy: Option<HandoffVolumePolicy>,
+}
+
+/// 039: which items an automatic selection takes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffVolumePolicy {
+    /// Items not yet in the library.
+    #[default]
+    Missing,
+    All,
+    /// The item with the highest volume number.
+    Latest,
 }
 
 /// Mirrors `lanrurugi_plugin::protocol::RelativeNewerPolicy` variant-for-variant.
@@ -154,6 +174,7 @@ mod tests {
             overwrite_on_duplicate: Some(true),
             relative_newer_policy: None,
             relative_older_policy: None,
+            ..Default::default()
         };
         repo.save(namespace, &overrides).await.unwrap();
         assert_eq!(repo.get(namespace).await.unwrap(), Some(overrides));

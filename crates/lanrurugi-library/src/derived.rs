@@ -9,10 +9,11 @@ use deadpool_redis::Pool;
 use lanrurugi_core::entities::{Archive, Grouping};
 use lanrurugi_search::indexer::{
     folded_summary_member, folded_tag_key, folded_title_member, has_meaningful_tags,
-    has_source_tag, title_member,
+    has_source_tag, sort_title_member, title_member,
 };
 use lanrurugi_search::keys::{
-    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY, UNTAGGED_KEY,
+    NEW_KEY, SOURCE_TAGGED_KEY, SUMMARIES_FOLDED_KEY, TITLES_FOLDED_KEY, TITLES_KEY,
+    TITLES_SORT_KEY, UNTAGGED_KEY,
 };
 use lanrurugi_search::Equivalence;
 
@@ -51,13 +52,17 @@ impl Slot {
 }
 
 pub fn is_zset_key(key: &str) -> bool {
-    matches!(key, TITLES_KEY | TITLES_FOLDED_KEY | SUMMARIES_FOLDED_KEY)
+    matches!(
+        key,
+        TITLES_KEY | TITLES_FOLDED_KEY | TITLES_SORT_KEY | SUMMARIES_FOLDED_KEY
+    )
 }
 
 /// The derived sets every record can appear in, besides one `INDEX_<tag>` per tag.
-pub const FIXED_KEYS: [&str; 6] = [
+pub const FIXED_KEYS: [&str; 7] = [
     TITLES_KEY,
     TITLES_FOLDED_KEY,
+    TITLES_SORT_KEY,
     SUMMARIES_FOLDED_KEY,
     UNTAGGED_KEY,
     SOURCE_TAGGED_KEY,
@@ -70,6 +75,7 @@ fn text_slots(out: &mut BTreeSet<Slot>, eq: &Equivalence, id: &str, title: &str,
         TITLES_FOLDED_KEY,
         folded_title_member(eq, title, id),
     ));
+    out.insert(Slot::new(TITLES_SORT_KEY, sort_title_member(eq, title, id)));
     if !summary.trim().is_empty() {
         out.insert(Slot::new(
             SUMMARIES_FOLDED_KEY,
@@ -187,7 +193,13 @@ mod tests {
     fn an_untagged_new_archive_without_summary() {
         let eq = Equivalence::default();
         let slots = derive_archive(&archive("", true, ""), &eq);
-        let mut want = vec![TITLES_KEY, TITLES_FOLDED_KEY, UNTAGGED_KEY, NEW_KEY];
+        let mut want = vec![
+            TITLES_KEY,
+            TITLES_FOLDED_KEY,
+            TITLES_SORT_KEY,
+            UNTAGGED_KEY,
+            NEW_KEY,
+        ];
         want.sort_unstable();
         let mut got = keys(&slots);
         got.sort_unstable();
