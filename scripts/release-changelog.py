@@ -7,7 +7,9 @@ Why this file exists: GitHub Releases are the changelog the app itself reads (`G
 truth instead of a second, hand-maintained file.
 
 A commit's `Changelog:` lines (docs/dev/commits.md) take precedence: each `Changelog: <type> <text>`
-becomes one entry, and `Changelog: none` keeps the commit out. `Changelog-Replace: <sha>#<n> <type>
+becomes one entry, and `Changelog: none` keeps the commit out. A line may name its own scope
+(`Changelog: feat(search) <text>`); one that does not takes the commit's scope only when that is a
+single module, since a mixed commit's `plugins,search` says nothing about any one entry. `Changelog-Replace: <sha>#<n> <type>
 <text>` rewrites entry n of an earlier commit in place (`none` drops it), so a feature finished
 over several commits of one release reads as one entry. Otherwise only changes to the
 program itself are listed: a commit must be of a type in `SHOWN_TYPES`, not
@@ -127,6 +129,22 @@ class Replacement:
     index: int
     type: str
     text: str
+    scope: str | None = None
+
+
+def split_kind(word: str) -> tuple[str, str | None]:
+    """`feat(search)` -> `("feat", "search")`; `feat` -> `("feat", None)`."""
+    if "(" in word and word.endswith(")"):
+        type_, _, scope = word.partition("(")
+        return type_, scope[:-1].strip()
+    return word, None
+
+
+def entry_scope(own: str | None, commit_scope: str) -> str:
+    """An entry's scope: its own, else the commit's when the commit names one module."""
+    if own is not None:
+        return own
+    return commit_scope if "," not in commit_scope else ""
 
 
 def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -184,8 +202,8 @@ def parse_subject(shasubject: str) -> tuple[str, str, str] | None:
     return type_, scope.strip(), subject.strip()
 
 
-def changelog_lines(body: str) -> list[tuple[int, str, str]] | None:
-    """The commit's own `Changelog:` entries as `(index, type, text)`, the index counting every
+def changelog_lines(body: str) -> list[tuple[int, str, str | None, str]] | None:
+    """The commit's own `Changelog:` entries as `(index, type, scope, text)`, the index counting every
     `Changelog:` line as written; `[]` for `Changelog: none` or a commit that only replaces earlier
     entries, `None` when it declares nothing."""
     lines = [line.split(":", 1)[1].strip() for line in body.splitlines() if line.startswith("Changelog:")]
@@ -195,14 +213,16 @@ def changelog_lines(body: str) -> list[tuple[int, str, str]] | None:
         return []
     entries = []
     for index, line in enumerate(lines, start=1):
-        type_, _, text = line.partition(" ")
+        kind, _, text = line.partition(" ")
+        type_, scope = split_kind(kind)
         if type_ in SHOWN_TYPES and text.strip():
-            entries.append((index, type_, text.strip()))
+            entries.append((index, type_, scope, text.strip()))
     return entries
 
 
-def replace_lines(body: str) -> list[tuple[str, int, str, str]]:
-    """`Changelog-Replace: <sha>[#<n>] <type> <text>` lines as `(sha, n, type, text)`; type `none`
+def replace_lines(body: str) -> list[tuple[str, int, str, str | None, str]]:
+    """`Changelog-Replace: <sha>[#<n>] <type>[(scope)] <text>` lines as `(sha, n, type, scope,
+    text)`; type `none`
     drops the entry. Malformed lines are skipped (the commit-msg hook refuses them)."""
     found = []
     for line in body.splitlines():
@@ -210,12 +230,13 @@ def replace_lines(body: str) -> list[tuple[str, int, str, str]]:
             continue
         target, _, rest = line.split(":", 1)[1].strip().partition(" ")
         sha, _, index = target.partition("#")
-        type_, _, text = rest.strip().partition(" ")
+        kind, _, text = rest.strip().partition(" ")
+        type_, scope = split_kind(kind)
         if not sha or (index and not index.isdigit()):
             continue
         if type_ != "none" and (type_ not in SHOWN_TYPES or not text.strip()):
             continue
-        found.append((sha.lower(), int(index or 1), type_, text.strip()))
+        found.append((sha.lower(), int(index or 1), type_, scope, text.strip()))
     return found
 
 
@@ -238,13 +259,22 @@ def apply_replacements(entries: list[Entry], replacements: list[Replacement]) ->
                 file=sys.stderr,
             )
             if replacement.type != "none":
-                entries.append(Entry(sha=replacement.sha, type=replacement.type, scope="", subject=replacement.text))
+                entries.append(
+                    Entry(
+                        sha=replacement.sha,
+                        type=replacement.type,
+                        scope=replacement.scope or "",
+                        subject=replacement.text,
+                    )
+                )
             continue
         if replacement.type == "none":
             entries.remove(target)
             continue
         target.type = replacement.type
         target.subject = replacement.text
+        if replacement.scope is not None:
+            target.scope = replacement.scope
         target.revised_by = (*target.revised_by, replacement.sha)
     return entries
 
@@ -272,14 +302,15 @@ def collect(from_ref: str | None, to_ref: str, max_commits: int) -> list[Entry]:
         sha, _, rest = head.partition("\x1f")
         subject, _, body = rest.partition("\x1f")
         replacements.extend(
-            Replacement(sha=sha, target=target, index=index, type=t, text=text)
-            for target, index, t, text in replace_lines(body)
+            Replacement(sha=sha, target=target, index=index, type=t, scope=sc, text=text)
+            for target, index, t, sc, text in replace_lines(body)
         )
         declared = changelog_lines(body)
         if declared is not None:
             scope = (parse_subject(subject) or ("", "", ""))[1]
             entries.extend(
-                Entry(sha=sha, type=t, scope=scope, subject=text, index=index) for index, t, text in declared
+                Entry(sha=sha, type=t, scope=entry_scope(own, scope), subject=text, index=index)
+                for index, t, own, text in declared
             )
             continue
         paths = [f for f in files.splitlines() if f.strip()]
