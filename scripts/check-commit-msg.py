@@ -21,8 +21,19 @@ SCOPE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 #: fine on a `docs` commit, but not on one the release notes show.
 SPEC_NUMBER = re.compile(r"^\d+$")
 
-#: `Changelog-Replace: <sha>[#<n>] <type|none> [text]`.
-REPLACE = re.compile(r"^(?P<sha>[0-9a-f]{7,40})(?:#(?P<index>[1-9][0-9]*))?\s+(?P<kind>[a-z]+)(?:\s+(?P<text>.*))?$")
+#: `Changelog-Replace: <sha>[#<n>] <type[(scope)]|none> [text]`.
+REPLACE = re.compile(
+    r"^(?P<sha>[0-9a-f]{7,40})(?:#(?P<index>[1-9][0-9]*))?\s+(?P<kind>[a-z]+)(?:\((?P<scope>[^)]*)\))?(?:\s+(?P<text>.*))?$"
+)
+#: The type of a `Changelog:` line, with its optional own scope: `feat`, `feat(search)`.
+KIND = re.compile(r"^(?P<kind>[a-z]+)(?:\((?P<scope>[^)]*)\))?$")
+
+
+def scope_problem(scope: str | None, line: str) -> str | None:
+    """A `Changelog:` line's own scope is one module name, shown as written."""
+    if scope is None or SCOPE.match(scope.strip()) and not SPEC_NUMBER.match(scope.strip()):
+        return None
+    return f"{line!r}：括号里写一个小写的模块名（如 search、reader）"
 
 
 def entry_count(sha: str) -> int | None:
@@ -66,18 +77,24 @@ def problems(message: str) -> list[str]:
         if not line.startswith("Changelog:"):
             continue
         value = line.split(":", 1)[1].strip()
-        kind, _, text = value.partition(" ")
-        if value != "none" and (kind not in CHANGELOG_TYPES or not text.strip()):
+        word, _, text = value.partition(" ")
+        kind = KIND.match(word)
+        if value != "none" and (not kind or kind["kind"] not in CHANGELOG_TYPES or not text.strip()):
             found.append(
-                f"{line!r} 不对：写成「Changelog: <{'|'.join(CHANGELOG_TYPES)}> 说明」或「Changelog: none」"
+                f"{line!r} 不对：写成「Changelog: <{'|'.join(CHANGELOG_TYPES)}>[(范围)] 说明」或「Changelog: none」"
             )
+        elif value != "none" and (problem := scope_problem(kind["scope"], line)):
+            found.append(problem)
     for line in lines:
         if not line.startswith("Changelog-Replace:"):
             continue
         replace = REPLACE.match(line.split(":", 1)[1].strip())
-        usage = f"「Changelog-Replace: <提交哈希>#<第几条> <{'|'.join(CHANGELOG_TYPES)}> 新说明」或「… none」"
+        usage = f"「Changelog-Replace: <提交哈希>#<第几条> <{'|'.join(CHANGELOG_TYPES)}>[(范围)] 新说明」或「… none」"
         if not replace or (replace["kind"] != "none" and (replace["kind"] not in CHANGELOG_TYPES or not replace["text"])):
             found.append(f"{line!r} 不对：写成{usage}")
+            continue
+        if problem := scope_problem(replace["scope"], line):
+            found.append(problem)
             continue
         count = entry_count(replace["sha"])
         index = int(replace["index"] or 1)

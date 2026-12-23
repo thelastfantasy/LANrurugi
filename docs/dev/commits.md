@@ -45,11 +45,14 @@ Release 正文，app 里的"新版本说明"弹窗显示的就是它。所以消
 ```
 fix(recycle,library): 同内容重新入库后不再被误删；首页页面预览
 
-Changelog: fix 同内容重新入库后不再被启动修复误删
-Changelog: feat 首页鼠标指着档案按 1～9 预览第 n 页
+Changelog: fix(recycle) 同内容重新入库后不再被启动修复误删
+Changelog: feat(library) 首页鼠标指着档案按 1～9 预览第 n 页
 ```
 
-- 每行一条：`Changelog: <upgrade|feat|fix|perf|refactor> 说明`。
+- 每行一条：`Changelog: <upgrade|feat|fix|perf|refactor>[(范围)] 说明`。
+- **范围按条写**：`Changelog: feat(search) 按标题排序认上中下`。更新说明里每条前面的粗体就是它。不写时，
+  只有提交标题的范围是单个模块才沿用；标题范围列了几个模块（`feat(plugins,search)`）就不加前缀，免得一条
+  排序改进被标成「plugins,search」。一个提交混了几件事时，每条都写上自己的范围。
 - `Changelog: upgrade`：升级时**需要管理员动手或必须知道**的事（新增要挂载的目录、不能退回旧版的数据转换），
   在更新说明里排在最前面的「升级须知」。只用在 `Changelog:` 行，不能当提交标题的类型。写清要做什么，
   例如「compose 里新增挂载 `…/cache:/home/koyomi/lanrurugi/cache`」。
@@ -69,7 +72,7 @@ Changelog-Replace: f9e0e1dc#1 feat 本地上传可一次选择多个文件或直
 Changelog-Replace: f9e0e1dc#2 none
 ```
 
-- 写成 `Changelog-Replace: <提交哈希>#<第几条> <upgrade|feat|fix|perf|refactor> 新说明`。第几条按那个提交里
+- 写成 `Changelog-Replace: <提交哈希>#<第几条> <upgrade|feat|fix|perf|refactor>[(范围)] 新说明`；写了范围就一并替换。第几条按那个提交里
   `Changelog:` 行的先后数（从 1 开始）；那个提交没有 `Changelog:` 行时，它的标题就是第 1 条，`#1` 可省略。
 - 新说明写成合并后的完整一条，不是只写增加的部分。条目留在原位置，后面同时链接新旧两个提交。
 - `none` 删掉那条（它的内容已经写进别的条目时用）。
