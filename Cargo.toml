@@ -102,7 +102,7 @@ ts-rs = "12.0.1"
 # libwebp wrapper with a *streaming* animation API (`AnimationDecoder::next_frame` /
 # `AnimationEncoder::add_frame_rgba`). The previous `webp` crate exposed only an eager
 # decode-every-frame API, which cost ~4 GB on a 304-frame 1040x1568 page and OOM-killed the server.
-webpx = { version = "0.4", features = ["animation"] }
+webpx = { version = "0.5", features = ["animation"] }
 # Pure-Rust JPEG XL decoder (`jxl-rs`, the implementation Chrome/Firefox use). Its animation API
 # is what lets an animated JXL be re-encoded for clients that cannot decode JXL at all.
 jxl = "0.8"
