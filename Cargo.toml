@@ -184,7 +184,7 @@ maxminddb = "0.34"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 regex = "1.13"
-quick-xml = "0.42"
+quick-xml = "0.43"
 base64 = "0.23"
 memmap2 = "0.9"
 cosmic-text = "0.19"
