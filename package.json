@@ -1,6 +1,6 @@
 {
 	"devDependencies": {
-		"@stylistic/eslint-plugin": "^6.1.0",
-		"wrangler": "^4.173.1"
+		"@stylistic/eslint-plugin": "^6.1.2",
+		"wrangler": "^4.177.0"
 	}
 }
